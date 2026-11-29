@@ -1,10 +1,11 @@
 name: tests
 
 on:
-    pull_request: # when a PR is opened or reopened
-        types: [opened, reopened]
+    pull_request:
+        types: [opened, reopened, synchronize]
         branches:
             - main
+            - "codex/indagent-pr-*"
 
 concurrency:
     group: "${{ github.workflow }}-${{ github.ref }}"
@@ -184,6 +185,8 @@ jobs:
             - tpc-h-test
             - standalone-test-no-mac-relational
             - standalone-test-no-optimizer-no-mac-relational
+            - standalone-test-no-mac-no-privs-dameng
+            - standalone-test-no-optimizer-no-mac-no-privs-dameng
             - db-ce-dameng
             - db-ce-no-optimizer-dameng
             - db-ce-only-linux-relational
