@@ -13,8 +13,8 @@ name: "CodeQL"
 
 on:
     pull_request:
-        types: [opened, reopened]
-        branches: ["main"]
+        types: [opened, reopened, synchronize]
+        branches: ["main", "codex/indagent-pr-*"]
 
 jobs:
     analyze:
