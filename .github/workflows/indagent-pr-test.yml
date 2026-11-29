@@ -1,0 +1,60 @@
+name: "Indagent focused regression"
+
+on:
+    workflow_call:
+        inputs:
+            stage:
+                type: number
+                required: true
+            metadata-matrix:
+                type: string
+                required: true
+
+jobs:
+    focused-regression:
+        timeout-minutes: 90
+        strategy:
+            fail-fast: false
+            matrix:
+                os: [ubuntu-24.04, windows-latest]
+                metadata: ${{ fromJSON(inputs.metadata-matrix) }}
+        runs-on: ${{ matrix.os }}
+        env:
+            IGINX_TEST_SECURITY: "false"
+            METADATA_STORAGE: ${{ matrix.metadata }}
+        steps:
+            - uses: actions/checkout@v5
+            - uses: ./.github/actions/dependence
+              with:
+                  java: "8"
+                  python-version: "3.11"
+                  iginx-conda-flag: "true"
+                  iginx-conda-env: "iginxEnv"
+            - uses: ./.github/actions/metadataRunner
+              with:
+                  metadata: ${{ matrix.metadata }}
+            - uses: ./.github/actions/dbRunner
+              with:
+                  DB-name: "FileSystem"
+            - name: Compile and package the complete reactor including test sources
+              shell: bash
+              run: python .github/scripts/test/run_bounded.py --timeout 1200 --label focused-package --retry-downloads 2 -- mvn -B clean package -DskipTests -P-format
+            - uses: ./.github/actions/confWriter
+              with:
+                  DB-name: "FileSystem"
+                  Metadata: ${{ matrix.metadata }}
+            - uses: ./.github/actions/iginxRunner
+            - name: Run and verify every method in the stage's related regression classes
+              shell: bash -el {0}
+              env:
+                  PR_STAGE: ${{ inputs.stage }}
+              run: python .github/scripts/test/run_pr_regression.py "$PR_STAGE"
+            - name: Archive reports, coverage evidence and node logs
+              if: always()
+              shell: bash
+              run: python .github/scripts/test/collect_ci_evidence.py
+            - uses: actions/upload-artifact@v4
+              if: always()
+              with:
+                  name: focused-${{ inputs.stage }}-${{ matrix.os }}-${{ matrix.metadata }}
+                  path: target/ci-artifacts/evidence.zip
