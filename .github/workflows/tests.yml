@@ -12,34 +12,86 @@ concurrency:
     cancel-in-progress: true
 
 jobs:
+    test-plan:
+        runs-on: ubuntu-24.04
+        outputs:
+            stage: ${{ steps.plan.outputs.stage }}
+            full: ${{ steps.plan.outputs.full }}
+            required: ${{ steps.plan.outputs.required }}
+            metadata: ${{ steps.plan.outputs.metadata }}
+            verify_stack: ${{ steps.plan.outputs.verify_stack }}
+        steps:
+            - uses: actions/checkout@v5
+              with:
+                  fetch-depth: 0
+            - name: Verify test routing and failure detection
+              run: python -m unittest discover -s .github/scripts/test -p 'test_*.py'
+            - name: Select required tests and verify the final PR includes current predecessors
+              id: plan
+              env:
+                  PR_NUMBER: ${{ github.event.pull_request.number }}
+                  PR_HEAD: ${{ github.head_ref }}
+                  PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+                  PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+              run: python .github/scripts/test/indagent_ci.py plan
+            - uses: actions/upload-artifact@v4
+              if: always()
+              with:
+                  name: indagent-ci-plan
+                  path: target/security-evidence/*.json
+    focused-regression:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'false'
+        uses: ./.github/workflows/indagent-pr-test.yml
+        with:
+            stage: ${{ fromJSON(needs.test-plan.outputs.stage) }}
+            metadata-matrix: ${{ needs.test-plan.outputs.metadata }}
     security-test:
+        needs: test-plan
         uses: ./.github/workflows/security-test.yml
+        with:
+            full-regression: ${{ fromJSON(needs.test-plan.outputs.full) }}
     unit-test:
+        needs: test-plan
         uses: ./.github/workflows/unit-test.yml
     unit-mds:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/unit-mds.yml
     case-regression:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/case-regression.yml
         with:
             metadata-matrix: '["zookeeper"]'
     standalone-test:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/standalone-test.yml
         with:
             metadata-matrix: '["zookeeper"]'
     standalone-test-no-optimizer:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/standalone-test-no-optimizer.yml
         with:
             metadata-matrix: '["zookeeper"]'
     db-ce:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/DB-CE.yml
         with:
             metadata-matrix: '["zookeeper"]'
     db-ce-no-optimizer:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/DB-CE.yml
         with:
             metadata-matrix: '["zookeeper"]'
             close-optimizer: "true"
     standalone-test-no-mac-relational:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/standalone-test.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -47,6 +99,8 @@ jobs:
             db-matrix: '["Dameng", "Oracle"]'
             timeout-minutes: 100
     standalone-test-no-optimizer-no-mac-relational:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/standalone-test-no-optimizer.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -54,6 +108,8 @@ jobs:
             db-matrix: '["Dameng", "Oracle"]'
             timeout-minutes: 100
     standalone-test-no-mac-no-privs-dameng:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/standalone-test.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -62,6 +118,8 @@ jobs:
             db-support-create-database: false
             timeout-minutes: 120
     standalone-test-no-optimizer-no-mac-no-privs-dameng:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/standalone-test-no-optimizer.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -70,6 +128,8 @@ jobs:
             db-support-create-database: false
             timeout-minutes: 100
     standalone-test-oceanbase:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/standalone-test.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -77,6 +137,8 @@ jobs:
             db-matrix: '["OceanBase"]'
             timeout-minutes: 300
     standalone-test-no-optimizer-oceanbase:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/standalone-test-no-optimizer.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -84,6 +146,8 @@ jobs:
             db-matrix: '["OceanBase"]'
             timeout-minutes: 300
     db-ce-dameng:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/DB-CE.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -92,6 +156,8 @@ jobs:
             functest: "NewSessionIT,SQLCompareIT,TagIT,RestIT,TransformIT,UDFIT,RestAnnotationIT,SQLSessionIT,SQLSessionPoolIT,SessionV2IT,CompactionIT,TimePrecisionIT,PySessionIT"
             timeout-minutes: 120
     db-ce-no-optimizer-dameng:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/DB-CE.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -101,6 +167,8 @@ jobs:
             timeout-minutes: 120
             close-optimizer: "true"
     db-ce-only-linux-relational:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/DB-CE.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -109,6 +177,8 @@ jobs:
             functest: "NewSessionIT,SQLCompareIT,TagIT,RestIT,TransformIT,UDFIT,RestAnnotationIT,SQLSessionIT,SQLSessionPoolIT,SessionV2IT,CompactionIT,TimePrecisionIT,PySessionIT"
             timeout-minutes: 120
     db-ce-no-optimizer-only-linux-relational:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/DB-CE.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -118,6 +188,8 @@ jobs:
             timeout-minutes: 120
             close-optimizer: "true"
     standalone-test-vectordb:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/standalone-test.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -125,6 +197,8 @@ jobs:
             db-matrix: '["VectorDB"]'
             timeout-minutes: 300
     standalone-test-no-optimizer-vectordb:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/standalone-test-no-optimizer.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -132,6 +206,8 @@ jobs:
             db-matrix: '["VectorDB"]'
             timeout-minutes: 300
     db-ce-vectordb:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/DB-CE.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -140,6 +216,8 @@ jobs:
             functest: "NewSessionIT,SQLCompareIT,TagIT,RestIT,TransformIT,UDFIT,RestAnnotationIT,SQLSessionIT,SQLSessionPoolIT,SessionV2IT,CompactionIT,TimePrecisionIT,PySessionIT"
             timeout-minutes: 360
     db-ce-no-optimizer-vectordb:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/DB-CE.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -149,35 +227,59 @@ jobs:
             timeout-minutes: 360
             close-optimizer: "true"
     remote-test:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/remote-test.yml
         with:
             metadata-matrix: '["zookeeper"]'
     assembly-test:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/assembly-test.yml
     free-thread-test:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/free-thread-test.yml
         with:
             metadata-matrix: '["zookeeper"]'
     tpc-h-test:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/tpc-h.yml
         with:
             os-matrix: '["ubuntu-latest"]'
             metadata-matrix: '["zookeeper"]'
     cluster-test:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/cluster-test.yml
     restart-test:
+        needs: test-plan
+        if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/restart-test.yml
     analyze-required-test-check:
-        if: always()
-        needs: # List of jobs that must pass. Add more jobs if needed.
-            - unit-test
+        if: ${{ !cancelled() }}
+        needs:
+            - test-plan
+            - focused-regression
             - security-test
+            - unit-test
             - unit-mds
             - case-regression
             - standalone-test
             - standalone-test-no-optimizer
             - db-ce
             - db-ce-no-optimizer
+            - standalone-test-no-mac-relational
+            - standalone-test-no-optimizer-no-mac-relational
+            - standalone-test-no-mac-no-privs-dameng
+            - standalone-test-no-optimizer-no-mac-no-privs-dameng
+            - standalone-test-oceanbase
+            - standalone-test-no-optimizer-oceanbase
+            - db-ce-dameng
+            - db-ce-no-optimizer-dameng
+            - db-ce-only-linux-relational
+            - db-ce-no-optimizer-only-linux-relational
             - standalone-test-vectordb
             - standalone-test-no-optimizer-vectordb
             - db-ce-vectordb
@@ -186,21 +288,18 @@ jobs:
             - assembly-test
             - free-thread-test
             - tpc-h-test
-            - standalone-test-no-mac-relational
-            - standalone-test-no-optimizer-no-mac-relational
-            - standalone-test-no-mac-no-privs-dameng
-            - standalone-test-no-optimizer-no-mac-no-privs-dameng
-            - db-ce-dameng
-            - db-ce-no-optimizer-dameng
-            - db-ce-only-linux-relational
-            - db-ce-no-optimizer-only-linux-relational
-            - standalone-test-oceanbase
-            - standalone-test-no-optimizer-oceanbase
             - cluster-test
             - restart-test
-        runs-on: ubuntu-latest
+        runs-on: ubuntu-24.04
         steps:
-            - name: Decide whether the needed jobs succeeded or failed
-              uses: re-actors/alls-green@release/v1
+            - uses: actions/checkout@v5
               with:
-                  jobs: ${{ toJSON(needs) }}
+                  fetch-depth: 0
+            - name: Require every job in this PR's test plan to succeed
+              env:
+                  JOB_RESULTS: ${{ toJSON(needs) }}
+                  REQUIRED_JOBS: ${{ needs.test-plan.outputs.required }}
+                  FULL_REGRESSION: ${{ needs.test-plan.outputs.full }}
+                  VERIFY_STACK: ${{ needs.test-plan.outputs.verify_stack }}
+                  PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+              run: python .github/scripts/test/indagent_ci.py gate
