@@ -2,6 +2,12 @@ name: Security Test
 
 on:
     workflow_call:
+        inputs:
+            full-regression:
+                description: "Include complete existing suites in security mode"
+                type: boolean
+                required: false
+                default: true
     workflow_dispatch:
 
 jobs:
@@ -20,6 +26,7 @@ jobs:
                   import json, os, runpy
                   scope = runpy.run_path('.github/scripts/test/run_security_acceptance.py')
                   scope['matrix']()
+                  assert set(scope['STAGE']['classes']) == {name for names in scope['GROUPS'].values() for name in names.split(',')}
                   groups = [g for g in scope['GROUPS'] if g != 'etcd']
                   with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
                       out.write('groups=' + json.dumps(groups) + '\n')
@@ -183,6 +190,8 @@ jobs:
                       target/security-baseline/jupiter-comparison.json
                       **/target/surefire-reports/*
     existing-suite-in-security-mode:
+        needs: scope
+        if: github.event_name == 'workflow_dispatch' || inputs.full-regression
         uses: ./.github/workflows/standalone-test.yml
         with:
             security-mode: true
@@ -191,9 +200,42 @@ jobs:
             db-matrix: '["FileSystem"]'
             timeout-minutes: 100
     existing-cluster-in-security-mode:
+        needs: scope
+        if: github.event_name == 'workflow_dispatch' || inputs.full-regression
         uses: ./.github/workflows/cluster-test.yml
         with:
             security-mode: true
             os-matrix: '["ubuntu-24.04"]'
             metadata-matrix: '["zookeeper"]'
             timeout-minutes: 60
+    required-security-check:
+        if: ${{ !cancelled() }}
+        needs:
+            - scope
+            - acceptance
+            - etcd
+            - baseline
+            - existing-metadata-jupiter
+            - existing-filesystem-jupiter
+            - existing-suite-in-security-mode
+            - existing-cluster-in-security-mode
+        runs-on: ubuntu-24.04
+        steps:
+            - name: Reject missing, skipped or failed mandatory security jobs
+              shell: python
+              env:
+                  JOB_RESULTS: ${{ toJSON(needs) }}
+                  STAGE: ${{ needs.scope.outputs.stage }}
+                  FULL: ${{ github.event_name == 'workflow_dispatch' || inputs.full-regression }}
+              run: |
+                  import json, os
+                  results = json.loads(os.environ['JOB_RESULTS'])
+                  stage = int(os.environ['STAGE'])
+                  required = ['scope', 'acceptance']
+                  if stage >= 5: required.append('existing-metadata-jupiter')
+                  if stage >= 6: required.append('etcd')
+                  if stage >= 7: required.append('existing-filesystem-jupiter')
+                  if stage == 8: required.append('baseline')
+                  if os.environ['FULL'] == 'true': required += ['existing-suite-in-security-mode', 'existing-cluster-in-security-mode']
+                  failures = {job: results[job]['result'] for job in required if results[job]['result'] != 'success'}
+                  assert not failures, failures
