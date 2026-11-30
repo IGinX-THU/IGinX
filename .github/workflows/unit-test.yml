@@ -44,3 +44,11 @@ jobs:
               timeout-minutes: 5
               run: |
                   mvn test -DutTestEnv=true -pl optimizer -am -Dtest=ConstantTaskSchedulingTest -DfailIfNoTests=false -P-format -q
+
+            - name: Verify regression discovery
+              timeout-minutes: 16
+              shell: bash
+              run: |
+                  python -c "from pathlib import Path; Path('test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.tool.JUnitDiscoveryTest.xml').unlink(missing_ok=True)"
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label junit-discovery --retry-downloads 2 -- mvn -B test -DutTestEnv=true -pl test -am -Dtest=JUnitDiscoveryTest -DfailIfNoTests=false -P-format -q
+                  python .github/scripts/test/assert_test_reports.py "test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.tool.JUnitDiscoveryTest.xml:7"
