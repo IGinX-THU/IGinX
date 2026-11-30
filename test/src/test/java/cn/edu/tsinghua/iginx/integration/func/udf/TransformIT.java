@@ -35,7 +35,6 @@ import cn.edu.tsinghua.iginx.session.Session;
 import cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult;
 import cn.edu.tsinghua.iginx.thrift.*;
 import cn.edu.tsinghua.iginx.utils.*;
-import cn.hutool.core.collection.CollectionUtil;
 import com.icegreen.greenmail.junit4.GreenMailRule;
 import com.icegreen.greenmail.util.ServerSetup;
 import com.icegreen.greenmail.util.ServerSetupTest;
@@ -1169,15 +1168,27 @@ public class TransformIT {
 
       SessionExecuteSqlResult queryResult = session.executeSql("SELECT * FROM transform;");
       SessionExecuteSqlResult oriResult = session.executeSql("select * from pics;");
-      assertEquals(queryResult.getPaths().size() - 1, oriResult.getPaths().size());
-      List<Object> oriRow, row;
-      for (int i = 0; i < queryResult.getValues().size(); i++) {
-        row = queryResult.getValues().get(i);
-        // remove transform.key
-        row.remove(0);
-        oriRow = oriResult.getValues().get(i);
-        CollectionUtil.isEqualList(row, oriRow);
-        i++;
+      assertEquals("transform.key", queryResult.getPaths().get(0));
+      assertEquals(oriResult.getPaths().size() + 1, queryResult.getPaths().size());
+      assertEquals(
+          oriResult.getDataTypeList(),
+          queryResult.getDataTypeList().subList(1, queryResult.getDataTypeList().size()));
+      assertEquals(oriResult.getValues().size(), queryResult.getValues().size());
+
+      for (int rowIndex = 0; rowIndex < oriResult.getValues().size(); rowIndex++) {
+        List<Object> oriRow = oriResult.getValues().get(rowIndex);
+        List<Object> transformedRow = queryResult.getValues().get(rowIndex);
+        assertEquals(oriRow.size() + 1, transformedRow.size());
+
+        for (int columnIndex = 0; columnIndex < oriRow.size(); columnIndex++) {
+          Object expected = oriRow.get(columnIndex);
+          Object actual = transformedRow.get(columnIndex + 1);
+          String message =
+              String.format("binary content differs at row %d, column %d", rowIndex, columnIndex);
+          assertTrue(message + ": original value is not byte[]", expected instanceof byte[]);
+          assertTrue(message + ": transformed value is not byte[]", actual instanceof byte[]);
+          assertArrayEquals(message, (byte[]) expected, (byte[]) actual);
+        }
       }
     } catch (SessionException | InterruptedException | IOException e) {
       LOGGER.error("Transform:  execute fail. Caused by:", e);
