@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.parse import urlsplit
 
 
 def capture_stacks(directory):
@@ -92,6 +93,27 @@ def download_failure(output):
     return resolution_error or prefix_download_error
 
 
+def central_rate_limited(output):
+    # Keep the repository and status in the same transfer diagnostic. A domain
+    # mentioned in a path, query, userinfo or another log line is not its origin.
+    for line in output.splitlines():
+        if not any(marker in line for marker in (
+                "Could not transfer artifact", "Could not transfer metadata", "Transfer failed for")):
+            continue
+        if not re.search(r"\b(?:status(?:\s+code)?|HTTP)\s*:\s*429\b|\bHTTP\s+429\b", line, re.IGNORECASE):
+            continue
+        for match in re.finditer(r"https?://[^\s()<>\"']+", line):
+            try:
+                url = urlsplit(match.group(0).rstrip(",;"))
+                if (url.scheme == "https" and url.hostname == "repo.maven.apache.org"
+                        and url.username is None and url.password is None and url.port in (None, 443)):
+                    return True
+            except ValueError:
+                # Malformed hosts or ports must not select a different repository.
+                continue
+    return False
+
+
 def retry_command(command, output):
     # A shared hosted-runner address can remain rate limited for every retry.
     # Switch only Central downloads to its documented Google-hosted mirror;
@@ -102,7 +124,7 @@ def retry_command(command, output):
     if maven and not any(arg in {"-U", "--update-snapshots"} for arg in command):
         command = [command[0], "-U", *command[1:]]
     if (os.environ.get("GITHUB_ACTIONS") == "true" and maven
-            and "repo.maven.apache.org" in output and "429" in output
+            and central_rate_limited(output)
             and not any(arg in {"-s", "--settings"} for arg in command)):
         settings = Path(__file__).resolve().parents[2] / "maven-central-mirror.xml"
         print("Maven Central returned 429; using its Google-hosted mirror for the bounded retry", flush=True)
