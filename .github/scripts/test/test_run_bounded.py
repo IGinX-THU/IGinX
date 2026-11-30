@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("run_bounded", Path(__file__).with_name("run_bounded.py"))
 runner = importlib.util.module_from_spec(spec)
@@ -92,6 +93,94 @@ class DeadlineTests(unittest.TestCase):
         self.assertTrue(runner.download_failure(network))
         self.assertFalse(runner.download_failure(network + "\nTests run: 3, Failures: 1"))
         self.assertFalse(runner.download_failure("[ERROR] There are test failures"))
+
+    def test_central_rate_limit_uses_mirror_but_assertions_do_not_retry(self):
+        with tempfile.TemporaryDirectory() as root:
+            executable = Path(root) / ("mvn.cmd" if os.name == "nt" else "mvn")
+            error = "[ERROR] Could not transfer artifact from https://repo.maven.apache.org/maven2: HTTP Status: 429"
+            if os.name == "nt":
+                executable.write_text('@echo off\nif "%1"=="--settings" (\n echo mirror-retry\n exit /b 0\n)\necho ' + error + '\nexit /b 1\n')
+            else:
+                executable.write_text('#!/bin/sh\nif [ "$1" = "--settings" ]; then echo mirror-retry; exit 0; fi\necho "' + error + '"\nexit 1\n')
+                executable.chmod(0o700)
+            with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}), patch.object(runner.time, "sleep"):
+                self.assertEqual(0, runner.run([str(executable), "test"], 60, "mirror", retries=1, root=root))
+            logs = list(Path(root).rglob("attempt-2.log"))
+            self.assertEqual(1, len(logs))
+            self.assertIn("mirror-retry", logs[0].read_text())
+            with patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}):
+                self.assertEqual([str(executable), "-U", "test"], runner.retry_command([str(executable), "test"], error))
+
+    def test_missing_release_retry_refreshes_maven_failure_cache(self):
+        with tempfile.TemporaryDirectory() as root:
+            executable = Path(root) / ("mvn.cmd" if os.name == "nt" else "mvn")
+            error = "[ERROR] PluginResolutionException: release was not found during a previous attempt"
+            if os.name == "nt":
+                executable.write_text('@echo off\nif "%1"=="-U" (\n echo refreshed-repository\n exit /b 0\n)\necho ' + error + '\nexit /b 1\n')
+            else:
+                executable.write_text('#!/bin/sh\nif [ "$1" = "-U" ]; then echo refreshed-repository; exit 0; fi\necho "' + error + '"\nexit 1\n')
+                executable.chmod(0o700)
+            with patch.object(runner.time, "sleep"):
+                self.assertEqual(0, runner.run([str(executable), "test"], 60, "missing-release", retries=1, root=root))
+            logs = list(Path(root).rglob("attempt-2.log"))
+            self.assertEqual(1, len(logs))
+            self.assertIn("refreshed-repository", logs[0].read_text())
+            command = [str(executable), "-U", "test"]
+            self.assertEqual(command, runner.retry_command(command, error))
+
+    def test_central_mirror_requires_the_exact_https_origin(self):
+        urls = [
+            "https://repo.maven.apache.org.evil.invalid/maven2",
+            "https://evil-repo.maven.apache.org/maven2",
+            "https://repo.maven.apache.org@evil.invalid/maven2",
+            "https://evil.invalid/repo.maven.apache.org/maven2",
+            "https://evil.invalid/?mirror=https://repo.maven.apache.org/maven2",
+            "https://evil.invalid/#https://repo.maven.apache.org/maven2",
+            "https://user@repo.maven.apache.org/maven2",
+            "https://repo.maven.apache.org:8443/maven2",
+            "http://repo.maven.apache.org/maven2",
+            "https://repo.maven.apache.org:invalid/maven2",
+            "https://[repo.maven.apache.org/maven2",
+        ]
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            for url in urls:
+                with self.subTest(url=url):
+                    error = f"[ERROR] Could not transfer artifact from {url}: HTTP Status: 429"
+                    self.assertEqual(["mvn", "-U", "test"], runner.retry_command(["mvn", "test"], error))
+
+    def test_central_mirror_accepts_real_transfer_diagnostics(self):
+        diagnostics = [
+            "[ERROR] Could not transfer artifact from https://repo.maven.apache.org/maven2: HTTP Status: 429",
+            "[ERROR] Could not transfer artifact from/to central (https://repo.maven.apache.org/maven2): status code: 429, reason phrase: Too Many Requests (429)",
+            "[WARNING] Could not transfer metadata from/to central (https://REPO.MAVEN.APACHE.ORG:443/maven2): status: 429",
+            "[ERROR] Transfer failed for https://repo.maven.apache.org/maven2/library.jar: HTTP 429",
+        ]
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            for error in diagnostics:
+                with self.subTest(error=error):
+                    command = runner.retry_command(["mvn", "test"], error)
+                    self.assertEqual("--settings", command[1])
+                    self.assertEqual("maven-central-mirror.xml", Path(command[2]).name)
+                    self.assertEqual(["-U", "test"], command[3:])
+
+    def test_central_mirror_requires_429_on_the_same_transfer_line(self):
+        diagnostics = [
+            "[INFO] Repository: https://repo.maven.apache.org/maven2\n[ERROR] Could not transfer artifact from https://evil.invalid/maven2: HTTP Status: 429",
+            "[ERROR] Could not transfer artifact from https://repo.maven.apache.org/maven2: HTTP Status: 503\n[ERROR] Could not transfer artifact from https://evil.invalid/maven2: HTTP Status: 429",
+            "[ERROR] Could not transfer artifact from https://repo.maven.apache.org/maven2/library/429/library.jar: HTTP Status: 404",
+            "[INFO] https://repo.maven.apache.org/maven2: HTTP Status: 429",
+        ]
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            for error in diagnostics:
+                with self.subTest(error=error):
+                    self.assertEqual(["mvn", "-U", "test"], runner.retry_command(["mvn", "test"], error))
+
+    def test_plugin_prefix_download_failure_is_retried_but_invalid_goal_is_not(self):
+        error = "[ERROR] NoPluginFoundForPrefixException"
+        self.assertFalse(runner.download_failure(error))
+        warning = "[WARNING] Could not transfer metadata from https://repo.maven.apache.org: 429\n"
+        self.assertTrue(runner.download_failure(warning + error))
+        self.assertFalse(runner.download_failure(warning + error + "\nTests run: 1, Failures: 1"))
 
 
 if __name__ == "__main__":
