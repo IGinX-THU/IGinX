@@ -47,6 +47,16 @@ class PlanTests(unittest.TestCase):
         selected = {"SQLSessionIT", "NewSessionIT", "CompactionIT"}
         self.assertEqual([name for name in default_order if name in selected], self.plan(7)["classes"])
 
+    def test_legacy_compatibility_does_not_seed_the_full_suite_fragment_layout(self):
+        config = (ci.ROOT / "test/src/test/resources/testConfig.properties").read_text(encoding="utf-8")
+        for key in ("test-list=", "vectordb-test-list="):
+            names = next(line.split("=", 1)[1].split(",")
+                         for line in config.splitlines() if line.startswith(key))
+            with self.subTest(suite=key):
+                # LegacyBehaviorIT writes its own paths. The existing SQL fixture
+                # must establish the metadata first, just as in the original suite.
+                self.assertLess(names.index("SQLSessionIT"), names.index("LegacyBehaviorIT"))
+
     def test_gate_rejects_failure_cancel_skip_and_missing_required_jobs(self):
         required = self.plan(8)["required"]
         for status in ("failure", "cancelled", "skipped", None):
