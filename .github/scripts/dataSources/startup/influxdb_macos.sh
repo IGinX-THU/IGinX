@@ -20,6 +20,8 @@
 
 set -e
 
+source "$(dirname "${BASH_SOURCE[0]}")/wait_influxdb.sh"
+
 if [ $# -lt 1 ]; then
   exit 0
 fi
@@ -33,22 +35,11 @@ sh -c "cp -r $INFLUX_HOME/ influxdb2-2.0.7-darwin-amd64"
 
 sh -c "ls influxdb2-2.0.7-darwin-amd64"
 
-sudo sh -c "cd influxdb2-2.0.7-darwin-amd64/; nohup ./influxd run --bolt-path=~/.influxdbv2/influxd.bolt --engine-path=~/.influxdbv2/engine --http-bind-address=:8086 --query-memory-bytes=300971520 --query-concurrency=2 > influxdb.log 2>&1 &"
+sudo sh -c "cd influxdb2-2.0.7-darwin-amd64/; nohup ./influxd run --bolt-path=~/.influxdbv2/influxd.bolt --engine-path=~/.influxdbv2/engine --http-bind-address=:8086 --query-memory-bytes=300971520 --query-concurrency=2 > influxdb.log 2>&1 & echo \$! > influxdb.pid"
 
-timeout=30
-interval=2
-elapsed_time=0
-while [ $elapsed_time -lt $timeout ]; do
-  if curl -s "http://127.0.0.1:8086/health" | grep -q '"status":"pass"'; then
-      echo "InfluxDB on port 8086 is up!"
-      break
-  fi
-  echo "Waiting... ($elapsed_time)"
-  sleep $interval
-  elapsed_time=$((elapsed_time + interval))
-done
+wait_for_influxdb 8086 influxdb2-2.0.7-darwin-amd64
 
-sh -c "./influxdb2-2.0.7-darwin-amd64/influx setup --org testOrg --bucket testBucket --username user --password 12345678 --token testToken --force"
+sh -c "./influxdb2-2.0.7-darwin-amd64/influx setup --host http://127.0.0.1:8086 --org testOrg --bucket testBucket --username user --password 12345678 --token testToken --force"
 
 for port in "${@:2}"
 do
@@ -57,14 +48,6 @@ do
 
   sudo -E sh -c "cd influxdb2-2.0.7-darwin-amd64-$port/; nohup ./influxd run --bolt-path=~/.influxdbv2/influxd.bolt --engine-path=~/.influxdbv2/engine --http-bind-address=:$port --query-memory-bytes=300971520 --query-concurrency=2 > influxdb.log 2>&1 & echo \$! > influxdb.pid"
 
-  elapsed_time=0
-  while [ $elapsed_time -lt $timeout ]; do
-    if curl -s "http://127.0.0.1:$port/health" | grep -q '"status":"pass"'; then
-        echo "InfluxDB on port $port is up!"
-        break
-    fi
-    echo "Waiting... ($elapsed_time)"
-    sleep $interval
-    elapsed_time=$((elapsed_time + interval))
-  done
+  wait_for_influxdb "$port" "influxdb2-2.0.7-darwin-amd64-$port"
+
 done

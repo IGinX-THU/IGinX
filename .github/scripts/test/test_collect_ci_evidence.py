@@ -17,6 +17,7 @@ class EvidenceTests(unittest.TestCase):
             (root / "pom.xml").write_text('<project><modules><module>test</module></modules></project>')
             evidence = [".github/actions/service/redis/6379/redis.log",
                         "influxdb2-2.0.7-darwin-amd64/influxdb.log",
+                        "influxdb2-2.0.7-darwin-amd64/influxdb.pid",
                         "influxdb2-2.0.7-darwin-amd64-8088/influxdb_8088.log",
                         "influxdb2-2.0.7-windows-amd64-8087/logs/db-error.log",
                         "test/target/surefire-reports/TEST-example.xml",
