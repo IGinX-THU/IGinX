@@ -147,6 +147,51 @@ class DeadlineTests(unittest.TestCase):
             command = [str(executable), "-U", "test"]
             self.assertEqual(command, runner.retry_command(command, error))
 
+    def test_missing_central_artifact_uses_mirror_without_retrying_assertions(self):
+        error = ("[ERROR] Could not find artifact org.apache.maven.plugins:maven-antrun-plugin:jar:3.0.0 "
+                 "in central (https://repo.maven.apache.org/maven2)")
+        for assertion_failed in (False, True):
+            with self.subTest(assertion_failed=assertion_failed), tempfile.TemporaryDirectory() as root:
+                root = Path(root)
+                script = root / "maven.py"
+                output = error + ("\nTests run: 1, Failures: 1" if assertion_failed else "")
+                script.write_text(
+                    "import sys\nif '--settings' in sys.argv:\n"
+                    "    print('mirror-retry'); sys.exit(0)\n"
+                    f"print({output!r})\nsys.exit(1)\n", encoding="utf-8")
+                executable = root / ("mvn.cmd" if os.name == "nt" else "mvn")
+                if os.name == "nt":
+                    executable.write_text(f'@"{sys.executable}" "{script}" %*\n@exit /b %errorlevel%\n')
+                else:
+                    executable.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+                    executable.chmod(0o700)
+                with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}), patch.object(runner.time, "sleep"):
+                    code = runner.run([str(executable), "test"], 60, "missing-central", retries=1, root=root)
+                self.assertEqual(1 if assertion_failed else 0, code)
+                self.assertEqual(0 if assertion_failed else 1, len(list(root.rglob("attempt-2.log"))))
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}):
+            self.assertEqual(["mvn", "-U", "test"], runner.retry_command(["mvn", "test"], error))
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            self.assertEqual(["mvn", "-U", "-s", "custom.xml", "test"],
+                             runner.retry_command(["mvn", "-s", "custom.xml", "test"], error))
+
+    def test_missing_artifact_mirror_requires_its_exact_central_repository(self):
+        diagnostics = [
+            "[INFO] Could not find artifact library:jar:1 in central (https://repo.maven.apache.org/maven2)",
+            "[INFO] https://repo.maven.apache.org/maven2\n[ERROR] Could not find artifact library:jar:1 in custom (https://other.invalid)",
+            "[ERROR] Could not find artifact library:jar:1 in custom (https://repo.maven.apache.org/maven2)",
+        ]
+        for url in ("http://repo.maven.apache.org/maven2", "https://repo.maven.apache.org.evil.invalid/maven2",
+                    "https://repo.maven.apache.org@evil.invalid/maven2", "https://user@repo.maven.apache.org/maven2",
+                    "https://evil.invalid/?mirror=https://repo.maven.apache.org/maven2",
+                    "https://repo.maven.apache.org:8443/maven2", "https://repo.maven.apache.org:invalid/maven2"):
+            diagnostics.append(f"[ERROR] Could not find artifact library:jar:1 in central ({url})")
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            for error in diagnostics:
+                with self.subTest(error=error):
+                    self.assertFalse(runner.central_missing_artifact(error))
+                    self.assertEqual(["mvn", "-U", "test"], runner.retry_command(["mvn", "test"], error))
+
     def test_central_mirror_requires_the_exact_https_origin(self):
         urls = [
             "https://repo.maven.apache.org.evil.invalid/maven2",
