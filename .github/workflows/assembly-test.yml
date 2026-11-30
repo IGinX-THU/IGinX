@@ -96,7 +96,7 @@ jobs:
                   fi
 
             - name: Show IGinX Log
-              if: always()
+              if: always() && hashFiles(format('assembly/target/iginx-assembly-{0}-include/sbin/logs/iginx-latest.log', env.VERSION)) != ''
               run: cat assembly/target/iginx-assembly-${{ env.VERSION }}-include/sbin/logs/iginx-latest.log
 
             - name: Clean Up
@@ -115,9 +115,9 @@ jobs:
                   exit $?
 
             - name: Show Origin Workspace Tree
-              if: always()
+              if: always() && hashFiles('origin-tree.txt') != ''
               run: cat origin-tree.txt
 
             - name: Show Final Workspace Tree
-              if: always()
+              if: always() && hashFiles('final-tree.txt') != ''
               run: cat final-tree.txt
