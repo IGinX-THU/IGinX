@@ -39,7 +39,9 @@ jobs:
             - name: Test with Maven
               run: |
                   mvn clean package -DutTestEnv=true -pl dependency,core -am -P-format -q
-                  python .github/scripts/test/assert_test_reports.py "core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.engine.physical.memory.execute.naive.CorrelatedMarkJoinTest.xml:5"
+
+            - name: Verify correlated mark join regression reports
+              run: python .github/scripts/test/assert_test_reports.py "core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.engine.physical.memory.execute.naive.CorrelatedMarkJoinTest.xml:5"
 
             - name: Verify constant task scheduling
               timeout-minutes: 5
