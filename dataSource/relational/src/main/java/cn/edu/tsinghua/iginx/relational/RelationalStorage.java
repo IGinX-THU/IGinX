@@ -301,7 +301,8 @@ public class RelationalStorage implements IStorage {
     return databaseNames;
   }
 
-  private List<String> getTables(String databaseName, String tablePattern, boolean isDummy) {
+  private List<String> getTables(String databaseName, String tablePattern, boolean isDummy)
+      throws SQLException {
     String databasePattern = dbStrategy.getDatabasePattern(databaseName, isDummy);
     String schemaPattern = dbStrategy.getSchemaPattern(databaseName, isDummy);
     if (!isDummy) {
@@ -310,66 +311,61 @@ public class RelationalStorage implements IStorage {
     if (relationalMeta.jdbcNeedQuote()) {
       tablePattern = quote + tablePattern + quote;
     }
-    try (Connection conn = dbStrategy.getConnection(databaseName)) {
-      if (conn == null) {
-        throw new RelationalTaskExecuteFailureException(
-            "cannot connect to database " + databaseName);
-      }
-      DatabaseMetaData databaseMetaData = conn.getMetaData();
-      List<String> tableNames = new ArrayList<>();
-      try (ResultSet rs =
-          databaseMetaData.getTables(
-              databasePattern, schemaPattern, tablePattern, new String[] {"TABLE"})) {
-        while (rs.next()) {
-          String tableName = rs.getString("TABLE_NAME");
-          if (!isDummy) {
-            tableName = reshapeTableNameAfterQuery(tableName, databaseName);
+    final String metadataTablePattern = tablePattern;
+    return JdbcMetadataReader.read(
+        dbStrategy,
+        databaseName,
+        conn -> {
+          DatabaseMetaData databaseMetaData = conn.getMetaData();
+          List<String> tableNames = new ArrayList<>();
+          try (ResultSet rs =
+              databaseMetaData.getTables(
+                  databasePattern, schemaPattern, metadataTablePattern, new String[] {"TABLE"})) {
+            while (rs.next()) {
+              String tableName = rs.getString("TABLE_NAME");
+              if (!isDummy) {
+                tableName = reshapeTableNameAfterQuery(tableName, databaseName);
+              }
+              tableNames.add(tableName);
+            }
           }
-          tableNames.add(tableName);
-        }
-      }
-      return tableNames;
-    } catch (SQLException | RelationalTaskExecuteFailureException e) {
-      LOGGER.error("unexpected error: ", e);
-      return new ArrayList<>();
-    }
+          return tableNames;
+        });
   }
 
   private List<ColumnField> getColumns(
-      String databaseName, String tableName, String columnNamePattern, boolean isDummy) {
+      String databaseName, String tableName, String columnNamePattern, boolean isDummy)
+      throws SQLException {
     String databasePattern = dbStrategy.getDatabasePattern(databaseName, isDummy);
     String schemaPattern = dbStrategy.getSchemaPattern(databaseName, isDummy);
     if (!isDummy) {
       tableName = reshapeTableNameBeforeQuery(tableName, databaseName);
     }
-    try (Connection conn = dbStrategy.getConnection(databaseName)) {
-      if (conn == null) {
-        throw new RelationalTaskExecuteFailureException(
-            "cannot connect to database " + databaseName);
-      }
-      List<ColumnField> columnFields = new ArrayList<>();
-      DatabaseMetaData databaseMetaData = conn.getMetaData();
-      try (ResultSet rs =
-          databaseMetaData.getColumns(
-              databasePattern, schemaPattern, tableName, columnNamePattern)) {
-        while (rs.next()) {
-          String columnName = rs.getString("COLUMN_NAME");
-          String columnType = rs.getString("TYPE_NAME");
-          String columnTable = rs.getString("TABLE_NAME");
-          if (!isDummy) {
-            columnTable = reshapeTableNameAfterQuery(columnTable, databaseName);
+    final String metadataTableName = tableName;
+    return JdbcMetadataReader.read(
+        dbStrategy,
+        databaseName,
+        conn -> {
+          List<ColumnField> columnFields = new ArrayList<>();
+          DatabaseMetaData databaseMetaData = conn.getMetaData();
+          try (ResultSet rs =
+              databaseMetaData.getColumns(
+                  databasePattern, schemaPattern, metadataTableName, columnNamePattern)) {
+            while (rs.next()) {
+              String columnName = rs.getString("COLUMN_NAME");
+              String columnType = rs.getString("TYPE_NAME");
+              String columnTable = rs.getString("TABLE_NAME");
+              if (!isDummy) {
+                columnTable = reshapeTableNameAfterQuery(columnTable, databaseName);
+              }
+              int columnSize = rs.getInt("COLUMN_SIZE");
+              int decimalDigits = rs.getInt("DECIMAL_DIGITS");
+              columnFields.add(
+                  new ColumnField(columnTable, columnName, columnType, columnSize, decimalDigits));
+            }
           }
-          int columnSize = rs.getInt("COLUMN_SIZE");
-          int decimalDigits = rs.getInt("DECIMAL_DIGITS");
-          columnFields.add(
-              new ColumnField(columnTable, columnName, columnType, columnSize, decimalDigits));
-        }
-      }
-      return columnFields;
-    } catch (SQLException | RelationalTaskExecuteFailureException e) {
-      LOGGER.error("unexpected error: ", e);
-      return new ArrayList<>();
-    }
+          return columnFields;
+        });
   }
 
   private boolean filterContainsType(List<FilterType> types, Filter filter) {
@@ -2991,14 +2987,19 @@ public class RelationalStorage implements IStorage {
                     .parallelStream()
                     .forEach(
                         physicalTableName -> {
-                          getColumns(databseName, physicalTableName, "%", false)
-                              .forEach(
-                                  column -> {
-                                    columnToPhysicalTableMap
-                                        .computeIfAbsent(
-                                            logicalTableName, k -> new ConcurrentHashMap<>())
-                                        .put(column.getColumnName(), physicalTableName);
-                                  });
+                          try {
+                            getColumns(databseName, physicalTableName, "%", false)
+                                .forEach(
+                                    column -> {
+                                      columnToPhysicalTableMap
+                                          .computeIfAbsent(
+                                              logicalTableName, k -> new ConcurrentHashMap<>())
+                                          .put(column.getColumnName(), physicalTableName);
+                                    });
+                          } catch (SQLException e) {
+                            throw new IllegalStateException(
+                                "Cannot read physical table columns", e);
+                          }
                         });
               }
             });
@@ -3368,8 +3369,12 @@ public class RelationalStorage implements IStorage {
         .parallelStream()
         .filter(
             physicalTableName -> {
-              List<ColumnField> columns = getColumns(databaseName, physicalTableName, "%", false);
-              return columns.stream().anyMatch(c -> c.getColumnName().equals(fullColumnName));
+              try {
+                List<ColumnField> columns = getColumns(databaseName, physicalTableName, "%", false);
+                return columns.stream().anyMatch(c -> c.getColumnName().equals(fullColumnName));
+              } catch (SQLException e) {
+                throw new IllegalStateException("Cannot read physical table columns", e);
+              }
             })
         .findAny() // 找到任意一个即可
         .orElse(null);
@@ -3378,11 +3383,16 @@ public class RelationalStorage implements IStorage {
   /** 获取指定逻辑表的所有物理表 */
   private List<String> getPhysicalTables(String databseName, String logicalTableName) {
     String physicalTable = logicalTableName + TABLE_SUFFIX_DELIMITER + "%";
-    List<String> foundTables =
-        getTables(
-            databseName,
-            physicalTable.replaceAll(TABLE_SUFFIX_DELIMITER, escape + TABLE_SUFFIX_DELIMITER),
-            false);
+    List<String> foundTables;
+    try {
+      foundTables =
+          getTables(
+              databseName,
+              physicalTable.replaceAll(TABLE_SUFFIX_DELIMITER, escape + TABLE_SUFFIX_DELIMITER),
+              false);
+    } catch (SQLException e) {
+      throw new IllegalStateException("Cannot read physical tables", e);
+    }
     // 构造 regex
     String regexBase = toRegex(logicalTableName + TABLE_SUFFIX_DELIMITER);
     String tableNameRegex = "^" + regexBase + "([0-9]+)$";

@@ -45,10 +45,10 @@ jobs:
               run: |
                   mvn test -DutTestEnv=true -pl optimizer -am -Dtest=ConstantTaskSchedulingTest -DfailIfNoTests=false -P-format -q
 
-            - name: Verify regression discovery
+            - name: Verify regression discovery and CI fixes
               timeout-minutes: 16
               shell: bash
               run: |
-                  python -c "from pathlib import Path; Path('test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.tool.JUnitDiscoveryTest.xml').unlink(missing_ok=True)"
-                  python .github/scripts/test/run_bounded.py --timeout 900 --label junit-discovery --retry-downloads 2 -- mvn -B test -DutTestEnv=true -pl test -am -Dtest=JUnitDiscoveryTest -DfailIfNoTests=false -P-format -q
-                  python .github/scripts/test/assert_test_reports.py "test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.tool.JUnitDiscoveryTest.xml:7"
+                  python -c "from pathlib import Path; [Path(p).unlink(missing_ok=True) for p in ['test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.tool.JUnitDiscoveryTest.xml', 'test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.func.udf.TransformScheduleTest.xml', 'dataSource/relational/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.relational.JdbcMetadataReaderTest.xml']]"
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label junit-discovery --retry-downloads 2 -- mvn -B test -DutTestEnv=true -pl test -am -Dtest=JUnitDiscoveryTest,TransformScheduleTest,JdbcMetadataReaderTest -DfailIfNoTests=false -P-format -q
+                  python .github/scripts/test/assert_test_reports.py "test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.tool.JUnitDiscoveryTest.xml:7" "test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.func.udf.TransformScheduleTest.xml:3" "dataSource/relational/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.relational.JdbcMetadataReaderTest.xml:6"

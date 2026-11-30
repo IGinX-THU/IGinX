@@ -22,20 +22,14 @@ runs:
           run: |
               "${GITHUB_WORKSPACE}/.github/actions/dbLog/dbLog.sh" ${{ inputs.DB-name }}
 
-        - if: ${{ inputs.DB-name == 'VectorDB' && runner.os != 'Windows' }}
-          name: Show Milvus Log
-          working-directory: ${{ github.workspace }}
+        - if: inputs.DB-name == 'VectorDB' && runner.os != 'Windows'
+          name: Retain Milvus service diagnostics
           shell: bash
-          run: |
-              docker compose -f 19530/docker-compose-19530.yml logs | grep -v INFO |grep -v '"info"'
-              ls volumes19530
-              du -sh volumes19530
-              du -sh volumes19530/etcd
-              du -sh volumes19530/milvus
+          continue-on-error: true
+          run: bash .github/actions/dbLog/milvus.sh
 
-        - if: ${{ inputs.DB-name == 'VectorDB' && runner.os == 'Windows' }}
-          name: Show Milvus Log on Windows
-          working-directory: ${{ github.workspace }}
+        - if: inputs.DB-name == 'VectorDB' && runner.os == 'Windows'
+          name: Retain Milvus service diagnostics on Windows
           shell: wsl-bash {0}
-          run: |
-              docker compose -f 19530/docker-compose-19530.yml logs | grep -v INFO |grep -v '"info"'
+          continue-on-error: true
+          run: bash .github/actions/dbLog/milvus.sh

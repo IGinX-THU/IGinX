@@ -45,6 +45,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
@@ -1538,16 +1539,9 @@ public class TransformIT {
       Files.deleteIfExists(outputFile);
       registerTask("AddOneTransformer");
       registerTask("SumTransformer");
-      LocalDateTime start = LocalDateTime.now().plusSeconds(5).withNano(0);
-      DateTimeFormatter format = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-      // Three scheduled fire times: start, start+5s and start+10s. A slow execution
-      // can make Quartz run the next one immediately, so IDLE is not a stable barrier.
-      String schedule =
-          "every 5 second starts '"
-              + start.format(format)
-              + "' ends '"
-              + start.plusSeconds(11).format(format)
-              + "'";
+      // Three fixed fire times and JOB_FINISHED form a stable completion barrier.
+      // The server parses dates in GMT+8, independently of the test JVM's zone.
+      String schedule = TransformSchedule.threeExecutions(Clock.systemUTC());
       long jobId =
           session.commitTransformJob(tasks, ExportType.FILE, outputFile.toString(), schedule);
       boolean finished = false;

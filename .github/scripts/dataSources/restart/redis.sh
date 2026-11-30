@@ -23,5 +23,5 @@ set -e
 PORT=$1
 current_dir=$(pwd)
 cd "${SERVICE_DIR}/redis"
-redis-server --port $PORT --dir "$PORT" --daemonize yes --pidfile "$PORT/redis.pid"
+redis-server --port $PORT --dir "$PORT" --daemonize yes --pidfile "$(pwd)/$PORT/redis.pid" --logfile "$(pwd)/$PORT/redis.log"
 cd $current_dir

@@ -71,7 +71,23 @@ jobs:
               run: mvn test -q -Dtest=IMetaManagerTest -DfailIfNoTests=false -P-format
 
             - name: Run test for sync protocol
-              run: mvn test -q -Dtest=ETCDSyncProtocolTest -DfailIfNoTests=false -P-format
+              timeout-minutes: 16
+              shell: bash
+              run: |
+                  python -c "from pathlib import Path; Path('test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.mds.ETCDSyncProtocolTest.xml').unlink(missing_ok=True)"
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label etcd-sync --retry-downloads 2 -- mvn test -q -Dtest=ETCDSyncProtocolTest -DfailIfNoTests=false -P-format
+                  python .github/scripts/test/assert_test_reports.py "test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.mds.ETCDSyncProtocolTest.xml:6"
+
+            - name: Archive sync protocol evidence
+              if: always()
+              shell: bash
+              run: python .github/scripts/test/collect_ci_evidence.py
+            - name: Retain sync protocol reports
+              if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: etcd-sync-${{ matrix.os }}-${{ matrix.java }}
+                  path: target/ci-artifacts/evidence.zip
 
             - uses: codecov/codecov-action@v7
               with:

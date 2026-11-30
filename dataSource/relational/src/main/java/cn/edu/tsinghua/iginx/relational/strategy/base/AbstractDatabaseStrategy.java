@@ -148,6 +148,21 @@ public abstract class AbstractDatabaseStrategy implements DatabaseStrategy {
   }
 
   @Override
+  public void evictConnection(String databaseName, Connection connection) throws SQLException {
+    if (!relationalMeta.isSupportCreateDatabase()
+        && (databaseName.equals(relationalMeta.getDefaultDatabaseName())
+            || databaseName.matches("unit\\d{10}"))) {
+      databaseName = "";
+    }
+    HikariDataSource dataSource = connectionPoolMap.get(databaseName);
+    if (dataSource != null) {
+      dataSource.evictConnection(connection);
+    } else {
+      connection.close();
+    }
+  }
+
+  @Override
   public void closeConnection(String databaseName) {
     HikariDataSource dataSource = connectionPoolMap.get(databaseName);
     if (dataSource != null) {

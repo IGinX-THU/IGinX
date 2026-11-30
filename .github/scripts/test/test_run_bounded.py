@@ -14,6 +14,25 @@ spec.loader.exec_module(runner)
 
 
 class DeadlineTests(unittest.TestCase):
+    def test_unicode_output_does_not_stop_draining_a_legacy_console(self):
+        with tempfile.TemporaryDirectory() as root:
+            # More than a pipe buffer: losing the copier must not hang the child
+            # or truncate the evidence after the first non-ASCII SQL identifier.
+            payload = ("中文列名\n" + "complete output\n" * 10000).encode("utf-8")
+            child = ("import sys; sys.stdout.buffer.write(('\\u4e2d\\u6587\\u5217\\u540d\\n' + "
+                     "'complete output\\n' * 10000).encode('utf-8')); sys.stdout.flush(); sys.exit(7)")
+            script = (
+                "import runpy, sys; runner = runpy.run_path(sys.argv[1]); "
+                "sys.exit(runner['run']([sys.executable, '-c', sys.argv[3]], 10, 'unicode', root=sys.argv[2]))"
+            )
+            environment = dict(os.environ, PYTHONIOENCODING="cp1252:strict")
+            result = subprocess.run(
+                [sys.executable, "-c", script, str(Path(runner.__file__).resolve()), root, child],
+                env=environment, capture_output=True, timeout=20)
+            self.assertEqual(7, result.returncode, result.stderr.decode("utf-8", errors="replace"))
+            self.assertNotIn(b"UnicodeEncodeError", result.stderr)
+            self.assertEqual(payload, next(Path(root).rglob("attempt-1.log")).read_bytes())
+
     def test_exit_status_and_output_are_preserved(self):
         with tempfile.TemporaryDirectory() as root:
             code = runner.run([sys.executable, "-c", "print('evidence', flush=True); raise SystemExit(7)"], 10, "failure", root=root)

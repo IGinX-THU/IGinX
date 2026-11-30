@@ -133,6 +133,11 @@ def retry_command(command, output):
 
 
 def run(command, timeout, label, retries=0, root=None):
+    # GitHub consumes UTF-8, but Windows Python may inherit cp1252. A decoding
+    # error in this thread closes the child's pipe and corrupts its exit status.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     root = Path(root) if root else Path(__file__).resolve().parents[3]
     label = re.sub(r"[^A-Za-z0-9_.-]", "_", label)[:80]
     # Maven clean removes every module's target directory, including the root one.

@@ -54,6 +54,9 @@ public interface DatabaseStrategy {
    */
   void closeConnection(String databaseName);
 
+  /** Discard only the failed pooled connection, without closing healthy connections. */
+  void evictConnection(String databaseName, Connection connection) throws SQLException;
+
   /**
    * 释放底层连接
    *
