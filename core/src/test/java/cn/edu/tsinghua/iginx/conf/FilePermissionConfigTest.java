@@ -30,7 +30,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.FileTime;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.apache.commons.configuration2.ImmutableConfiguration;
 import org.apache.commons.configuration2.ex.ConfigurationException;
 import org.junit.After;
@@ -171,16 +174,32 @@ public class FilePermissionConfigTest {
       assertNull(config.getReloadInterval());
       config.reload();
       Assert.assertEquals(100, config.getReloadInterval().longValue());
-      Path temp = Files.createTempFile("permission-test-temp", ".properties");
-      Files.copy(Paths.get(PERMISSION_CONFIG_TEMP), temp, StandardCopyOption.REPLACE_EXISTING);
-      try (RandomAccessFile file = new RandomAccessFile(temp.toString(), "rw")) {
-        file.seek("refreshInterval=".length());
-        file.write("010".getBytes());
+      CountDownLatch reloaded = new CountDownLatch(1);
+      config.onReload(
+          () -> {
+            if (Long.valueOf(10).equals(config.getReloadInterval())) {
+              reloaded.countDown();
+            }
+          });
+      Path original = Paths.get(PERMISSION_CONFIG_TEMP);
+      Path temp = Files.createTempFile(original.getParent(), "permission-test-temp", ".properties");
+      try {
+        Files.copy(original, temp, StandardCopyOption.REPLACE_EXISTING);
+        try (RandomAccessFile file = new RandomAccessFile(temp.toString(), "rw")) {
+          file.seek("refreshInterval=".length());
+          file.write("010".getBytes());
+        }
+        // The reloader watches lastModified; rapid rewrites can share a filesystem timestamp.
+        Files.setLastModifiedTime(
+            temp, FileTime.fromMillis(Files.getLastModifiedTime(original).toMillis() + 2000));
+        Files.move(temp, original, StandardCopyOption.REPLACE_EXISTING);
+        assertTrue(
+            "Scheduled reload did not observe the updated file",
+            reloaded.await(5, TimeUnit.SECONDS));
+        Assert.assertEquals(10, config.getReloadInterval().longValue());
+      } finally {
+        Files.deleteIfExists(temp);
       }
-      Files.move(temp, Paths.get(PERMISSION_CONFIG_TEMP), StandardCopyOption.REPLACE_EXISTING);
-      Assert.assertEquals(100, config.getReloadInterval().longValue());
-      Thread.sleep(200);
-      Assert.assertEquals(10, config.getReloadInterval().longValue());
     }
   }
 

@@ -90,7 +90,8 @@ def download_failure(output):
 def run(command, timeout, label, retries=0, root=None):
     root = Path(root) if root else Path(__file__).resolve().parents[3]
     label = re.sub(r"[^A-Za-z0-9_.-]", "_", label)[:80]
-    directory = root / "target/ci-diagnostics" / (label + "-" + str(time.time_ns()))
+    # Maven clean removes every module's target directory, including the root one.
+    directory = root / ".ci-diagnostics" / (label + "-" + str(time.time_ns()))
     directory.mkdir(parents=True, exist_ok=True)
     executable = shutil.which(command[0])
     if not executable:
