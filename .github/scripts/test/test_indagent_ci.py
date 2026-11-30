@@ -38,6 +38,15 @@ class PlanTests(unittest.TestCase):
         for stage in (6, 7):
             self.assertEqual(["zookeeper", "etcd"], self.plan(stage)["metadata"])
 
+    def test_session_plan_keeps_the_default_fixture_initialization_order(self):
+        # CLEAR DATA preserves fragment boundaries from the first inserted paths.
+        # Derive the expected order from the existing suite, not the focused plan.
+        config = (ci.ROOT / "test/src/test/resources/testConfig.properties").read_text(encoding="utf-8")
+        default_order = next(line.split("=", 1)[1].split(",")
+                             for line in config.splitlines() if line.startswith("test-list="))
+        selected = {"SQLSessionIT", "NewSessionIT", "CompactionIT"}
+        self.assertEqual([name for name in default_order if name in selected], self.plan(7)["classes"])
+
     def test_gate_rejects_failure_cancel_skip_and_missing_required_jobs(self):
         required = self.plan(8)["required"]
         for status in ("failure", "cancelled", "skipped", None):
