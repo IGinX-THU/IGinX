@@ -62,7 +62,15 @@ jobs:
               run: |
                   cd assembly/target/iginx-assembly-${{ env.VERSION }}-include
                   ./runIGinXOn1HostWithPemjax.${{ steps.platform.outputs.suffix }}
-                  sleep 10
+
+            - name: Wait for the packaged IGinX service
+              uses: ./.github/actions/waitForPort
+              with:
+                  name: IGinX assembly
+                  ports: "6888"
+                  timeout: "120"
+                  working-directory: assembly/target/iginx-assembly-${{ env.VERSION }}-include
+                  log-files: sbin/nohup.out sbin/logs/iginx-latest.log
 
             - name: Get Cluster Info
               shell: bash
