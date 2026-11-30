@@ -58,7 +58,7 @@ jobs:
             - name: Install IGinX with Maven
               shell: bash
               run: |
-                  mvn clean package -DskipTests -P-format -q
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label mixed-cluster-package --retry-downloads 2 -- mvn clean package -DskipTests -P-format -q
 
             - name: Write Conf
               uses: ./.github/actions/confWriter
@@ -77,4 +77,7 @@ jobs:
               if: always()
               shell: bash
               run: |
-                  cat iginx-*.log
+                  shopt -s nullglob
+                  for log in iginx-*.log; do
+                    cat "$log"
+                  done

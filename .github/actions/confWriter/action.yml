@@ -53,6 +53,10 @@ inputs:
         description: "disable fragment pruning for remote UDF tests"
         required: false
         default: "false"
+    Set-AggPushDown-OFF:
+        description: "disable aggregate pushdown for the selected TPC-H backends"
+        required: false
+        default: "false"
     Support-Create-Database:
         description: "whether the database supports create database"
         required: false

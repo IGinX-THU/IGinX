@@ -40,7 +40,7 @@ jobs:
                   java: ${{ matrix.java }}
 
             - name: assembly include package
-              run: mvn clean package -D skipTests -P-format -P release
+              run: python .github/scripts/test/run_bounded.py --timeout 1200 --label assembly-package --retry-downloads 2 -- mvn clean package -D skipTests -P-format -P release
 
             - name: Setup Platform Dependence
               id: platform

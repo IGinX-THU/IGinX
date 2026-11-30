@@ -91,7 +91,7 @@ jobs:
             - name: Install IGinX with Maven
               shell: bash
               run: |
-                  mvn clean package -DskipTests -P-format -q
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label remote-package --retry-downloads 2 -- mvn clean package -DskipTests -P-format -q
 
             - if: runner.os == 'Windows'
               name: Wait for Windows Docker engine

@@ -38,7 +38,7 @@ jobs:
 
             - name: Test with Maven
               run: |
-                  mvn clean package -DutTestEnv=true -pl dependency,core -am -P-format -q
+                  python .github/scripts/test/run_bounded.py --timeout 1200 --label core-unit --retry-downloads 2 -- mvn clean package -DutTestEnv=true -pl dependency,core -am -P-format -q
 
             - name: Verify correlated mark join regression reports
               run: python .github/scripts/test/assert_test_reports.py "core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.engine.physical.memory.execute.naive.CorrelatedMarkJoinTest.xml:5"
@@ -46,7 +46,7 @@ jobs:
             - name: Verify constant task scheduling
               timeout-minutes: 5
               run: |
-                  mvn test -DutTestEnv=true -pl optimizer -am -Dtest=ConstantTaskSchedulingTest -DfailIfNoTests=false -P-format -q
+                  python .github/scripts/test/run_bounded.py --timeout 270 --label constant-scheduling --retry-downloads 2 -- mvn test -DutTestEnv=true -pl optimizer -am -Dtest=ConstantTaskSchedulingTest -DfailIfNoTests=false -P-format -q
 
             - name: Verify regression discovery and CI fixes
               timeout-minutes: 16
