@@ -81,6 +81,7 @@ runs:
               echo "${{ inputs.DB-name }}" > ${{ inputs.Root-Dir-Path }}/test/src/test/resources/DBName.txt
               echo "${{ inputs.if-CapExp }}" > ${{ inputs.Root-Dir-Path }}/test/src/test/resources/isScaling.txt
               echo "${{ inputs.Test-Way }}" > ${{ inputs.Root-Dir-Path }}/test/src/test/resources/dbce-test-way.txt
+              echo "IGINX_TEST_OPTIMIZER_DISABLED=${{ inputs.Close-Optimizer }}" >> "$GITHUB_ENV"
 
         - name: Change Zookeeper Port
           uses: ./.github/actions/edit
