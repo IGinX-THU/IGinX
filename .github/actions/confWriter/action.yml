@@ -49,6 +49,10 @@ inputs:
         description: "close all optimizer"
         required: false
         default: "false"
+    Set-Filter-Fragment-OFF:
+        description: "disable fragment pruning for remote UDF tests"
+        required: false
+        default: "false"
     Support-Create-Database:
         description: "whether the database supports create database"
         required: false

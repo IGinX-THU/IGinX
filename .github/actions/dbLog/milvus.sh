@@ -19,17 +19,27 @@
 
 
 # Diagnostics must be available even after a test deadline; do not scan database volumes.
+# A stalled Docker daemon must not consume the remaining job time or block report upload.
+diagnose() {
+    timeout --kill-after=2s 10s "$@"
+    status=$?
+    if [ "$status" -ne 0 ]; then
+        printf 'Diagnostic command exited with status %s: %s\n' "$status" "$*" >&2
+    fi
+    return 0
+}
+
 mkdir -p .ci-diagnostics/services
 for compose in 1953[0-2]/docker-compose-1953[0-2].yml; do
     [ -f "$compose" ] || continue
     port=${compose%%/*}
     log=".ci-diagnostics/services/milvus-$port.log"
-    docker compose -f "$compose" ps --all > "$log" 2>&1
-    docker compose -f "$compose" logs --no-color >> "$log" 2>&1
-    ids=$(docker compose -f "$compose" ps --all --quiet)
+    diagnose docker compose -f "$compose" ps --all > "$log" 2>&1
+    diagnose docker compose -f "$compose" logs --no-color --tail 1000 >> "$log" 2>&1
+    ids=$(diagnose docker compose -f "$compose" ps --all --quiet 2>> "$log")
     if [ -n "$ids" ]; then
-        docker inspect --format '{{.Name}} {{json .State}}' $ids >> "$log" 2>&1
+        diagnose docker inspect --format '{{.Name}} {{json .State}}' $ids >> "$log" 2>&1
     fi
-    docker stats --no-stream >> "$log" 2>&1
+    diagnose docker stats --no-stream >> "$log" 2>&1
     tail -n 100 "$log"
 done

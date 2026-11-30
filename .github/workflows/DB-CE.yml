@@ -137,6 +137,8 @@ jobs:
 
             - if: always()
               name: Show DB Logs on Windows
+              timeout-minutes: 5
+              continue-on-error: true
               uses: ./.github/actions/dbLog
               with:
                   DB-name: ${{ matrix.DB-name }}

@@ -94,6 +94,25 @@ jobs:
                   mvn clean package -DskipTests -P-format -q
 
             - if: runner.os == 'Windows'
+              name: Wait for Windows Docker engine
+              timeout-minutes: 3
+              shell: pwsh
+              run: |
+                  $ErrorActionPreference = 'Stop'
+                  $dockerService = Get-Service -Name docker
+                  if ($dockerService.Status -ne 'Running') {
+                    Start-Service -Name docker
+                  }
+                  $deadline = [DateTime]::UtcNow.AddSeconds(120)
+                  do {
+                    docker info
+                    if ($LASTEXITCODE -eq 0) { exit 0 }
+                    Start-Sleep -Seconds 2
+                  } while ([DateTime]::UtcNow -lt $deadline)
+                  Get-Service -Name docker | Format-List *
+                  throw 'Docker engine did not become ready within 120 seconds'
+
+            - if: runner.os == 'Windows'
               name: Build & Run Client image
               shell: cmd
               run: |
@@ -142,4 +161,7 @@ jobs:
               if: always()
               shell: bash
               run: |
-                  cat iginx-*.log
+                  shopt -s nullglob
+                  for log in iginx-*.log; do
+                    cat "$log"
+                  done
