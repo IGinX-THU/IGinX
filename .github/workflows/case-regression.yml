@@ -69,7 +69,6 @@ jobs:
               uses: ./.github/actions/iginxRunner
 
             - name: TestMixCluster
-              if: always()
               shell: bash -el {0}
               run: |
                   mvn test -q -Dtest=MixClusterShowColumnsRegressionTest -DfailIfNoTests=false -P-format
