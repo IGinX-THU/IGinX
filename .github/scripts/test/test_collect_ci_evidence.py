@@ -17,6 +17,7 @@ class EvidenceTests(unittest.TestCase):
             (root / "pom.xml").write_text('<project><modules><module>test</module></modules></project>')
             evidence = ["test/target/surefire-reports/TEST-example.xml",
                         ".ci-diagnostics/UDFIT/jstack-1.txt",
+                        "target/ci-diagnostics/legacy/attempt-1.log",
                         "test/target/security-acceptance/node-0/node.log", "iginx-6888.log"]
             for name in evidence + ["test/database/points.bin", "core/target/python/lib/site-packages/module.py"]:
                 path = root / name
