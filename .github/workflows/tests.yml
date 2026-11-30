@@ -46,6 +46,11 @@ jobs:
         with:
             stage: ${{ fromJSON(needs.test-plan.outputs.stage) }}
             metadata-matrix: ${{ needs.test-plan.outputs.metadata }}
+    security-test:
+        needs: test-plan
+        uses: ./.github/workflows/security-test.yml
+        with:
+            full-regression: ${{ fromJSON(needs.test-plan.outputs.full) }}
     unit-test:
         needs: test-plan
         uses: ./.github/workflows/unit-test.yml
@@ -257,6 +262,7 @@ jobs:
         needs:
             - test-plan
             - focused-regression
+            - security-test
             - unit-test
             - unit-mds
             - case-regression
