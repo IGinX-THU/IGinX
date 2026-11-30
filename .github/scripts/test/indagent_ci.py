@@ -26,7 +26,9 @@ REGRESSIONS = [
     ["RestIT", "RestAnnotationIT", "UserManagementIT", "LegacyBehaviorIT"],
     ["UserManagementIT", "SQLSessionPoolIT", "SessionV2IT"],
     ["UserManagementIT", "SQLSessionPoolIT", "SessionV2IT"],
-    ["NewSessionIT", "SQLSessionIT", "CompactionIT"],
+    # Match testConfig.properties: SQLSessionIT initializes the fragment layout
+    # used by its EXPLAIN assertions; NewSessionIT inserts a different path set.
+    ["SQLSessionIT", "NewSessionIT", "CompactionIT"],
 ]
 FULL_JOBS = [
     "unit-test", "unit-mds", "case-regression", "standalone-test",
