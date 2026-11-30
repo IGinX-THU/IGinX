@@ -34,6 +34,7 @@
     <name>IGinX Thrift</name>
 
     <properties>
+        <thrift.resource.revision>574464d2a8e86481a5e0f6cca6aa818a85ac0bbc</thrift.resource.revision>
         <thrift.version>0.16.0</thrift.version>
     </properties>
 
@@ -126,6 +127,12 @@
                         <groupId>com.googlecode.maven-download-plugin</groupId>
                         <artifactId>download-maven-plugin</artifactId>
                         <version>1.9.0</version>
+                        <configuration>
+                            <alwaysVerifyChecksum>true</alwaysVerifyChecksum>
+                            <readTimeOut>30000</readTimeOut>
+                            <retries>3</retries>
+                            <sha256>${thrift.compiler.sha256}</sha256>
+                        </configuration>
                         <executions>
                             <execution>
                                 <id>get-thrift-executable</id>
@@ -213,11 +220,12 @@
                 </os>
             </activation>
             <properties>
-                <thrift.download-url>https://github.com/IGinX-THU/IGinX-resources/raw/main/resources/thrift_0.16.0_win.exe</thrift.download-url>
+                <thrift.compiler.sha256>e106135ee72c5328ccf13faa1180570c672d4bb7af44d3f9e34642874474b58a</thrift.compiler.sha256>
+                <thrift.download-url>https://github.com/IGinX-THU/IGinX-resources/raw/${thrift.resource.revision}/resources/thrift_0.16.0_win.exe</thrift.download-url>
                 <thrift.exec-cmd.args>"Do nothing"</thrift.exec-cmd.args>
                 <thrift.exec-cmd.executable>echo</thrift.exec-cmd.executable>
                 <thrift.executable>thrift-${thrift.version}-win-x86_64.exe</thrift.executable>
-                <thrift.fallback-url>http://archive.apache.org/dist/thrift/${thrift.version}/thrift-${thrift.version}.exe</thrift.fallback-url>
+                <thrift.fallback-url>https://archive.apache.org/dist/thrift/${thrift.version}/thrift-${thrift.version}.exe</thrift.fallback-url>
                 <thrift.skip-making-executable>true</thrift.skip-making-executable>
             </properties>
         </profile>
@@ -230,11 +238,12 @@
                 </os>
             </activation>
             <properties>
-                <thrift.download-url>https://github.com/IGinX-THU/IGinX-resources/raw/main/resources/thrift_0.16.0_linux.exe</thrift.download-url>
+                <thrift.compiler.sha256>56512b4157bf05195d63b3a22aa47a5b6b482e431acfb248fe5c47dd69528cb5</thrift.compiler.sha256>
+                <thrift.download-url>https://github.com/IGinX-THU/IGinX-resources/raw/${thrift.resource.revision}/resources/thrift_0.16.0_linux.exe</thrift.download-url>
                 <thrift.exec-cmd.args>+x ${project.build.directory}/tools/${thrift.executable}</thrift.exec-cmd.args>
                 <thrift.exec-cmd.executable>chmod</thrift.exec-cmd.executable>
                 <thrift.executable>thrift_0.16.0_linux.exe</thrift.executable>
-                <thrift.fallback-url>http://archive.apache.org/dist/thrift/${thrift.version}/thrift-${thrift.version}.exe</thrift.fallback-url>
+                <thrift.fallback-url>https://raw.githubusercontent.com/IGinX-THU/IGinX-resources/${thrift.resource.revision}/resources/thrift_0.16.0_linux.exe</thrift.fallback-url>
                 <thrift.skip-making-executable>false</thrift.skip-making-executable>
             </properties>
         </profile>
@@ -246,11 +255,12 @@
                 </os>
             </activation>
             <properties>
-                <thrift.download-url>https://github.com/IGinX-THU/IGinX-resources/raw/main/resources/thrift_0.16.0_mac.exe</thrift.download-url>
+                <thrift.compiler.sha256>e5fb51580597c4246f1ceeacf7ddaa8ff1508281d943f85a25cad7ce42aafb5a</thrift.compiler.sha256>
+                <thrift.download-url>https://github.com/IGinX-THU/IGinX-resources/raw/${thrift.resource.revision}/resources/thrift_0.16.0_mac.exe</thrift.download-url>
                 <thrift.exec-cmd.args>+x ${project.build.directory}/tools/${thrift.executable}</thrift.exec-cmd.args>
                 <thrift.exec-cmd.executable>chmod</thrift.exec-cmd.executable>
                 <thrift.executable>thrift_0.16.0_mac.exe</thrift.executable>
-                <thrift.fallback-url>${thrift.download-url}</thrift.fallback-url>
+                <thrift.fallback-url>https://raw.githubusercontent.com/IGinX-THU/IGinX-resources/${thrift.resource.revision}/resources/thrift_0.16.0_mac.exe</thrift.fallback-url>
                 <thrift.skip-making-executable>false</thrift.skip-making-executable>
             </properties>
         </profile>

@@ -132,7 +132,10 @@ jobs:
               if: always()
               shell: bash
               run: |
-                  cat iginx-*.log
+                  shopt -s nullglob
+                  for log in iginx-*.log; do
+                    cat "$log"
+                  done
 
             - name: clean metadata and restart IGinX
               uses: ./.github/actions/context
@@ -156,7 +159,10 @@ jobs:
               if: always()
               shell: bash
               run: |
-                  cat iginx-*.log
+                  shopt -s nullglob
+                  for log in iginx-*.log; do
+                    cat "$log"
+                  done
 
             - name: Show test result
               if: always()
