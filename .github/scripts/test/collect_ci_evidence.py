@@ -40,6 +40,9 @@ def collect(root):
             for module in modules(project):
                 selected.extend([module / "target/surefire-reports", module / "target/security-acceptance"])
     selected.extend((root / ".github/actions/service/redis").glob("*/redis.log"))
+    for location in root.glob("influxdb2-*"):
+        selected.extend([location / "logs", location / "influxdb.log"])
+        selected.extend(location.glob("influxdb_*.log"))
     selected.extend(root.glob("iginx-*.log"))
     selected.extend((root / "target/security-baseline").glob("*.log"))
     selected.extend((root / "target/security-baseline").glob("*.json"))

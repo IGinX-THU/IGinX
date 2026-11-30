@@ -11,7 +11,7 @@ READY = "IGinX is now in service......"
 
 
 class UdfStartupTests(unittest.TestCase):
-    def run_startup(self, output, stale=False):
+    def run_startup(self, output, stale=False, ready_in_last_interval=False, startup_timeout="3"):
         # Exercise the real startup script, delaying the launcher before it can
         # create its redirected log. No JVM or database service is needed.
         bash = shutil.which("bash")
@@ -28,6 +28,16 @@ class UdfStartupTests(unittest.TestCase):
             result = subprocess.run(
                 [bash, "-c", """
                     unset MSYSTEM
+                    startup_polls=0
+                    sleep() {
+                        if [ "$1" = "2" ] && [ "$READY_IN_LAST_INTERVAL" = "true" ]; then
+                            startup_polls=$((startup_polls + 1))
+                            if [ "$startup_polls" = "2" ]; then
+                                echo 'IGinX is now in service......' >> "$log_file"
+                            fi
+                        fi
+                        command sleep "$@"
+                    }
                     sh() {
                         case "$2" in
                             nohup*) (sleep 0.2; command sh "$@") & ;;
@@ -36,7 +46,8 @@ class UdfStartupTests(unittest.TestCase):
                     }
                     source ./startup.sh test
                 """],
-                cwd=root, env={**os.environ, "IGINX_START_TIMEOUT": "3"},
+                cwd=root, env={**os.environ, "IGINX_START_TIMEOUT": startup_timeout,
+                               "READY_IN_LAST_INTERVAL": str(ready_in_last_interval).lower()},
                 capture_output=True, text=True, encoding="utf-8", timeout=35,
             )
             return result
@@ -60,6 +71,16 @@ class UdfStartupTests(unittest.TestCase):
         result = self.run_startup("echo '" + READY + "'\n" + "echo 'later log'\n" * 30)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertIn("IGinX started", result.stdout)
+
+    def test_ready_marker_during_the_final_interval_is_checked(self):
+        result = self.run_startup("echo 'initializing'\n", ready_in_last_interval=True)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("IGinX started", result.stdout)
+
+    def test_invalid_timeout_cannot_create_an_unbounded_wait(self):
+        result = self.run_startup("echo 'initializing'\n", startup_timeout="invalid")
+        self.assertEqual(2, result.returncode, result.stdout + result.stderr)
+        self.assertIn("Invalid IGinX startup timeout", result.stderr)
 
 
 if __name__ == "__main__":

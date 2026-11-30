@@ -45,14 +45,22 @@ else
     sh -c "nohup iginx-core-$1/sbin/start_iginx.sh > ../../iginx-udf.log 2>&1 &"
 fi
 
-timeout=${IGINX_START_TIMEOUT:-30}
+timeout=${IGINX_START_TIMEOUT:-120}
+if ! [ "$timeout" -ge 0 ] 2>/dev/null; then
+  echo "Invalid IGinX startup timeout: $timeout" >&2
+  exit 2
+fi
 interval=2
 
 elapsed_time=0
-while [ $elapsed_time -lt $timeout ]; do
+while true; do
   if [ -f "$log_file" ] && grep -Fq "IGinX is now in service......" "$log_file"; then
     echo "IGinX started"
     exit 0
+  fi
+  # Check the marker once more after the final sleep, before reporting a timeout.
+  if [ $elapsed_time -ge $timeout ]; then
+    break
   fi
   sleep $interval
   echo "sleep $interval seconds,waiting iginx start complete"

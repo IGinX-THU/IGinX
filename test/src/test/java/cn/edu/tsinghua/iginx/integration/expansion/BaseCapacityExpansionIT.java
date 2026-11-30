@@ -40,6 +40,7 @@ import cn.edu.tsinghua.iginx.thrift.RemovedStorageEngineInfo;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineInfo;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.junit.After;
 import org.junit.AfterClass;
@@ -781,19 +782,24 @@ public abstract class BaseCapacityExpansionIT {
     session.removeStorageEngine(
         Collections.singletonList(new RemovedStorageEngineInfo(hostname, readOnlyPort, prefix, "")),
         false);
-    // 等待删除完毕
-    Thread.sleep(100);
-    // 确认删除成功
-    remainingEngines =
-        session.getClusterInfo().getStorageEngineInfos().stream()
-            .filter(
-                engine ->
-                    engine.getIp().equals("127.0.0.1")
-                        && engine.getPort() == readOnlyPort
-                        && engine.getDataPrefix().equals("null")
-                        && engine.getSchemaPrefix().equals(prefix)
-                        && engine.getType().equals(type))
-            .collect(Collectors.toList());
+    // 元数据删除通过 watch 异步传播；等待实际删除，保留最终零节点断言和有限截止时间。
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    do {
+      remainingEngines =
+          session.getClusterInfo().getStorageEngineInfos().stream()
+              .filter(
+                  engine ->
+                      engine.getIp().equals("127.0.0.1")
+                          && engine.getPort() == readOnlyPort
+                          && engine.getDataPrefix().equals("null")
+                          && engine.getSchemaPrefix().equals(prefix)
+                          && engine.getType().equals(type))
+              .collect(Collectors.toList());
+      if (remainingEngines.isEmpty() || System.nanoTime() >= deadline) {
+        break;
+      }
+      Thread.sleep(50);
+    } while (true);
     assertEquals(0, remainingEngines.size());
   }
 
