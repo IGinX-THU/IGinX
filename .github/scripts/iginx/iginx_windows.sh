@@ -32,6 +32,10 @@ sed -i 's/-Xmx%MAX_HEAP_SIZE% -Xms%MAX_HEAP_SIZE%/-Xmx4g -Xms4g -XX:MaxMetaspace
 
 echo "starting iginx on windows..."
 
+log_file="iginx-$1.log"
+# Truncate synchronously so a previous process cannot satisfy the readiness check.
+: > "$log_file"
+: > "iginx-$1-error.log"
 if [[ "$IGINX_CONDA_FLAG" == "true" ]]; then
   powershell -Command "conda activate $IGINX_CONDA_ENV;Start-Process -FilePath '$batPath' -NoNewWindow -RedirectStandardOutput 'iginx-$1.log' -RedirectStandardError 'iginx-$1-error.log'"
 else
@@ -40,16 +44,17 @@ fi
 
 sh -c "sleep 3"
 
-log_file="iginx-$1.log"
 timeout=120
 interval=4
 
 elapsed_time=0
-while [ $elapsed_time -lt $timeout ]; do
-  last_lines=$(tail -n 20 "$log_file")
-  if echo "$last_lines" | grep -q "IGinX is now in service......"; then
+while true; do
+  if grep -Fq "IGinX is now in service......" "$log_file"; then
     echo "IGinX started successfully"
     exit 0
+  fi
+  if [ $elapsed_time -ge $timeout ]; then
+    break
   fi
   sleep $interval
   elapsed_time=$((elapsed_time + interval))
