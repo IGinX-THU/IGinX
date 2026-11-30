@@ -128,6 +128,53 @@ class DeadlineTests(unittest.TestCase):
             command = [str(executable), "-U", "test"]
             self.assertEqual(command, runner.retry_command(command, error))
 
+    def test_central_mirror_requires_the_exact_https_origin(self):
+        urls = [
+            "https://repo.maven.apache.org.evil.invalid/maven2",
+            "https://evil-repo.maven.apache.org/maven2",
+            "https://repo.maven.apache.org@evil.invalid/maven2",
+            "https://evil.invalid/repo.maven.apache.org/maven2",
+            "https://evil.invalid/?mirror=https://repo.maven.apache.org/maven2",
+            "https://evil.invalid/#https://repo.maven.apache.org/maven2",
+            "https://user@repo.maven.apache.org/maven2",
+            "https://repo.maven.apache.org:8443/maven2",
+            "http://repo.maven.apache.org/maven2",
+            "https://repo.maven.apache.org:invalid/maven2",
+            "https://[repo.maven.apache.org/maven2",
+        ]
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            for url in urls:
+                with self.subTest(url=url):
+                    error = f"[ERROR] Could not transfer artifact from {url}: HTTP Status: 429"
+                    self.assertEqual(["mvn", "-U", "test"], runner.retry_command(["mvn", "test"], error))
+
+    def test_central_mirror_accepts_real_transfer_diagnostics(self):
+        diagnostics = [
+            "[ERROR] Could not transfer artifact from https://repo.maven.apache.org/maven2: HTTP Status: 429",
+            "[ERROR] Could not transfer artifact from/to central (https://repo.maven.apache.org/maven2): status code: 429, reason phrase: Too Many Requests (429)",
+            "[WARNING] Could not transfer metadata from/to central (https://REPO.MAVEN.APACHE.ORG:443/maven2): status: 429",
+            "[ERROR] Transfer failed for https://repo.maven.apache.org/maven2/library.jar: HTTP 429",
+        ]
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            for error in diagnostics:
+                with self.subTest(error=error):
+                    command = runner.retry_command(["mvn", "test"], error)
+                    self.assertEqual("--settings", command[1])
+                    self.assertEqual("maven-central-mirror.xml", Path(command[2]).name)
+                    self.assertEqual(["-U", "test"], command[3:])
+
+    def test_central_mirror_requires_429_on_the_same_transfer_line(self):
+        diagnostics = [
+            "[INFO] Repository: https://repo.maven.apache.org/maven2\n[ERROR] Could not transfer artifact from https://evil.invalid/maven2: HTTP Status: 429",
+            "[ERROR] Could not transfer artifact from https://repo.maven.apache.org/maven2: HTTP Status: 503\n[ERROR] Could not transfer artifact from https://evil.invalid/maven2: HTTP Status: 429",
+            "[ERROR] Could not transfer artifact from https://repo.maven.apache.org/maven2/library/429/library.jar: HTTP Status: 404",
+            "[INFO] https://repo.maven.apache.org/maven2: HTTP Status: 429",
+        ]
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            for error in diagnostics:
+                with self.subTest(error=error):
+                    self.assertEqual(["mvn", "-U", "test"], runner.retry_command(["mvn", "test"], error))
+
     def test_plugin_prefix_download_failure_is_retried_but_invalid_goal_is_not(self):
         error = "[ERROR] NoPluginFoundForPrefixException"
         self.assertFalse(runner.download_failure(error))
