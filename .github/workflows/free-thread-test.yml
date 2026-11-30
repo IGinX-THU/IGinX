@@ -81,7 +81,6 @@ jobs:
                   iginx-conda-env: ${{ env.IGINX_CONDA_ENV }}
 
             - name: TestController IT
-              if: always()
               shell: bash -el {0}
               env:
                   METADATA_STORAGE: ${{ matrix.metadata }}
