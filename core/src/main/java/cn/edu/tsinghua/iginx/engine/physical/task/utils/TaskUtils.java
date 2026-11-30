@@ -43,7 +43,9 @@ public class TaskUtils {
         break;
       case UnaryMemory:
         UnaryMemoryPhysicalTask unaryMemoryPhysicalTask = (UnaryMemoryPhysicalTask) root;
-        if (!unaryMemoryPhysicalTask.isProjectFromConstant()) {
+        if (unaryMemoryPhysicalTask.isProjectFromConstant()) {
+          tasks.add(root);
+        } else {
           getBottomTasks(tasks, unaryMemoryPhysicalTask.getParentTask());
         }
         break;
