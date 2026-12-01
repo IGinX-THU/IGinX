@@ -28,6 +28,8 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
 import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
+import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.utils.BinaryValueUtils;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import com.mongodb.client.model.Filters;
 import java.util.*;
@@ -101,7 +103,9 @@ public class FilterUtils {
             f -> {
               switch (f.getType()) {
                 case Value:
+                  return !isSupportedBinaryFilter((ValueFilter) f);
                 case Path:
+                  return involvesBinaryField((PathFilter) f, renamedFields);
                 case Bool:
                 case And:
                 case Or:
@@ -116,6 +120,32 @@ public class FilterUtils {
               }
             });
     return getPostFilterImpl(removeNotSupported, renamedFields);
+  }
+
+  /** BINARY 常量只下推文本常量的 = 与 !=，二进制侧的 binData 不参与字符串比较或正则匹配。 */
+  private static boolean isSupportedBinaryFilter(ValueFilter filter) {
+    Value value = filter.getValue();
+    if (value.getDataType() != DataType.BINARY) {
+      return true;
+    }
+    if (!BinaryValueUtils.isText(value.getBinaryV())) {
+      return false;
+    }
+    switch (filter.getOp()) {
+      case E:
+      case E_AND:
+      case NE:
+      case NE_AND:
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  private static boolean involvesBinaryField(PathFilter filter, Map<Field, String> renamedFields) {
+    List<String> patterns = Arrays.asList(filter.getPathA(), filter.getPathB());
+    return NameUtils.match(renamedFields.keySet(), patterns, null).stream()
+        .anyMatch(field -> field.getType() == DataType.BINARY);
   }
 
   private static Bson getPostFilterImpl(Filter filter, Map<Field, String> renamedFields) {

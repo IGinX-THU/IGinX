@@ -19,6 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.redis.entity;
 
+import cn.edu.tsinghua.iginx.redis.tools.DataCoder;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.HashMap;
 import java.util.List;
@@ -31,17 +32,17 @@ public class Column {
 
   private final DataType type;
 
-  private final Map<Long, String> data;
+  private final Map<Long, byte[]> data;
 
   public Column(String pathName, String value) {
     this(pathName);
-    data.put(0L, value);
+    data.put(0L, DataCoder.encode(value));
   }
 
   public Column(String pathName, List<String> values) {
     this(pathName);
     for (int i = 0; i < values.size(); i++) {
-      data.put((long) i, values.get(i));
+      data.put((long) i, DataCoder.encode(values.get(i)));
     }
   }
 
@@ -49,7 +50,7 @@ public class Column {
     this(pathName);
     int i = 0;
     for (String value : values) {
-      data.put((long) i, value);
+      data.put((long) i, DataCoder.encode(value));
       i++;
     }
   }
@@ -60,7 +61,7 @@ public class Column {
     this.data = new HashMap<>();
   }
 
-  public Column(String pathName, DataType type, Map<Long, String> data) {
+  public Column(String pathName, DataType type, Map<Long, byte[]> data) {
     this.pathName = pathName;
     this.type = type;
     this.data = data;
@@ -74,7 +75,7 @@ public class Column {
     return type;
   }
 
-  public Map<Long, String> getData() {
+  public Map<Long, byte[]> getData() {
     return data;
   }
 }

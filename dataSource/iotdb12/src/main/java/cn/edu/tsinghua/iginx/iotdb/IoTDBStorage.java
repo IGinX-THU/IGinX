@@ -22,6 +22,7 @@ package cn.edu.tsinghua.iginx.iotdb;
 import static cn.edu.tsinghua.iginx.iotdb.tools.DataTypeTransformer.toIoTDB;
 import static cn.edu.tsinghua.iginx.thrift.DataType.BINARY;
 
+import cn.edu.tsinghua.iginx.engine.logical.utils.LogicalFilterUtils;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.StorageInitializationException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.EmptyRowStream;
@@ -944,7 +945,36 @@ public class IoTDBStorage implements IStorage {
     Map<String, String> columns2Fragment = new HashMap<>();
     getColumns2StorageUnit(columns, columns2Fragment, new HashSet<>(), null);
     Filter fullFilter = expandFilter(filter.copy(), columns, columns2Fragment, storageUnit);
+    fullFilter =
+        LogicalFilterUtils.superSetPushDownIfMatch(fullFilter, IoTDBStorage::isUnsupportedFilter);
     return FilterTransformer.toString(fullFilter);
+  }
+
+  /** IoTDB 0.12 的 TEXT 只支持等值比较，非文本的 BINARY 常量也无法正确表达 */
+  private static boolean isUnsupportedFilter(Filter filter) {
+    if (LogicalFilterUtils.hasNonTextBinaryConstant(filter)) {
+      return true;
+    }
+    if (filter.getType() != FilterType.Value) {
+      return false;
+    }
+    ValueFilter valueFilter = (ValueFilter) filter;
+    if (valueFilter.getValue().getDataType() != BINARY) {
+      return false;
+    }
+    switch (valueFilter.getOp()) {
+      case G:
+      case GE:
+      case L:
+      case LE:
+      case G_AND:
+      case GE_AND:
+      case L_AND:
+      case LE_AND:
+        return true;
+      default:
+        return false;
+    }
   }
 
   private Filter expandFilter(

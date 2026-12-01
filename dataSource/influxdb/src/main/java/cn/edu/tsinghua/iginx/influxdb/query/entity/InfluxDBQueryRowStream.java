@@ -33,6 +33,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.Project;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.influxdb.tools.TagFilterUtils;
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.utils.BinaryValueUtils;
 import com.influxdb.query.FluxRecord;
 import com.influxdb.query.FluxTable;
 import java.sql.SQLException;
@@ -278,7 +279,7 @@ public class InfluxDBQueryRowStream implements RowStream {
             DataType dataType = header.getField(i).getType();
             Object value = record.getValue();
             if (dataType == DataType.BINARY) {
-              value = ((String) value).getBytes();
+              value = BinaryValueUtils.decodeWithPrefix((String) value);
             }
             values[this.tableFieldIndex.get(i)] = value;
           } else {
@@ -289,7 +290,7 @@ public class InfluxDBQueryRowStream implements RowStream {
                 DataType dataType = fromInfluxDB(table.getColumns().get(j).getDataType());
                 Object value = record.getValueByIndex(j);
                 if (value != null && dataType == DataType.BINARY) {
-                  value = ((String) value).getBytes();
+                  value = BinaryValueUtils.decodeWithPrefix((String) value);
                 }
                 values[tableFieldIndex] = value;
                 tableFieldIndex++;

@@ -43,4 +43,6 @@ public abstract class Constants {
   public static final String TABLE_SUFFIX_DELIMITER = "_";
 
   public static final String BOUNDARY_LEVEL = "boundary_level";
+
+  public static final String BINARY_SHADOW_SUFFIX = "$bin";
 }

@@ -203,4 +203,16 @@ public abstract class AbstractRelationalMeta {
    * 字符串字面量中是否将反斜杠视为转义字符。为 true 时（如 MySQL）生成字面量需先转义 \ 再转义引号； 为 false 时（如 PostgreSQL 标准）仅通过引号加倍转义。
    */
   public abstract boolean isStringLiteralBackslashEscape();
+
+  /** BINARY 影子列的引擎类型 */
+  public abstract String getBinaryShadowType();
+
+  /** BINARY 影子列在行内占用的字节数，用于超宽列切分 */
+  public abstract int getBinaryShadowSize();
+
+  /** 十六进制字节字面量的格式，%s 为十六进制串 */
+  public abstract String getBinaryLiteralFormat();
+
+  /** 标识符的最大 UTF-8 字节数 */
+  public abstract int getMaxIdentifierLength();
 }

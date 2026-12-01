@@ -38,6 +38,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.FilterType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.relational.meta.AbstractRelationalMeta;
 import cn.edu.tsinghua.iginx.relational.meta.JDBCMeta;
+import cn.edu.tsinghua.iginx.relational.tools.BinaryShadowUtils;
 import cn.edu.tsinghua.iginx.relational.tools.RelationSchema;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
@@ -56,6 +57,14 @@ public class RelationQueryRowStream implements RowStream {
 
   private final Header header;
 
+  private List<Field> rawFields; // 结果集中的原始列，影子列与文本列各占一列
+
+  private List<String> rawColumnNames; // 原始列对应的结果集列名
+
+  private int[] rawToOutput; // 原始列在输出 header 中的下标，影子列与对应的文本列合并为一个字段
+
+  private boolean hasShadow = false;
+
   private final boolean isDummy;
 
   private final boolean isAgg;
@@ -69,8 +78,6 @@ public class RelationQueryRowStream implements RowStream {
   private Object[] cachedValues; // 缓存每列当前的值
 
   private int[] resultSetSizes; // 记录每个结果集的列数
-
-  private Map<Field, String> fieldToColumnName; // 记录匹配 tagFilter 的列名
 
   private Row cachedRow;
 
@@ -146,7 +153,8 @@ public class RelationQueryRowStream implements RowStream {
     Field key = null;
     List<Field> fields = new ArrayList<>();
     this.resultSetSizes = new int[resultSets.size()];
-    this.fieldToColumnName = new HashMap<>();
+    this.rawColumnNames = new ArrayList<>();
+    List<Boolean> rawIsShadow = new ArrayList<>();
     this.resultSetHasColumnWithTheSameName = new ArrayList<>();
 
     needFilter = (!isAgg && resultSets.size() != 1) || isDummy;
@@ -187,10 +195,16 @@ public class RelationQueryRowStream implements RowStream {
           this.fullKeyName = resultSetMetaData.getColumnLabel(j);
           continue;
         }
-        Pair<String, Map<String, String>> namesAndTags = splitFullName(columnName);
+        boolean isShadow = !isAgg && BinaryShadowUtils.isShadow(columnName);
+        Pair<String, Map<String, String>> namesAndTags =
+            splitFullName(isShadow ? BinaryShadowUtils.toBase(columnName) : columnName);
         Field field;
         DataType type =
-            relationalMeta.getDataTypeTransformer().fromEngineType(columnType, precision, scale);
+            isShadow
+                ? DataType.BINARY
+                : relationalMeta
+                    .getDataTypeTransformer()
+                    .fromEngineType(columnType, precision, scale);
         if (isAgg
             && sumResType != null
             && sumResType.containsKey(fullName2Name.getOrDefault(columnName, columnName))) {
@@ -226,7 +240,8 @@ public class RelationQueryRowStream implements RowStream {
         if (filterByTags && !TagKVUtils.match(namesAndTags.v, tagFilter)) {
           continue;
         }
-        fieldToColumnName.put(field, columnName);
+        rawColumnNames.add(columnName);
+        rawIsShadow.add(isShadow);
         fields.add(field);
         cnt++;
       }
@@ -239,13 +254,16 @@ public class RelationQueryRowStream implements RowStream {
       }
     }
 
-    this.header = new Header(key, fields);
+    this.rawFields = fields;
+    this.header = new Header(key, mergeShadowFields(fields, rawIsShadow));
+    hasShadow = rawIsShadow.contains(true);
+    needFilter |= hasShadow;
 
     this.gotNext = new boolean[resultSets.size()];
     Arrays.fill(gotNext, false);
     this.cachedKeys = new long[resultSets.size()];
     Arrays.fill(cachedKeys, Long.MAX_VALUE);
-    this.cachedValues = new Object[fields.size()];
+    this.cachedValues = new Object[rawFields.size()];
     Arrays.fill(cachedValues, null);
     this.cachedRow = null;
     this.hasCachedRow = false;
@@ -307,7 +325,7 @@ public class RelationQueryRowStream implements RowStream {
     while (true) {
       boolean hasNext = false;
       long key;
-      Object[] values = new Object[header.getFieldSize()];
+      Object[] values = new Object[rawFields.size()];
 
       int startIndex = 0;
       int endIndex = 0;
@@ -328,12 +346,10 @@ public class RelationQueryRowStream implements RowStream {
             Set<String> tableNameSet = new HashSet<>();
 
             for (int j = 0; j < resultSetSizes[i]; j++) {
-              String columnName = fieldToColumnName.get(header.getField(startIndex + j));
+              String columnName = rawColumnNames.get(startIndex + j);
               RelationSchema schema =
                   new RelationSchema(
-                      header.getField(startIndex + j).getName(),
-                      isDummy,
-                      relationalMeta.getQuote());
+                      rawFields.get(startIndex + j).getName(), isDummy, relationalMeta.getQuote());
               String tableName = schema.getTableName();
 
               tableNameSet.add(tableName);
@@ -344,7 +360,7 @@ public class RelationQueryRowStream implements RowStream {
               } catch (IOException e) {
                 throw new RuntimeException(e);
               }
-              DataType type = header.getField(startIndex + j).getType();
+              DataType type = rawFields.get(startIndex + j).getType();
               cachedValues[startIndex + j] = convertToIginxValue(value, type);
             }
             if (!isAgg) {
@@ -392,7 +408,7 @@ public class RelationQueryRowStream implements RowStream {
           }
           startIndex = endIndex;
         }
-        cachedRow = new Row(header, key, values);
+        cachedRow = new Row(header, key, mergeShadowValues(values));
         // Agg状态下，所有表join在一起，不需要后过滤
         if (needFilter && !validate(filter, cachedRow)) {
           continue;
@@ -403,6 +419,46 @@ public class RelationQueryRowStream implements RowStream {
       break;
     }
     hasCachedRow = true;
+  }
+
+  /** 影子列并入同名文本列；只有影子列的逻辑列排在最后 */
+  private List<Field> mergeShadowFields(List<Field> fields, List<Boolean> isShadow) {
+    rawToOutput = new int[fields.size()];
+    List<Field> outputFields = new ArrayList<>();
+    Map<String, Integer> textFieldIndex = new HashMap<>();
+    for (int i = 0; i < fields.size(); i++) {
+      if (!isShadow.get(i)) {
+        rawToOutput[i] = outputFields.size();
+        textFieldIndex.putIfAbsent(fields.get(i).getFullName(), outputFields.size());
+        outputFields.add(fields.get(i));
+      }
+    }
+    for (int i = 0; i < fields.size(); i++) {
+      if (isShadow.get(i)) {
+        String fullName = fields.get(i).getFullName();
+        Integer index = textFieldIndex.get(fullName);
+        if (index == null) {
+          index = outputFields.size();
+          textFieldIndex.put(fullName, index);
+          outputFields.add(fields.get(i));
+        }
+        rawToOutput[i] = index;
+      }
+    }
+    return outputFields;
+  }
+
+  private Object[] mergeShadowValues(Object[] rawValues) {
+    if (!hasShadow) {
+      return rawValues;
+    }
+    Object[] values = new Object[header.getFieldSize()];
+    for (int i = 0; i < rawValues.length; i++) {
+      if (rawValues[i] != null && values[rawToOutput[i]] == null) {
+        values[rawToOutput[i]] = rawValues[i];
+      }
+    }
+    return values;
   }
 
   private Object convertToIginxValue(Object value, DataType type) {
@@ -425,6 +481,9 @@ public class RelationQueryRowStream implements RowStream {
       case DOUBLE:
         return ((Number) value).doubleValue();
       case BINARY:
+        if (value instanceof byte[]) {
+          return value;
+        }
         return value.toString().getBytes();
       default:
         throw new IllegalArgumentException("Unsupported data type: " + type);
@@ -484,6 +543,10 @@ public class RelationQueryRowStream implements RowStream {
           break;
         }
       }
+    }
+
+    if (obj instanceof Blob) {
+      return BinaryShadowUtils.readBlob((Blob) obj);
     }
 
     // 如果是 CLOB 类型，统一读取内容

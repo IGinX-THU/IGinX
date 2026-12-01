@@ -19,15 +19,82 @@
  */
 package cn.edu.tsinghua.iginx.influxdb.tools;
 
+import cn.edu.tsinghua.iginx.engine.logical.utils.LogicalFilterUtils;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
 import cn.edu.tsinghua.iginx.influxdb.query.entity.InfluxDBSchema;
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.utils.BinaryValueUtils;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
 public class FilterTransformer {
+
+  private static final String ENCODED_REGEX = "/^" + BinaryValueUtils.ENCODED_PREFIX + "/";
+
+  /**
+   * BINARY 常量的范围比较与正则匹配会下推为超集（见 {@link #toString(ValueFilter)}），外层的 NOT 会把超集反转成子集，因此先消除 NOT。以下谓词替换为
+   * true：
+   *
+   * <ul>
+   *   <li>正则匹配的常量不是文本：无法写成 Flux 字符串；
+   *   <li>范围比较的常量会被编码：编码值与明文按字符串比较的结果与字节序不一致；
+   *   <li>非等值的 PathFilter：两侧可能一侧明文一侧编码，同样无法按字符串比较。
+   * </ul>
+   */
+  public static Filter prepareBinaryFilter(Filter filter) {
+    if (filter == null
+        || !LogicalFilterUtils.containsMatch(
+            filter, f -> isSuperSet(f) || isNonEqualityPathFilter(f))) {
+      return filter;
+    }
+    return LogicalFilterUtils.superSetPushDown(filter.copy(), FilterTransformer::isUnsupported);
+  }
+
+  private static boolean isUnsupported(Filter filter) {
+    if (isNonEqualityPathFilter(filter)) {
+      return true;
+    }
+    if (!isSuperSet(filter)) {
+      return false;
+    }
+    ValueFilter valueFilter = (ValueFilter) filter;
+    switch (valueFilter.getOp()) {
+      case LIKE:
+      case LIKE_AND:
+      case NOT_LIKE:
+      case NOT_LIKE_AND:
+        return LogicalFilterUtils.hasNonTextBinaryConstant(filter);
+      default:
+        return !BinaryValueUtils.isText(valueFilter.getValue().getBinaryV(), true);
+    }
+  }
+
+  private static boolean isNonEqualityPathFilter(Filter filter) {
+    return filter.getType() == FilterType.Path && !isEqualityOp(((PathFilter) filter).getOp());
+  }
+
+  private static boolean isSuperSet(Filter filter) {
+    if (filter.getType() != FilterType.Value) {
+      return false;
+    }
+    ValueFilter valueFilter = (ValueFilter) filter;
+    return valueFilter.getValue().getDataType() == DataType.BINARY
+        && !isEqualityOp(valueFilter.getOp());
+  }
+
+  private static boolean isEqualityOp(Op op) {
+    switch (op) {
+      case E:
+      case E_AND:
+      case NE:
+      case NE_AND:
+        return true;
+      default:
+        return false;
+    }
+  }
 
   public static String toString(Filter filter) {
     if (filter == null) {
@@ -95,22 +162,39 @@ public class FilterTransformer {
       rawValue = filter.getValue().getValue().toString();
     }
 
+    String predicate;
     switch (filter.getOp()) {
       case LIKE:
       case LIKE_AND:
         // SQL的正则匹配需要全部匹配，但InfluxDB可以部分匹配，所以需要在最后加上$以保证匹配全部字符串。
-        return "r[\"" + path + "\"]  =~ /" + FluxUtils.escapeRegexRaw(rawValue) + "$/";
+        predicate = "r[\"" + path + "\"]  =~ /" + FluxUtils.escapeRegexRaw(rawValue) + "$/";
+        break;
       case NOT_LIKE:
       case NOT_LIKE_AND:
-        return "r[\"" + path + "\"]  !~ /" + FluxUtils.escapeRegexRaw(rawValue) + "$/";
+        predicate = "r[\"" + path + "\"]  !~ /" + FluxUtils.escapeRegexRaw(rawValue) + "$/";
+        break;
       default:
-        return "r[\""
-            + path
-            + "\"] "
-            + Op.op2StrWithoutAndOr(filter.getOp())
-            + " "
-            + valueToString(filter.getValue());
+        predicate =
+            "r[\""
+                + path
+                + "\"] "
+                + Op.op2StrWithoutAndOr(filter.getOp())
+                + " "
+                + valueToString(filter.getValue());
     }
+    if (isSuperSet(filter)) {
+      // 编码值按字符串参与比较时语义不对，全部交给内存过滤
+      return "("
+          + predicate
+          + " or (exists r[\""
+          + path
+          + "\"] and r[\""
+          + path
+          + "\"] =~ "
+          + ENCODED_REGEX
+          + "))";
+    }
+    return predicate;
   }
 
   private static String toString(OrFilter filter) {
@@ -161,7 +245,8 @@ public class FilterTransformer {
 
   private static String valueToString(Value value) {
     if (value.getDataType() == DataType.BINARY) {
-      return "\"" + FluxUtils.escapeStringLiteral(value.getBinaryVAsString()) + "\"";
+      String encoded = BinaryValueUtils.encodeWithPrefix(value.getBinaryV(), true);
+      return "\"" + FluxUtils.escapeStringLiteral(encoded) + "\"";
     }
     return value.toString();
   }

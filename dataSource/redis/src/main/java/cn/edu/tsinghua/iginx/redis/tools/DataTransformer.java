@@ -23,12 +23,21 @@ import cn.edu.tsinghua.iginx.thrift.DataType;
 
 public class DataTransformer {
 
-  public static String objectValueToString(Object value) {
+  public static byte[] objectValueToBytes(Object value) {
     if (value instanceof byte[]) {
-      return new String((byte[]) value);
-    } else {
-      return String.valueOf(value);
+      return (byte[]) value;
     }
+    return DataCoder.encode(String.valueOf(value));
+  }
+
+  public static Object rawValueToDeterminedType(byte[] raw, DataType type) {
+    if (raw == null) {
+      return null;
+    }
+    if (type == DataType.BINARY) {
+      return raw;
+    }
+    return strValueToDeterminedType(DataCoder.decodeToString(raw), type);
   }
 
   public static Object strValueToDeterminedType(String value, DataType type) {

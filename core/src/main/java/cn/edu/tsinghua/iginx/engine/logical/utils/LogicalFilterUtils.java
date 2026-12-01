@@ -21,10 +21,13 @@ package cn.edu.tsinghua.iginx.engine.logical.utils;
 
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.ExprUtils;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
+import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
 import cn.edu.tsinghua.iginx.metadata.entity.ColumnsInterval;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
+import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.utils.BinaryValueUtils;
 import cn.edu.tsinghua.iginx.utils.StringUtils;
 import java.util.*;
 import java.util.function.Function;
@@ -1103,6 +1106,55 @@ public class LogicalFilterUtils {
           .forEach(splitFilter::addAll);
     }
     return splitFilter;
+  }
+
+  /** ValueFilter / InFilter 的常量中含有不满足 {@link BinaryValueUtils#isText(byte[])} 的 BINARY 值。 */
+  public static boolean hasNonTextBinaryConstant(Filter filter) {
+    switch (filter.getType()) {
+      case Value:
+        return isNonTextBinary(((ValueFilter) filter).getValue());
+      case In:
+        return ((InFilter) filter)
+            .getValues().stream().anyMatch(LogicalFilterUtils::isNonTextBinary);
+      default:
+        return false;
+    }
+  }
+
+  /** 把满足 {@link #hasNonTextBinaryConstant} 的原子谓词替换为 true；没有这样的谓词时原样返回，不做 {@link #removeNot}。 */
+  public static Filter superSetPushDownNonTextBinary(Filter filter) {
+    return superSetPushDownIfMatch(filter, LogicalFilterUtils::hasNonTextBinaryConstant);
+  }
+
+  /** 只有存在匹配的原子谓词时才做 {@link #superSetPushDown}，否则原样返回。 */
+  public static Filter superSetPushDownIfMatch(Filter filter, Predicate<Filter> matcher) {
+    if (filter == null || !containsMatch(filter, matcher)) {
+      return filter;
+    }
+    return superSetPushDown(filter.copy(), matcher);
+  }
+
+  public static boolean containsMatch(Filter filter, Predicate<Filter> matcher) {
+    if (matcher.test(filter)) {
+      return true;
+    }
+    switch (filter.getType()) {
+      case And:
+        return ((AndFilter) filter).getChildren().stream().anyMatch(f -> containsMatch(f, matcher));
+      case Or:
+        return ((OrFilter) filter).getChildren().stream().anyMatch(f -> containsMatch(f, matcher));
+      case Not:
+        return containsMatch(((NotFilter) filter).getChild(), matcher);
+      default:
+        return false;
+    }
+  }
+
+  private static boolean isNonTextBinary(Value value) {
+    return value != null
+        && value.getDataType() == DataType.BINARY
+        && value.getBinaryV() != null
+        && !BinaryValueUtils.isText(value.getBinaryV());
   }
 
   public static Filter superSetPushDown(Filter filter, Predicate<Filter> unsupportedFilterMatcher) {
