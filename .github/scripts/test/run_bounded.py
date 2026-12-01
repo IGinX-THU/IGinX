@@ -84,8 +84,10 @@ def download_failure(output):
     if re.search(r"Failures:\s*[1-9]|Errors:\s*[1-9]|<<< FAILURE|There are test failures", output):
         return False
     resolution_error = bool(re.search(
-        r"\[ERROR\].*(Could not transfer|Could not resolve dependencies|PluginResolutionException|PluginVersionResolutionException)",
+        r"\[ERROR\].*(Could not transfer|Could not resolve dependencies|Could not collect dependencies|PluginResolutionException|PluginVersionResolutionException)",
         output))
+    # Dependency collection can fail before any artifact is downloaded when
+    # version-range metadata is unavailable. The existing -U retry refreshes it.
     # Prefix lookup reports the transfer error as a warning, then a different
     # final exception. Require that transfer evidence so a misspelled goal is not retried.
     prefix_download_error = ("NoPluginFoundForPrefixException" in output and bool(re.search(

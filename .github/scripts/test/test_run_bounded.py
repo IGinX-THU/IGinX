@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 import signal
 import subprocess
@@ -129,6 +130,40 @@ class DeadlineTests(unittest.TestCase):
             self.assertIn("mirror-retry", logs[0].read_text())
             with patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}):
                 self.assertEqual([str(executable), "-U", "test"], runner.retry_command([str(executable), "test"], error))
+
+    def test_collection_failure_refreshes_metadata_without_hiding_test_failures(self):
+        error = ("[ERROR] Failed to execute goal on project iginx-core: "
+                 "Could not collect dependencies for project cn.edu.tsinghua:iginx-core\n"
+                 "[ERROR] No versions available for com.bugsnag:bugsnag:jar:[3.0,4.0) within specified range")
+        for mode, expected_code, expected_attempts in (("recovered", 0, 2), ("persistent", 1, 2),
+                                                       ("assertion", 1, 1)):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as root:
+                root = Path(root)
+                script = root / "maven.py"
+                output = error + ("\nTests run: 1, Failures: 1" if mode == "assertion" else "")
+                script.write_text(
+                    "import json, sys\nfrom pathlib import Path\n"
+                    f"calls = Path({str(root / 'calls.jsonl')!r})\n"
+                    "with calls.open('a', encoding='utf-8') as stream:\n"
+                    "    stream.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                    f"if {mode!r} == 'recovered' and '-U' in sys.argv:\n"
+                    "    print('refreshed version metadata'); sys.exit(0)\n"
+                    f"print({output!r})\nsys.exit(1)\n", encoding="utf-8")
+                executable = root / ("mvn.cmd" if os.name == "nt" else "mvn")
+                if os.name == "nt":
+                    executable.write_text(f'@"{sys.executable}" "{script}" %*\n@exit /b %errorlevel%\n')
+                else:
+                    executable.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+                    executable.chmod(0o700)
+                arguments = ["test", "-Dtest=OriginalIT", "-P-format", "-s", "custom-settings.xml"]
+                with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}), patch.object(runner.time, "sleep"):
+                    code = runner.run([str(executable), *arguments], 60, "metadata", retries=1, root=root)
+                self.assertEqual(expected_code, code)
+                calls = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
+                self.assertEqual(expected_attempts, len(calls))
+                self.assertEqual(arguments, calls[0])
+                if expected_attempts == 2:
+                    self.assertEqual(["-U", *arguments], calls[1])
 
     def test_missing_release_retry_refreshes_maven_failure_cache(self):
         with tempfile.TemporaryDirectory() as root:
