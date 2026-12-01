@@ -40,6 +40,10 @@ def collect(root):
             for module in modules(project):
                 selected.extend([module / "target/surefire-reports", module / "target/security-acceptance"])
     selected.extend((root / ".github/actions/service/redis").glob("*/redis.log"))
+    selected.extend((root / "neo4j_instances").glob("*/logs"))
+    selected.extend((root / "neo4j_instances").glob("*/conf/neo4j.conf"))
+    selected.extend(root.glob("neo4j*.log"))
+    selected.extend(root.glob("neo4j*.pid"))
     for location in root.glob("influxdb2-*"):
         selected.extend([location / "logs", location / "influxdb.log",
                          location / "influxdb.pid"])

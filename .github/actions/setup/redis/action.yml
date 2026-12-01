@@ -4,10 +4,22 @@ description: "setup redis"
 runs:
     using: "composite"
     steps:
-        - id: base
+        - if: runner.os != 'macOS'
+          id: base
           name: install redis with package manager
           uses: ./.github/actions/setup/package
           with:
               apt: redis
-              brew: redis
               choco: redis
+
+        - if: runner.os == 'macOS'
+          name: Cache pinned Redis
+          uses: actions/cache@v4
+          with:
+              path: ${{ runner.temp }}/iginx-redis-8.10.3
+              key: redis-8.10.3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup/redis/install_macos.sh') }}
+
+        - if: runner.os == 'macOS'
+          name: Install verified Redis release
+          shell: bash
+          run: bash .github/actions/setup/redis/install_macos.sh

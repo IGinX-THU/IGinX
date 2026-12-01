@@ -17,9 +17,4 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #
 
-port=$1
-pwd
-echo "start neo4j $port"
-powershell.exe -Command "\$env:JAVA_HOME = './jdk17';\$env:PATH = \"\$env:JAVA_HOME\\bin;\$env:PATH\";Start-Process -FilePath './neo4j_instances/$port/bin/neo4j.bat' -ArgumentList 'console' -WindowStyle Hidden"
-echo "start OK."
-sleep 10
+exec bash .github/scripts/dataSources/startup/neo4j.sh "$1"
