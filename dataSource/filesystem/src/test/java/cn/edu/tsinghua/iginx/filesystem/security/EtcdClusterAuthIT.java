@@ -67,6 +67,35 @@ public class EtcdClusterAuthIT {
     }
   }
 
+  @Test(timeout = 60000)
+  public void authenticatedStatisticsReadTheSameKeysAsWrites() throws Exception {
+    try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
+      String previous = System.getProperty("iginx.security.backend");
+      try {
+        System.setProperty("iginx.security.backend", "etcd");
+        AuthenticatedClusterFixture cluster = new AuthenticatedClusterFixture(env);
+        SecurityTestEnvironment.Node node = cluster.node(0);
+        node.writeConfig();
+        node.process =
+            node.launch(
+                Arrays.asList(
+                    java(),
+                    "-Xmx256m",
+                    "-XX:ActiveProcessorCount=2",
+                    "-cp",
+                    classpath(),
+                    EtcdStatisticsProbe.class.getName(),
+                    cluster.etcd.endpoint),
+                "statistics");
+        assertTrue(node.process.waitFor(40, TimeUnit.SECONDS));
+        assertEquals(node.logs(), 0, node.process.exitValue());
+      } finally {
+        if (previous == null) System.clearProperty("iginx.security.backend");
+        else System.setProperty("iginx.security.backend", previous);
+      }
+    }
+  }
+
   @Test(timeout = 240000)
   public void igt50_authenticatedClusterWatchIsolationAndReversibleMigration() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment();

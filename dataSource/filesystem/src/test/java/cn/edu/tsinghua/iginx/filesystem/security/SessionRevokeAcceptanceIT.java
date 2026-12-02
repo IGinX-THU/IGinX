@@ -31,14 +31,6 @@ import org.junit.Test;
 
 /** IGT-30 runs separately for each metadata backend; no timing threshold is configurable. */
 public class SessionRevokeAcceptanceIT {
-  static void backend(
-      SecurityTestEnvironment env, SecurityTestEnvironment.Node node, EtcdTestServer etcd) {
-    if (etcd != null) {
-      node.config.setProperty("metaStorage", "etcd");
-      node.config.setProperty("etcdEndpoints", etcd.endpoint);
-    }
-  }
-
   static void relogin(Connection c, String user, String password) throws Exception {
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
     OpenSessionResp r;
@@ -57,11 +49,9 @@ public class SessionRevokeAcceptanceIT {
   public void igt30_twentyRoundsAllChangesAllNodes() throws Exception {
     String backend = System.getProperty("iginx.security.backend", "zookeeper");
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
-      EtcdTestServer etcd = backend.equals("etcd") ? new EtcdTestServer(env.directory) : null;
-      if (etcd != null) env.resources.add(etcd);
+      AuthenticatedClusterFixture cluster = new AuthenticatedClusterFixture(env);
       for (int i = 0; i < 3; i++) {
-        SecurityTestEnvironment.Node n = env.node(0, secure("creator", "required"));
-        backend(env, n, etcd);
+        SecurityTestEnvironment.Node n = cluster.node(0);
         n.start();
         // Initialize the query fixture before nodes join. Revocation measurements start only
         // after all three nodes see the same data and permissions.
@@ -232,6 +222,7 @@ public class SessionRevokeAcceptanceIT {
     }
   }
 
+  // IGT-31 explicitly exercises ZooKeeper/Curator reconnection, on either CI group.
   @Test(timeout = 90000)
   public void igt31_revokeAfterTwentySecondDisconnect() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
@@ -271,8 +262,9 @@ public class SessionRevokeAcceptanceIT {
   @Test
   public void igt32_foreignNodeSessionRejected() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
+      AuthenticatedClusterFixture cluster = new AuthenticatedClusterFixture(env);
       for (int i = 0; i < 2; i++) {
-        SecurityTestEnvironment.Node n = env.node(0, secure("creator", "required"));
+        SecurityTestEnvironment.Node n = cluster.node(0);
         n.start();
       }
       Connection foreign = env.nodes.get(1).raw();

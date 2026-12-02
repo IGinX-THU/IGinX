@@ -212,7 +212,7 @@ jobs:
         with:
             security-mode: true
             os-matrix: '["ubuntu-24.04"]'
-            metadata-matrix: '["zookeeper"]'
+            metadata-matrix: '["zookeeper", "etcd"]'
             timeout-minutes: 60
     required-security-check:
         if: ${{ !cancelled() }}

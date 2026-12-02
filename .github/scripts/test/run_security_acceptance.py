@@ -15,7 +15,7 @@ GROUPS = {
     "gateways": "RestSecurityAcceptanceIT,RootPasswordIT,MqttSecurityAcceptanceIT,MqttLegacyIT",
     "metadata": "ZkAclTest,ZooKeeperMembershipTest,ZkSecurityAcceptanceIT,ZkRollingMigrationIT,StartupScriptIT",
     "cluster": "NaivePolicyReplicaTest,InternalAuthTest,SessionRevokeAcceptanceIT,ClusterRegressionAcceptanceIT,ReplicaNumIT,FsEngineAuthIT",
-    "etcd": "EtcdAuthIT,EtcdClusterAuthIT,SessionRevokeAcceptanceIT",
+    "etcd": "EtcdAuthIT,EtcdClusterAuthIT,SessionRevokeAcceptanceIT,ClusterRegressionAcceptanceIT",
 }
 MODULES = ["shared", "core", "dataSource/filesystem"]
 STAGE = json.loads((ROOT / "docs/quickStarts/security-patch-stage.json").read_text(encoding="utf-8"))
