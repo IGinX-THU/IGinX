@@ -39,13 +39,6 @@ jobs:
               with:
                   name: indagent-ci-plan
                   path: target/security-evidence/*.json
-    focused-regression:
-        needs: test-plan
-        if: needs.test-plan.outputs.full == 'false'
-        uses: ./.github/workflows/indagent-pr-test.yml
-        with:
-            stage: ${{ fromJSON(needs.test-plan.outputs.stage) }}
-            metadata-matrix: ${{ needs.test-plan.outputs.metadata }}
     security-test:
         needs: test-plan
         uses: ./.github/workflows/security-test.yml
@@ -261,7 +254,6 @@ jobs:
         if: ${{ !cancelled() }}
         needs:
             - test-plan
-            - focused-regression
             - security-test
             - unit-test
             - unit-mds

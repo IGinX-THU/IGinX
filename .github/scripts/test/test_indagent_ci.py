@@ -84,11 +84,10 @@ class PlanTests(unittest.TestCase):
     def test_full_gate_cannot_ignore_an_additional_skipped_regression(self):
         required = self.plan(8)["required"]
         results = {job: {"result": "success"} for job in required}
-        results["focused-regression"] = {"result": "skipped"}
         ci.check_results(results, required, full=True)
-        results["new-regression"] = {"result": "skipped"}
-        with self.assertRaises(ValueError):
-            ci.check_results(results, required, full=True)
+        for job in ("focused-regression", "new-regression"):
+            with self.subTest(job=job), self.assertRaises(ValueError):
+                ci.check_results(dict(results, **{job: {"result": "skipped"}}), required, full=True)
 
     def test_stack_rejects_a_new_predecessor_not_in_final_head(self):
         tips = {branch: str(i) for i, branch in enumerate(ci.BRANCHES[:-1])}
