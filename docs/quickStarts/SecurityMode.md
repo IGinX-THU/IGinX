@@ -36,6 +36,39 @@
 
 REST 所有路径要求 HTTP Basic 认证，登录失败为 401，无操作权限为 403；每个请求使用真实调用账户，并在请求结束清理会话。MQTT 使用真实连接账户，安全模式禁止订阅；发布者须有 Write 权限且满足路径限制，变更凭据后必须重连。FileSystem 内部 RPC 的四个方法校验绑定方法名和完整参数的 HMAC，`optional` 用于滚动迁移，`required` 拒绝缺失或不匹配的凭据。
 
+## Indagent 部署与账户示例
+
+以下为完成迁移后的 ZooKeeper 配置示例，写入 `config.properties` 同目录的 `security.properties`。替换两个占位密钥为不同的、至少 20 字符的随机值；集群所有 IGinX 节点使用一致的配置。已有集群先按下一节从 `open` / `optional` 迁移，不能直接跳过迁移切到下列配置。
+
+```properties
+zookeeper.user=iginx_meta
+zookeeper.password=REPLACE_WITH_RANDOM_METADATA_SECRET
+zookeeper.acl=creator
+internal.secret=REPLACE_WITH_ANOTHER_RANDOM_CLUSTER_SECRET
+internal.auth=required
+reserved.prefixes=indagent,indagent_big
+reserved.accounts=indagent_data_*
+```
+
+`indagent_big` 是文档 12 大文件区的示例前缀，必须按实际挂载的路径填写；`reserved.prefixes` 填路径前缀本身，不加 `.*`。只建立空安全配置文件不会启用元数据 ACL、保留前缀或内部端口认证，不能视为已完成 Indagent 部署。
+
+首次部署时用已有管理账户执行以下 SQL。这里的口令也是占位符，部署时应分别生成。账户代理只持有 `indagent_admin`；接入进程只持有 `indagent_data_v1`，两者不能混用。
+
+```sql
+CREATE USER indagent_admin IDENTIFIED BY ReplaceWithRandomAdminPassword;
+GRANT ADMIN, CLUSTER, READ TO USER indagent_admin;
+CREATE USER indagent_data_v1 IDENTIFIED BY ReplaceWithRandomDataPassword;
+GRANT READ, WRITE TO USER indagent_data_v1;
+CREATE USER u_example IDENTIFIED BY ReplaceWithRandomUserPassword;
+GRANT READ TO USER u_example;
+```
+
+`GRANT` 会整体替换权限集合，不是追加一项。数据账户因命名匹配允许名单而能访问保留前缀；普通账户及不在允许名单中的 root 不能访问。允许名单不把数据账户限制为只能访问控制面：它仍可按 Read/Write 访问普通业务路径；该机制也不提供任意用户的细粒度业务路径 ACL，文档 12 的 Guard 仍须实现。
+
+轮换某个普通账户的口令使用 `ALTER USER u_example IDENTIFIED BY ReplaceWithNewRandomPassword;`；降级使用 `GRANT READ TO USER u_example;`；停用对应账户使用 `DROP USER u_example;`。安全模式下这些身份变更会撤销已有会话，客户端应检查失败状态并重新登录。调控服务数据账户可先创建 `indagent_data_v2` 并授予 Read/Write，切换所有调用方后再删除 v1。完成初始账户建立后，通过 `ALTER USER root IDENTIFIED BY ReplaceWithOfflineRootPassword;` 更换 root 口令并离线保管，不能只修改配置文件里的初始口令。
+
+Java/Python 会话客户端继续使用已有登录和读写接口，公共 `rpc.thrift` 没有改动。REST 客户端（包括 Grafana 数据源）开启 HTTP Basic，并使用有相应 Read/Write 权限的账户；MQTT 连接填写 IGinX 用户名和口令，只发布、不订阅。补丁没有新增 TLS、事务、WAL 或同步副本提交；部署加密和文档 12 的持久确认仍需分别落实。
+
 ## ZooKeeper 两阶段迁移
 
 迁移脚本位于发行包的 `sbin/zk_acl_migrate.sh` 或 `.bat`。脚本读取当前配置，口令不放在命令行。迁移前备份元数据。
@@ -64,6 +97,8 @@ REST 所有路径要求 HTTP Basic 认证，登录失败为 401，无操作权�
 ## 副本初始化
 
 `replicaNum` 表示主副本以外的副本数，新集群记录 `max(0, replicaNum)`，不再按第一个节点当时可见的引擎数量永久降低配置。已有元数据中的副本数保持不变。引擎不足时告警；首次分片或重分片要求足够的可写引擎，否则明确返回 `not enough storage engines for replication`。应先启动所需引擎再写入。
+
+例如，新集群在 `config.properties` 设置 `replicaNum=1`，启动至少两个可写引擎后，用 `SHOW REPLICA NUMBER;` 核对结果为 **2**（包含主副本）。已有集群中修改此配置不会自动增加副本。连接失败时查询会尝试可用副本；通配查询的列发现也核对副本覆盖，所有副本都不可用时返回错误，不把失败包装成空结果。副本仍为异步复制，故障读取可能陈旧，不能用本修复代替文档 12 §3.1 的持久确认和不可写期间的决策限制。
 
 ## 回归测试
 

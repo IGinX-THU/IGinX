@@ -38,9 +38,20 @@ jobs:
 
             - name: Test with Maven
               run: |
-                  mvn clean package -DutTestEnv=true -pl dependency,core -am -P-format -q
+                  python .github/scripts/test/run_bounded.py --timeout 1200 --label core-unit --retry-downloads 2 -- mvn clean package -DutTestEnv=true -pl dependency,core -am -P-format -q
+
+            - name: Verify correlated mark join regression reports
+              run: python .github/scripts/test/assert_test_reports.py "core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.engine.physical.memory.execute.naive.CorrelatedMarkJoinTest.xml:5"
 
             - name: Verify constant task scheduling
               timeout-minutes: 5
               run: |
-                  mvn test -DutTestEnv=true -pl optimizer -am -Dtest=ConstantTaskSchedulingTest -DfailIfNoTests=false -P-format -q
+                  python .github/scripts/test/run_bounded.py --timeout 270 --label constant-scheduling --retry-downloads 2 -- mvn test -DutTestEnv=true -pl optimizer -am -Dtest=ConstantTaskSchedulingTest -DfailIfNoTests=false -P-format -q
+
+            - name: Verify regression discovery and CI fixes
+              timeout-minutes: 16
+              shell: bash
+              run: |
+                  python -c "from pathlib import Path; [Path(p).unlink(missing_ok=True) for p in ['test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.tool.JUnitDiscoveryTest.xml', 'test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.func.udf.TransformScheduleTest.xml', 'test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.expansion.neo4j.Neo4jHistoryDataGeneratorTest.xml', 'dataSource/relational/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.relational.JdbcMetadataReaderTest.xml', 'dataSource/influxdb/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.influxdb.InfluxDBPointWriterTest.xml']]"
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label junit-discovery --retry-downloads 2 -- mvn -B test -DutTestEnv=true -pl test -am -Dtest=JUnitDiscoveryTest,TransformScheduleTest,Neo4jHistoryDataGeneratorTest,JdbcMetadataReaderTest,InfluxDBPointWriterTest -DfailIfNoTests=false -P-format -q
+                  python .github/scripts/test/assert_test_reports.py "test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.tool.JUnitDiscoveryTest.xml:7" "test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.func.udf.TransformScheduleTest.xml:3" "test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.expansion.neo4j.Neo4jHistoryDataGeneratorTest.xml:1" "dataSource/relational/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.relational.JdbcMetadataReaderTest.xml:6" "dataSource/influxdb/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.influxdb.InfluxDBPointWriterTest.xml:4"

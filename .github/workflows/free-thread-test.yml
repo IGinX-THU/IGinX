@@ -64,7 +64,7 @@ jobs:
             - name: Install IGinX with Maven
               shell: bash
               run: |
-                  mvn clean package -DskipTests -P-format -q
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label free-thread-package --retry-downloads 2 -- mvn clean package -DskipTests -P-format -q
 
             - name: Change IGinX config
               uses: ./.github/actions/confWriter
@@ -81,7 +81,6 @@ jobs:
                   iginx-conda-env: ${{ env.IGINX_CONDA_ENV }}
 
             - name: TestController IT
-              if: always()
               shell: bash -el {0}
               env:
                   METADATA_STORAGE: ${{ matrix.metadata }}
@@ -94,4 +93,7 @@ jobs:
               if: always()
               shell: bash
               run: |
-                  cat iginx-*.log
+                  shopt -s nullglob
+                  for log in iginx-*.log; do
+                    cat "$log"
+                  done

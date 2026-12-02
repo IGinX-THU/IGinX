@@ -78,7 +78,7 @@ jobs:
             - name: Install IGinX with Maven
               shell: bash
               run: |
-                  mvn clean package -DskipTests -P-format -q
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label package --retry-downloads 2 -- mvn clean package -DskipTests -P-format -q
 
             - name: Change IGinX config
               uses: ./.github/actions/confWriter
@@ -92,22 +92,48 @@ jobs:
               uses: ./.github/actions/iginxRunner
 
             - name: TestController IT
-              if: always()
+              timeout-minutes: ${{ matrix.DB-name == 'VectorDB' && runner.os == 'Windows' && 123 || 93 }}
               shell: bash -el {0}
               env:
                   METADATA_STORAGE: ${{ matrix.metadata }}
+                  # Milvus SQL classes contain 64 cases; WSL execution needs a larger
+                  # budget than a native backend. Keep finite deadlines and stacks.
+                  IGINX_TEST_CLASS_TIMEOUT: ${{ matrix.DB-name == 'VectorDB' && runner.os == 'Windows' && '1800' || '900' }}
               run: |
                   chmod +x "${GITHUB_WORKSPACE}/.github/scripts/test/test_union.sh"
-                  mvn test -q -Dtest=Controller -DfailIfNoTests=false -P-format
+                  python .github/scripts/test/run_bounded.py --timeout ${{ matrix.DB-name == 'VectorDB' && runner.os == 'Windows' && 7200 || 5400 }} --label Controller --retry-downloads 2 -- mvn test -q -Dtest=Controller -DfailIfNoTests=false -P-format
 
             - name: Show test result
               if: always()
               shell: bash
               run: |
-                  cat ${GITHUB_WORKSPACE}/test/src/test/resources/testResult.txt
+                  result="${GITHUB_WORKSPACE}/test/src/test/resources/testResult.txt"
+                  if [ -f "$result" ]; then cat "$result"; fi
 
             - name: Show IGinX log
               if: always()
               shell: bash
               run: |
-                  cat iginx-*.log
+                  shopt -s nullglob
+                  for log in iginx-*.log; do
+                    cat "$log"
+                  done
+
+            - name: Collect database diagnostics
+              if: always()
+              timeout-minutes: 5
+              continue-on-error: true
+              uses: ./.github/actions/dbLog
+              with:
+                  DB-name: ${{ matrix.DB-name }}
+
+            - name: Archive test evidence
+              if: always()
+              shell: bash
+              run: python .github/scripts/test/collect_ci_evidence.py
+            - name: Retain regression reports and timeout diagnostics
+              if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: union-no-optimizer-${{ matrix.os }}-${{ matrix.metadata }}-${{ matrix.DB-name }}-${{ matrix.java }}-${{ matrix.python-version }}
+                  path: target/ci-artifacts/evidence.zip

@@ -73,7 +73,7 @@ jobs:
 
             - name: Install IGinX with Maven
               shell: bash
-              run: mvn clean package -DskipTests -P-format -q
+              run: python .github/scripts/test/run_bounded.py --timeout 900 --label restart-package --retry-downloads 2 -- mvn clean package -DskipTests -P-format -q
 
             - name: Copy IGinX
               shell: bash

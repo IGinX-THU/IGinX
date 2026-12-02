@@ -115,12 +115,12 @@ jobs:
 
             - name: Install New IGinX with Maven
               shell: bash
-              run: mvn clean package -DskipTests -P-format
+              run: python "${{ github.workspace }}/.github/scripts/test/run_bounded.py" --timeout 900 --label tpch-package --retry-downloads 2 -- mvn clean package -DskipTests -P-format
 
             - name: Install Old IGinX with Maven
               working-directory: IGinX
               shell: bash
-              run: mvn clean package -DskipTests -P-format
+              run: python "${{ github.workspace }}/.github/scripts/test/run_bounded.py" --timeout 900 --label tpch-package --retry-downloads 2 -- mvn clean package -DskipTests -P-format
 
             - name: Change New IGinX Config
               uses: ./.github/actions/confWriter

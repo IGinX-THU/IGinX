@@ -32,6 +32,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import org.junit.Test;
@@ -239,6 +241,8 @@ public abstract class SyncProtocolTest {
       String key = RandomUtils.randomString(5);
 
       CountDownLatch latch = new CountDownLatch(N);
+      CountDownLatch ready = new CountDownLatch(N);
+      AtomicReference<Throwable> failure = new AtomicReference<>();
 
       byte[] initialContent = RandomUtils.randomString(5).getBytes(StandardCharsets.UTF_8);
       byte[] finalContent = RandomUtils.randomString(5).getBytes(StandardCharsets.UTF_8);
@@ -260,80 +264,90 @@ public abstract class SyncProtocolTest {
         public void run() {
           try {
             SyncProtocol protocol = newSyncProtocol(category);
-            protocol.registerProposalListener(
-                new ProposalListener() {
-                  @Override
-                  public void onCreate(String proposalKey, SyncProposal syncProposal) {
-                    assertEquals(key, proposalKey);
-                    assertArrayEquals(initialContent, syncProposal.getContent());
+            try {
+              protocol.registerProposalListener(
+                  new ProposalListener() {
+                    @Override
+                    public void onCreate(String proposalKey, SyncProposal syncProposal) {
+                      assertEquals(key, proposalKey);
+                      assertArrayEquals(initialContent, syncProposal.getContent());
 
-                    // vote for proposal
-                    try {
-                      protocol.voteFor(proposalKey, new SyncVote(id, voteContents.get(id)));
-                    } catch (Exception e) {
-                      LOGGER.error("unexpected error: ", e);
-                      fail("unexpected vote failure");
-                    }
-                  }
-
-                  @Override
-                  public void onUpdate(
-                      String proposalKey,
-                      SyncProposal beforeSyncProposal,
-                      SyncProposal afterSyncProposal) {
-                    assertEquals(key, proposalKey);
-                    assertArrayEquals(initialContent, beforeSyncProposal.getContent());
-                    assertArrayEquals(finalContent, afterSyncProposal.getContent());
-                    assertEquals(afterSyncProposal.getProposer(), beforeSyncProposal.getProposer());
-
-                    latch.countDown();
-                  }
-                });
-
-            SyncProposal proposal = new SyncProposal(id, initialContent);
-            if (protocol.startProposal(
-                key,
-                proposal,
-                new VoteListener() {
-
-                  private final Set<Long> set = new HashSet<>();
-
-                  private final Lock lock = new ReentrantLock();
-
-                  @Override
-                  public void receive(String voteKey, SyncVote vote) {
-                    assertEquals(key, voteKey);
-                    assertArrayEquals(voteContents.get(vote.getVoter()), vote.getContent());
-
-                    lock.lock();
-                    set.add(vote.getVoter());
-                    try {
-                      if (set.size() == N) {
-                        proposal.setContent(finalContent);
-                        protocol.endProposal(key, proposal);
+                      // vote for proposal
+                      try {
+                        protocol.voteFor(proposalKey, new SyncVote(id, voteContents.get(id)));
+                      } catch (Exception e) {
+                        LOGGER.error("unexpected error: ", e);
+                        fail("unexpected vote failure");
                       }
-                    } catch (Exception e) {
-                      LOGGER.error("unexpected error: ", e);
-                      fail();
-                    } finally {
-                      lock.unlock();
                     }
-                  }
 
-                  @Override
-                  public void end(String key) {
-                    System.out.println("current timestamp: " + System.currentTimeMillis());
-                    System.out.println("end vote for " + key);
-                  }
-                })) {
-              System.out.println("start protocol success");
+                    @Override
+                    public void onUpdate(
+                        String proposalKey,
+                        SyncProposal beforeSyncProposal,
+                        SyncProposal afterSyncProposal) {
+                      assertEquals(key, proposalKey);
+                      assertArrayEquals(initialContent, beforeSyncProposal.getContent());
+                      assertArrayEquals(finalContent, afterSyncProposal.getContent());
+                      assertEquals(
+                          afterSyncProposal.getProposer(), beforeSyncProposal.getProposer());
+
+                      latch.countDown();
+                    }
+                  });
+
+              // Every participant installs its listener before the first proposal.
+              ready.countDown();
+              assertTrue("Participants did not become ready", ready.await(30, TimeUnit.SECONDS));
+              SyncProposal proposal = new SyncProposal(id, initialContent);
+              if (protocol.startProposal(
+                  key,
+                  proposal,
+                  new VoteListener() {
+
+                    private final Set<Long> set = new HashSet<>();
+
+                    private final Lock lock = new ReentrantLock();
+
+                    @Override
+                    public void receive(String voteKey, SyncVote vote) {
+                      assertEquals(key, voteKey);
+                      assertArrayEquals(voteContents.get(vote.getVoter()), vote.getContent());
+
+                      lock.lock();
+                      set.add(vote.getVoter());
+                      try {
+                        if (set.size() == N) {
+                          proposal.setContent(finalContent);
+                          protocol.endProposal(key, proposal);
+                        }
+                      } catch (Exception e) {
+                        LOGGER.error("unexpected error: ", e);
+                        fail();
+                      } finally {
+                        lock.unlock();
+                      }
+                    }
+
+                    @Override
+                    public void end(String key) {
+                      System.out.println("current timestamp: " + System.currentTimeMillis());
+                      System.out.println("end vote for " + key);
+                    }
+                  })) {
+                System.out.println("start protocol success");
+              }
+
+              assertTrue(
+                  "Decision was not delivered to every participant",
+                  latch.await(30, TimeUnit.SECONDS));
+            } finally {
+              protocol.close();
             }
-
-            latch.await();
-            protocol.close();
-          } catch (Exception e) {
-            LOGGER.error("unexpected error: ", e);
-            fail("unexpected exception");
+          } catch (Throwable e) {
+            failure.compareAndSet(null, e);
+            ready.countDown();
+            while (latch.getCount() > 0) latch.countDown();
           }
         }
       }
@@ -346,8 +360,11 @@ public abstract class SyncProtocolTest {
         threads[i].start();
       }
       for (int i = 0; i < N; i++) {
-        threads[i].join();
+        threads[i].join(45000);
+        assertFalse("Decision participant did not stop", threads[i].isAlive());
       }
+      if (failure.get() != null)
+        throw new AssertionError("Decision participant failed", failure.get());
     }
   }
 
@@ -360,6 +377,8 @@ public abstract class SyncProtocolTest {
       String key = RandomUtils.randomString(5);
 
       CountDownLatch latch = new CountDownLatch(N);
+      CountDownLatch ready = new CountDownLatch(N);
+      AtomicReference<Throwable> failure = new AtomicReference<>();
       byte[] initialContent = RandomUtils.randomString(5).getBytes(StandardCharsets.UTF_8);
       byte[] finalSuccessContent = RandomUtils.randomString(5).getBytes(StandardCharsets.UTF_8);
       byte[] finalFailureContent = RandomUtils.randomString(5).getBytes(StandardCharsets.UTF_8);
@@ -383,92 +402,102 @@ public abstract class SyncProtocolTest {
         public void run() {
           try {
             SyncProtocol protocol = newSyncProtocol(category);
-            protocol.registerProposalListener(
-                new ProposalListener() {
-                  @Override
-                  public void onCreate(String proposalKey, SyncProposal syncProposal) {
-                    assertEquals(key, proposalKey);
-                    assertArrayEquals(initialContent, syncProposal.getContent());
+            try {
+              protocol.registerProposalListener(
+                  new ProposalListener() {
+                    @Override
+                    public void onCreate(String proposalKey, SyncProposal syncProposal) {
+                      assertEquals(key, proposalKey);
+                      assertArrayEquals(initialContent, syncProposal.getContent());
 
-                    // vote for proposal
-                    byte[] voteContent = voteContents.get(id);
-                    if (voteContent == null) {
-                      return;
-                    }
-                    try {
-                      protocol.voteFor(proposalKey, new SyncVote(id, voteContent));
-                    } catch (Exception e) {
-                      LOGGER.error("unexpected error: ", e);
-                      fail("unexpected vote failure");
-                    }
-                  }
-
-                  @Override
-                  public void onUpdate(
-                      String proposalKey,
-                      SyncProposal beforeSyncProposal,
-                      SyncProposal afterSyncProposal) {
-                    assertEquals(key, proposalKey);
-                    assertArrayEquals(initialContent, beforeSyncProposal.getContent());
-                    if (voteContents.size() >= (N + 1) / 2) {
-                      assertArrayEquals(finalSuccessContent, afterSyncProposal.getContent());
-                    } else {
-                      assertArrayEquals(finalFailureContent, afterSyncProposal.getContent());
-                    }
-                    assertEquals(afterSyncProposal.getProposer(), beforeSyncProposal.getProposer());
-
-                    latch.countDown();
-                  }
-                });
-
-            SyncProposal proposal = new SyncProposal(id, initialContent);
-            if (protocol.startProposal(
-                key,
-                proposal,
-                new VoteListener() {
-
-                  private final Set<Long> set = new HashSet<>();
-
-                  private final Lock lock = new ReentrantLock();
-
-                  @Override
-                  public void receive(String voteKey, SyncVote vote) {
-                    assertEquals(key, voteKey);
-                    assertArrayEquals(voteContents.get(vote.getVoter()), vote.getContent());
-
-                    lock.lock();
-                    set.add(vote.getVoter());
-                    try {
-                      if (set.size() == voteContents.size()) { // 模拟收到的票不够的情况
-                        if (voteContents.size() >= (N + 1) / 2) {
-                          proposal.setContent(finalSuccessContent);
-                        } else {
-                          proposal.setContent(finalFailureContent);
-                        }
-                        protocol.endProposal(key, proposal);
+                      // vote for proposal
+                      byte[] voteContent = voteContents.get(id);
+                      if (voteContent == null) {
+                        return;
                       }
-                    } catch (Exception e) {
-                      LOGGER.error("unexpected error: ", e);
-                      fail();
-                    } finally {
-                      lock.unlock();
+                      try {
+                        protocol.voteFor(proposalKey, new SyncVote(id, voteContent));
+                      } catch (Exception e) {
+                        LOGGER.error("unexpected error: ", e);
+                        fail("unexpected vote failure");
+                      }
                     }
-                  }
 
-                  @Override
-                  public void end(String key) {
-                    System.out.println("current timestamp: " + System.currentTimeMillis());
-                    System.out.println("end vote for " + key);
-                  }
-                })) {
-              System.out.println("start protocol success");
+                    @Override
+                    public void onUpdate(
+                        String proposalKey,
+                        SyncProposal beforeSyncProposal,
+                        SyncProposal afterSyncProposal) {
+                      assertEquals(key, proposalKey);
+                      assertArrayEquals(initialContent, beforeSyncProposal.getContent());
+                      if (voteContents.size() >= (N + 1) / 2) {
+                        assertArrayEquals(finalSuccessContent, afterSyncProposal.getContent());
+                      } else {
+                        assertArrayEquals(finalFailureContent, afterSyncProposal.getContent());
+                      }
+                      assertEquals(
+                          afterSyncProposal.getProposer(), beforeSyncProposal.getProposer());
+
+                      latch.countDown();
+                    }
+                  });
+
+              // Every participant installs its listener before the first proposal.
+              ready.countDown();
+              assertTrue("Participants did not become ready", ready.await(30, TimeUnit.SECONDS));
+              SyncProposal proposal = new SyncProposal(id, initialContent);
+              if (protocol.startProposal(
+                  key,
+                  proposal,
+                  new VoteListener() {
+
+                    private final Set<Long> set = new HashSet<>();
+
+                    private final Lock lock = new ReentrantLock();
+
+                    @Override
+                    public void receive(String voteKey, SyncVote vote) {
+                      assertEquals(key, voteKey);
+                      assertArrayEquals(voteContents.get(vote.getVoter()), vote.getContent());
+
+                      lock.lock();
+                      set.add(vote.getVoter());
+                      try {
+                        if (set.size() == voteContents.size()) { // 模拟收到的票不够的情况
+                          if (voteContents.size() >= (N + 1) / 2) {
+                            proposal.setContent(finalSuccessContent);
+                          } else {
+                            proposal.setContent(finalFailureContent);
+                          }
+                          protocol.endProposal(key, proposal);
+                        }
+                      } catch (Exception e) {
+                        LOGGER.error("unexpected error: ", e);
+                        fail();
+                      } finally {
+                        lock.unlock();
+                      }
+                    }
+
+                    @Override
+                    public void end(String key) {
+                      System.out.println("current timestamp: " + System.currentTimeMillis());
+                      System.out.println("end vote for " + key);
+                    }
+                  })) {
+                System.out.println("start protocol success");
+              }
+
+              assertTrue(
+                  "Decision was not delivered to every participant",
+                  latch.await(30, TimeUnit.SECONDS));
+            } finally {
+              protocol.close();
             }
-
-            latch.await();
-            protocol.close();
-          } catch (Exception e) {
-            LOGGER.error("unexpected error: ", e);
-            fail("unexpected exception");
+          } catch (Throwable e) {
+            failure.compareAndSet(null, e);
+            ready.countDown();
+            while (latch.getCount() > 0) latch.countDown();
           }
         }
       }
@@ -481,8 +510,11 @@ public abstract class SyncProtocolTest {
         threads[i].start();
       }
       for (int i = 0; i < N; i++) {
-        threads[i].join();
+        threads[i].join(45000);
+        assertFalse("Decision participant did not stop", threads[i].isAlive());
       }
+      if (failure.get() != null)
+        throw new AssertionError("Decision participant failed", failure.get());
     }
   }
 }

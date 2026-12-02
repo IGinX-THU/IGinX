@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- CI fallback for Central HTTP 429; all other repository definitions stay intact.
+<!-- CI fallback for Central HTTP 429 or missing artifacts; other repositories stay intact.
      https://docs.cloud.google.com/docs/buildpacks/java#google_cloud_hosted_maven_central_mirror -->
 <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
     <mirrors>

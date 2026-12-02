@@ -47,6 +47,16 @@ class PlanTests(unittest.TestCase):
         selected = {"SQLSessionIT", "NewSessionIT", "CompactionIT"}
         self.assertEqual([name for name in default_order if name in selected], self.plan(7)["classes"])
 
+    def test_legacy_compatibility_does_not_seed_the_full_suite_fragment_layout(self):
+        config = (ci.ROOT / "test/src/test/resources/testConfig.properties").read_text(encoding="utf-8")
+        for key in ("test-list=", "vectordb-test-list="):
+            names = next(line.split("=", 1)[1].split(",")
+                         for line in config.splitlines() if line.startswith(key))
+            with self.subTest(suite=key):
+                # LegacyBehaviorIT writes its own paths. The existing SQL fixture
+                # must establish the metadata first, just as in the original suite.
+                self.assertLess(names.index("SQLSessionIT"), names.index("LegacyBehaviorIT"))
+
     def test_gate_rejects_failure_cancel_skip_and_missing_required_jobs(self):
         required = self.plan(8)["required"]
         for status in ("failure", "cancelled", "skipped", None):
@@ -74,11 +84,10 @@ class PlanTests(unittest.TestCase):
     def test_full_gate_cannot_ignore_an_additional_skipped_regression(self):
         required = self.plan(8)["required"]
         results = {job: {"result": "success"} for job in required}
-        results["focused-regression"] = {"result": "skipped"}
         ci.check_results(results, required, full=True)
-        results["new-regression"] = {"result": "skipped"}
-        with self.assertRaises(ValueError):
-            ci.check_results(results, required, full=True)
+        for job in ("focused-regression", "new-regression"):
+            with self.subTest(job=job), self.assertRaises(ValueError):
+                ci.check_results(dict(results, **{job: {"result": "skipped"}}), required, full=True)
 
     def test_stack_rejects_a_new_predecessor_not_in_final_head(self):
         tips = {branch: str(i) for i, branch in enumerate(ci.BRANCHES[:-1])}

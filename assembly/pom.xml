@@ -102,6 +102,9 @@
                         <configuration>
                             <unpack>true</unpack>
                             <url>https://dlcdn.apache.org/zookeeper/zookeeper-${zookeeper.version}/apache-zookeeper-${zookeeper.version}-bin.tar.gz</url>
+                            <!-- CDN stalls can exceed the plugin's 3-second default. -->
+                            <readTimeOut>30000</readTimeOut>
+                            <retries>3</retries>
                         </configuration>
                         <executions>
                             <execution>

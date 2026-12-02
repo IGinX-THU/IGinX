@@ -870,75 +870,80 @@ public class MilvusClientUtils {
     Map<String, Map<Long, Object>> pathToMap = new HashMap<>();
     QueryIterator iterator = client.queryIterator(queryIteratorReqBuilder.build());
 
-    Set<String> matchedKeys = new HashSet<>();
-    Set<String> notMatchedKeys = new HashSet<>();
+    try {
+      Set<String> matchedKeys = new HashSet<>();
+      Set<String> notMatchedKeys = new HashSet<>();
 
-    List<QueryResultsWrapper.RowRecord> list = iterator.next();
-    Set<String> fieldSet = new HashSet<>();
-    fieldSet.addAll(fieldsEscaped);
+      List<QueryResultsWrapper.RowRecord> list = iterator.next();
+      Set<String> fieldSet = new HashSet<>();
+      fieldSet.addAll(fieldsEscaped);
 
-    while (list != null && list.size() > 0) {
-      long l = System.currentTimeMillis();
-      for (QueryResultsWrapper.RowRecord queryResult : list) {
-        Map<String, Object> entity = queryResult.getFieldValues();
+      while (list != null && list.size() > 0) {
+        long l = System.currentTimeMillis();
+        for (QueryResultsWrapper.RowRecord queryResult : list) {
+          Map<String, Object> entity = queryResult.getFieldValues();
 
-        for (String key : entity.keySet()) {
-          if (key.equals(primaryFieldName)) {
-            continue;
-          }
-          if (deletedFields.contains(NameUtils.unescape(key))) {
-            continue;
-          }
-
-          String path;
-          if (isDummy(databaseName) && !isDummyEscape) {
-            path = PathUtils.getPathUnescaped(databaseName, collectionName, key);
-          } else {
-            path =
-                PathUtils.getPathUnescaped(databaseName, collectionName, NameUtils.unescape(key));
-          }
-
-          if (isDummy(databaseName) && patterns != null) {
-            if (matchedKeys.contains(key)) {
-            } else if (notMatchedKeys.contains(key)) {
+          for (String key : entity.keySet()) {
+            if (key.equals(primaryFieldName)) {
               continue;
+            }
+            if (deletedFields.contains(NameUtils.unescape(key))) {
+              continue;
+            }
+
+            String path;
+            if (isDummy(databaseName) && !isDummyEscape) {
+              path = PathUtils.getPathUnescaped(databaseName, collectionName, key);
             } else {
-              if (PathUtils.match(path, patterns)) {
-                matchedKeys.add(key);
-              } else {
-                notMatchedKeys.add(key);
+              path =
+                  PathUtils.getPathUnescaped(databaseName, collectionName, NameUtils.unescape(key));
+            }
+
+            if (isDummy(databaseName) && patterns != null) {
+              if (matchedKeys.contains(key)) {
+              } else if (notMatchedKeys.contains(key)) {
                 continue;
+              } else {
+                if (PathUtils.match(path, patterns)) {
+                  matchedKeys.add(key);
+                } else {
+                  notMatchedKeys.add(key);
+                  continue;
+                }
               }
             }
-          }
 
-          long keyValue;
-          if (entity.get(primaryFieldName) instanceof String) {
-            keyValue = stringToKey((String) entity.get(primaryFieldName));
-          } else {
-            keyValue = (Long) entity.get(primaryFieldName);
-          }
-
-          DataType type = pathToDataType.get(path);
-          if (type == null) {
-            if (PathUtils.getPathSystem(client, pathSystem).getColumn(path) != null) {
-              type = pathSystem.getColumn(path).getDataType();
+            long keyValue;
+            if (entity.get(primaryFieldName) instanceof String) {
+              keyValue = stringToKey((String) entity.get(primaryFieldName));
             } else {
-              type = DataTransformer.fromObject(entity.get(key));
+              keyValue = (Long) entity.get(primaryFieldName);
             }
-            pathToDataType.put(path, type);
-          }
 
-          pathToMap
-              .computeIfAbsent(path, k -> new HashMap<>())
-              .put(keyValue, objToDeterminedType(entity.get(key), type));
+            DataType type = pathToDataType.get(path);
+            if (type == null) {
+              if (PathUtils.getPathSystem(client, pathSystem).getColumn(path) != null) {
+                type = pathSystem.getColumn(path).getDataType();
+              } else {
+                type = DataTransformer.fromObject(entity.get(key));
+              }
+              pathToDataType.put(path, type);
+            }
+
+            pathToMap
+                .computeIfAbsent(path, k -> new HashMap<>())
+                .put(keyValue, objToDeterminedType(entity.get(key), type));
+          }
         }
+        if (list.size() < MILVUS_BATCH_SIZE) {
+          break;
+        }
+        list = iterator.next();
       }
-      if (list.size() < MILVUS_BATCH_SIZE) {
-        iterator.close();
-        break;
-      }
-      list = iterator.next();
+    } finally {
+      // Empty results, exact batch multiples and exceptions must also release
+      // the SDK iterator cache; they do not pass through the short-batch branch.
+      iterator.close();
     }
     return pathToMap;
   }

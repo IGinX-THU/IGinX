@@ -29,20 +29,24 @@ sed -i "s/restPort=[0-9]\+/restPort=$2/g" $3/conf/config.properties
 sh -c "chmod +x $3/sbin/start_iginx.sh"
 
 python3 -VV
+log_file="iginx-$1.log"
+# Truncate synchronously so a previous process cannot satisfy the readiness check.
+: > "$log_file"
 bash -c "nohup $3/sbin/start_iginx.sh > iginx-$1.log 2>&1 &"
 
 sh -c "sleep 3"
 
-log_file="iginx-$1.log"
 timeout=30
 interval=2
 
 elapsed_time=0
-while [ $elapsed_time -lt $timeout ]; do
-  last_lines=$(tail -n 20 "$log_file")
-  if echo "$last_lines" | grep -q "IGinX is now in service......"; then
+while true; do
+  if grep -Fq "IGinX is now in service......" "$log_file"; then
     echo "IGinX启动成功"
     exit 0
+  fi
+  if [ $elapsed_time -ge $timeout ]; then
+    break
   fi
   sleep $interval
   elapsed_time=$((elapsed_time + interval))

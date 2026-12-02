@@ -118,6 +118,22 @@ public class TriggerTest {
   }
 
   @Test
+  public void testBoundedScheduledRegressionHasExactlyThreeFireTimes() throws ParseException {
+    Trigger trigger =
+        make("every 5 second starts '2099-02-03 12:00:00' ends '2099-02-03 12:00:11'");
+    Date first = DATE_TIME_FORMAT.parse("2099-02-03 12:00:00");
+    Date previous = new Date(first.getTime() - 1);
+    for (int execution = 0; execution < 3; execution++) {
+      Date next = trigger.getFireTimeAfter(previous);
+      assertEquals(new Date(first.getTime() + execution * 5000L), next);
+      previous = next;
+    }
+    assertNull(
+        "The completed schedule must not produce a fourth output row",
+        trigger.getFireTimeAfter(previous));
+  }
+
+  @Test
   public void testEveryTriggerWithTimeBounds() throws ParseException, InterruptedException {
     String schedule = "every 5 second starts '23:59:53' ends '23:59:59'";
 

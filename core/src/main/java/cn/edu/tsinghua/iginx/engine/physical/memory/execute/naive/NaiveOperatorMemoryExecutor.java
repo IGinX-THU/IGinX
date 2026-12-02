@@ -33,6 +33,7 @@ import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtil
 import static cn.edu.tsinghua.iginx.engine.shared.Constants.*;
 import static cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils.isCanUseSetQuantifierFunction;
 import static cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUtils.getHash;
+import static cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUtils.isNumericType;
 import static cn.edu.tsinghua.iginx.sql.SQLConstant.DOT;
 
 import cn.edu.tsinghua.iginx.conf.Config;
@@ -2037,9 +2038,13 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     boolean needTypeCast =
         checkNeedTypeCast(tableA.getRows(), tableB.getRows(), joinPathA, joinPathB);
 
-    // 扫描右表建立哈希表
+    // Hash every correlated column. Using only the first column makes EXISTS/NOT EXISTS
+    // scan huge buckets when that column has few distinct values (for example TPC-H Q21).
+    boolean compositeKey = extraJoinPaths.size() > 1;
     HashMap<Integer, List<Row>> rowsBHashMap =
-        establishHashMap(tableB.getRows(), joinPathB, needTypeCast);
+        compositeKey
+            ? establishCorrelatedHashMap(tableB.getRows(), extraJoinPaths)
+            : establishHashMap(tableB.getRows(), joinPathB, needTypeCast);
 
     // 计算连接之后的header
     Header newHeader = constructNewHead(tableA.getHeader(), markJoin.getMarkColumn());
@@ -2049,12 +2054,15 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     tableScan:
     for (Row rowA : tableA.getRows()) {
       Value value = rowA.getAsValue(joinPathA);
-      if (value.isNull()) {
+      if (!compositeKey && value.isNull()) {
         continue;
       }
-      int hash = getHash(value, needTypeCast);
+      Integer hash =
+          compositeKey
+              ? correlatedHash(rowA, extraJoinPaths)
+              : Integer.valueOf(getHash(value, needTypeCast));
 
-      if (rowsBHashMap.containsKey(hash)) {
+      if (hash != null && rowsBHashMap.containsKey(hash)) {
         for (Row rowB : rowsBHashMap.get(hash)) {
           if (!equalOnSpecificPaths(rowA, rowB, extraJoinPaths)) {
             continue;
@@ -2074,6 +2082,34 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       transformedRows.add(unmatchedRow);
     }
     return new Table(newHeader, transformedRows);
+  }
+
+  private static HashMap<Integer, List<Row>> establishCorrelatedHashMap(
+      List<Row> rows, List<String> paths) {
+    HashMap<Integer, List<Row>> result = new HashMap<>();
+    for (Row row : rows) {
+      Integer hash = correlatedHash(row, paths);
+      if (hash != null) result.computeIfAbsent(hash, key -> new ArrayList<>()).add(row);
+    }
+    return result;
+  }
+
+  private static Integer correlatedHash(Row row, List<String> paths) {
+    int hash = 1;
+    for (String path : paths) {
+      Value value = row.getAsValue(path);
+      // A null equality key cannot satisfy a correlation. Preserve the left row as
+      // unmatched instead of comparing null values or dropping it from a mark join.
+      if (value.isNull()) return null;
+      // Match ValueUtils.compare: binary values compare as strings, numeric types
+      // may compare after conversion to double. Hash collisions are checked below.
+      int valueHash =
+          value.getDataType() == DataType.BINARY
+              ? value.getBinaryVAsString().hashCode()
+              : getHash(value, isNumericType(value));
+      hash = 31 * hash + valueHash;
+    }
+    return hash;
   }
 
   private static void writeToNewRow(Object[] values, Row row, Map<Field, Integer> fieldIndices) {

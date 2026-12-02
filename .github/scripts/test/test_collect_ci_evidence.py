@@ -15,7 +15,15 @@ class EvidenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "pom.xml").write_text('<project><modules><module>test</module></modules></project>')
-            evidence = ["test/target/surefire-reports/TEST-example.xml",
+            evidence = [".github/actions/service/redis/6379/redis.log",
+                        "neo4j_instances/7687/logs/debug.log",
+                        "neo4j_instances/7688/conf/neo4j.conf", "neo4j7687.log",
+                        "neo4j7687-error.log", "neo4j7687.pid",
+                        "influxdb2-2.0.7-darwin-amd64/influxdb.log",
+                        "influxdb2-2.0.7-darwin-amd64/influxdb.pid",
+                        "influxdb2-2.0.7-darwin-amd64-8088/influxdb_8088.log",
+                        "influxdb2-2.0.7-windows-amd64-8087/logs/db-error.log",
+                        "test/target/surefire-reports/TEST-example.xml",
                         ".ci-diagnostics/UDFIT/jstack-1.txt",
                         "target/ci-diagnostics/legacy/attempt-1.log",
                         "test/target/security-acceptance/node-0/node.log", "iginx-6888.log"]

@@ -84,13 +84,34 @@ def download_failure(output):
     if re.search(r"Failures:\s*[1-9]|Errors:\s*[1-9]|<<< FAILURE|There are test failures", output):
         return False
     resolution_error = bool(re.search(
-        r"\[ERROR\].*(Could not transfer|Could not resolve dependencies|PluginResolutionException|PluginVersionResolutionException)",
+        r"\[ERROR\].*(Could not transfer|Could not resolve dependencies|Could not collect dependencies|PluginResolutionException|PluginVersionResolutionException)",
         output))
+    # Dependency collection can fail before any artifact is downloaded when
+    # version-range metadata is unavailable. The existing -U retry refreshes it.
     # Prefix lookup reports the transfer error as a warning, then a different
     # final exception. Require that transfer evidence so a misspelled goal is not retried.
     prefix_download_error = ("NoPluginFoundForPrefixException" in output and bool(re.search(
         r"\[WARNING\].*Could not transfer (artifact|metadata)", output)))
-    return resolution_error or prefix_download_error
+    return resolution_error or prefix_download_error or central_missing_artifact(output)
+
+
+def central_origin(url_text):
+    try:
+        url = urlsplit(url_text)
+        return (url.scheme == "https" and url.hostname == "repo.maven.apache.org"
+                and url.username is None and url.password is None and url.port in (None, 443))
+    except ValueError:
+        return False
+
+
+def central_missing_artifact(output):
+    # Hosted runners have also received "not found" for long-published releases.
+    # Require the failing artifact's actual repository, not an unrelated URL in a log.
+    for line in output.splitlines():
+        match = re.search(r"\[ERROR\]\s+Could not find artifact \S+ in central \((https?://[^)\s]+)\)", line)
+        if match and central_origin(match.group(1)):
+            return True
+    return False
 
 
 def central_rate_limited(output):
@@ -103,19 +124,13 @@ def central_rate_limited(output):
         if not re.search(r"\b(?:status(?:\s+code)?|HTTP)\s*:\s*429\b|\bHTTP\s+429\b", line, re.IGNORECASE):
             continue
         for match in re.finditer(r"https?://[^\s()<>\"']+", line):
-            try:
-                url = urlsplit(match.group(0).rstrip(",;"))
-                if (url.scheme == "https" and url.hostname == "repo.maven.apache.org"
-                        and url.username is None and url.password is None and url.port in (None, 443)):
-                    return True
-            except ValueError:
-                # Malformed hosts or ports must not select a different repository.
-                continue
+            if central_origin(match.group(0).rstrip(",;")):
+                return True
     return False
 
 
 def retry_command(command, output):
-    # A shared hosted-runner address can remain rate limited for every retry.
+    # A shared runner address/CDN route can fail for every retry to the same origin.
     # Switch only Central downloads to its documented Google-hosted mirror;
     # never retry an assertion or change a developer's Maven settings.
     maven = Path(command[0]).name.lower() in {"mvn", "mvn.cmd", "mvn.bat"}
@@ -124,15 +139,20 @@ def retry_command(command, output):
     if maven and not any(arg in {"-U", "--update-snapshots"} for arg in command):
         command = [command[0], "-U", *command[1:]]
     if (os.environ.get("GITHUB_ACTIONS") == "true" and maven
-            and central_rate_limited(output)
+            and (central_rate_limited(output) or central_missing_artifact(output))
             and not any(arg in {"-s", "--settings"} for arg in command)):
         settings = Path(__file__).resolve().parents[2] / "maven-central-mirror.xml"
-        print("Maven Central returned 429; using its Google-hosted mirror for the bounded retry", flush=True)
+        print("Maven Central could not serve the artifact; using its Google-hosted mirror for the bounded retry", flush=True)
         return [command[0], "--settings", str(settings), *command[1:]]
     return command
 
 
 def run(command, timeout, label, retries=0, root=None):
+    # GitHub consumes UTF-8, but Windows Python may inherit cp1252. A decoding
+    # error in this thread closes the child's pipe and corrupts its exit status.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     root = Path(root) if root else Path(__file__).resolve().parents[3]
     label = re.sub(r"[^A-Za-z0-9_.-]", "_", label)[:80]
     # Maven clean removes every module's target directory, including the root one.
