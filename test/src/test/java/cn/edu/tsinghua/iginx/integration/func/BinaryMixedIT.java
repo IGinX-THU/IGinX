@@ -379,7 +379,7 @@ public class BinaryMixedIT {
   @Test
   public void testVectorDBBatches() throws SessionException {
     Assume.assumeTrue(engine.equals("VectorDB"));
-    int rows = 2500;
+    int rows = 12000;
     long[] keys = new long[rows];
     Object[] binaryValues = new Object[rows];
     Object[] longValues = new Object[rows];
@@ -401,11 +401,25 @@ public class BinaryMixedIT {
     assertColumn(expected, result, "binmix.v.b");
 
     Controller.clearData(session);
-    insertRow("binmix.v.b", 1, bytes(0x80));
-    assertColumn(
-        Collections.singletonMap(1L, bytes(0x80)),
-        session.executeSql("SELECT b FROM binmix.v;"),
-        "binmix.v.b");
+    int largeRows = 2000;
+    long[] largeKeys = new long[largeRows];
+    Object[] largeValues = new Object[largeRows];
+    Map<Long, byte[]> expectedLarge = new TreeMap<>();
+    for (int i = 0; i < largeRows; i++) {
+      byte[] value = new byte[4096];
+      Arrays.fill(value, (byte) 0xFF);
+      value[0] = (byte) i;
+      value[1] = (byte) (i >> 8);
+      largeKeys[i] = i;
+      largeValues[i] = value;
+      expectedLarge.put((long) i, value);
+    }
+    session.insertColumnRecords(
+        Collections.singletonList("binmix.v.b"),
+        largeKeys,
+        new Object[] {largeValues},
+        Collections.singletonList(DataType.BINARY));
+    assertColumn(expectedLarge, session.executeSql("SELECT b FROM binmix.v;"), "binmix.v.b");
   }
 
   /** 存量 collection（无二进制字段）只能继续存字符串；其他节点按旧 schema 重建 collection 后，本节点的缓存在写入失败时失效 */
@@ -451,7 +465,6 @@ public class BinaryMixedIT {
       Map<String, Object> entity = rows.get(0).getEntity();
       assertEquals("text", entity.get(MILVUS_DATA_FIELD_NAME));
       assertFalse(entity.toString(), entity.containsKey(MILVUS_DATA_BIN_FIELD_NAME));
-      assertFalse(entity.toString(), entity.containsKey(MILVUS_DATA_LEN_FIELD_NAME));
 
       assertInsertFails(path, bytes(0x80));
       assertColumn(

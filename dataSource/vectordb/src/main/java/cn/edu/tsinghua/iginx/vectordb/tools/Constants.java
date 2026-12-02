@@ -97,22 +97,17 @@ public class Constants {
 
   public static final String MILVUS_DATA_FIELD_NAME = "VECTORDBDATA";
 
-  /** BINARY 列存二进制的字段，同时作为该 collection 唯一的向量字段。 */
+  /** BINARY 列存二进制的 Array<Int8> 字段，文本行为空数组。 */
   public static final String MILVUS_DATA_BIN_FIELD_NAME = "VECTORDBDATABIN";
 
-  /** 二进制的实际字节数，文本行为 0。 */
-  public static final String MILVUS_DATA_LEN_FIELD_NAME = "VECTORDBDATALEN";
-
   public static final int MILVUS_BINARY_MAX_BYTES = 4096;
-
-  public static final int MILVUS_BINARY_DIMENSION = MILVUS_BINARY_MAX_BYTES * 8;
 
   public static final int MILVUS_INDEX_PARAM_NLIST = 8;
 
   public static final long MILVUS_BATCH_SIZE = 10000L;
 
-  /** 二进制 collection 每行固定携带 4 KiB 向量，读写批大小需要更小以避开 gRPC 消息上限。 */
-  public static final long MILVUS_BINARY_BATCH_SIZE = 1000L;
+  /** 二进制 collection 单次 upsert 的估算字节上限，需低于 gRPC 默认的 64 MiB 消息上限。 */
+  public static final long MILVUS_BINARY_UPSERT_MAX_BYTES = 16L * 1024 * 1024;
 
   /** 获取字段列表时，检查动态字段记录数量 */
   public static final long MILVUS_DYNAMIC_TEST_SIZE = 1000L;

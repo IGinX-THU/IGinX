@@ -140,18 +140,16 @@ public class MilvusStorage implements IStorage {
         boolean withBinaryField =
             dataType == DataType.BINARY
                 && BinaryFieldUtils.hasBinaryField(client, databaseName, collectionNameEscaped);
-        int batchSize =
-            (int)
-                Math.min(
-                    data.getKeySize(),
-                    withBinaryField ? MILVUS_BINARY_BATCH_SIZE : MILVUS_BATCH_SIZE);
+        int batchSize = (int) Math.min(data.getKeySize(), MILVUS_BATCH_SIZE);
 
         int cnt = 0;
         int rowIndex = 0;
         while (cnt < data.getKeySize()) {
           int size = Math.min(data.getKeySize() - cnt, batchSize);
           List<JsonObject> rowData = new ArrayList<>();
-          for (int i = cnt; i < cnt + size; i++) {
+          long rowDataBytes = 0;
+          int i = cnt;
+          for (; i < cnt + size && rowDataBytes < MILVUS_BINARY_UPSERT_MAX_BYTES; i++) {
             JsonObject row = new JsonObject();
             Object obj;
             if (data instanceof RowDataView) {
@@ -172,10 +170,10 @@ public class MilvusStorage implements IStorage {
               continue;
             }
             if (withBinaryField) {
-              BinaryFieldUtils.addBinaryValue(row, (byte[]) obj);
-              row.addProperty(MILVUS_PRIMARY_FIELD_NAME, data.getKey(i));
-              rowData.add(row);
-            } else if (MilvusClientUtils.addProperty(row, MILVUS_DATA_FIELD_NAME, obj, dataType)) {
+              rowDataBytes += BinaryFieldUtils.addBinaryValue(row, (byte[]) obj);
+            }
+            if (withBinaryField
+                || MilvusClientUtils.addProperty(row, MILVUS_DATA_FIELD_NAME, obj, dataType)) {
               row.addProperty(MILVUS_PRIMARY_FIELD_NAME, data.getKey(i));
               row.add(
                   MILVUS_VECTOR_FIELD_NAME,
@@ -204,7 +202,7 @@ public class MilvusStorage implements IStorage {
             completionService.submit(task);
             taskCount++;
           }
-          cnt += size;
+          cnt = i;
         }
       }
 

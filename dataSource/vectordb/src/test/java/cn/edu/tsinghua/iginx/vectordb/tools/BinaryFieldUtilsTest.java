@@ -24,26 +24,25 @@ import static org.junit.Assert.*;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.Test;
 
 public class BinaryFieldUtilsTest {
 
-  /** 模拟 SDK 的返回：写入整行向量后不 flip。 */
+  /** 模拟 SDK 的返回：Int8 数组返回为有符号 Integer 列表。 */
   private static Map<String, Object> toEntity(JsonObject row) {
-    JsonArray vector = row.getAsJsonArray(MILVUS_DATA_BIN_FIELD_NAME);
-    assertEquals(MILVUS_BINARY_MAX_BYTES, vector.size());
-    ByteBuffer buffer = ByteBuffer.allocate(vector.size());
-    for (int i = 0; i < vector.size(); i++) {
-      buffer.put(vector.get(i).getAsByte());
+    JsonArray array = row.getAsJsonArray(MILVUS_DATA_BIN_FIELD_NAME);
+    List<Integer> elements = new ArrayList<>();
+    for (int i = 0; i < array.size(); i++) {
+      elements.add(array.get(i).getAsInt());
     }
     Map<String, Object> entity = new HashMap<>();
     entity.put(MILVUS_DATA_FIELD_NAME, row.get(MILVUS_DATA_FIELD_NAME).getAsString());
-    entity.put(MILVUS_DATA_BIN_FIELD_NAME, buffer);
-    entity.put(MILVUS_DATA_LEN_FIELD_NAME, row.get(MILVUS_DATA_LEN_FIELD_NAME).getAsInt());
+    entity.put(MILVUS_DATA_BIN_FIELD_NAME, elements);
     return entity;
   }
 
@@ -57,8 +56,8 @@ public class BinaryFieldUtilsTest {
   public void textRoundTrip() {
     byte[] text = "中文 abc\r\n".getBytes(StandardCharsets.UTF_8);
     JsonObject row = new JsonObject();
-    BinaryFieldUtils.addBinaryValue(row, text);
-    assertEquals(0, row.get(MILVUS_DATA_LEN_FIELD_NAME).getAsInt());
+    assertEquals(text.length, BinaryFieldUtils.addBinaryValue(row, text));
+    assertEquals(0, row.getAsJsonArray(MILVUS_DATA_BIN_FIELD_NAME).size());
     assertArrayEquals(text, roundTrip(text));
     assertArrayEquals(new byte[0], roundTrip(new byte[0]));
   }
@@ -66,6 +65,10 @@ public class BinaryFieldUtilsTest {
   @Test
   public void binaryRoundTrip() {
     byte[] trailingZero = {(byte) 0x89, 'P', 'N', 'G', 0, 0};
+    JsonObject row = new JsonObject();
+    BinaryFieldUtils.addBinaryValue(row, trailingZero);
+    assertEquals("", row.get(MILVUS_DATA_FIELD_NAME).getAsString());
+    assertEquals(trailingZero.length, row.getAsJsonArray(MILVUS_DATA_BIN_FIELD_NAME).size());
     assertArrayEquals(trailingZero, roundTrip(trailingZero));
 
     byte[] full = new byte[MILVUS_BINARY_MAX_BYTES];
@@ -80,14 +83,5 @@ public class BinaryFieldUtilsTest {
     byte[] bytes = new byte[MILVUS_BINARY_MAX_BYTES + 1];
     bytes[0] = (byte) 0xFF;
     BinaryFieldUtils.addBinaryValue(new JsonObject(), bytes);
-  }
-
-  @Test
-  public void readPrefixIgnoresBufferPosition() {
-    ByteBuffer buffer = ByteBuffer.allocate(4);
-    buffer.put(new byte[] {1, 2, 3, 4});
-    assertEquals(buffer.limit(), buffer.position());
-    assertArrayEquals(new byte[] {1, 2}, BinaryFieldUtils.readPrefix(buffer, 2));
-    assertEquals(4, buffer.position());
   }
 }
