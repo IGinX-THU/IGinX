@@ -14,8 +14,8 @@ GROUPS = {
     "entry": "MemTableQueueNotificationTest,SecurityPortTest,SecurityConfigTest,SessionManagerTest,ResultResponseTest,UserChangeTrackerTest,StatementAuthTableTest,UploadRegistryTest,SecurityConfigAcceptanceIT,SqlSecurityAcceptanceIT,PermissionMatrixIT,CodeRegistrationIT,ReservedPrefixAcceptanceIT,InternalRequestIT",
     "gateways": "RestSecurityAcceptanceIT,RootPasswordIT,MqttSecurityAcceptanceIT,MqttLegacyIT",
     "metadata": "ZkAclTest,ZooKeeperMembershipTest,ZkSecurityAcceptanceIT,ZkRollingMigrationIT,StartupScriptIT",
-    "cluster": "NaivePolicyReplicaTest,InternalAuthTest,SessionRevokeAcceptanceIT,ClusterRegressionAcceptanceIT,ReplicaNumIT,FsEngineAuthIT",
-    "etcd": "EtcdAuthIT,EtcdClusterAuthIT,SessionRevokeAcceptanceIT,ClusterRegressionAcceptanceIT",
+    "cluster": "PhysicalTaskCancellationTest,InFlightRevocationAcceptanceIT,NaivePolicyReplicaTest,InternalAuthTest,SessionRevokeAcceptanceIT,ClusterRegressionAcceptanceIT,ReplicaNumIT,FsEngineAuthIT",
+    "etcd": "InFlightRevocationAcceptanceIT,EtcdAuthIT,EtcdClusterAuthIT,SessionRevokeAcceptanceIT,ClusterRegressionAcceptanceIT",
 }
 MODULES = ["shared", "core", "dataSource/filesystem"]
 STAGE = json.loads((ROOT / "docs/quickStarts/security-patch-stage.json").read_text(encoding="utf-8"))
@@ -59,6 +59,9 @@ def verify(group):
                 executed[key] = float(case.get("time", 0))
     found = {key.split("#")[0] for key in executed}
     assert found == classes, f"Missing reports: {classes - found}"
+    if "InFlightRevocationAcceptanceIT" in classes:
+        from inflight_reports import verify_inflight
+        verify_inflight(ROOT, "etcd" if group == "etcd" else "zookeeper")
     cases = []
     for row in matrix():
         required = [r for r in row["tests"] if r.split("#")[0] in classes]
@@ -78,6 +81,13 @@ def main():
     args = parser.parse_args()
     matrix()
     if not args.verify_only:
+        for module in MODULES:
+            for name in GROUPS[args.group].split(","):
+                for report in (ROOT / module / "target/surefire-reports").glob("TEST-*." + name + ".xml"):
+                    report.unlink()
+        if "InFlightRevocationAcceptanceIT" in GROUPS[args.group].split(","):
+            backend = "etcd" if args.group == "etcd" else "zookeeper"
+            (ROOT / ("target/security-evidence/igt30-inflight-" + backend + ".json")).unlink(missing_ok=True)
         executable = shutil.which("mvn.cmd" if os.name == "nt" else "mvn")
         assert executable, "Maven is required"
         command = [executable, "-B", "-P!format", "-pl", "dependency,dataSource/filesystem", "-am", "test", "-DfailIfNoTests=false", "-Dtest=" + GROUPS[args.group], "-Duser.timezone=Asia/Shanghai"]
