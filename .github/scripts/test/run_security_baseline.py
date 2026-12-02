@@ -8,9 +8,10 @@ import shutil
 import subprocess
 import zipfile
 from jupiter_reports import clear_reports, filesystem_results, verify_jupiter
+import paired_controls
 
 ROOT = Path(__file__).resolve().parents[3]
-BASELINE = "51b58d9f6"
+BASELINE = "51b58d9f66643742ab37c66defe8d7634c4bedae"
 DIRECTORY = ROOT / "target/security-baseline"
 
 
@@ -38,7 +39,7 @@ def main():
         source.extractall(original)
     maven = shutil.which("mvn.cmd" if os.name == "nt" else "mvn")
     assert maven, "Maven is required"
-    run([maven, "-B", "-P!format", "-pl", "dependency,core,dataSource/filesystem", "-am", "test-compile", "-DskipTests"], original, "build-original.log")
+    run([maven, "-B", "-P!format", "-pl", "dependency,core,optimizer,dataSource/filesystem", "-am", "test-compile", "-DskipTests"], original, "build-original.log")
     if args.jupiter:
         command = [maven, "-B", "-P!format", "-pl", "dependency,dataSource/filesystem", "-am", "test-compile", "org.apache.maven.plugins:maven-surefire-plugin:3.5.2:test", "-Duser.timezone=Asia/Shanghai"]
         clear_reports(original)
@@ -53,6 +54,34 @@ def main():
     run([maven, "-B", "-P!format", "-pl", "dependency,dataSource/filesystem", "-am", "test", "-Dtest=BaselineNegativeControlsIT,MqttLegacyIT", "-DfailIfNoTests=false", "-Diginx.acceptance.baselineRoot=" + str(original)], ROOT, "counterexamples.log")
     import sys
     subprocess.run([sys.executable, str(ROOT / ".github/scripts/test/assert_test_reports.py"), "dataSource/filesystem/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.filesystem.security.BaselineNegativeControlsIT.xml:2", "dataSource/filesystem/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.filesystem.security.MqttLegacyIT.xml:1"], cwd=ROOT, check=True)
+    reports = ROOT / "dataSource/filesystem/target/surefire-reports"
+    for phase in ("before", "after"):
+        for group in paired_controls.GROUPS:
+            (DIRECTORY / (group + "-" + phase + ".jsonl")).unlink(missing_ok=True)
+        for name in paired_controls.METHODS:
+            (reports / ("TEST-cn.edu.tsinghua.iginx.filesystem.security." + name + ".xml")).unlink(missing_ok=True)
+        command = [maven, "-B", "-P!format", "-pl", "dependency,dataSource/filesystem", "-am", "test",
+                   "-DfailIfNoTests=false", "-Dtest=" + ",".join(paired_controls.METHODS), "-Duser.timezone=Asia/Shanghai"]
+        if phase == "before":
+            command.append("-Diginx.acceptance.baselineRoot=" + str(original))
+        run(command, ROOT, "paired-" + phase + ".log")
+        paired_controls.verify_reports(reports)
+        for name in paired_controls.METHODS:
+            shutil.copy2(reports / ("TEST-cn.edu.tsinghua.iginx.filesystem.security." + name + ".xml"),
+                         DIRECTORY / (name + "-" + phase + ".xml"))
+    reference = json.loads(paired_controls.REFERENCE.read_text(encoding="utf-8"))
+    assert reference["baseline"] == BASELINE
+    summary = paired_controls.verify(DIRECTORY, reference)
+    import hashlib
+    summary["server_classes"] = {}
+    for module, source in (("core", "cn/edu/tsinghua/iginx/IginxWorker.class"),
+                           ("optimizer", "cn/edu/tsinghua/iginx/physical/optimizer/naive/NaivePhysicalOptimizer.class")):
+        summary["server_classes"][module] = {
+            phase: hashlib.sha256((folder / module / "target/classes" / source).read_bytes()).hexdigest()
+            for phase, folder in (("before", original), ("after", ROOT))}
+        assert len(set(summary["server_classes"][module].values())) == 2, "Baseline classes were substituted"
+    (DIRECTORY / "paired-controls-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    print(f"{summary['controls']} exact runtime controls verified before and after the patch")
 
 
 if __name__ == "__main__":

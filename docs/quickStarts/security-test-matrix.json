@@ -16,7 +16,8 @@
       "tests": [
         "SecurityConfigTest#parseAndValidate",
         "SecurityConfigTest#permissionsAndEnvironment",
-        "SecurityConfigAcceptanceIT#igt02_environmentCannotOverrideSecretsOrLeakThem"
+        "SecurityConfigAcceptanceIT#igt02_environmentCannotOverrideSecretsOrLeakThem",
+        "PairedConfigurationControlsIT#everyInvalidSecurityConfigurationRejectsStartup"
       ],
       "design_steps": "分别用下面几种文件启动：合法的文件；口令不足 20 位（zookeeper.password、internal.secret 各试一次）；有账户而没有口令；文件对同组或其他用户可读（Unix）；zookeeper.acl 取值非法；internal.auth 取值非法；有 zookeeper.user 而没有 zookeeper.acl；internal.auth=required 而没有 internal.secret；有 internal.secret 而没有 internal.auth；有保留前缀而允许名单为空；出现不认识的键（把 reserved.prefixes 拼错）；空文件。文件在测试里现建并设权限。另用 System.setProperty 给一个与文件里同名的键（IGinX 的 EnvUtils 先读系统属性、再读环境变量，两种来源都不得覆盖安全配置文件）；分别只设 IGINX_HOME、另设 IGINX_CONF 指向别处的 config.properties",
       "expected": "合法的文件解析出各键；空文件进入安全模式而不设 ZooKeeper 账户与保留前缀，IG8 不生效；其余几种拒绝启动，日志写明哪一项不合格且不含口令本身；Windows 上对权限过宽的文件只警告、照常启动；同名的系统属性覆盖不了文件里的值；安全配置文件取自 config.properties 所在的目录；文件里的口令不出现在 Config 的任何字段里"
@@ -88,7 +89,8 @@
       "id": "IGT-10",
       "pr": 1,
       "tests": [
-        "SqlSecurityAcceptanceIT#igt10_unopenedSessionsEveryRpc"
+        "SqlSecurityAcceptanceIT#igt10_unopenedSessionsEveryRpc",
+        "PairedSessionControlsIT#invalidSessionsEveryEntryAndForeignResources"
       ],
       "design_steps": "用会话号 0、随机 64 位数、已关闭的会话号，对 Thrift 接口除 openSession 以外的全部 40 个方法各发一次请求（用反射遍历 IService.Iface，按方法名配一份最小的请求；四个带 SQL 的入口各带一条 SELECT 与一条 INSERT）",
       "expected": "全部 40 个方法一律返回未授权（状态码 ACCESS_DENY），包括 closeSession；存储中的数据、用户、存储引擎、已注册的函数与请求之前相同；debugInfo 被拒绝。接口新增方法而没有配请求时这条测试失败"
@@ -98,7 +100,8 @@
       "pr": 1,
       "tests": [
         "PermissionMatrixIT#igt11_fiveRolesEverySqlStatement",
-        "PermissionMatrixIT#igt11_fiveRolesEveryRpc"
+        "PermissionMatrixIT#igt11_fiveRolesEveryRpc",
+        "PairedPermissionControlsIT#everyDeniedSqlAndRpcCellHasAPairedRuntimeControl"
       ],
       "design_steps": "建五个账户：只有 Read、只有 Write、Read 与 Write、Admin、Cluster。每个账户对附录 A 第一张表的每一种语句类型（NULL 除外，共 34 种）各执行一条语句，对第二张表的每一个接口方法（openSession 与 debugInfo 除外，共 39 个）各调用一次；Java 客户端没有封装的方法用原始的 Thrift 客户端调用",
       "expected": "结果与附录 A 一致：有权限的成功；没有的返回未授权且没有副作用（写入读不到、配置值不变、用户与存储引擎不变）。用户管理与存储引擎管理这几格在补丁之前就通过（F4）"
@@ -107,7 +110,8 @@
       "id": "IGT-12",
       "pr": 1,
       "tests": [
-        "SqlSecurityAcceptanceIT#igt12_compositeAndUploadOwnership"
+        "SqlSecurityAcceptanceIT#igt12_compositeAndUploadOwnership",
+        "PairedSessionControlsIT#invalidSessionsEveryEntryAndForeignResources"
       ],
       "design_steps": "只有 Write 的账户执行 INSERT INTO … SELECT；只有 Read 的执行 EXPLAIN SELECT、导出；只有 Read 的执行 LOAD DATA … AS CSV 与 uploadFileChunk；只有 Write 的账户经 loadCSV 的入口发一条 SELECT；只有 Read 的账户经 loadUDF 的入口发一条 INSERT；有 Write 的账户在会话 B 里对会话 A 已上传的文件名调用 uploadFileChunk 续写；有 Write 的账户调用 loadCSV，csvFileName 分别取含“..”与路径分隔符的名字、指向 conf/security.properties 的名字，以及另一个会话上传的文件名",
       "expected": "第一条被拒绝（要 Read 与 Write）；第二条成功；第三条被拒绝（要 Write）；第四条按语句本身的类型检查，被拒绝；经 loadUDF 的 INSERT 同样按语句类型被拒绝；会话 B 的续写被拒绝，A 上传的文件内容不变；loadCSV 的三种文件名都被拒绝，目标文件还在、内容不变，返回的错误里不含文件内容"
@@ -116,7 +120,8 @@
       "id": "IGT-13",
       "pr": 1,
       "tests": [
-        "SqlSecurityAcceptanceIT#igt13_queryOwnershipAndClose"
+        "SqlSecurityAcceptanceIT#igt13_queryOwnershipAndClose",
+        "PairedSessionControlsIT#invalidSessionsEveryEntryAndForeignResources"
       ],
       "design_steps": "账户 A 执行带 fetchSize 的查询，得到 queryId；账户 B 的会话用这个 queryId 取结果，再用 B 的会话号加这个 queryId 调用 closeStatement；另用会话号 0 与一个随机的 64 位数调用 closeSession；A 取完；A 关闭会话后再取",
       "expected": "B 的两次调用都被拒绝，A 的查询不受影响；用没有打开的会话号调用 closeSession 被拒绝，A 的会话不受影响；A 能取完全部结果；关闭之后被拒绝"
@@ -125,7 +130,8 @@
       "id": "IGT-14",
       "pr": 1,
       "tests": [
-        "SqlSecurityAcceptanceIT#igt14_sessionListingRequiresAdmin"
+        "SqlSecurityAcceptanceIT#igt14_sessionListingRequiresAdmin",
+        "PairedPermissionControlsIT#everyDeniedSqlAndRpcCellHasAPairedRuntimeControl"
       ],
       "design_steps": "非 Admin 的账户执行 SHOW SESSIONID 并调用 showSessionID；Admin 同样操作",
       "expected": "非 Admin 被拒绝；Admin 可以"
@@ -134,7 +140,8 @@
       "id": "IGT-15",
       "pr": 1,
       "tests": [
-        "SqlSecurityAcceptanceIT#igt15_configAndSecrets"
+        "SqlSecurityAcceptanceIT#igt15_configAndSecrets",
+        "PairedPermissionControlsIT#everyDeniedSqlAndRpcCellHasAPairedRuntimeControl"
       ],
       "design_steps": "非 Admin 执行 SHOW CONFIG、SHOW CONFIG \"password\"、SET CONFIG；Admin 执行 SHOW CONFIG 与 SET CONFIG；Admin 执行 SET CONFIG \"reserved.prefixes\" \"x\" 与 SET CONFIG \"zookeeper.password\" \"x\"；最后读 IGinX 的日志文件",
       "expected": "非 Admin 一律被拒绝，配置值不变；Admin 成功，输出与不打补丁时相同；安全配置文件里的口令（zookeeper.password、etcd.password、internal.secret）在 SHOW CONFIG 的输出里都搜不到，Config 里没有与安全配置文件同名的字段；两条 SET CONFIG 都失败（Config 里没有这些项），保留前缀照旧生效；日志文件里搜不到安全配置文件里的任何口令"
@@ -145,7 +152,8 @@
       "tests": [
         "CodeRegistrationIT#igt16_registrationAndJobPermissionsThroughSqlAndRpc",
         "CodeRegistrationIT#igt16_deniedDirectoryRegistrationDoesNotInvokePip",
-        "CodeRegistrationIT#igt16_backgroundRegistrationSurvivesSubmitterDisconnect"
+        "CodeRegistrationIT#igt16_backgroundRegistrationSurvivesSubmitterDisconnect",
+        "PairedPermissionControlsIT#everyDeniedSqlAndRpcCellHasAPairedRuntimeControl"
       ],
       "design_steps": "只有 Read 的账户执行 SHOW FUNCTIONS、查询作业状态与可选的作业；Read 与 Write 的普通账户执行 CREATE FUNCTION（本地路径与远程上传两种）、loadUDF、DROP FUNCTION、COMMIT TRANSFORM JOB、取消作业，SQL 与原始的 Thrift 方法各一遍；只有 Admin 的账户做同样的注册、删除、提交与取消；root 做全部操作",
       "expected": "只读的三种查询成功；普通账户的注册、删除、提交与取消一律被拒绝，经 SQL 返回的也是拒绝而不是空结果，SHOW FUNCTIONS 前后相同，UDF 目录没有新文件，没有执行 pip；只有 Admin 的账户这五种操作全部成功，它执行三种查询被拒绝（要 Read）；root 全部成功"
@@ -154,7 +162,8 @@
       "id": "IGT-17",
       "pr": 3,
       "tests": [
-        "ReservedPrefixAcceptanceIT#igt17_explicitSqlAndRpcPaths"
+        "ReservedPrefixAcceptanceIT#igt17_explicitSqlAndRpcPaths",
+        "PairedReservedControlsIT#explicitWildcardCompositeAndCsvOperations"
       ],
       "design_steps": "保留前缀取 indagent、bigfile 与 sys.blob，允许名单取 indagent_data_*。不在允许名单的账户（Read 与 Write 的普通账户，以及 Admin 的 root）经 SQL 与有对应方法的会话接口：写、读、删 indagent.t.a，DELETE COLUMNS indagent.t.a，SHOW COLUMNS indagent.*，LOAD CSV 到 indagent.x，LOAD CSV 到 sys（只给路径，CSV 的表头里有一列 blob.c），INSERT INTO indagent.x SELECT …，INSERT INTO a.x SELECT … FROM indagent.t，带 indagent.t 的子查询，VALUE2META 三种写法（普通账户先在 a.paths 里写入字符串：SELECT VALUE2META(SELECT p FROM a.paths) FROM a.x, a.y，值为 indagent.t.a；… FROM *，值为 t.a；值为 *），同一条写入里一个普通路径加一个 indagent 下的路径，SELECT * FROM indagent.*，从 indagent.t 导出；bigfile 下同样一遍；再用允许名单账户做一遍",
       "expected": "前两轮除 VALUE2META 的第二、三种之外一律被拒绝且没有副作用，混合写入里的普通路径也没有写进去；表头里带保留前缀下列名的 LOAD CSV 整条被拒绝，其中的普通列也没有写入；VALUE2META 的第二种（FROM *，值为 t.a）与第三种（值为 *）不被拒绝，结果里没有保留前缀下的列；允许名单账户全部成功"
@@ -163,7 +172,8 @@
       "id": "IGT-18",
       "pr": 3,
       "tests": [
-        "ReservedPrefixAcceptanceIT#igt18_wildcardReadCountAndPagination"
+        "ReservedPrefixAcceptanceIT#igt18_wildcardReadCountAndPagination",
+        "PairedReservedControlsIT#explicitWildcardCompositeAndCsvOperations"
       ],
       "design_steps": "indagent 下 50 列、bigfile 下 5 列、sys.blob 下 3 列、sys.other 下 2 列、a 下 30 列；a、indagent、bigfile 下各有一列名为 c0。普通账户执行 SELECT * FROM *、SELECT count(*) FROM *、COUNT POINTS、SHOW COLUMNS、SHOW COLUMNS LIMIT 10 OFFSET 25、SHOW COLUMNS LIMIT 10 OFFSET 32、把 SHOW COLUMNS 写在 FROM 里、SELECT * FROM *.c0、SELECT * FROM sys.*，以及会话接口的 queryData、aggregateQuery、downsampleQuery、lastQuery、showColumns，路径分别取 [\"*\"] 与 [\"in*\"]（部分通配只能经会话接口发出，SQL 的语法里 * 只能独占一级）",
       "expected": "结果只含 a 下的 30 列与 sys.other 下的 2 列，共 32 列；计数只算这 32 列；SHOW COLUMNS LIMIT 10 OFFSET 25 正好返回 7 列，都不在保留前缀下，OFFSET 32 返回空（executeShowColumns 合并各引擎的结果时不排序，不断言是哪 7 列）；SELECT * FROM *.c0 只返回 a.c0；SELECT * FROM sys.* 只返回 sys.other 下的 2 列；路径取 [\"in*\"] 的各次调用返回空。允许名单账户看到 90 列，SHOW COLUMNS LIMIT 10 OFFSET 25 返回 10 列",
@@ -173,7 +183,8 @@
       "id": "IGT-19",
       "pr": 3,
       "tests": [
-        "ReservedPrefixAcceptanceIT#igt19_everyWildcardDeletePreservesData"
+        "ReservedPrefixAcceptanceIT#igt19_everyWildcardDeletePreservesData",
+        "PairedReservedControlsIT#explicitWildcardCompositeAndCsvOperations"
       ],
       "design_steps": "同样的数据。普通账户与 root 依次执行 DELETE FROM * WHERE key < 某值、DELETE COLUMNS *.c0、DELETE COLUMNS *、CLEAR DATA，以及会话接口的 deleteColumns([\"in*\"])、deleteColumns([\"*\"])、deleteDataInColumns([\"*\"], 起止键)",
       "expected": "a 与 sys.other 下的数据按各语句的语义被删除；indagent、bigfile 与 sys.blob 下的数据全部还在，允许名单账户读回逐列相同"
@@ -209,7 +220,8 @@
       "id": "IGT-23",
       "pr": 4,
       "tests": [
-        "RestSecurityAcceptanceIT#igt23_allDeclaredRoutesRejectMalformedCredentials"
+        "RestSecurityAcceptanceIT#igt23_allDeclaredRoutesRejectMalformedCredentials",
+        "PairedGatewayControlsIT#allRestRoutesAndMqttCredentialPermissionBoundaries"
       ],
       "design_steps": "安全模式，REST 只听 127.0.0.1。用反射列出 REST 资源类的全部方法与路径，对每一个分别不带 Authorization、带不存在的用户、带错误口令、Authorization 不是 Basic 方式、Basic 后面不是合法的 base64 或解码后没有冒号、带正确口令各发一次请求",
       "expected": "前五种一律返回 401，服务端不报 500，响应里不区分是哪一种，读回存储不变；带正确口令的按附录 A 第三张表处理。路径不在第三张表里，这条测试失败，所以以后新增 REST 路径必须补表"
@@ -227,7 +239,8 @@
       "id": "IGT-25",
       "pr": 4,
       "tests": [
-        "RestSecurityAcceptanceIT#igt25_fiveRolesEveryRestOperation"
+        "RestSecurityAcceptanceIT#igt25_fiveRolesEveryRestOperation",
+        "PairedGatewayControlsIT#allRestRoutesAndMqttCredentialPermissionBoundaries"
       ],
       "design_steps": "五个测试账户各用基本认证调用写入、查询、带 save_as 的查询、删除、删除指标、注解的增改查删与 Grafana 查询；再经会话接口做同样的事",
       "expected": "结果与附录 A 第三张表一致：没有权限的返回 403，读回存储不变；同一账户经 REST 与经会话接口的结论相同"
@@ -236,7 +249,8 @@
       "id": "IGT-26",
       "pr": 4,
       "tests": [
-        "RestSecurityAcceptanceIT#igt26_reservedPathsAndHundredRevocations"
+        "RestSecurityAcceptanceIT#igt26_reservedPathsAndHundredRevocations",
+        "PairedGatewayControlsIT#allRestRoutesAndMqttCredentialPermissionBoundaries"
       ],
       "design_steps": "不在允许名单的账户经 REST 写入、查询、删除 indagent.t.a，查询指标名带 * 的通配；允许名单账户做同样的事。然后改账户 u 的口令，用旧口令连续请求；另在 u 的一个长查询执行期间删除 u（重建 u 后重复，共 100 次）；最后由 Admin 执行 SHOW SESSIONID，与开始时比较",
       "expected": "前者显式路径被拒绝，通配的结果里没有保留前缀下的列；允许名单账户全部成功。改口令后旧口令立即返回 401；删除 u 之后 5 秒内 u 的请求一律被拒绝，正在执行的长查询可能被取消并返回错误，被取消的语句在 5 秒内返回，重复 100 次之后 IGinX 的工作线程数没有增长；连续请求（包括失败的）之后会话数没有增长"
@@ -254,7 +268,8 @@
       "id": "IGT-28",
       "pr": 4,
       "tests": [
-        "MqttSecurityAcceptanceIT#igt28_authPublishSubscribeAndDisconnect"
+        "MqttSecurityAcceptanceIT#igt28_authPublishSubscribeAndDisconnect",
+        "PairedGatewayControlsIT#allRestRoutesAndMqttCredentialPermissionBoundaries"
       ],
       "design_steps": "安全模式，enableMqtt=true，只听本机。分别不带账户、带错误口令、带正确口令连接；只有 Read 的账户、有 Write 的普通账户、允许名单账户各发布一条普通路径与一条 indagent 下路径的消息；任何账户（含 root）订阅 # 与某个具体主题，同时另一个客户端发布；客户端正常断开一次、不发 DISCONNECT 直接关掉套接字一次，之后由 Admin 查看会话",
       "expected": "前两种连接被拒绝；只有 Read 的发布写不进；普通账户的普通路径写入成功、indagent 下的写不进；允许名单账户两条都写入；订阅一律失败，订阅方收不到任何消息；被拒收的消息在日志里有记录；两种断开之后它的会话都已经关闭"
@@ -276,7 +291,9 @@
         "ResultResponseTest#earlyAccessDenialSurvivesThriftRoundTrip",
         "InFlightRevocationAcceptanceIT#igt30_threeNodesOriginalCallsCancelBeforeStorageRelease",
         "PhysicalTaskCancellationTest#interruptedWaitClosesLateStreamAndPreservesCancellation",
-        "PhysicalTaskCancellationTest#completedResultIsDeliveredToItsConsumer"
+        "PhysicalTaskCancellationTest#completedResultIsDeliveredToItsConsumer",
+        "PairedSessionControlsIT#invalidSessionsEveryEntryAndForeignResources",
+        "PairedCancellationControlsIT#originalCallHasARealBeforeAndAfterCounterexampleOnBothBackends"
       ],
       "design_steps": "三个 IGinX 节点。用户 u 在每个节点开 2 个会话，用户 v 各开 1 个。在节点 1 依次执行：GRANT 把 u 从 Read、Write 改为 Read；ALTER USER 改 u 的口令；DROP USER u。每次之后各节点每 100 毫秒用 u 的旧会话执行一条语句。其中一次在 u 的一个分页查询取到一半时变更。整组重复 20 次，ZooKeeper 与 etcd 两种元数据存储各做一遍",
       "expected": "每次变更后 5 秒内 u 在三个节点上的旧会话全部被拒绝，记下每个节点的实际时延与 20 次中的最大值；取到一半的查询此后取不到下一页；被取消的语句在 5 秒内返回，全部做完之后 IGinX 的工作线程数没有增长；v 始终不受影响；用新口令、新权限重新登录后行为符合新权限"
@@ -294,7 +311,8 @@
       "id": "IGT-32",
       "pr": 1,
       "tests": [
-        "SessionRevokeAcceptanceIT#igt32_foreignNodeSessionRejected"
+        "SessionRevokeAcceptanceIT#igt32_foreignNodeSessionRejected",
+        "PairedSessionControlsIT#invalidSessionsEveryEntryAndForeignResources"
       ],
       "design_steps": "把节点 1 上开的会话号拿到节点 2 使用",
       "expected": "被拒绝"
@@ -313,7 +331,8 @@
       "id": "IGT-34",
       "pr": 7,
       "tests": [
-        "FsEngineAuthIT#igt34_fourMethodsTwoInvalidCredentialsPreserveBothReplicas"
+        "FsEngineAuthIT#igt34_fourMethodsTwoInvalidCredentialsPreserveBothReplicas",
+        "PairedInternalControlsIT#allFourInternalMethodsRejectMissingAndIncorrectCredentials"
       ],
       "design_steps": "三个 IGinX 节点，安全模式，internal.auth=required，replicaNum 取 1，两个 FileSystem 存储引擎分在两个节点上，indagent 下有数据。用原始的 FileSystemRpc 客户端不带凭据连接存储引擎的端口，调用 getUnits、query、insert、delete；带错误的凭据再做一遍；然后经会话接口跨节点读写一次",
       "expected": "两遍的调用一律被拒绝，存储中的数据逐列不变；带正确凭据的 IGinX 节点之间读写正常"
@@ -332,7 +351,8 @@
       "pr": 8,
       "tests": [
         "ReplicaNumIT#igt36_firstStartPreservesConfiguredReplicasAndSurvivesPrimaryLoss",
-        "ReplicaNumIT#igt36_wildcardUsesReplicaAndFailsWhenEveryCopyIsOffline"
+        "ReplicaNumIT#igt36_wildcardUsesReplicaAndFailsWhenEveryCopyIsOffline",
+        "PairedReplicaControlsIT#insufficientEnginesCannotSilentlyReduceConfiguredCopies"
       ],
       "design_steps": "清空 ZooKeeper；三个 IGinX 节点的 storageEngineList 各只列自己的本地 FileSystem 引擎，replicaNum 都取 1。先只启动 6888：执行 SHOW REPLICA NUMBER，读 ZooKeeper 的 /replicaNum，查启动日志，再写一行。然后启动 6889、6890，在三个节点上各执行一次 SHOW REPLICA NUMBER，写入一批数据并读回；停掉其中一个分片的主存储单元所在的节点，再读这批数据。补丁之前先跑一遍，记下 SHOW REPLICA NUMBER 的返回值",
       "expected": "只有 6888 时 SHOW REPLICA NUMBER 返回 2，/replicaNum 为 1，日志里有一条可写引擎不足的警告；这时写入返回错误，消息写明存储引擎不足，元数据里没有生成分片。三个节点都启动之后三处都返回 2，写入成功、读回一致；停掉主存储单元所在的节点之后仍读得到（读的是副本）。补丁之前返回 1（F21 的运行验证）"
@@ -351,7 +371,8 @@
       "id": "IGT-40",
       "pr": 5,
       "tests": [
-        "ZkSecurityAcceptanceIT#igt40_41_42_allMetadataPathsAndPersistentLockParents"
+        "ZkSecurityAcceptanceIT#igt40_41_42_allMetadataPathsAndPersistentLockParents",
+        "PairedMetadataControlsIT#anonymousMetadataReadWriteDeleteAndRootCreation"
       ],
       "design_steps": "全新的 ZooKeeper，IGinX 带账户、creator 模式启动，建用户、存储引擎、UDF，并执行一次迁移命令的 apply（只有它收回根节点的建、删权限）。然后用不带账户的 Curator 客户端对 IGinX 用到的每个路径（第 2 章 F1、F3 的全部常量）做读数据、列子节点、建子节点、改数据、删除；在根节点下建节点；对 /lock 与各锁的父节点建、删子节点",
       "expected": "除根节点与 /zookeeper 的读之外一律 NoAuth；带账户的客户端全部成功；/lock、各锁的父节点与它们之间的中间节点都是持久节点（ephemeralOwner 为 0）"
@@ -360,7 +381,8 @@
       "id": "IGT-41",
       "pr": 5,
       "tests": [
-        "ZkSecurityAcceptanceIT#igt40_41_42_allMetadataPathsAndPersistentLockParents"
+        "ZkSecurityAcceptanceIT#igt40_41_42_allMetadataPathsAndPersistentLockParents",
+        "PairedMetadataControlsIT#anonymousMetadataReadWriteDeleteAndRootCreation"
       ],
       "design_steps": "建用户 u，口令为一个 24 位的随机串；不带账户的客户端遍历它能列出的全部节点并读出能读的数据；再对根节点与 IGinX 用到的每个路径调用 getACL",
       "expected": "任何读到的数据里都找不到 u 的口令；除根节点外 getACL 一律 NoAuth；根节点返回的访问控制里没有 IGinX 的 ZooKeeper 账户口令的摘要（测试按 digest 的算法算出摘要再去找）"
@@ -408,7 +430,8 @@
       "pr": 6,
       "tests": [
         "EtcdClusterAuthIT#igt50_authenticatedClusterWatchIsolationAndReversibleMigration",
-        "EtcdClusterAuthIT#authenticatedStatisticsReadTheSameKeysAsWrites"
+        "EtcdClusterAuthIT#authenticatedStatisticsReadTheSameKeysAsWrites",
+        "PairedMetadataControlsIT#anonymousMetadataReadWriteDeleteAndRootCreation"
       ],
       "design_steps": "etcd 未开启认证，已有 root 用户。迁移命令的 etcd 版本以 root 身份先 check，再 apply；三个 IGinX 节点逐个配上账户并重启，每次重启后读写一次；开启认证；不带账户的 etcd 客户端读写 IGinX 的键与另一个应用的键；另一个应用用自己的账户读写自己的键；用 IGinX 的账户读写 IGinX 键前缀之外的键；apply 第二次；revert 并再 check",
       "expected": "每次重启后集群可读写；开启认证后不带账户的读写被拒绝；另一个应用的键不受影响；IGinX 的账户读写不了别的键前缀；check 在迁移之前报出问题、之后没有问题；第二次 apply 没有改动；撤回后恢复原状",
@@ -436,7 +459,8 @@
       "id": "IGT-62",
       "pr": 1,
       "tests": [
-        "StartupScriptIT#igt62_invalidThenCorrectedConfigurationThroughRealScript"
+        "StartupScriptIT#igt62_invalidThenCorrectedConfigurationThroughRealScript",
+        "PairedConfigurationControlsIT#everyInvalidSecurityConfigurationRejectsStartup"
       ],
       "design_steps": "security-test 工作流里的一个任务。依次放入三种不合格的安全配置文件：把 reserved.prefixes 拼错成 reserved.prefixs；有保留前缀而允许名单为空；Unix 上文件权限为 644。每次用启动脚本启动 IGinX，然后运行 SecurityStartupIT#notInService；最后换成合格的文件再启动",
       "expected": "三次启动脚本都以非 0 退出；6888 端口没有监听，用 root/root 连接失败；IGinX 的日志里写明不合格的是哪一项，日志里搜不到文件里的口令；换成合格的文件后正常启动，会话号 0 被拒绝。Windows 上只跑前两种"

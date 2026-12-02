@@ -25,7 +25,7 @@ def verify_samples(path, backend):
 
 
 def verify_inflight(root, backend):
-    proof = json.loads((root / ("target/security-evidence/igt30-inflight-" + backend + ".json")).read_text())
+    proof = json.loads((root / ("target/security-evidence/igt30-inflight-" + backend + ".json")).read_text(encoding="utf-8"))
     if proof.get("backend") != backend or proof.get("workers_reclaimed") is not True:
         raise ValueError("Worker retirement or backend evidence missing")
     path = Path(proof["csv"]).resolve()

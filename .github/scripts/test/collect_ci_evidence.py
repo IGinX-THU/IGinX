@@ -51,6 +51,8 @@ def collect(root):
     selected.extend(root.glob("iginx-*.log"))
     selected.extend((root / "target/security-baseline").glob("*.log"))
     selected.extend((root / "target/security-baseline").glob("*.json"))
+    selected.extend((root / "target/security-baseline").glob("*.jsonl"))
+    selected.extend((root / "target/security-baseline").glob("*.xml"))
     for location in [root / "core/target", *root.glob("IGinX-*")]:
         selected.extend(location.glob("iginx-core-*/logs"))
     destination = root / "target/ci-artifacts/evidence.zip"
