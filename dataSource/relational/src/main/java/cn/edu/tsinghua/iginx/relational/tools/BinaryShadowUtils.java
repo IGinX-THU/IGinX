@@ -40,8 +40,8 @@ import java.util.regex.Pattern;
 /**
  * 关系库 BINARY 列的“影子列”工具。
  *
- * <p>关系库里 IGinX 的 BINARY 列原本是一个文本列，存不了任意字节。现在给需要存二进制的 BINARY 列额外建一个字节类型的列，列名是原列名加 {@code $bin}
- * 后缀，称为影子列：能当作字符串的值（见 {@code BinaryValueUtils.isText}）仍写入原列，其余的写入影子列。同一行只有其中一列有值，读取时把两列合并成一个 BINARY
+ * <p>关系库里 IGinX 的 BINARY 列对应一个文本列，文本列存不了任意字节，所以需要存二进制的 BINARY 列会额外建一个字节类型的列，列名是原列名加 {@code $bin}
+ * 后缀，称为影子列：能当作字符串的值（见 {@code BinaryValueUtils.isText}）写入原列，其余的写入影子列。同一行只有其中一列有值，读取时把两列合并成一个 BINARY
  * 列返回。
  */
 public class BinaryShadowUtils {
