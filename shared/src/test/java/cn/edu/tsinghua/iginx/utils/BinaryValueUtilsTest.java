@@ -78,7 +78,9 @@ public class BinaryValueUtilsTest {
       }
     }
     assertEquals("plain", BinaryValueUtils.encodeWithPrefix(utf8("plain"), true));
-    assertTrue(BinaryValueUtils.isEncoded(BinaryValueUtils.encodeWithPrefix(utf8("a\nb"), true)));
+    assertTrue(
+        BinaryValueUtils.encodeWithPrefix(utf8("a\nb"), true)
+            .startsWith(BinaryValueUtils.ENCODED_PREFIX));
     assertEquals("a\nb", BinaryValueUtils.encodeWithPrefix(utf8("a\nb"), false));
   }
 }

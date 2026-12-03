@@ -950,7 +950,14 @@ public class IoTDBStorage implements IStorage {
     return FilterTransformer.toString(fullFilter);
   }
 
-  /** IoTDB 0.12 的 TEXT 只支持等值比较，非文本的 BINARY 常量也无法正确表达 */
+  /**
+   * 判断一个原子条件能否直接下推给 IoTDB，返回 true 表示不能，下推时换成 true，由 IGinX 在内存中过滤：
+   *
+   * <ul>
+   *   <li>常量是二进制（不能当作字符串）：IoTDB 的 SQL 查询里 TEXT 常量只能写成字符串字面量，没法无损写出这样的二进制常量；
+   *   <li>BINARY 的范围比较（{@code <}、{@code >} 等）：IoTDB 0.12 的 TEXT 只支持等值比较。
+   * </ul>
+   */
   private static boolean isUnsupportedFilter(Filter filter) {
     if (LogicalFilterUtils.hasNonTextBinaryConstant(filter)) {
       return true;

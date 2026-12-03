@@ -34,14 +34,22 @@ public class FilterTransformer {
   private static final String ENCODED_REGEX = "/^" + BinaryValueUtils.ENCODED_PREFIX + "/";
 
   /**
-   * BINARY 常量的范围比较与正则匹配会下推为超集（见 {@link #toString(ValueFilter)}），外层的 NOT 会把超集反转成子集，因此先消除 NOT。以下谓词替换为
-   * true：
+   * 下推给 InfluxDB 之前，先处理过滤条件里和 BINARY 有关、InfluxDB 算不对的部分。
+   *
+   * <p>InfluxDB 只能存字符串，二进制值是编码成“前缀 + base64”后存进去的（见 {@code
+   * BinaryValueUtils.encodeWithPrefix}）。编码值按字符串比较和原始字节的大小关系不一致，所以下面这些条件换成 true（数据库多返回一些行，由 IGinX
+   * 在内存中按原条件精确过滤）：
    *
    * <ul>
-   *   <li>正则匹配的常量不是文本：无法写成 Flux 字符串；
-   *   <li>范围比较的常量会被编码：编码值与明文按字符串比较的结果与字节序不一致；
-   *   <li>非等值的 PathFilter：两侧可能一侧明文一侧编码，同样无法按字符串比较。
+   *   <li>LIKE 的常量是二进制：没法写成 Flux 的正则字符串；
+   *   <li>范围比较（{@code <}、{@code >} 等）的常量需要编码：编码后按字符串比较，结果不对；
+   *   <li>两列之间的非等值比较（如 {@code a < b}）：两边可能一边是明文一边是编码值，同样比不对。
    * </ul>
+   *
+   * <p>其余 BINARY 的范围比较和 LIKE 在生成 Flux 时会额外放宽为“满足条件或者是编码值”（见 {@link
+   * #toString(ValueFilter)}），同样多返回、由内存过滤兜底。外层的 NOT 会把“放宽”反转成“收紧”而漏掉行，所以只要出现这些条件，就先展开 NOT。
+   *
+   * @return 没有这些条件时返回传入的 filter 本身，否则返回改写后的副本
    */
   public static Filter prepareBinaryFilter(Filter filter) {
     if (filter == null
@@ -52,6 +60,7 @@ public class FilterTransformer {
     return LogicalFilterUtils.superSetPushDown(filter.copy(), FilterTransformer::isUnsupported);
   }
 
+  /** 判断一个原子条件要不要换成 true，规则见 {@link #prepareBinaryFilter}。返回 true 表示要换。 */
   private static boolean isUnsupported(Filter filter) {
     if (isNonEqualityPathFilter(filter)) {
       return true;
@@ -71,10 +80,12 @@ public class FilterTransformer {
     }
   }
 
+  /** 是不是两列之间的非等值比较（如 {@code a < b}、{@code a LIKE b}）。 */
   private static boolean isNonEqualityPathFilter(Filter filter) {
     return filter.getType() == FilterType.Path && !isEqualityOp(((PathFilter) filter).getOp());
   }
 
+  /** 是不是常量为 BINARY 的范围比较或 LIKE。这类条件按字符串比较对编码值不成立，生成 Flux 时要放宽为“满足条件或者是编码值”，即只能做超集下推。 */
   private static boolean isSuperSet(Filter filter) {
     if (filter.getType() != FilterType.Value) {
       return false;
@@ -84,6 +95,7 @@ public class FilterTransformer {
         && !isEqualityOp(valueFilter.getOp());
   }
 
+  /** 是不是等于或不等于。编码是一一对应的，所以按编码后的字符串判断相等仍然正确，不需要特殊处理。 */
   private static boolean isEqualityOp(Op op) {
     switch (op) {
       case E:
@@ -183,7 +195,7 @@ public class FilterTransformer {
                 + valueToString(filter.getValue());
     }
     if (isSuperSet(filter)) {
-      // 编码值按字符串参与比较时语义不对，全部交给内存过滤
+      // 编码值按字符串比较的结果不对，所以编码值一律返回，由内存过滤判断
       return "("
           + predicate
           + " or (exists r[\""

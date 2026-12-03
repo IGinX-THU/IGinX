@@ -57,13 +57,13 @@ public class RelationQueryRowStream implements RowStream {
 
   private final Header header;
 
-  private List<Field> rawFields; // 结果集中的原始列，影子列与文本列各占一列
+  private List<Field> rawFields; // 数据库结果集里的列，原列和它的影子列是分开的两列
 
-  private List<String> rawColumnNames; // 原始列对应的结果集列名
+  private List<String> rawColumnNames; // rawFields 中每一列在数据库中的列名
 
-  private int[] rawToOutput; // 原始列在输出 header 中的下标，影子列与对应的文本列合并为一个字段
+  private int[] rawToOutput; // rawFields 中每一列对应返回给 IGinX 的第几列，原列和它的影子列对应同一列
 
-  private boolean hasShadow = false;
+  private boolean hasShadow = false; // 结果集里是否有影子列，没有时不需要合并
 
   private final boolean isDummy;
 
@@ -421,7 +421,11 @@ public class RelationQueryRowStream implements RowStream {
     hasCachedRow = true;
   }
 
-  /** 影子列并入同名文本列；只有影子列的逻辑列排在最后 */
+  /**
+   * 生成返回给 IGinX 的列：原列和它的影子列合并成一个 BINARY 列，同时填好 {@link #rawToOutput}。
+   *
+   * <p>只查到影子列、没查到原列的（例如原列在另一张物理表），以影子列代表这个 BINARY 列，排在最后。
+   */
   private List<Field> mergeShadowFields(List<Field> fields, List<Boolean> isShadow) {
     rawToOutput = new int[fields.size()];
     List<Field> outputFields = new ArrayList<>();
@@ -448,6 +452,7 @@ public class RelationQueryRowStream implements RowStream {
     return outputFields;
   }
 
+  /** 把数据库返回的一行按 {@link #rawToOutput} 合并成返回给 IGinX 的一行：原列和影子列中取非空的那个值。 */
   private Object[] mergeShadowValues(Object[] rawValues) {
     if (!hasShadow) {
       return rawValues;

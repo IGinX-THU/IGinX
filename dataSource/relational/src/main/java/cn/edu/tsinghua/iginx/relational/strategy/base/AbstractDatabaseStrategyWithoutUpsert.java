@@ -253,6 +253,7 @@ public abstract class AbstractDatabaseStrategyWithoutUpsert extends AbstractData
     return getQuotName(databaseName + GlobalConstant.DOT + tableName);
   }
 
+  /** 给 PreparedStatement 的一个参数绑定写入值。普通列按 IGinX 类型绑定；影子列的值是十六进制字面量，先还原成字节再按字节流绑定。 */
   private void setColumnValue(
       PreparedStatement stmt, int index, String columnName, String value, DataType type)
       throws SQLException {

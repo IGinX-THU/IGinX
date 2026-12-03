@@ -23,6 +23,7 @@ import cn.edu.tsinghua.iginx.thrift.DataType;
 
 public class DataTransformer {
 
+  /** 把要写入 Redis 的值转成字节：BINARY 值原样写入，其他类型先转成字符串再按 UTF-8 编码。 */
   public static byte[] objectValueToBytes(Object value) {
     if (value instanceof byte[]) {
       return (byte[]) value;
@@ -30,6 +31,7 @@ public class DataTransformer {
     return DataCoder.encode(String.valueOf(value));
   }
 
+  /** 把从 Redis 读到的字节转成 IGinX 的值：BINARY 原样返回，其他类型先按 UTF-8 解码成字符串再解析。 */
   public static Object rawValueToDeterminedType(byte[] raw, DataType type) {
     if (raw == null) {
       return null;

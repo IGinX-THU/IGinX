@@ -972,6 +972,9 @@ public class MilvusClientUtils {
             pathToMap.computeIfAbsent(path, k -> new HashMap<>()).put(keyValue, value);
           }
         }
+        if (list.size() < MILVUS_BATCH_SIZE) {
+          break;
+        }
         list = iterator.next();
       }
     } finally {

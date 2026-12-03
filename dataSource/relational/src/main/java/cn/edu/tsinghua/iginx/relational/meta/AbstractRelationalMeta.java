@@ -204,15 +204,15 @@ public abstract class AbstractRelationalMeta {
    */
   public abstract boolean isStringLiteralBackslashEscape();
 
-  /** BINARY 影子列的引擎类型 */
+  /** 影子列（存 BINARY 列中二进制值的列）在该数据库中使用的列类型，如 PostgreSQL 的 BYTEA、MySQL 的 LONGBLOB。 */
   public abstract String getBinaryShadowType();
 
-  /** BINARY 影子列在行内占用的字节数，用于超宽列切分 */
+  /** 影子列在一行中按多少字节计算，用于判断一张表是否放得下（超过单行大小上限时把列放到新的物理表）。 */
   public abstract int getBinaryShadowSize();
 
-  /** 十六进制字节字面量的格式，%s 为十六进制串 */
+  /** 在 SQL 中写字节常量的格式，%s 处填十六进制串，如 MySQL 为 {@code X'%s'}。 */
   public abstract String getBinaryLiteralFormat();
 
-  /** 标识符的最大 UTF-8 字节数 */
+  /** 该数据库列名的最大长度（按 UTF-8 字节数计），用于检查加上 $bin 后缀的影子列名是否超长。 */
   public abstract int getMaxIdentifierLength();
 }

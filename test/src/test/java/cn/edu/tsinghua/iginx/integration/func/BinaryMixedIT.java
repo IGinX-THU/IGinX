@@ -52,7 +52,7 @@ import org.junit.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** BINARY 列中混存字符串与任意字节时，各数据源的读写、过滤、聚合、元数据与删除行为。 */
+/** 同一个 BINARY 列里既有字符串又有任意字节（非 UTF-8）时，各数据源的写入、读取、过滤、聚合、查列信息和删除是否都正确。 */
 public class BinaryMixedIT {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(BinaryMixedIT.class);
@@ -76,7 +76,7 @@ public class BinaryMixedIT {
 
   private final boolean isAbleToClearData;
 
-  /** 当前数据下 s、t 列的期望值 */
+  /** 按当前写入的数据，查询 s、t 两列应该得到的结果 */
   private final Map<Long, byte[]> expectedS = new TreeMap<>();
 
   private final Map<Long, byte[]> expectedT = new TreeMap<>();
@@ -131,7 +131,7 @@ public class BinaryMixedIT {
     tValues[0] = str("hello");
     tValues[1] = str("zzz");
     tValues[7] = bytes(0x80, 0x81, 0xff);
-    // s 为明文、t 为二进制：前缀编码的数据源上两者按字符串比较的结果与字节序相反
+    // s 是字符串、t 是二进制。InfluxDB 把二进制存成“前缀 + base64”，若直接按字符串比较，两者的大小关系和按字节比较相反
     tValues[9] = bytes(0x80);
     for (int i = 0; i < tValues.length; i++) {
       if (tValues[i] != null) {
@@ -202,7 +202,7 @@ public class BinaryMixedIT {
     assertPathFilter("s < t", c -> c < 0);
     assertPathFilter("s > t", c -> c > 0);
 
-    // 前缀编码的数据源会把含换行或空串的常量编码，不能与明文按字符串比较
+    // InfluxDB 会把含换行的字符串和空串也编码成“前缀 + base64”，这类常量不能和库中的明文按字符串比较
     assertFilter("s < 'a\nb'", v -> compare(v, str("a\nb")) < 0);
     assertFilter("s >= 'a\nb'", v -> compare(v, str("a\nb")) >= 0);
     if (emptyStringSupported()) {
@@ -286,7 +286,7 @@ public class BinaryMixedIT {
     assertColumn(expected, session.executeSql("SELECT s FROM binmix.d;"), S);
   }
 
-  /** 先用超宽列让文本列与之后补建的影子列落在不同物理表，再验证覆盖写与无过滤查询 */
+  /** 关系库：先写一个很宽的列把表撑满，使之后补建的影子列（$bin）落到另一张物理表，再验证覆盖写入和不带过滤的查询 */
   @Test
   public void testRelationalShadowAcrossTables() throws SessionException {
     Assume.assumeTrue(RELATIONAL_ENGINES.contains(engine));
@@ -422,7 +422,10 @@ public class BinaryMixedIT {
     assertColumn(expectedLarge, session.executeSql("SELECT b FROM binmix.v;"), "binmix.v.b");
   }
 
-  /** 存量 collection（无二进制字段）只能继续存字符串；其他节点按旧 schema 重建 collection 后，本节点的缓存在写入失败时失效 */
+  /**
+   * Milvus：升级前建的 collection 没有 Int8 数组字段，只能继续存字符串；别的节点按旧 schema 重建 collection
+   * 后，本节点写入失败时要清掉“有数组字段”的缓存
+   */
   @Test
   public void testVectorDBLegacyCollection() throws Exception {
     Assume.assumeTrue(engine.equals("VectorDB"));
@@ -476,7 +479,7 @@ public class BinaryMixedIT {
     }
   }
 
-  /** CI 中 Milvus 不开认证；本地开启认证时通过环境变量提供账号密码 */
+  /** CI 中的 Milvus 不开认证；本地开了认证时，通过环境变量传入账号密码 */
   private static ConnectConfig milvusConnectConfig() {
     ConnectConfig.ConnectConfigBuilder builder =
         ConnectConfig.builder().uri("http://127.0.0.1:19530");
@@ -499,7 +502,7 @@ public class BinaryMixedIT {
     fail("collection " + collection + " not found");
   }
 
-  /** 引入二进制字段之前的 BINARY collection：占位向量加 VarChar 数据字段 */
+  /** 按升级前的 schema 建 BINARY collection：只有占位向量和 VarChar 数据字段，没有 Int8 数组字段 */
   private static void createLegacyCollection(MilvusClientV2 client, String collection) {
     CreateCollectionReq.CollectionSchema schema =
         CreateCollectionReq.CollectionSchema.builder().enableDynamicField(true).build();

@@ -34,18 +34,27 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * BINARY 列在 Milvus 中的存储：文本写入 {@link Constants#MILVUS_DATA_FIELD_NAME}，{@link
- * Constants#MILVUS_DATA_BIN_FIELD_NAME} 为空数组；二进制按字节写入 Array&lt;Int8&gt; 字段 {@link
- * Constants#MILVUS_DATA_BIN_FIELD_NAME}，文本字段为空串。
+ * BINARY 列在 Milvus 中的读写。
+ *
+ * <p>Milvus 的 VarChar 只能存合法 UTF-8 字符串，所以 BINARY 列的 collection 有两个数据字段：
+ *
+ * <ul>
+ *   <li>值是字符串时：写入 VarChar 字段 {@link Constants#MILVUS_DATA_FIELD_NAME}，Int8 数组字段 {@link
+ *       Constants#MILVUS_DATA_BIN_FIELD_NAME} 写空数组；
+ *   <li>值是二进制时：每个字节写成 Int8 数组的一个元素，VarChar 字段写空串。
+ * </ul>
+ *
+ * <p>读取时数组非空就是二进制，否则取 VarChar 字段。升级前建的老 collection 没有数组字段，仍只能存字符串。
  */
 public final class BinaryFieldUtils {
 
-  /** 负数 Int8 在请求中按 int32 varint 编码，最多 10 字节。 */
+  /** 估算 upsert 请求大小时每个字节按 10 字节算：Int8 数组在请求中按 int32 变长编码，负数要占 10 字节。 */
   private static final int ENCODED_BYTES_PER_ELEMENT = 10;
 
   /**
-   * 带有二进制字段的 collection，元素为 databaseName 与转义后的 collectionName。只缓存“带有”的结论：其他节点可能删除存量 collection 并按新
-   * schema 重建，“不带有”的结论随时可能失效。
+   * 已确认带有 Int8 数组字段的 collection（键由库名和转义后的 collection 名组成，见 {@link #cacheKey}），避免每次写入都去查 schema。
+   *
+   * <p>只缓存“有”，不缓存“没有”：别的 IGinX 节点可能删掉老 collection 再按新 schema 重建，“没有”随时会变成“有”。
    */
   private static final Set<String> SCHEMA_CACHE = ConcurrentHashMap.newKeySet();
 
@@ -53,11 +62,16 @@ public final class BinaryFieldUtils {
 
   private BinaryFieldUtils() {}
 
+  /** 缓存的键：库名 + '\0' + 转义后的 collection 名。 */
   private static String cacheKey(String databaseName, String collectionNameEscaped) {
     return databaseName + KEY_SEPARATOR + collectionNameEscaped;
   }
 
-  /** 需要先 useDatabase。 */
+  /**
+   * 判断 collection 有没有 Int8 数组字段，即能不能存二进制。返回 false 表示是老 collection，只能存字符串。
+   *
+   * <p>调用前 client 需要已经 useDatabase 到 databaseName。
+   */
   public static boolean hasBinaryField(
       MilvusClientV2 client, String databaseName, String collectionNameEscaped) {
     String key = cacheKey(databaseName, collectionNameEscaped);
@@ -74,27 +88,31 @@ public final class BinaryFieldUtils {
     return true;
   }
 
+  /** 新建了带 Int8 数组字段的 collection 后调用，直接记入缓存。 */
   public static void markBinaryField(String databaseName, String collectionNameEscaped) {
     SCHEMA_CACHE.add(cacheKey(databaseName, collectionNameEscaped));
   }
 
+  /** collection 被删除或写入出错时调用，从缓存中移除，下次重新查 schema。 */
   public static void invalidate(String databaseName, String collectionNameEscaped) {
     SCHEMA_CACHE.remove(cacheKey(databaseName, collectionNameEscaped));
   }
 
+  /** 库被删除时调用，移除该库下所有 collection 的缓存。 */
   public static void invalidateDatabase(String databaseName) {
     String prefix = databaseName + KEY_SEPARATOR;
     SCHEMA_CACHE.removeIf(k -> k.startsWith(prefix));
   }
 
+  /** 是不是 IGinX 内部用的 Int8 数组字段。返回 true 时该字段不应作为列暴露给用户。 */
   public static boolean isInternalField(String fieldName) {
     return MILVUS_DATA_BIN_FIELD_NAME.equals(fieldName);
   }
 
   /**
-   * 向带二进制字段的 collection 写入一个 BINARY 值。
+   * 把一个 BINARY 值填进要写入的一行：字符串写 VarChar 字段，二进制写 Int8 数组字段，另一个字段写空值。只用于带 Int8 数组字段的 collection。
    *
-   * @return 该值在 upsert 请求中的估算字节数
+   * @return 这个值在 upsert 请求中大约占多少字节，用于控制每批写入的大小
    * @throws IllegalArgumentException 二进制超过 {@link Constants#MILVUS_BINARY_MAX_BYTES}
    */
   public static long addBinaryValue(JsonObject row, byte[] bytes) {
@@ -118,7 +136,11 @@ public final class BinaryFieldUtils {
     return (long) bytes.length * ENCODED_BYTES_PER_ELEMENT;
   }
 
-  /** 按整行合并两个字段，得到 BINARY 列的值。SDK 将 Int8 数组返回为有符号整数列表。 */
+  /**
+   * 从查询到的一行中取出 BINARY 列的值：Int8 数组非空时返回其中的字节，否则返回 VarChar 字段的 UTF-8 字节。两个字段都没有时返回 null。
+   *
+   * <p>SDK 把 Int8 数组返回成有符号整数的列表，需要逐个转回 byte。
+   */
   public static byte[] readBinaryValue(Map<String, Object> entity) {
     Object array = entity.get(MILVUS_DATA_BIN_FIELD_NAME);
     if (array instanceof List && !((List<?>) array).isEmpty()) {

@@ -122,7 +122,12 @@ public class FilterUtils {
     return getPostFilterImpl(removeNotSupported, renamedFields);
   }
 
-  /** BINARY 常量只下推文本常量的 = 与 !=，二进制侧的 binData 不参与字符串比较或正则匹配。 */
+  /**
+   * 判断一个值过滤能否下推给 MongoDB，返回 false 表示不能（下推时换成 true，由 IGinX 在内存中过滤）。
+   *
+   * <p>BINARY 列在 MongoDB 里字符串存成 string、二进制存成 binData。只有“等于 / 不等于某个字符串”能直接下推：binData 和字符串天然不相等，结果正确。
+   * 范围比较和 LIKE 在 MongoDB 里只对 string 生效，会漏掉 binData 的值；常量是二进制时也没法按字符串下推。非 BINARY 常量不受影响。
+   */
   private static boolean isSupportedBinaryFilter(ValueFilter filter) {
     Value value = filter.getValue();
     if (value.getDataType() != DataType.BINARY) {
@@ -142,6 +147,7 @@ public class FilterUtils {
     }
   }
 
+  /** 判断两列比较的条件是否涉及 BINARY 列。涉及时不下推：一列是 string、另一列是 binData 时，MongoDB 的比较结果和 IGinX 不一致。 */
   private static boolean involvesBinaryField(PathFilter filter, Map<Field, String> renamedFields) {
     List<String> patterns = Arrays.asList(filter.getPathA(), filter.getPathB());
     return NameUtils.match(renamedFields.keySet(), patterns, null).stream()

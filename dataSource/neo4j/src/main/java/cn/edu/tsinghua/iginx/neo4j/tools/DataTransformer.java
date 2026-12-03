@@ -90,7 +90,7 @@ public class DataTransformer {
         return DataType.FLOAT;
       case "DOUBLE":
         return DataType.DOUBLE;
-        // BINARY 列可能同时存有 String 与 ByteArray 属性，schema 推断只取其中一种，两者都必须映射为 BINARY
+        // BINARY 列里字符串存成 String、二进制存成 ByteArray，推断列类型时两种都要算作 BINARY
       case "STRING":
       case "BYTEARRAY":
       case "BINARY":

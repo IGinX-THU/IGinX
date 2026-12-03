@@ -553,7 +553,12 @@ public class Neo4jClientUtils {
         expandFilter(filter, labelToProperties), Neo4jClientUtils::isUnsupportedFilter);
   }
 
-  /** BINARY 列可能同时存有 String 与 byte[] 属性，Cypher 跨类型的范围比较与正则匹配返回 null，只下推文本常量的 = 与 IN。 */
+  /**
+   * 判断一个原子条件能否直接下推给 Neo4j，返回 true 表示不能（下推时换成 true，由 IGinX 在内存中过滤）。
+   *
+   * <p>BINARY 列在 Neo4j 里字符串存成 String、二进制存成 byte[]，同一列两种都可能有。Cypher 在两种类型之间做范围比较或正则匹配时返回 null，
+   * 不等于的结果也和 IGinX 不一致，所以 BINARY 条件只下推“等于某个字符串”和“IN 一组字符串”；常量是二进制时一律不下推。两列之间的比较只下推等于。
+   */
   private static boolean isUnsupportedFilter(Filter filter) {
     switch (filter.getType()) {
       case Value:

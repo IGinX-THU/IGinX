@@ -374,7 +374,11 @@ public class RelationalStorage implements IStorage {
     }
   }
 
-  /** 列名模式不含通配符时，额外取出对应的影子列 */
+  /**
+   * 查询表的列信息，结果里同时包含 BINARY 列的影子列。
+   *
+   * <p>列名模式含通配符时，影子列（列名加 $bin）本来就能被匹配到；不含通配符时只能精确匹配原列名，所以要再按影子列名查一次。
+   */
   private List<ColumnField> getColumnsWithShadow(
       String databaseName, String tableName, String columnNamePattern, boolean isDummy) {
     List<ColumnField> columnFields =
@@ -564,7 +568,7 @@ public class RelationalStorage implements IStorage {
     return Flowable.fromIterable(columns);
   }
 
-  /** 文本列与影子列对外是同一个逻辑列，只保留一个 */
+  /** 往列信息结果里加一列，已经加过的同名列不再重复加：原列和它的影子列对外是同一个 BINARY 列，只显示一次。 */
   private static void addColumn(List<Column> columns, Set<String> columnKeys, Column column) {
     Map<String, String> tags = column.getTags() == null ? new TreeMap<>() : column.getTags();
     String key = column.getPath() + new TreeMap<>(tags) + column.isDummy();
@@ -925,9 +929,12 @@ public class RelationalStorage implements IStorage {
   }
 
   /**
-   * 存在影子列的逻辑路径（不含 tag），与过滤条件中的路径格式一致。
+   * 找出本次查询涉及的列里，哪些有影子列，返回它们在 IGinX 中的路径（不含 tag），格式和过滤条件里的路径一致。
    *
-   * @param pathPrefix 路径前缀，dummy 为库名，不支持建库的方言为存储单元名，其余为 null
+   * <p>用于决定过滤条件要不要改写（见 {@code BinaryShadowUtils.pushDownFilter}）。
+   *
+   * @param tableNameToColumnNames 表名到本次查询的列名（多个列名用 ", " 分隔）
+   * @param pathPrefix 路径前缀：dummy 为库名，不支持建库的方言为存储单元名，其余为 null
    */
   private Set<String> getShadowedPaths(
       Map<String, String> tableNameToColumnNames, @Nullable String pathPrefix, boolean isDummy) {
@@ -945,6 +952,7 @@ public class RelationalStorage implements IStorage {
     return shadowedPaths;
   }
 
+  /** 判断带引号的列名是不是影子列。 */
   private boolean isQuotedShadow(String quotedFullName) {
     return quotedFullName.endsWith(BINARY_SHADOW_SUFFIX + quote);
   }
@@ -1725,7 +1733,13 @@ public class RelationalStorage implements IStorage {
             isDummy);
   }
 
-  /** 有影子列的逻辑列在数据库中只能看到部分值，不能下推聚合 */
+  /**
+   * 判断给定路径里有没有带影子列的列。
+   *
+   * <p>有影子列的列，值分散在原列和影子列两个物理列里，在数据库里做聚合（如 COUNT、MAX）只能算到其中一部分，所以这种情况下不能把聚合下推给数据库。
+   *
+   * @return true 表示至少有一列有影子列，不能下推聚合
+   */
   private boolean hasShadowColumn(Set<String> paths, DataArea dataArea, boolean isDummy) {
     if (paths.isEmpty()) {
       return false;
@@ -3007,6 +3021,7 @@ public class RelationalStorage implements IStorage {
     return columnIndexList;
   }
 
+  /** 建列时使用的数据库列类型：影子列用配置的字节类型，其余按 IGinX 类型映射。 */
   private String getEngineType(String columnName, DataType dataType) {
     if (BinaryShadowUtils.isShadow(columnName)) {
       return relationalMeta.getBinaryShadowType();
@@ -3014,6 +3029,7 @@ public class RelationalStorage implements IStorage {
     return relationalMeta.getDataTypeTransformer().toEngineType(dataType);
   }
 
+  /** 估算一列在一行中占用的字节数，用于判断一张表是否放得下（超过单行大小上限时把列放到新的物理表）。 */
   private int getColumnSize(String columnName, DataType dataType) {
     if (BinaryShadowUtils.isShadow(columnName)) {
       return relationalMeta.getBinaryShadowSize();
@@ -3512,11 +3528,12 @@ public class RelationalStorage implements IStorage {
     return null;
   }
 
+  /** 判断一个写入值是否要写进影子列：是 BINARY 值且不能当作字符串存。 */
   private static boolean isBinaryRouted(Object rawValue) {
     return rawValue instanceof byte[] && !BinaryValueUtils.isText((byte[]) rawValue);
   }
 
-  /** 本批数据中出现非文本值的 BINARY 列下标，这些列需要影子列 */
+  /** 扫描本批写入数据，返回含有需要写进影子列的值的列下标；这些列在写入前要确保影子列已经建好。按行组织的数据用这个版本。 */
   private static Set<Integer> findBinaryRoutedPaths(RowDataView data) {
     Set<Integer> result = new HashSet<>();
     for (int i = 0; i < data.getKeySize(); i++) {
@@ -3535,6 +3552,7 @@ public class RelationalStorage implements IStorage {
     return result;
   }
 
+  /** 同 {@link #findBinaryRoutedPaths(RowDataView)}，按列组织的数据用这个版本。 */
   private static Set<Integer> findBinaryRoutedPaths(ColumnDataView data) {
     Set<Integer> result = new HashSet<>();
     for (int i = 0; i < data.getPathNum(); i++) {
@@ -3557,6 +3575,14 @@ public class RelationalStorage implements IStorage {
     return result;
   }
 
+  /**
+   * 写入前检查列名，不合法时报错，不写入任何数据：
+   *
+   * <ul>
+   *   <li>用户的列名不能以影子列后缀 $bin 结尾，否则会和影子列混淆；
+   *   <li>需要建影子列的列，加上后缀后不能超过数据库的列名长度上限。
+   * </ul>
+   */
   private void checkColumnNames(
       List<String> paths, List<Map<String, String>> tagsList, Set<Integer> binaryRoutedPaths)
       throws SQLException {
@@ -3582,6 +3608,7 @@ public class RelationalStorage implements IStorage {
     }
   }
 
+  /** 把一个写入值转成拼进 INSERT 语句的 SQL 字面量；BINARY 值在这里按字符串处理，写影子列的值用 {@link #toBinaryLiteral}。 */
   private String toSqlLiteral(Object rawValue, DataType dataType) {
     if (rawValue == null) {
       return "null";
@@ -3596,10 +3623,12 @@ public class RelationalStorage implements IStorage {
     return rawValue.toString();
   }
 
+  /** 把字节转成写入影子列用的 SQL 字节字面量，格式由各数据库的配置决定（如 MySQL 为 X'...'）。 */
   private String toBinaryLiteral(byte[] bytes) {
     return String.format(relationalMeta.getBinaryLiteralFormat(), BinaryShadowUtils.toHex(bytes));
   }
 
+  /** 按行写入时，把一列的一个值追加到所属物理表待写入的那一行，同时记录列名和该行是否有非空值。 */
   private static void appendRowValue(
       Map<String, Pair<String, List<String>>> tableToColumnEntries,
       Map<String, boolean[]> tableHasData,
@@ -3628,6 +3657,7 @@ public class RelationalStorage implements IStorage {
     tableToColumnEntries.put(physicalTableName, new Pair<>(columnKeys, columnValues));
   }
 
+  /** 按列写入时，把一列的一批值追加到所属物理表的待写入行，同时记录列名和各行是否有非空值。 */
   private static void appendColumnValues(
       Map<String, Pair<String, List<String>>> tableToColumnEntries,
       Map<String, boolean[]> tableHasData,
@@ -3670,6 +3700,7 @@ public class RelationalStorage implements IStorage {
             columnValues.stream().map(StringBuilder::toString).collect(Collectors.toList())));
   }
 
+  /** 记录某个物理表某一列在这些 key 上需要被置为 NULL，之后由 {@link #executeNullUpdates} 统一执行。 */
   private static void addNullUpdate(
       Map<String, Map<String, List<Long>>> nullUpdates,
       String physicalTableName,
@@ -3681,7 +3712,12 @@ public class RelationalStorage implements IStorage {
         .add(key);
   }
 
-  /** 文本列与影子列不在同一张物理表时，另一侧不会出现在本表的写入行中，需要单独置空 */
+  /**
+   * 执行 {@link #addNullUpdate} 记录的置空操作。
+   *
+   * <p>一个 BINARY 值写进原列时要把影子列清空，反之亦然，否则覆盖写后会留下旧值。两列在同一张物理表时，写入行里直接带上 NULL 即可；不在同一张表时
+   * （列太多被拆到了不同的物理表），另一张表不会收到这一行，只能用 UPDATE 单独置空。
+   */
   private void executeNullUpdates(
       Statement stmt, String databaseName, Map<String, Map<String, List<Long>>> nullUpdates)
       throws SQLException {
@@ -3758,7 +3794,7 @@ public class RelationalStorage implements IStorage {
     return sb.toString();
   }
 
-  /** 删除逻辑列时一并处理影子列，影子列不存在时后续查找物理表会得到 null 而跳过 */
+  /** 删除列时把对应的影子列一起加入待删除列表。影子列不存在也没关系，后续查不到它所在的物理表就会跳过。 */
   private static List<Pair<String, String>> withShadowColumns(
       List<Pair<String, String>> deletedPaths) {
     List<Pair<String, String>> result = new ArrayList<>();

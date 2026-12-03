@@ -37,25 +37,35 @@ import java.sql.SQLException;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-/** 关系库 BINARY 列的影子列：非文本字节写入 {@code fullName + "$bin"}，文本仍写入原列。 */
+/**
+ * 关系库 BINARY 列的“影子列”工具。
+ *
+ * <p>关系库里 IGinX 的 BINARY 列原本是一个文本列，存不了任意字节。现在给需要存二进制的 BINARY 列额外建一个字节类型的列，列名是原列名加 {@code $bin}
+ * 后缀，称为影子列：能当作字符串的值（见 {@code BinaryValueUtils.isText}）仍写入原列，其余的写入影子列。同一行只有其中一列有值，读取时把两列合并成一个 BINARY
+ * 列返回。
+ */
 public class BinaryShadowUtils {
 
   private static final char[] HEX = "0123456789abcdef".toCharArray();
 
   private BinaryShadowUtils() {}
 
+  /** 判断一个物理列名是不是影子列（以 {@code $bin} 结尾）。 */
   public static boolean isShadow(String columnName) {
     return columnName != null && columnName.endsWith(BINARY_SHADOW_SUFFIX);
   }
 
+  /** 由原列名得到对应影子列的列名。 */
   public static String toShadow(String fullColumnName) {
     return fullColumnName + BINARY_SHADOW_SUFFIX;
   }
 
+  /** 由影子列名得到它对应的原列名，调用前需确认 {@link #isShadow} 为 true。 */
   public static String toBase(String shadowColumnName) {
     return shadowColumnName.substring(0, shadowColumnName.length() - BINARY_SHADOW_SUFFIX.length());
   }
 
+  /** 把字节转成小写十六进制字符串，用来拼写入影子列的 SQL 字节字面量。 */
   public static String toHex(byte[] bytes) {
     char[] chars = new char[bytes.length * 2];
     for (int i = 0; i < bytes.length; i++) {
@@ -65,6 +75,9 @@ public class BinaryShadowUtils {
     return new String(chars);
   }
 
+  /**
+   * {@link #toHex} 的逆过程，参数为不含引号的纯十六进制串。Oracle / Dameng 用 PreparedStatement 写入时，把字面量去掉引号后交给这里还原原始字节。
+   */
   public static byte[] fromHex(String hex) {
     byte[] bytes = new byte[hex.length() / 2];
     for (int i = 0; i < bytes.length; i++) {
@@ -76,6 +89,7 @@ public class BinaryShadowUtils {
     return bytes;
   }
 
+  /** 读出 BLOB 的全部字节并释放它。部分 JDBC 驱动把影子列返回成 Blob 而不是 byte[]。 */
   public static byte[] readBlob(Blob blob) throws SQLException {
     try (InputStream in = blob.getBinaryStream();
         ByteArrayOutputStream out = new ByteArrayOutputStream()) {
@@ -93,9 +107,14 @@ public class BinaryShadowUtils {
   }
 
   /**
-   * 文本列只存文本值，影子列不参与 SQL 过滤，因此涉及有影子列的逻辑列时只下推文本常量的 = 与 IN，其余谓词替换为 true 得到超集，由内存过滤保证精确。
+   * 生成下推给关系库的过滤条件。
    *
-   * @param shadowedPaths 存在影子列的逻辑路径（不含 tag）
+   * <p>有影子列的 BINARY 列，同一个逻辑列的值分散在原列和影子列两个物理列里，而下推的 SQL 只按原列过滤，所以只有“等于某个字符串”和“IN
+   * 一组字符串”能直接下推：二进制值本来就不会等于这些字符串。其余条件（不等于、NOT IN、范围比较、LIKE、二进制常量、两列比较、表达式）在 SQL 里会漏掉影子列中的值，于是换成
+   * true，让数据库多返回一些行，再由 IGinX 在内存里按原条件精确过滤。
+   *
+   * @param shadowedPaths 有影子列的逻辑列路径（不含 tag）；为空时原样下推
+   * @return 不需要改写时返回传入的 filter 本身，否则返回改写后的副本
    */
   public static Filter pushDownFilter(Filter filter, Set<String> shadowedPaths) {
     if (shadowedPaths.isEmpty()) {
@@ -104,6 +123,7 @@ public class BinaryShadowUtils {
     return LogicalFilterUtils.superSetPushDownIfMatch(filter, f -> isUnsupported(f, shadowedPaths));
   }
 
+  /** 判断一个原子条件能否直接下推给关系库，返回 true 表示不能，规则见 {@link #pushDownFilter}。 */
   private static boolean isUnsupported(Filter filter, Set<String> shadowedPaths) {
     switch (filter.getType()) {
       case Value:
@@ -132,6 +152,7 @@ public class BinaryShadowUtils {
     }
   }
 
+  /** 判断过滤条件里的路径（可能含通配符 *）是否涉及有影子列的列。 */
   private static boolean matches(String path, Set<String> shadowedPaths) {
     if (!path.contains("*")) {
       return shadowedPaths.contains(path);
