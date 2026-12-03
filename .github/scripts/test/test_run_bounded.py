@@ -210,6 +210,22 @@ class DeadlineTests(unittest.TestCase):
             self.assertEqual(["mvn", "-U", "-s", "custom.xml", "test"],
                              runner.retry_command(["mvn", "-s", "custom.xml", "test"], error))
 
+    def test_import_pom_missing_from_central_retries_without_relaxing_the_gate(self):
+        error = ("[ERROR] Non-resolvable import POM: The following artifacts could not be resolved: "
+                 "io.grpc:grpc-bom:pom:1.57.2 (absent): Could not find artifact "
+                 "io.grpc:grpc-bom:pom:1.57.2 in central (https://repo.maven.apache.org/maven2) "
+                 "@ cn.edu.tsinghua:iginx:${revision}, pom.xml, line 273, column 25")
+        self.assertTrue(runner.download_failure(error))
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            retry = runner.retry_command(["mvn", "test", "-Dtest=EtcdClusterAuthIT"], error)
+        self.assertEqual(["mvn", "--settings"], retry[:2])
+        self.assertEqual(["-U", "test", "-Dtest=EtcdClusterAuthIT"], retry[3:])
+        self.assertFalse(runner.download_failure(error + "\nTests run: 1, Failures: 1"))
+        self.assertFalse(runner.download_failure(error.replace("in central", "in custom")))
+        self.assertFalse(runner.download_failure(error.replace("[ERROR]", "[INFO]")))
+        self.assertFalse(runner.download_failure(error.replace(
+            "https://repo.maven.apache.org/maven2", "https://repo.maven.apache.org.evil.invalid/maven2")))
+
     def test_missing_artifact_mirror_requires_its_exact_central_repository(self):
         diagnostics = [
             "[INFO] Could not find artifact library:jar:1 in central (https://repo.maven.apache.org/maven2)",

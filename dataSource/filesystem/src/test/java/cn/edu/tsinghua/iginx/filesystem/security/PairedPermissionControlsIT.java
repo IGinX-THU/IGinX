@@ -37,9 +37,57 @@ public class PairedPermissionControlsIT {
     String phase = baseline ? "before" : "after";
     Path output = projectRoot().resolve("target/security-baseline/permissions-" + phase + ".jsonl");
     Files.createDirectories(output.getParent());
-    try (SecurityTestEnvironment env = new SecurityTestEnvironment();
-        java.io.BufferedWriter report = Files.newBufferedWriter(output, StandardCharsets.UTF_8)) {
+    try (java.io.BufferedWriter report = Files.newBufferedWriter(output, StandardCharsets.UTF_8)) {
+      verifyInterpreterLifecycle(baseline);
+      // The original server closes the caller's Python interpreter when removing an idle
+      // storage executor. Keep storage controls in a separate JVM so this historical lifecycle
+      // bug cannot invalidate later UDF fixtures. Use identical isolation in both phases;
+      // every SQL/RPC/role cell and its expected result remains mandatory.
+      for (boolean storageControls : new boolean[] {false, true}) {
+        runControls(report, phase, storageControls);
+      }
+    }
+  }
+
+  private static void verifyInterpreterLifecycle(boolean baseline) throws Exception {
+    try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
+      SecurityTestEnvironment.Node node = env.node(0, secure("creator", "required"));
+      node.writeConfig();
+      node.process =
+          node.launch(
+              Arrays.asList(
+                  java(),
+                  "-Xmx256m",
+                  "-XX:ActiveProcessorCount=2",
+                  "-cp",
+                  classpath(),
+                  InterpreterLifecycleProbe.class.getName()),
+              "interpreter-lifecycle");
+      assertTrue(node.process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS));
+      assertEquals(node.logs(), baseline ? 1 : 0, node.process.exitValue());
+      assertTrue(
+          node.logs(),
+          node.logs()
+              .contains(
+                  baseline
+                      ? "The python interpreter has not been started"
+                      : "caller interpreter remains usable"));
+    }
+  }
+
+  private static void runControls(
+      java.io.BufferedWriter report, String phase, boolean storageControls) throws Exception {
+    try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       PermissionMatrixIT.node = env.node(0, secure("creator", "required"));
+      // Match conf/config.properties in both phases. These controls verify authorization
+      // and immediate readback, not crash durability. The original synchronous-flush
+      // notification race must not hang fixture seeding after repeated CLEAR DATA calls;
+      // default synchronous mode remains covered by PermissionMatrixIT and the dedicated
+      // MemTableQueueNotificationTest regression in the current acceptance suite.
+      PermissionMatrixIT.node.config.setProperty(
+          "storageEngineList",
+          PermissionMatrixIT.node.config.getProperty("storageEngineList")
+              + "#data.config.write.buffer.timeout=1s");
       PermissionMatrixIT.node.start();
       for (Map.Entry<String, Set<AuthType>> role : PermissionMatrixIT.ROLES.entrySet())
         PermissionMatrixIT.node.user(role.getKey(), role.getValue().toArray(new AuthType[0]));
@@ -50,6 +98,7 @@ public class PairedPermissionControlsIT {
         for (Map.Entry<StatementType, Set<AuthType>> operation :
             PermissionMatrixIT.sqlPermissions().entrySet()) {
           if (role.getValue().containsAll(operation.getValue())) continue;
+          if (operation.getValue().contains(AuthType.Cluster) != storageControls) continue;
           fixture.prepare(operation.getKey().name());
           String sql = fixture.sql(operation.getKey());
           try (Connection c = PermissionMatrixIT.node.connect(role.getKey(), "password")) {
@@ -66,6 +115,7 @@ public class PairedPermissionControlsIT {
         for (java.lang.reflect.Method method : IService.Iface.class.getDeclaredMethods()) {
           Set<AuthType> required = PermissionMatrixIT.rpcPermissions().get(method.getName());
           if (required == null || role.getValue().containsAll(required)) continue;
+          if (required.contains(AuthType.Cluster) != storageControls) continue;
           fixture.prepare(method.getName());
           try (Connection c = PermissionMatrixIT.node.connect(role.getKey(), "password")) {
             Object request =

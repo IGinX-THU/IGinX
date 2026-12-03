@@ -431,6 +431,7 @@
       "tests": [
         "EtcdClusterAuthIT#igt50_authenticatedClusterWatchIsolationAndReversibleMigration",
         "EtcdClusterAuthIT#authenticatedStatisticsReadTheSameKeysAsWrites",
+        "EtcdClusterAuthIT#migrationCommandChecksRealAuthenticationAndFailsClosed",
         "PairedMetadataControlsIT#anonymousMetadataReadWriteDeleteAndRootCreation"
       ],
       "design_steps": "etcd 未开启认证，已有 root 用户。迁移命令的 etcd 版本以 root 身份先 check，再 apply；三个 IGinX 节点逐个配上账户并重启，每次重启后读写一次；开启认证；不带账户的 etcd 客户端读写 IGinX 的键与另一个应用的键；另一个应用用自己的账户读写自己的键；用 IGinX 的账户读写 IGinX 键前缀之外的键；apply 第二次；revert 并再 check",

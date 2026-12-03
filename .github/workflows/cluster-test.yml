@@ -136,17 +136,17 @@ jobs:
             - name: Show IGinX-6888 log
               if: always()
               shell: bash
-              run: cat iginx-6888.log
+              run: if [ -f iginx-6888.log ]; then cat iginx-6888.log; else echo "Node 6888 was not started; see the preceding setup failure."; fi
 
             - name: Show IGinX-6889 log
               if: always()
               shell: bash
-              run: cat iginx-6889.log
+              run: if [ -f iginx-6889.log ]; then cat iginx-6889.log; else echo "Node 6889 was not started; see the preceding setup failure."; fi
 
             - name: Show IGinX-6890 log
               if: always()
               shell: bash
-              run: cat iginx-6890.log
+              run: if [ -f iginx-6890.log ]; then cat iginx-6890.log; else echo "Node 6890 was not started; see the preceding setup failure."; fi
 
             - name: Archive test evidence
               if: always()

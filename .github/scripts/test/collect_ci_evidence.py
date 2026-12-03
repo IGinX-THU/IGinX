@@ -34,7 +34,8 @@ def files(path):
 def collect(root):
     root = Path(root).resolve()
     selected = [root / ".ci-diagnostics", root / "target/ci-diagnostics", root / "target/security-evidence",
-                root / "test/src/test/resources/testResult.txt"]
+                root / "test/src/test/resources/testResult.txt",
+                root / ".github/actions/service/etcd/etcd.log"]
     for project in [root, root / "target/security-baseline/original"]:
         if project.exists():
             for module in modules(project):

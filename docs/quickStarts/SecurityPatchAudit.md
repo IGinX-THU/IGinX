@@ -43,6 +43,18 @@ IGT-31 的元数据断连/重连场景按文档规定继续使用 ZooKeeper；�
 
 文档 12 §12.3 的 etcd 部署次序需要按实际版本修订：jetcd 0.5.11 + etcd 3.5.13 在服务端未开启认证时不能带凭据启动，应使用 [维护窗口流程](SecurityMode.md#etcd-切换与回退)。文档明确接受的无事务、异步复制、FileSystem 无 WAL 等语义未被本补丁改变；自定义 IPolicy 也不是本补丁交付物，不能把允许名单误当成业务路径的完整权限系统。
 
+## PR #707 两次 CI 失败的修复
+
+核对 [tests 46834933903](https://github.com/IGinX-THU/IGinX/actions/runs/46834933903) 的前两次执行，持续失败的两个任务有独立根因，`required-security-check` 只是如实汇总它们，没有第三个功能缺陷。
+
+- **baseline：** 原版 `51b58d9f6` 的 `AbstractTaskThreadPoolExecutor.terminated()` 会关闭执行 shutdown 的调用者线程上的 Python 解释器，并留下失效的 ThreadLocal。权限对照混用存储增删与 UDF 注册，两次 Linux CI 均触发随后 CREATE FUNCTION 返回 401；权限组在 131/244 项处中断，其他九组与固定清单一致。当前版本已包含解释器由所属工作线程清理的修复。对照测试将 Cluster 权限操作放入独立 JVM，两阶段采用同样隔离，保留全部 244 项权限单元、1,030 项总清单及原有预期值；新增独立生命周期探针明确断言原版失败、当前成功，不替换原版生产类。
+- **etcd 安全模式 ClusterIT：** `apply` 已成功，命令行 `check` 的匿名读取收到 etcd 3.5.13 的 `INVALID_ARGUMENT / etcdserver: user name is empty`，但检查只认可 PERMISSION_DENIED / UNAUTHENTICATED，导致部署检查误报。仅在匿名拒绝探针中补充这个精确组合；错误密码、缺失角色、认证关闭、其他参数错误和连接异常仍须失败。新增真实子 JVM 命令行测试，覆盖上述有效/无效配置，补足原来只直接调用 `run(Auth, …)` 没有覆盖 `main` 中匿名检查的缺口。失败日志补充不含凭据的 gRPC 状态，并归档真实 etcd 服务日志。
+- **首次出现、重跑已恢复的依赖故障：** Jupiter / etcd 验收在 Maven 导入 BOM 时收到 Central 的 artifact not found，尚未执行 JUnit。原下载识别只匹配错误行开头的 `Could not find artifact`，遗漏嵌在 `Non-resolvable import POM` 中的同一诊断。补齐同一错误行、同一 Central 源的识别，沿用既有最多两次、原总时限内的 `-U` / 镜像重试。断言失败、超时和非 Central 源不享受该例外。
+
+上述修复不删除用例、不接受跳过、不改变安全状态预期、不延长撤销阈值；新提交仍须重新打开 PR 触发原完整矩阵及安全验收，不能继承旧提交的绿色状态。
+
+本地原版复测还触发既有 FileSystem 同步刷写通知竞态：反复 CLEAR DATA 后的夹具 INSERT 等待超时。仅这组配对权限环境显式采用仓库 `conf/config.properties` 的 `data.config.write.buffer.timeout=1s`，前后两阶段一致，仍对每次操作立即真实读回；这组证据不用于声明崩溃持久性。当前 `PermissionMatrixIT` 仍保留同步模式，`MemTableQueueNotificationTest` 的两项确定性竞态回归继续作为必需测试；不把超时当作对照成功，也不将修复后的存储类混入原版。
+
 ## 核查依据
 
 - 12i 文档 SHA-256：`51fbe9c7b1fe8ca0db56b755bd3fb1c5214173c32c5e0b9668cc53d8e098ad7e`。

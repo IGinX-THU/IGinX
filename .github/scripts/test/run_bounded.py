@@ -108,7 +108,12 @@ def central_missing_artifact(output):
     # Hosted runners have also received "not found" for long-published releases.
     # Require the failing artifact's actual repository, not an unrelated URL in a log.
     for line in output.splitlines():
-        match = re.search(r"\[ERROR\]\s+Could not find artifact \S+ in central \((https?://[^)\s]+)\)", line)
+        if not line.startswith("[ERROR]"):
+            continue
+        # Maven also nests this diagnostic inside "Non-resolvable import POM".
+        # Match the artifact's repository on that same error line, not just a
+        # diagnostic whose first words happen to be "Could not find artifact".
+        match = re.search(r"\bCould not find artifact \S+ in central \((https?://[^)\s]+)\)", line)
         if match and central_origin(match.group(1)):
             return True
     return False
