@@ -64,6 +64,8 @@ public class FileTreeDummyTest extends AbstractDummyTest {
     Configs.put(
         map, 8, FileTreeConfig.Fields.formats, RawFormat.NAME, RawReaderConfig.Fields.pageSize);
     Configs.put(map, DIR_NAME, FileTreeConfig.Fields.prefix);
+    // These assertions describe directory/file boundaries, not the default prefix-only mode.
+    Configs.put(map, 1, FileTreeConfig.Fields.boundary_level);
     return ConfigFactory.parseMap(map);
   }
 

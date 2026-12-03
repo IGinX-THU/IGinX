@@ -27,7 +27,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.*;
 import java.util.concurrent.*;
-import org.apache.curator.framework.CuratorFramework;
 import org.junit.Test;
 
 /** Complements the unmodified IoTDB12 + FileSystem ClusterIT job in security-test.yml. */
@@ -35,7 +34,8 @@ public class ClusterRegressionAcceptanceIT {
   @Test(timeout = 150000)
   public void igt33_storageChangesRestartsAndFourthNode() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
-      ClusterTestFixture.start(env, 0, secure("creator", "required"), 3);
+      AuthenticatedClusterFixture cluster = new AuthenticatedClusterFixture(env);
+      cluster.start(0);
       SecurityTestEnvironment.Node first = env.nodes.get(0);
       StorageTestFixture storage = new StorageTestFixture(first);
       storage.ensure(true);
@@ -52,7 +52,7 @@ public class ClusterRegressionAcceptanceIT {
         node.start();
         ClusterTestFixture.roundTrip(env, value++);
       }
-      SecurityTestEnvironment.Node extra = env.node(0, secure("creator", "required"));
+      SecurityTestEnvironment.Node extra = cluster.node(0);
       extra.start();
       ClusterTestFixture.waitForCluster(first, 4, 4);
       ClusterTestFixture.roundTrip(env, value);
@@ -64,10 +64,10 @@ public class ClusterRegressionAcceptanceIT {
 
   @Test(timeout = 240000)
   public void igt33_thousandRowsCloseRevokeRestAndPrimaryFailure() throws Exception {
-    try (SecurityTestEnvironment env = new SecurityTestEnvironment();
-        CuratorFramework metadata = ZkSecurityAcceptanceIT.client(env, true)) {
+    try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
+      AuthenticatedClusterFixture cluster = new AuthenticatedClusterFixture(env);
       for (int i = 0; i < 3; i++) {
-        SecurityTestEnvironment.Node node = env.node(1, secure("creator", "required"));
+        SecurityTestEnvironment.Node node = cluster.node(1);
         node.config.setProperty("enableRestService", "true");
         node.start();
       }
@@ -128,7 +128,8 @@ public class ClusterRegressionAcceptanceIT {
               "POST",
               "/api/v1/datapoints",
               RestSecurityAcceptanceIT.auth("rest_writer", "password"),
-              json.toString());
+              json.toString(),
+              30000);
       assertEquals(response.body, 200, response.code);
       assertEquals(
           1000, first.admin.execute("SELECT * FROM durable_close;").queryDataSet.valuesList.size());
@@ -164,7 +165,7 @@ public class ClusterRegressionAcceptanceIT {
         Thread.sleep(100);
       } while (System.nanoTime() < until);
       assertTrue(copies >= 2);
-      SecurityTestEnvironment.Node primary = ReplicaNumIT.primary(env, metadata);
+      SecurityTestEnvironment.Node primary = cluster.primary();
       SecurityTestEnvironment.Node survivor =
           env.nodes.stream().filter(n -> n != primary).findFirst().get();
       primary.stop();
@@ -173,6 +174,8 @@ public class ClusterRegressionAcceptanceIT {
       Files.write(
           env.directory.resolve("igt33-accepted-rows.txt"),
           Arrays.asList(
+              "backend=" + cluster.backend,
+              "metadata-auth=required",
               "close=1000",
               "revoke-acknowledged=" + accepted.size(),
               "revoke-in-flight=" + uncertain.size(),
