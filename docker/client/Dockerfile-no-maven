@@ -1,5 +1,5 @@
 FROM eclipse-temurin:11-jre
-COPY ./target/iginx-client-0.9.0/ /iginx_client/
+COPY ./target/iginx-client-0.10.0-SNAPSHOT/ /iginx_client/
 
 RUN mkdir -p /iginx_client/logs
 RUN mkdir -p /iginx_client/data

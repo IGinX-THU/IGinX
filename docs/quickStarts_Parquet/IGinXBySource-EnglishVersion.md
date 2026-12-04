@@ -80,7 +80,7 @@ $ source ~/.bashrc
 
 ```shell
 $ mvn -v
-Apache Maven 3.6.1 (d66c9c0b3152b2e69ee9bac180bb8fcc8e6af555; 2019-04-05T03:00:29+08:00)
+Apache Maven 3.6.1 (d66c9c0b3152b2e69ee9bac180bb8fcc8e6af555; 20.10.0-SNAPSHOT4-05T03:00:29+08:00)
 ```
 
 If the words above are displayed, that means the installation was successful.
@@ -168,7 +168,7 @@ The following words are displayed, indicating that the IGinX build is successful
 
 ```shell
 [INFO] ------------------------------------------------------------------------
-[INFO] Reactor Summary for IGinX 0.9.0:
+[INFO] Reactor Summary for IGinX 0.10.0-SNAPSHOT:
 [INFO]
 [INFO] IGinX .............................................. SUCCESS [ 20.674 s]
 [INFO] IGinX Thrift ....................................... SUCCESS [01:18 min]

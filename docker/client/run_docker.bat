@@ -54,7 +54,7 @@ if not exist "%datadir%" (
     mkdir "%datadir%"
 )
 
-set command=docker run --name="%name%" -dit --mount type=bind,source=!datadir!,target=C:/iginx_client/data iginx-client:0.9.0
+set command=docker run --name="%name%" -dit --mount type=bind,source=!datadir!,target=C:/iginx_client/data iginx-client:0.10.0-SNAPSHOT
 echo %command%
 %command%
 
