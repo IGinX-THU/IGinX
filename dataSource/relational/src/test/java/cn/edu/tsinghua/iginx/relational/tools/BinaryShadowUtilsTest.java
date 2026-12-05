@@ -27,6 +27,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.FilterType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.InFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.NotFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.OrFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
@@ -102,5 +103,14 @@ public class BinaryShadowUtilsTest {
                 new ValueFilter("t.d", Op.E, new Value(1))));
     Filter result = BinaryShadowUtils.pushDownFilter(and, SHADOWED);
     assertEquals(new ValueFilter("t.d", Op.E, new Value(1)), result);
+  }
+
+  /** NOT(s = 'hello') 消除后是 s != 'hello'，对有影子列的列不能下推。若先按内层 = 判断“支持”再决定是否消 NOT，会错误地原样返回。 */
+  @Test
+  public void notEqualityBecomesTrue() {
+    Filter filter = new NotFilter(new ValueFilter("t.c", Op.E, new Value("hello")));
+    Filter result = BinaryShadowUtils.pushDownFilter(filter, SHADOWED);
+    assertEquals(FilterType.Bool, result.getType());
+    assertTrue(((BoolFilter) result).isTrue());
   }
 }

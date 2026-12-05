@@ -234,6 +234,15 @@ public class BinaryMixedIT {
         expectedS.values().stream()
             .filter(v -> !Arrays.equals(v, str("hello")))
             .collect(Collectors.toList()));
+
+    // 仅 WHERE 列 s 可能有影子列、聚合列 n 是普通 LONG：关系库应关闭聚合下推，结果仍与内存语义一致
+    long expectedCount =
+        expectedS.entrySet().stream()
+            .filter(e -> !Arrays.equals(e.getValue(), str("hello")))
+            .count();
+    String sql = "SELECT COUNT(n) FROM binmix.d WHERE s != 'hello';";
+    SessionExecuteSqlResult result = session.executeSql(sql);
+    assertEquals(sql, expectedCount, ((Number) result.getValues().get(0).get(0)).longValue());
   }
 
   @Test

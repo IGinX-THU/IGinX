@@ -1132,13 +1132,19 @@ public class LogicalFilterUtils {
    * 生成下推给数据源的过滤条件：条件里有数据源处理不了的部分时，改用超集下推，否则原样下推。
    *
    * <p>超集下推（{@link #superSetPushDown}）会把处理不了的条件换成 true，数据源因此会多返回一些行，再由 IGinX 在内存中按原条件精确过滤，
-   * 结果仍然正确。原样下推则让数据源按原条件过滤，只返回需要的行。超集下推会先展开 NOT，可能改变条件的写法，所以只在确实需要时才用。
+   * 结果仍然正确。原样下推则让数据源按原条件过滤，只返回需要的行。判断与改写前都会先展开 NOT：否则像 {@code NOT(s = 'hello')} 这类条件里，内层 {@code =}
+   * 会被误判为“支持”，从而跳过超集改写，而消除 NOT 后得到的 {@code !=} 才是数据源真正处理不了的。
    *
    * @param matcher 判断一个原子条件数据源能否处理，返回 true 表示处理不了
    * @return 不需要超集下推时返回传入的 filter 本身；否则返回改写后的副本，传入的 filter 不会被修改
    */
   public static Filter superSetPushDownIfMatch(Filter filter, Predicate<Filter> matcher) {
-    if (filter == null || !containsMatch(filter, matcher)) {
+    if (filter == null) {
+      return null;
+    }
+    // 必须先消除 NOT 再判断：NOT 会把支持的条件（如 =）变成不支持的条件（如 !=）
+    Filter withoutNot = removeNot(filter.copy());
+    if (!containsMatch(withoutNot, matcher)) {
       return filter;
     }
     return superSetPushDown(filter.copy(), matcher);
