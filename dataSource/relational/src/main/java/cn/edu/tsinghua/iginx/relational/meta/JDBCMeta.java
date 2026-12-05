@@ -109,6 +109,14 @@ public class JDBCMeta extends AbstractRelationalMeta {
 
   private final boolean stringLiteralBackslashEscape;
 
+  private final String binaryShadowType;
+
+  private final int binaryShadowSize;
+
+  private final String binaryLiteralFormat;
+
+  private final int maxIdentifierLength;
+
   public JDBCMeta(StorageEngineMeta meta, Properties properties) {
     super(meta);
     quote = properties.getProperty("quote").charAt(0);
@@ -168,6 +176,10 @@ public class JDBCMeta extends AbstractRelationalMeta {
     jdbcStrictPathEscape = Boolean.parseBoolean(properties.getProperty("jdbc_strict_path_escape"));
     stringLiteralBackslashEscape =
         Boolean.parseBoolean(properties.getProperty("string_literal_backslash_escape"));
+    binaryShadowType = properties.getProperty("IGinX-BINARY_SHADOW").trim();
+    binaryShadowSize = Integer.parseInt(properties.getProperty("IGinX-BINARY_SHADOW.size").trim());
+    binaryLiteralFormat = properties.getProperty("binary_literal_format").trim();
+    maxIdentifierLength = Integer.parseInt(properties.getProperty("max_identifier_length").trim());
   }
 
   @Override
@@ -382,5 +394,25 @@ public class JDBCMeta extends AbstractRelationalMeta {
   @Override
   public boolean isStringLiteralBackslashEscape() {
     return stringLiteralBackslashEscape;
+  }
+
+  @Override
+  public String getBinaryShadowType() {
+    return binaryShadowType;
+  }
+
+  @Override
+  public int getBinaryShadowSize() {
+    return binaryShadowSize;
+  }
+
+  @Override
+  public String getBinaryLiteralFormat() {
+    return binaryLiteralFormat;
+  }
+
+  @Override
+  public int getMaxIdentifierLength() {
+    return maxIdentifierLength;
   }
 }

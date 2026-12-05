@@ -203,4 +203,16 @@ public abstract class AbstractRelationalMeta {
    * 字符串字面量中是否将反斜杠视为转义字符。为 true 时（如 MySQL）生成字面量需先转义 \ 再转义引号； 为 false 时（如 PostgreSQL 标准）仅通过引号加倍转义。
    */
   public abstract boolean isStringLiteralBackslashEscape();
+
+  /** 影子列（存 BINARY 列中二进制值的列）在该数据库中使用的列类型，如 PostgreSQL 的 BYTEA、MySQL 的 LONGBLOB。 */
+  public abstract String getBinaryShadowType();
+
+  /** 影子列在一行中按多少字节计算，用于判断一张表是否放得下（超过单行大小上限时把列放到新的物理表）。 */
+  public abstract int getBinaryShadowSize();
+
+  /** 在 SQL 中写字节常量的格式，%s 处填十六进制串，如 MySQL 为 {@code X'%s'}。 */
+  public abstract String getBinaryLiteralFormat();
+
+  /** 该数据库列名的最大长度（按 UTF-8 字节数计），用于检查加上 $bin 后缀的影子列名是否超长。 */
+  public abstract int getMaxIdentifierLength();
 }

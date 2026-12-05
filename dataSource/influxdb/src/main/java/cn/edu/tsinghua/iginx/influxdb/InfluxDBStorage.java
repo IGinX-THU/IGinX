@@ -58,6 +58,7 @@ import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
+import cn.edu.tsinghua.iginx.utils.BinaryValueUtils;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.utils.StringUtils;
 import com.influxdb.client.BucketsQuery;
@@ -1124,6 +1125,7 @@ public class InfluxDBStorage implements IStorage {
       return "";
     }
 
+    filter = FilterTransformer.prepareBinaryFilter(filter);
     String filterStr = FilterTransformer.toString(filter);
 
     // 检查语句中是否存在*通配符，如果存在需要手动解析
@@ -1326,7 +1328,9 @@ public class InfluxDBStorage implements IStorage {
               points.add(
                   Point.measurement(schema.getMeasurement())
                       .addTags(schema.getTags())
-                      .addField(schema.getField(), new String((byte[]) data.getValue(i, index)))
+                      .addField(
+                          schema.getField(),
+                          BinaryValueUtils.encodeWithPrefix((byte[]) data.getValue(i, index), true))
                       .time(data.getKey(i), WRITE_PRECISION));
               break;
           }
@@ -1412,7 +1416,9 @@ public class InfluxDBStorage implements IStorage {
               points.add(
                   Point.measurement(schema.getMeasurement())
                       .addTags(schema.getTags())
-                      .addField(schema.getField(), new String((byte[]) data.getValue(i, index)))
+                      .addField(
+                          schema.getField(),
+                          BinaryValueUtils.encodeWithPrefix((byte[]) data.getValue(i, index), true))
                       .time(data.getKey(j), WRITE_PRECISION));
               break;
           }
