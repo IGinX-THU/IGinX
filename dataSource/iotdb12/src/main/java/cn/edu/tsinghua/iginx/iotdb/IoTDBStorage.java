@@ -22,6 +22,7 @@ package cn.edu.tsinghua.iginx.iotdb;
 import static cn.edu.tsinghua.iginx.iotdb.tools.DataTypeTransformer.toIoTDB;
 import static cn.edu.tsinghua.iginx.thrift.DataType.BINARY;
 
+import cn.edu.tsinghua.iginx.engine.logical.utils.LogicalFilterUtils;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.StorageInitializationException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.EmptyRowStream;
@@ -944,7 +945,43 @@ public class IoTDBStorage implements IStorage {
     Map<String, String> columns2Fragment = new HashMap<>();
     getColumns2StorageUnit(columns, columns2Fragment, new HashSet<>(), null);
     Filter fullFilter = expandFilter(filter.copy(), columns, columns2Fragment, storageUnit);
+    fullFilter =
+        LogicalFilterUtils.superSetPushDownIfMatch(fullFilter, IoTDBStorage::isUnsupportedFilter);
     return FilterTransformer.toString(fullFilter);
+  }
+
+  /**
+   * 判断一个原子条件能否直接下推给 IoTDB，返回 true 表示不能，下推时换成 true，由 IGinX 在内存中过滤：
+   *
+   * <ul>
+   *   <li>常量是二进制（不能当作字符串）：IoTDB 的 SQL 查询里 TEXT 常量只能写成字符串字面量，没法无损写出这样的二进制常量；
+   *   <li>BINARY 的范围比较（{@code <}、{@code >} 等）：IoTDB 0.12 的 TEXT 只支持等值比较。
+   * </ul>
+   */
+  private static boolean isUnsupportedFilter(Filter filter) {
+    if (LogicalFilterUtils.hasNonTextBinaryConstant(filter)) {
+      return true;
+    }
+    if (filter.getType() != FilterType.Value) {
+      return false;
+    }
+    ValueFilter valueFilter = (ValueFilter) filter;
+    if (valueFilter.getValue().getDataType() != BINARY) {
+      return false;
+    }
+    switch (valueFilter.getOp()) {
+      case G:
+      case GE:
+      case L:
+      case LE:
+      case G_AND:
+      case GE_AND:
+      case L_AND:
+      case LE_AND:
+        return true;
+      default:
+        return false;
+    }
   }
 
   private Filter expandFilter(

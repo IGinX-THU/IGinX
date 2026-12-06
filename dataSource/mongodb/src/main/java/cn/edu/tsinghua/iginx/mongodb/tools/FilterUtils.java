@@ -28,6 +28,8 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
 import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
+import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.utils.BinaryValueUtils;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import com.mongodb.client.model.Filters;
 import java.util.*;
@@ -101,7 +103,9 @@ public class FilterUtils {
             f -> {
               switch (f.getType()) {
                 case Value:
+                  return !isSupportedBinaryFilter((ValueFilter) f);
                 case Path:
+                  return involvesBinaryField((PathFilter) f, renamedFields);
                 case Bool:
                 case And:
                 case Or:
@@ -116,6 +120,38 @@ public class FilterUtils {
               }
             });
     return getPostFilterImpl(removeNotSupported, renamedFields);
+  }
+
+  /**
+   * 判断一个值过滤能否下推给 MongoDB，返回 false 表示不能（下推时换成 true，由 IGinX 在内存中过滤）。
+   *
+   * <p>BINARY 列在 MongoDB 里字符串存成 string、二进制存成 binData。只有“等于 / 不等于某个字符串”能直接下推：binData 和字符串天然不相等，结果正确。
+   * 范围比较和 LIKE 在 MongoDB 里只对 string 生效，会漏掉 binData 的值；常量是二进制时也没法按字符串下推。非 BINARY 常量不受影响。
+   */
+  private static boolean isSupportedBinaryFilter(ValueFilter filter) {
+    Value value = filter.getValue();
+    if (value.getDataType() != DataType.BINARY) {
+      return true;
+    }
+    if (!BinaryValueUtils.isText(value.getBinaryV())) {
+      return false;
+    }
+    switch (filter.getOp()) {
+      case E:
+      case E_AND:
+      case NE:
+      case NE_AND:
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /** 判断两列比较的条件是否涉及 BINARY 列。涉及时不下推：一列是 string、另一列是 binData 时，MongoDB 的比较结果和 IGinX 不一致。 */
+  private static boolean involvesBinaryField(PathFilter filter, Map<Field, String> renamedFields) {
+    List<String> patterns = Arrays.asList(filter.getPathA(), filter.getPathB());
+    return NameUtils.match(renamedFields.keySet(), patterns, null).stream()
+        .anyMatch(field -> field.getType() == DataType.BINARY);
   }
 
   private static Bson getPostFilterImpl(Filter filter, Map<Field, String> renamedFields) {

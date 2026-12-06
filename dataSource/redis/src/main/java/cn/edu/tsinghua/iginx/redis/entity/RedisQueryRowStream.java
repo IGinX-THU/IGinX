@@ -108,9 +108,9 @@ public class RedisQueryRowStream implements RowStream {
 
       Object[] values = new Object[columns.size()];
       for (int i = 0; i < columns.size(); i++) {
-        String strVal = columns.get(i).getData().get(timestamp);
+        byte[] raw = columns.get(i).getData().get(timestamp);
         DataType type = columns.get(i).getType();
-        values[i] = DataTransformer.strValueToDeterminedType(strVal, type);
+        values[i] = DataTransformer.rawValueToDeterminedType(raw, type);
       }
 
       Row row = new Row(header, timestamp, values);
