@@ -114,10 +114,7 @@ public class TransformIT {
 
   private static final String EMPTY_RESULT_THREE_ROWS_SQL = "SELECT s1 FROM us.d1 WHERE key < 3;";
 
-  private static final List<String> COUNT_ZERO_ONCE = Arrays.asList("count", "0");
-
-  private static final List<String> THREE_ROWS_OF_S1 =
-      Arrays.asList(GlobalConstant.KEY_NAME + ",us.d1.s1", "0,0", "1,1", "2,2");
+  private static final String S1_COLUMNS = GlobalConstant.KEY_NAME + " us.d1.s1";
 
   private static final Map<String, String> TASK_MAP = new HashMap<>();
 
@@ -147,6 +144,9 @@ public class TransformIT {
         OUTPUT_DIR_PREFIX + File.separator + "transformer_positive_filter.py");
     TASK_MAP.put(
         "MarkEmptyTransformer", OUTPUT_DIR_PREFIX + File.separator + "transformer_mark_empty.py");
+    TASK_MAP.put(
+        "InvalidOutputTransformer",
+        OUTPUT_DIR_PREFIX + File.separator + "transformer_invalid_output.py");
   }
 
   @BeforeClass
@@ -277,6 +277,19 @@ public class TransformIT {
 
   /** will wait until job finishes/failed/closed and check whether finished */
   private void verifyJobFinishedBlocked(long jobId) throws SessionException, InterruptedException {
+    JobState jobState = waitForJobEnd(jobId);
+
+    if (!needCompareResult) {
+      return;
+    }
+    assertEquals(JobState.JOB_FINISHED, jobState);
+
+    List<Long> finishedJobIds =
+        session.showEligibleJob(JobState.JOB_FINISHED).get(JobState.JOB_FINISHED);
+    assertTrue(finishedJobIds.contains(jobId));
+  }
+
+  private JobState waitForJobEnd(long jobId) throws SessionException, InterruptedException {
     LOGGER.info("job is {}", jobId);
     JobState jobState = JobState.JOB_CREATED;
     int timeout = 60000; // 60s
@@ -293,15 +306,7 @@ public class TransformIT {
       LOGGER.error("job is stuck, check IGinX server log...");
       fail();
     }
-
-    if (!needCompareResult) {
-      return;
-    }
-    assertEquals(JobState.JOB_FINISHED, jobState);
-
-    List<Long> finishedJobIds =
-        session.showEligibleJob(JobState.JOB_FINISHED).get(JobState.JOB_FINISHED);
-    assertTrue(finishedJobIds.contains(jobId));
+    return jobState;
   }
 
   private void cancelJob(long jobID) {
@@ -588,7 +593,7 @@ public class TransformIT {
             "sql_to_batch",
             sqlTransformTask(EMPTY_RESULT_NO_ROW_SQL),
             pythonTransformTask("CountTransformer", DataFlowType.BATCH));
-    assertEquals(COUNT_ZERO_ONCE, lines);
+    assertEquals(countLines(S1_COLUMNS, 1), lines);
   }
 
   @Test
@@ -598,7 +603,7 @@ public class TransformIT {
             "sql_to_stream",
             sqlTransformTask(EMPTY_RESULT_NO_ROW_SQL),
             pythonTransformTask("CountTransformer", DataFlowType.STREAM));
-    assertEquals(COUNT_ZERO_ONCE, lines);
+    assertEquals(countLines(S1_COLUMNS, 1), lines);
   }
 
   @Test
@@ -606,11 +611,16 @@ public class TransformIT {
     TaskInfo dropAll = pythonTransformTask("DropAllTransformer", DataFlowType.BATCH);
     dropAll.setOutputPrefix("emptybatchout");
     TaskInfo sqlTask = new TaskInfo(TaskType.SQL, DataFlowType.STREAM);
-    sqlTask.setSqlList(Arrays.asList("SELECT * FROM emptybatchout;", EMPTY_RESULT_THREE_ROWS_SQL));
+    sqlTask.setSqlList(Collections.singletonList("SELECT * FROM emptybatchout;"));
     List<String> lines =
         runEmptyResultTransform(
-            "batch_to_sql", sqlTransformTask(EMPTY_RESULT_THREE_ROWS_SQL), dropAll, sqlTask);
-    assertEquals(THREE_ROWS_OF_S1, lines);
+            "batch_to_sql",
+            sqlTransformTask(EMPTY_RESULT_THREE_ROWS_SQL),
+            dropAll,
+            sqlTask,
+            pythonTransformTask("CountTransformer", DataFlowType.STREAM));
+    // no row is written to the temporary path, so the query only returns an empty key column
+    assertEquals(countLines(GlobalConstant.KEY_NAME, 1), lines);
   }
 
   @Test
@@ -621,7 +631,7 @@ public class TransformIT {
             sqlTransformTask(EMPTY_RESULT_MANY_ROWS_SQL),
             pythonTransformTask("DropAllTransformer", DataFlowType.BATCH),
             pythonTransformTask("CountTransformer", DataFlowType.BATCH));
-    assertEquals(COUNT_ZERO_ONCE, lines);
+    assertEquals(countLines(S1_COLUMNS, 1), lines);
   }
 
   @Test
@@ -632,7 +642,7 @@ public class TransformIT {
             sqlTransformTask(EMPTY_RESULT_MANY_ROWS_SQL),
             pythonTransformTask("DropAllTransformer", DataFlowType.BATCH),
             pythonTransformTask("CountTransformer", DataFlowType.STREAM));
-    assertEquals(COUNT_ZERO_ONCE, lines);
+    assertEquals(countLines(S1_COLUMNS, 1), lines);
   }
 
   @Test
@@ -640,11 +650,16 @@ public class TransformIT {
     TaskInfo dropAll = pythonTransformTask("DropAllTransformer", DataFlowType.STREAM);
     dropAll.setOutputPrefix("emptystreamout");
     TaskInfo sqlTask = new TaskInfo(TaskType.SQL, DataFlowType.STREAM);
-    sqlTask.setSqlList(Arrays.asList("SELECT * FROM emptystreamout;", EMPTY_RESULT_THREE_ROWS_SQL));
+    sqlTask.setSqlList(Collections.singletonList("SELECT * FROM emptystreamout;"));
     List<String> lines =
         runEmptyResultTransform(
-            "stream_to_sql", sqlTransformTask(EMPTY_RESULT_MANY_ROWS_SQL), dropAll, sqlTask);
-    assertEquals(THREE_ROWS_OF_S1, lines);
+            "stream_to_sql",
+            sqlTransformTask(EMPTY_RESULT_MANY_ROWS_SQL),
+            dropAll,
+            sqlTask,
+            pythonTransformTask("CountTransformer", DataFlowType.STREAM));
+    // no row is written to the temporary path, so the query only returns an empty key column
+    assertEquals(countLines(GlobalConstant.KEY_NAME, 1), lines);
   }
 
   @Test
@@ -656,7 +671,7 @@ public class TransformIT {
             sqlTransformTask(EMPTY_RESULT_MANY_ROWS_SQL),
             pythonTransformTask("DropAllTransformer", DataFlowType.STREAM),
             pythonTransformTask("CountTransformer", DataFlowType.BATCH));
-    assertEquals(COUNT_ZERO_ONCE, lines);
+    assertEquals(countLines(S1_COLUMNS, 1), lines);
   }
 
   @Test
@@ -668,7 +683,7 @@ public class TransformIT {
             sqlTransformTask(EMPTY_RESULT_MANY_ROWS_SQL),
             pythonTransformTask("DropAllTransformer", DataFlowType.STREAM),
             pythonTransformTask("CountTransformer", DataFlowType.STREAM));
-    assertEquals(Arrays.asList("count", "0", "0", "0"), lines);
+    assertEquals(countLines(S1_COLUMNS, 3), lines);
   }
 
   @Test
@@ -679,7 +694,7 @@ public class TransformIT {
             "aggregate",
             sqlTransformTask("SELECT avg(s1) FROM us.d1 WHERE key >= 100000000;"),
             pythonTransformTask("CountTransformer", DataFlowType.STREAM));
-    assertEquals(COUNT_ZERO_ONCE, lines);
+    assertEquals(countLines(GlobalConstant.KEY_NAME, 1), lines);
   }
 
   @Test
@@ -688,14 +703,15 @@ public class TransformIT {
     //   SQL -> BATCH -> STREAM -> SQL -> BATCH -> SQL -> STREAM -> STREAM -> BATCH -> BATCH(fill)
     //   -> STREAM(filter)
     // MarkEmptyTransformer fails on non-empty input and appends a numbered column to the header.
-    // A SQL task drops the columns before it, so only the marks of the last segment remain.
+    // An empty result writes nothing to the temporary path, so the SQL task after it only gets an
+    // empty key column and only the marks of the last segment remain.
     // The tail is the example of the design: the batch fills a default row, the stream filters it.
     TaskInfo streamToSql = pythonTransformTask("MarkEmptyTransformer", DataFlowType.STREAM);
     streamToSql.setOutputPrefix("allstreamout");
     TaskInfo batchToSql = pythonTransformTask("MarkEmptyTransformer", DataFlowType.BATCH);
     batchToSql.setOutputPrefix("allbatchout");
     TaskInfo lastSql = new TaskInfo(TaskType.SQL, DataFlowType.STREAM);
-    lastSql.setSqlList(Arrays.asList("SELECT * FROM allbatchout;", EMPTY_RESULT_NO_ROW_SQL));
+    lastSql.setSqlList(Collections.singletonList("SELECT * FROM allbatchout;"));
     List<String> lines =
         runEmptyResultTransform(
             "all_transitions",
@@ -710,9 +726,26 @@ public class TransformIT {
             pythonTransformTask("MarkEmptyTransformer", DataFlowType.BATCH),
             pythonTransformTask("FillDefaultTransformer", DataFlowType.BATCH),
             pythonTransformTask("PositiveFilterTransformer", DataFlowType.STREAM));
-    assertEquals("only the header is expected: " + lines, 1, lines.size());
-    assertTrue(lines.get(0), lines.get(0).startsWith(GlobalConstant.KEY_NAME + ","));
-    assertTrue(lines.get(0), lines.get(0).endsWith(",mark0,mark1,mark2"));
+    assertEquals(Collections.singletonList(GlobalConstant.KEY_NAME + ",mark0,mark1,mark2"), lines);
+  }
+
+  @Test
+  public void invalidPythonOutputFailsJobTest() {
+    // the transformer returns [], which has no header
+    try {
+      registerTask("InvalidOutputTransformer");
+      long jobId =
+          session.commitTransformJob(
+              Arrays.asList(
+                  sqlTransformTask(EMPTY_RESULT_THREE_ROWS_SQL),
+                  pythonTransformTask("InvalidOutputTransformer", DataFlowType.STREAM)),
+              ExportType.LOG,
+              "");
+      assertEquals(JobState.JOB_FAILED, waitForJobEnd(jobId));
+    } catch (SessionException | InterruptedException e) {
+      LOGGER.error("Invalid python output test failed", e);
+      fail(e.toString());
+    }
   }
 
   @Test
@@ -737,11 +770,20 @@ public class TransformIT {
         pythonTransformTask("DropAllTransformer", DataFlowType.STREAM));
   }
 
+  /** Lines exported by CountTransformer: the row count and the columns it received, per call. */
+  private static List<String> countLines(String columns, int calls) {
+    List<String> lines = new ArrayList<>();
+    lines.add("count,columns");
+    for (int i = 0; i < calls; i++) {
+      lines.add("0," + columns);
+    }
+    return lines;
+  }
+
   /** The file keeps only the header, the log export finishes, IGinX receives no row. */
   private void verifyEmptyFinalOutputs(String name, TaskInfo... tasks) {
     List<String> lines = runEmptyResultTransform(name, ExportType.FILE, tasks);
-    assertEquals("file export should only keep the header: " + lines, 1, lines.size());
-    assertTrue(lines.get(0), lines.get(0).startsWith(GlobalConstant.KEY_NAME));
+    assertEquals(Collections.singletonList(GlobalConstant.KEY_NAME + ",us.d1.s1"), lines);
 
     runEmptyResultTransform(name, ExportType.LOG, tasks);
 

@@ -22,4 +22,4 @@ class CountTransformer:
         pass
 
     def transform(self, rows):
-        return [["count"], [len(rows) - 1]]
+        return [["count", "columns"], [len(rows) - 1, " ".join(rows[0])]]
