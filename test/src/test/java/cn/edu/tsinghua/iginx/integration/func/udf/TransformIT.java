@@ -593,7 +593,7 @@ public class TransformIT {
             "sql_to_batch",
             sqlTransformTask(EMPTY_RESULT_NO_ROW_SQL),
             pythonTransformTask("CountTransformer", DataFlowType.BATCH));
-    assertEquals(countLines(String.join(" ", queriedColumns(EMPTY_RESULT_NO_ROW_SQL)), 1), lines);
+    assertEquals(countLines(S1_COLUMNS, 1), lines);
   }
 
   @Test
@@ -603,7 +603,7 @@ public class TransformIT {
             "sql_to_stream",
             sqlTransformTask(EMPTY_RESULT_NO_ROW_SQL),
             pythonTransformTask("CountTransformer", DataFlowType.STREAM));
-    assertEquals(countLines(String.join(" ", queriedColumns(EMPTY_RESULT_NO_ROW_SQL)), 1), lines);
+    assertEquals(countLines(S1_COLUMNS, 1), lines);
   }
 
   @Test
@@ -750,17 +750,13 @@ public class TransformIT {
 
   @Test
   public void emptySqlResultToFinalOutputTest() {
-    verifyEmptyFinalOutputs(
-        "sql_to_final",
-        String.join(",", queriedColumns(EMPTY_RESULT_NO_ROW_SQL)),
-        sqlTransformTask(EMPTY_RESULT_NO_ROW_SQL));
+    verifyEmptyFinalOutputs("sql_to_final", sqlTransformTask(EMPTY_RESULT_NO_ROW_SQL));
   }
 
   @Test
   public void emptyBatchResultToFinalOutputTest() {
     verifyEmptyFinalOutputs(
         "batch_to_final",
-        GlobalConstant.KEY_NAME + ",us.d1.s1",
         sqlTransformTask(EMPTY_RESULT_THREE_ROWS_SQL),
         pythonTransformTask("DropAllTransformer", DataFlowType.BATCH));
   }
@@ -770,28 +766,8 @@ public class TransformIT {
     // three empty outputs still leave a single header in the file
     verifyEmptyFinalOutputs(
         "stream_to_final",
-        GlobalConstant.KEY_NAME + ",us.d1.s1",
         sqlTransformTask(EMPTY_RESULT_MANY_ROWS_SQL),
         pythonTransformTask("DropAllTransformer", DataFlowType.STREAM));
-  }
-
-  /**
-   * Columns the engine returns for the sql, key first. Whether an empty query keeps its columns
-   * depends on the storage, e.g. InfluxDB drops columns without data in the queried range.
-   */
-  private List<String> queriedColumns(String sql) {
-    List<String> columns = new ArrayList<>();
-    columns.add(GlobalConstant.KEY_NAME);
-    try {
-      List<String> paths = session.executeSql(sql).getPaths();
-      if (paths != null) {
-        columns.addAll(paths);
-      }
-    } catch (SessionException e) {
-      LOGGER.error("Fail to query columns: {}", sql, e);
-      fail(e.toString());
-    }
-    return columns;
   }
 
   /** Lines exported by CountTransformer: the row count and the columns it received, per call. */
@@ -805,9 +781,9 @@ public class TransformIT {
   }
 
   /** The file keeps only the header, the log export finishes, IGinX receives no row. */
-  private void verifyEmptyFinalOutputs(String name, String header, TaskInfo... tasks) {
+  private void verifyEmptyFinalOutputs(String name, TaskInfo... tasks) {
     List<String> lines = runEmptyResultTransform(name, ExportType.FILE, tasks);
-    assertEquals(Collections.singletonList(header), lines);
+    assertEquals(Collections.singletonList(GlobalConstant.KEY_NAME + ",us.d1.s1"), lines);
 
     runEmptyResultTransform(name, ExportType.LOG, tasks);
 
