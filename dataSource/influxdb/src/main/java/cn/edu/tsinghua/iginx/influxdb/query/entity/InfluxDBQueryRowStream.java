@@ -38,9 +38,11 @@ import com.influxdb.query.FluxRecord;
 import com.influxdb.query.FluxTable;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -77,6 +79,19 @@ public class InfluxDBQueryRowStream implements RowStream {
 
   public InfluxDBQueryRowStream(
       List<FluxTable> tables, Project project, Filter filter, List<String> bucketsNames) {
+    this(tables, project, filter, bucketsNames, Collections.emptyList());
+  }
+
+  /**
+   * @param schemaFields fields that exist in storage but may have no data in the queried range,
+   *     they are added to the header with null values
+   */
+  public InfluxDBQueryRowStream(
+      List<FluxTable> tables,
+      Project project,
+      Filter filter,
+      List<String> bucketsNames,
+      List<Field> schemaFields) {
     List<Boolean> filterList = new ArrayList<>();
     this.filterByTags = project.getTagFilter() != null;
     this.tables =
@@ -100,6 +115,12 @@ public class InfluxDBQueryRowStream implements RowStream {
       }
     }
     filterMap = filterList;
+    Set<String> fieldNames = fields.stream().map(Field::getFullName).collect(Collectors.toSet());
+    for (Field field : schemaFields) {
+      if (fieldNames.add(field.getFullName())) {
+        fields.add(field);
+      }
+    }
     this.header = new Header(Field.KEY, fields);
     this.indices = new int[this.tables.size()];
     this.filter = filter;

@@ -33,6 +33,7 @@ import cn.edu.tsinghua.iginx.engine.physical.storage.domain.DataArea;
 import cn.edu.tsinghua.iginx.engine.physical.storage.utils.TagKVUtils;
 import cn.edu.tsinghua.iginx.engine.physical.task.TaskExecuteResult;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.BitmapView;
@@ -453,7 +454,12 @@ public class InfluxDBStorage implements IStorage {
             false);
 
     List<FluxTable> tables = client.getQueryApi().query(statement, organization.getId());
-    return buildQueryResult(tables, project, filter, new ArrayList<>());
+    Map<String, String> schemaFilters =
+        Collections.singletonMap(
+            storageUnit,
+            generatePathFilterStatement(project.getPatterns(), project.getTagFilter(), false));
+    return buildQueryResult(
+        tables, project, filter, new ArrayList<>(), schemaFilters, false, keyInterval);
   }
 
   @Override
@@ -467,7 +473,9 @@ public class InfluxDBStorage implements IStorage {
 
     List<FluxTable> tables = new ArrayList<>();
     List<String> BucketNames = new ArrayList<>();
+    Map<String, String> schemaFilters = new HashMap<>();
     for (String bucket : bucketQueries.keySet()) {
+      schemaFilters.put(bucket, toFilterStatement(bucketQueries.get(bucket)));
       String statement =
           generateQueryStatement(
               bucket,
@@ -485,7 +493,7 @@ public class InfluxDBStorage implements IStorage {
       }
     }
 
-    return buildQueryResult(tables, project, filter, BucketNames);
+    return buildQueryResult(tables, project, filter, BucketNames, schemaFilters, true, keyInterval);
   }
 
   @Override
@@ -533,7 +541,12 @@ public class InfluxDBStorage implements IStorage {
             false);
 
     List<FluxTable> tables = client.getQueryApi().query(statement, organization.getId());
-    return buildQueryResult(tables, project, null, new ArrayList<>());
+    Map<String, String> schemaFilters =
+        Collections.singletonMap(
+            storageUnit,
+            generatePathFilterStatement(project.getPatterns(), project.getTagFilter(), false));
+    return buildQueryResult(
+        tables, project, null, new ArrayList<>(), schemaFilters, false, keyInterval);
   }
 
   @Override
@@ -548,14 +561,15 @@ public class InfluxDBStorage implements IStorage {
 
     List<FluxTable> tables = new ArrayList<>();
     List<String> BucketNames = new ArrayList<>();
+    Map<String, String> schemaFilters = new HashMap<>();
     for (String bucket : bucketQueries.keySet()) {
       String statement =
           String.format(
               "from(bucket:\"%s\") |> range(start: time(v: %s), stop: time(v: %s))",
               FluxUtils.escapeStringLiteral(bucket), startKey, endKey);
-      if (!bucketQueries.get(bucket).equals("()")) {
-        statement += String.format(" |> filter(fn: (r) => %s)", bucketQueries.get(bucket));
-      }
+      String bucketFilter = toFilterStatement(bucketQueries.get(bucket));
+      statement += bucketFilter;
+      schemaFilters.put(bucket, bucketFilter);
       LOGGER.info("execute query: {}", statement);
       for (FluxTable table : client.getQueryApi().query(statement, organization.getId())) {
         tables.add(table);
@@ -563,7 +577,11 @@ public class InfluxDBStorage implements IStorage {
       }
     }
 
-    return buildQueryResult(tables, project, null, BucketNames);
+    return buildQueryResult(tables, project, null, BucketNames, schemaFilters, true, keyInterval);
+  }
+
+  private static String toFilterStatement(String bucketQuery) {
+    return bucketQuery.equals("()") ? "" : String.format(" |> filter(fn: (r) => %s)", bucketQuery);
   }
 
   private void getBucketQueriesForExecuteDummy(
@@ -610,66 +628,8 @@ public class InfluxDBStorage implements IStorage {
       long endTime,
       boolean isDummy) {
     String statement =
-        String.format(QUERY_DATA, FluxUtils.escapeStringLiteral(bucketName), startTime, endTime);
-    if (paths.size() != 1 || !paths.get(0).equals("*")) {
-      StringBuilder filterStr = new StringBuilder(" |> filter(fn: (r) => ");
-      filterStr.append('('); // make the or statement together
-      for (int i = 0; i < paths.size(); i++) {
-        String path = paths.get(i);
-        if (isDummy && path.indexOf('.') == path.lastIndexOf('.')) continue;
-        InfluxDBSchema schema = new InfluxDBSchema(path, null, isDummy);
-        if (i != 0) {
-          filterStr.append(" or ");
-        }
-        filterStr.append('(');
-
-        String measurement = schema.getMeasurement();
-        if (measurement.contains("*")) {
-          String safeRegex = FluxUtils.escapeRegexWithWildcard(measurement);
-          filterStr.append("r._measurement =~ /").append(safeRegex).append("/");
-        } else {
-          // 精确匹配：使用 FluxUtils.escapeStringLiteral 处理双引号
-          filterStr
-              .append("r._measurement == \"")
-              .append(FluxUtils.escapeStringLiteral(measurement))
-              .append("\"");
-        }
-
-        String field = schema.getField();
-        field = FluxUtils.escapeRegexWithWildcard(field);
-        filterStr.append(" and ");
-        filterStr.append("r._field =~ /").append(field).append("/");
-
-        Map<String, String> tags = schema.getTags();
-        if (!tags.isEmpty()) {
-          filterStr.append(" and ");
-          assert tags.size() == 1;
-          String key = InfluxDBSchema.TAG;
-          String value = tags.get(key);
-
-          if (value.contains("*")) {
-            // 处理 * 为 .*，并转义其他正则特殊字符（如括号、加号等）
-            String regexValue = FluxUtils.escapeRegexWithWildcard(value);
-            filterStr.append("r.").append(key).append(" =~ /");
-            filterStr.append(regexValue);
-            filterStr.append("/");
-          } else {
-            // 精确匹配：使用 FluxUtils.escapeStringLiteral
-            filterStr.append("r.").append(key).append(" == \"");
-            filterStr.append(FluxUtils.escapeStringLiteral(value));
-            filterStr.append("\"");
-          }
-        }
-
-        filterStr.append(')');
-      }
-      filterStr.append(')');
-      if (tagFilter != null && tagFilter.getType() != TagFilterType.WithoutTag) {
-        filterStr.append(" and ").append(TagFilterUtils.transformToFilterStr(tagFilter));
-      }
-      filterStr.append(')');
-      statement += filterStr;
-    }
+        String.format(QUERY_DATA, FluxUtils.escapeStringLiteral(bucketName), startTime, endTime)
+            + generatePathFilterStatement(paths, tagFilter, isDummy);
 
     // TODO：filter中的path有多个tag时暂未实现下推
     List<String> filterPaths = FilterUtils.getAllPathsFromFilter(filter);
@@ -739,6 +699,70 @@ public class InfluxDBStorage implements IStorage {
 
     LOGGER.info("generate query: {}", statement);
     return statement;
+  }
+
+  private String generatePathFilterStatement(
+      List<String> paths, TagFilter tagFilter, boolean isDummy) {
+    if (paths.size() != 1 || !paths.get(0).equals("*")) {
+      StringBuilder filterStr = new StringBuilder(" |> filter(fn: (r) => ");
+      filterStr.append('('); // make the or statement together
+      for (int i = 0; i < paths.size(); i++) {
+        String path = paths.get(i);
+        if (isDummy && path.indexOf('.') == path.lastIndexOf('.')) continue;
+        InfluxDBSchema schema = new InfluxDBSchema(path, null, isDummy);
+        if (i != 0) {
+          filterStr.append(" or ");
+        }
+        filterStr.append('(');
+
+        String measurement = schema.getMeasurement();
+        if (measurement.contains("*")) {
+          String safeRegex = FluxUtils.escapeRegexWithWildcard(measurement);
+          filterStr.append("r._measurement =~ /").append(safeRegex).append("/");
+        } else {
+          // 精确匹配：使用 FluxUtils.escapeStringLiteral 处理双引号
+          filterStr
+              .append("r._measurement == \"")
+              .append(FluxUtils.escapeStringLiteral(measurement))
+              .append("\"");
+        }
+
+        String field = schema.getField();
+        field = FluxUtils.escapeRegexWithWildcard(field);
+        filterStr.append(" and ");
+        filterStr.append("r._field =~ /").append(field).append("/");
+
+        Map<String, String> tags = schema.getTags();
+        if (!tags.isEmpty()) {
+          filterStr.append(" and ");
+          assert tags.size() == 1;
+          String key = InfluxDBSchema.TAG;
+          String value = tags.get(key);
+
+          if (value.contains("*")) {
+            // 处理 * 为 .*，并转义其他正则特殊字符（如括号、加号等）
+            String regexValue = FluxUtils.escapeRegexWithWildcard(value);
+            filterStr.append("r.").append(key).append(" =~ /");
+            filterStr.append(regexValue);
+            filterStr.append("/");
+          } else {
+            // 精确匹配：使用 FluxUtils.escapeStringLiteral
+            filterStr.append("r.").append(key).append(" == \"");
+            filterStr.append(FluxUtils.escapeStringLiteral(value));
+            filterStr.append("\"");
+          }
+        }
+
+        filterStr.append(')');
+      }
+      filterStr.append(')');
+      if (tagFilter != null && tagFilter.getType() != TagFilterType.WithoutTag) {
+        filterStr.append(" and ").append(TagFilterUtils.transformToFilterStr(tagFilter));
+      }
+      filterStr.append(')');
+      return filterStr.toString();
+    }
+    return "";
   }
 
   private boolean hasMultiTags(List<Column> columns) {
@@ -1217,13 +1241,67 @@ public class InfluxDBStorage implements IStorage {
     return measurementToFieldsMap;
   }
 
+  private static boolean containsAllPaths(Header header, List<String> patterns) {
+    for (String pattern : patterns) {
+      if (pattern.contains("*")
+          || header.getFields().stream().noneMatch(field -> field.getName().equals(pattern))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static boolean containsAllFields(Header header, List<Field> fields) {
+    Set<String> names =
+        header.getFields().stream().map(Field::getFullName).collect(Collectors.toSet());
+    return fields.stream().allMatch(field -> names.contains(field.getFullName()));
+  }
+
+  // Flux 只返回查询范围内有数据的序列，这里在全时间范围内查出匹配的列，使其在无数据时也保留在表头中
+  private List<Field> querySchemaFields(
+      Project project, Map<String, String> schemaFilters, boolean isDummy) {
+    List<FluxTable> tables = new ArrayList<>();
+    List<String> bucketNames = new ArrayList<>();
+    for (Map.Entry<String, String> entry : schemaFilters.entrySet()) {
+      String statement =
+          String.format(
+                  QUERY_DATA, FluxUtils.escapeStringLiteral(entry.getKey()), 0L, Long.MAX_VALUE)
+              + entry.getValue()
+              + " |> first()";
+      for (FluxTable table : client.getQueryApi().query(statement, organization.getId())) {
+        tables.add(table);
+        if (isDummy) {
+          bucketNames.add(entry.getKey());
+        }
+      }
+    }
+    return new InfluxDBQueryRowStream(tables, project, null, bucketNames).getHeader().getFields();
+  }
+
   // 将 FluxTable 立即转为 IGinX Table，避免在内存中长期持有 FluxTable 导致的 OOM
   // 由于 FluxTable 包含完整的所有数据，而不是流式读取接口，
   // 所以即便返回 InfluxDBQueryRowStream 也不是真正的流式读取
   private TaskExecuteResult buildQueryResult(
-      List<FluxTable> tables, Project project, Filter filter, List<String> bucketNames) {
-    try (InfluxDBQueryRowStream rowStream =
-        new InfluxDBQueryRowStream(tables, project, filter, bucketNames)) {
+      List<FluxTable> tables,
+      Project project,
+      Filter filter,
+      List<String> bucketNames,
+      Map<String, String> schemaFilters,
+      boolean isDummy,
+      KeyInterval keyInterval) {
+    InfluxDBQueryRowStream dataStream =
+        new InfluxDBQueryRowStream(tables, project, filter, bucketNames);
+    boolean queriedAllData =
+        filter == null
+            && keyInterval.getStartKey() <= 0
+            && keyInterval.getEndKey() == Long.MAX_VALUE;
+    if (!queriedAllData && !containsAllPaths(dataStream.getHeader(), project.getPatterns())) {
+      List<Field> schemaFields = querySchemaFields(project, schemaFilters, isDummy);
+      if (!containsAllFields(dataStream.getHeader(), schemaFields)) {
+        dataStream = new InfluxDBQueryRowStream(tables, project, filter, bucketNames, schemaFields);
+      }
+    }
+    try (InfluxDBQueryRowStream rowStream = dataStream) {
       Header header = rowStream.getHeader();
       List<Row> rowList = new ArrayList<>();
       while (rowStream.hasNext()) {
