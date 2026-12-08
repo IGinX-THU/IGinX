@@ -657,7 +657,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
   public Statement visitShowUserStatement(SqlParser.ShowUserStatementContext ctx) {
     List<String> users = new ArrayList<>();
     if (ctx.userSpec() != null) {
-      ctx.userSpec().nodeName().forEach(this::parseNodeName);
+      ctx.userSpec().nodeName().forEach(nodeName -> users.add(parseNodeName(nodeName)));
     }
     return new ShowUserStatement(users);
   }

@@ -178,6 +178,16 @@ public class ParseTest {
   }
 
   @Test
+  public void testParseShowUser() {
+    ShowUserStatement all = (ShowUserStatement) TestUtils.buildStatement("SHOW USER;");
+    assertTrue(all.getUsers().isEmpty());
+
+    ShowUserStatement some =
+        (ShowUserStatement) TestUtils.buildStatement("SHOW USER root2, root3;");
+    assertEquals(Arrays.asList("root2", "root3"), some.getUsers());
+  }
+
+  @Test
   public void testParseDeleteColumns() {
     String deleteColumnsStr = "DELETE COLUMNS a.b.c, a.b.d;";
     DeleteColumnsStatement statement =
