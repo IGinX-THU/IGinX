@@ -479,13 +479,21 @@ public class DefaultMetaManager implements IMetaManager {
   @Override
   public boolean removeDummyStorageEngine(
       long storageEngineId, boolean forAllIginx, boolean checkExist) {
+    StorageEngineMeta storageEngineMeta = getStorageEngine(storageEngineId);
+    // 存在性必须在删除元数据存储中的节点之前检查：节点删除后，元数据存储的监听线程会异步地
+    // 从缓存中移除同一个引擎，若之后再检查，可能因监听线程抢先而误判为不存在。
+    if (checkExist && storageEngineMeta == null) {
+      LOGGER.error("unexpected dummy storage engine {} to be removed", storageEngineId);
+      return false;
+    }
     try {
       // release 对接层
       for (StorageEngineChangeHook hook : storageEngineChangeHooks) {
-        hook.onChange(getStorageEngine(storageEngineId), null);
+        hook.onChange(storageEngineMeta, null);
       }
       storage.removeDummyStorageEngine(id, storageEngineId, forAllIginx);
-      return cache.removeDummyStorageEngine(id, storageEngineId, forAllIginx, checkExist);
+      // 缓存可能已被监听线程清理，此处不再校验存在性
+      return cache.removeDummyStorageEngine(id, storageEngineId, forAllIginx, false);
     } catch (MetaStorageException e) {
       LOGGER.error("remove dummy storage engine {} error: ", storageEngineId, e);
     }
