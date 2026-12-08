@@ -36,6 +36,7 @@ import cn.edu.tsinghua.iginx.sql.statement.select.SelectStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
 import cn.edu.tsinghua.iginx.thrift.StorageEngine;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -175,6 +176,23 @@ public class ParseTest {
     DeleteStatement statement = (DeleteStatement) TestUtils.buildStatement(deleteStr);
     List<String> paths = Arrays.asList("a.b.c", "a.b.d");
     assertEquals(paths, statement.getPaths());
+  }
+
+  @Test
+  public void testParseNowIsEpochNanos() {
+    Instant before = Instant.now();
+    DeleteStatement statement =
+        (DeleteStatement) TestUtils.buildStatement("DELETE FROM a.b.c WHERE key < now();");
+    Instant after = Instant.now();
+    long lower = before.getEpochSecond() * 1_000_000_000L + before.getNano();
+    long upper = after.getEpochSecond() * 1_000_000_000L + after.getNano();
+
+    assertEquals(1, statement.getKeyRanges().size());
+    long endKey = statement.getKeyRanges().get(0).getEndKey();
+    // allow +-1 for the exclusive/inclusive bound adjustment of "key < now()"
+    assertTrue(
+        String.format("now() = %d is not within [%d, %d]", endKey, lower, upper),
+        endKey >= lower - 1 && endKey <= upper + 1);
   }
 
   @Test

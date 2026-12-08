@@ -166,6 +166,7 @@ import cn.edu.tsinghua.iginx.thrift.*;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.utils.StringUtils;
 import cn.edu.tsinghua.iginx.utils.TimeUtils;
+import java.time.Instant;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -2234,7 +2235,10 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
   private long parseTimeFormat(DateFormatContext ctx) throws SQLParserException {
     if (ctx.NOW() != null) {
-      return System.nanoTime();
+      // keys parsed from SQL are epoch timestamps in nanoseconds (see convertDatetimeStrToLong),
+      // so now() must be the current epoch time in ns, not the JVM-relative System.nanoTime().
+      Instant now = Instant.now();
+      return now.getEpochSecond() * 1_000_000_000L + now.getNano();
     }
     if (ctx.TIME_WITH_UNIT() != null) {
       return TimeUtils.convertTimeWithUnitStrToLong(0, ctx.getText());
