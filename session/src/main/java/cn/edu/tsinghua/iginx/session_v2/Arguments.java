@@ -21,6 +21,8 @@ package cn.edu.tsinghua.iginx.session_v2;
 
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.thrift.TaskType;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.List;
 import java.util.Objects;
 
@@ -28,9 +30,49 @@ public final class Arguments {
 
   private Arguments() {}
 
+  private static final String URL_SCHEME = "iginx";
+
+  private static final String URL_FORMAT = "[iginx://]host[:port]";
+
   public static void checkUrl(final String url, final String name) throws IllegalArgumentException {
+    parseUrl(url, name);
+  }
+
+  /**
+   * Parses an IGinX url of the form {@code [iginx://]host[:port]}. IPv6 hosts must be enclosed in
+   * brackets, e.g. {@code [::1]:6888}.
+   *
+   * @return the parsed url; {@link URI#getPort()} is -1 when no port is given
+   * @throws IllegalArgumentException if the url is empty or malformed
+   */
+  static URI parseUrl(final String url, final String name) throws IllegalArgumentException {
     checkNonEmpty(url, name);
-    // TODO: 检查 url 合法性
+    String trimmed = url.trim();
+    String withScheme = trimmed.contains("://") ? trimmed : URL_SCHEME + "://" + trimmed;
+    URI uri;
+    try {
+      uri = new URI(withScheme);
+    } catch (URISyntaxException e) {
+      throw new IllegalArgumentException(invalidUrlMessage(url, name), e);
+    }
+    String path = uri.getRawPath();
+    if (!URL_SCHEME.equalsIgnoreCase(uri.getScheme())
+        || uri.getHost() == null
+        || uri.getRawUserInfo() != null
+        || (path != null && !path.isEmpty() && !path.equals("/"))
+        || uri.getRawQuery() != null
+        || uri.getRawFragment() != null) {
+      throw new IllegalArgumentException(invalidUrlMessage(url, name));
+    }
+    if (uri.getPort() != -1 && (uri.getPort() < 1 || uri.getPort() > 65535)) {
+      throw new IllegalArgumentException(
+          String.format("Invalid port %d in %s: %s", uri.getPort(), name, url));
+    }
+    return uri;
+  }
+
+  private static String invalidUrlMessage(final String url, final String name) {
+    return String.format("Invalid %s: %s, expecting %s", name, url, URL_FORMAT);
   }
 
   public static void checkNonEmpty(final String string, final String name)
