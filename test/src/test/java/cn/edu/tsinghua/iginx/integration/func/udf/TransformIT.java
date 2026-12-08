@@ -35,7 +35,6 @@ import cn.edu.tsinghua.iginx.session.Session;
 import cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult;
 import cn.edu.tsinghua.iginx.thrift.*;
 import cn.edu.tsinghua.iginx.utils.*;
-import cn.hutool.core.collection.CollectionUtil;
 import com.icegreen.greenmail.junit4.GreenMailRule;
 import com.icegreen.greenmail.util.ServerSetup;
 import com.icegreen.greenmail.util.ServerSetupTest;
@@ -107,6 +106,17 @@ public class TransformIT {
 
   private static final String QUERY_SQL_3 = "SELECT s1, s2 FROM us.d1 WHERE key < 10;";
 
+  // Empty results are passed on as header-only batches: every receiver is still invoked and the
+  // job finishes. batchSize is 50, so EMPTY_RESULT_MANY_ROWS_SQL is read as three batches.
+  private static final String EMPTY_RESULT_NO_ROW_SQL =
+      "SELECT s1 FROM us.d1 WHERE key >= 100000000;";
+
+  private static final String EMPTY_RESULT_MANY_ROWS_SQL = "SELECT s1 FROM us.d1 WHERE key < 120;";
+
+  private static final String EMPTY_RESULT_THREE_ROWS_SQL = "SELECT s1 FROM us.d1 WHERE key < 3;";
+
+  private static final String S1_COLUMNS = GlobalConstant.KEY_NAME + " us.d1.s1";
+
   private static final Map<String, String> TASK_MAP = new HashMap<>();
 
   private static boolean dummyNoData = true;
@@ -124,6 +134,20 @@ public class TransformIT {
         "ToBytesTransformer", OUTPUT_DIR_PREFIX + File.separator + "transformer_to_bytes.py");
     TASK_MAP.put(
         "SumTransformerNoKey", OUTPUT_DIR_PREFIX + File.separator + "transformer_sum_no_key.py");
+    TASK_MAP.put(
+        "DropAllTransformer", OUTPUT_DIR_PREFIX + File.separator + "transformer_drop_all.py");
+    TASK_MAP.put("CountTransformer", OUTPUT_DIR_PREFIX + File.separator + "transformer_count.py");
+    TASK_MAP.put(
+        "FillDefaultTransformer",
+        OUTPUT_DIR_PREFIX + File.separator + "transformer_fill_default.py");
+    TASK_MAP.put(
+        "PositiveFilterTransformer",
+        OUTPUT_DIR_PREFIX + File.separator + "transformer_positive_filter.py");
+    TASK_MAP.put(
+        "MarkEmptyTransformer", OUTPUT_DIR_PREFIX + File.separator + "transformer_mark_empty.py");
+    TASK_MAP.put(
+        "InvalidOutputTransformer",
+        OUTPUT_DIR_PREFIX + File.separator + "transformer_invalid_output.py");
   }
 
   @BeforeClass
@@ -254,6 +278,19 @@ public class TransformIT {
 
   /** will wait until job finishes/failed/closed and check whether finished */
   private void verifyJobFinishedBlocked(long jobId) throws SessionException, InterruptedException {
+    JobState jobState = waitForJobEnd(jobId);
+
+    if (!needCompareResult) {
+      return;
+    }
+    assertEquals(JobState.JOB_FINISHED, jobState);
+
+    List<Long> finishedJobIds =
+        session.showEligibleJob(JobState.JOB_FINISHED).get(JobState.JOB_FINISHED);
+    assertTrue(finishedJobIds.contains(jobId));
+  }
+
+  private JobState waitForJobEnd(long jobId) throws SessionException, InterruptedException {
     LOGGER.info("job is {}", jobId);
     JobState jobState = JobState.JOB_CREATED;
     int timeout = 60000; // 60s
@@ -270,15 +307,7 @@ public class TransformIT {
       LOGGER.error("job is stuck, check IGinX server log...");
       fail();
     }
-
-    if (!needCompareResult) {
-      return;
-    }
-    assertEquals(JobState.JOB_FINISHED, jobState);
-
-    List<Long> finishedJobIds =
-        session.showEligibleJob(JobState.JOB_FINISHED).get(JobState.JOB_FINISHED);
-    assertTrue(finishedJobIds.contains(jobId));
+    return jobState;
   }
 
   private void cancelJob(long jobID) {
@@ -554,6 +583,261 @@ public class TransformIT {
         Files.deleteIfExists(Paths.get(outputFileName));
       } catch (IOException e) {
         LOGGER.warn("Fail to delete result file: {}", outputFileName, e);
+      }
+    }
+  }
+
+  @Test
+  public void emptySqlResultToBatchTest() {
+    List<String> lines =
+        runEmptyResultTransform(
+            "sql_to_batch",
+            sqlTransformTask(EMPTY_RESULT_NO_ROW_SQL),
+            pythonTransformTask("CountTransformer", DataFlowType.BATCH));
+    assertEquals(countLines(S1_COLUMNS, 1), lines);
+  }
+
+  @Test
+  public void emptySqlResultToStreamTest() {
+    List<String> lines =
+        runEmptyResultTransform(
+            "sql_to_stream",
+            sqlTransformTask(EMPTY_RESULT_NO_ROW_SQL),
+            pythonTransformTask("CountTransformer", DataFlowType.STREAM));
+    assertEquals(countLines(S1_COLUMNS, 1), lines);
+  }
+
+  @Test
+  public void emptyBatchResultToSqlTest() {
+    TaskInfo dropAll = pythonTransformTask("DropAllTransformer", DataFlowType.BATCH);
+    dropAll.setOutputPrefix("emptybatchout");
+    TaskInfo sqlTask = new TaskInfo(TaskType.SQL, DataFlowType.STREAM);
+    sqlTask.setSqlList(Collections.singletonList("SELECT * FROM emptybatchout;"));
+    List<String> lines =
+        runEmptyResultTransform(
+            "batch_to_sql",
+            sqlTransformTask(EMPTY_RESULT_THREE_ROWS_SQL),
+            dropAll,
+            sqlTask,
+            pythonTransformTask("CountTransformer", DataFlowType.STREAM));
+    // no row is written to the temporary path, so the query only returns an empty key column
+    assertEquals(countLines(GlobalConstant.KEY_NAME, 1), lines);
+  }
+
+  @Test
+  public void emptyBatchResultToBatchTest() {
+    List<String> lines =
+        runEmptyResultTransform(
+            "batch_to_batch",
+            sqlTransformTask(EMPTY_RESULT_MANY_ROWS_SQL),
+            pythonTransformTask("DropAllTransformer", DataFlowType.BATCH),
+            pythonTransformTask("CountTransformer", DataFlowType.BATCH));
+    assertEquals(countLines(S1_COLUMNS, 1), lines);
+  }
+
+  @Test
+  public void emptyBatchResultToStreamTest() {
+    List<String> lines =
+        runEmptyResultTransform(
+            "batch_to_stream",
+            sqlTransformTask(EMPTY_RESULT_MANY_ROWS_SQL),
+            pythonTransformTask("DropAllTransformer", DataFlowType.BATCH),
+            pythonTransformTask("CountTransformer", DataFlowType.STREAM));
+    assertEquals(countLines(S1_COLUMNS, 1), lines);
+  }
+
+  @Test
+  public void emptyStreamResultToSqlTest() {
+    TaskInfo dropAll = pythonTransformTask("DropAllTransformer", DataFlowType.STREAM);
+    dropAll.setOutputPrefix("emptystreamout");
+    TaskInfo sqlTask = new TaskInfo(TaskType.SQL, DataFlowType.STREAM);
+    sqlTask.setSqlList(Collections.singletonList("SELECT * FROM emptystreamout;"));
+    List<String> lines =
+        runEmptyResultTransform(
+            "stream_to_sql",
+            sqlTransformTask(EMPTY_RESULT_MANY_ROWS_SQL),
+            dropAll,
+            sqlTask,
+            pythonTransformTask("CountTransformer", DataFlowType.STREAM));
+    // no row is written to the temporary path, so the query only returns an empty key column
+    assertEquals(countLines(GlobalConstant.KEY_NAME, 1), lines);
+  }
+
+  @Test
+  public void emptyStreamResultToBatchTest() {
+    // three empty outputs are merged into one empty table, so the batch task runs once
+    List<String> lines =
+        runEmptyResultTransform(
+            "stream_to_batch",
+            sqlTransformTask(EMPTY_RESULT_MANY_ROWS_SQL),
+            pythonTransformTask("DropAllTransformer", DataFlowType.STREAM),
+            pythonTransformTask("CountTransformer", DataFlowType.BATCH));
+    assertEquals(countLines(S1_COLUMNS, 1), lines);
+  }
+
+  @Test
+  public void emptyStreamResultToStreamTest() {
+    // each of the three empty outputs triggers one call of the downstream stream task
+    List<String> lines =
+        runEmptyResultTransform(
+            "stream_to_stream",
+            sqlTransformTask(EMPTY_RESULT_MANY_ROWS_SQL),
+            pythonTransformTask("DropAllTransformer", DataFlowType.STREAM),
+            pythonTransformTask("CountTransformer", DataFlowType.STREAM));
+    assertEquals(countLines(S1_COLUMNS, 3), lines);
+  }
+
+  @Test
+  public void emptyAggregateResultTest() {
+    // an aggregation over no data has no column at all and is passed on as an empty key-only table
+    List<String> lines =
+        runEmptyResultTransform(
+            "aggregate",
+            sqlTransformTask("SELECT avg(s1) FROM us.d1 WHERE key >= 100000000;"),
+            pythonTransformTask("CountTransformer", DataFlowType.STREAM));
+    assertEquals(countLines(GlobalConstant.KEY_NAME, 1), lines);
+  }
+
+  @Test
+  public void emptyResultThroughAllTransitionsTest() {
+    // Every legal transition is entered with empty input:
+    //   SQL -> BATCH -> STREAM -> SQL -> BATCH -> SQL -> STREAM -> STREAM -> BATCH -> BATCH(fill)
+    //   -> STREAM(filter)
+    // MarkEmptyTransformer fails on non-empty input and appends a numbered column to the header.
+    // An empty result writes nothing to the temporary path, so the SQL task after it only gets an
+    // empty key column and only the marks of the last segment remain.
+    // The tail is the example of the design: the batch fills a default row, the stream filters it.
+    TaskInfo streamToSql = pythonTransformTask("MarkEmptyTransformer", DataFlowType.STREAM);
+    streamToSql.setOutputPrefix("allstreamout");
+    TaskInfo batchToSql = pythonTransformTask("MarkEmptyTransformer", DataFlowType.BATCH);
+    batchToSql.setOutputPrefix("allbatchout");
+    TaskInfo lastSql = new TaskInfo(TaskType.SQL, DataFlowType.STREAM);
+    lastSql.setSqlList(Collections.singletonList("SELECT * FROM allbatchout;"));
+    List<String> lines =
+        runEmptyResultTransform(
+            "all_transitions",
+            sqlTransformTask(EMPTY_RESULT_NO_ROW_SQL),
+            pythonTransformTask("MarkEmptyTransformer", DataFlowType.BATCH),
+            streamToSql,
+            sqlTransformTask("SELECT * FROM allstreamout;"),
+            batchToSql,
+            lastSql,
+            pythonTransformTask("MarkEmptyTransformer", DataFlowType.STREAM),
+            pythonTransformTask("MarkEmptyTransformer", DataFlowType.STREAM),
+            pythonTransformTask("MarkEmptyTransformer", DataFlowType.BATCH),
+            pythonTransformTask("FillDefaultTransformer", DataFlowType.BATCH),
+            pythonTransformTask("PositiveFilterTransformer", DataFlowType.STREAM));
+    assertEquals(Collections.singletonList(GlobalConstant.KEY_NAME + ",mark0,mark1,mark2"), lines);
+  }
+
+  @Test
+  public void invalidPythonOutputFailsJobTest() {
+    // the transformer returns [], which has no header
+    try {
+      registerTask("InvalidOutputTransformer");
+      long jobId =
+          session.commitTransformJob(
+              Arrays.asList(
+                  sqlTransformTask(EMPTY_RESULT_THREE_ROWS_SQL),
+                  pythonTransformTask("InvalidOutputTransformer", DataFlowType.STREAM)),
+              ExportType.LOG,
+              "");
+      assertEquals(JobState.JOB_FAILED, waitForJobEnd(jobId));
+    } catch (SessionException | InterruptedException e) {
+      LOGGER.error("Invalid python output test failed", e);
+      fail(e.toString());
+    }
+  }
+
+  @Test
+  public void emptySqlResultToFinalOutputTest() {
+    verifyEmptyFinalOutputs("sql_to_final", sqlTransformTask(EMPTY_RESULT_NO_ROW_SQL));
+  }
+
+  @Test
+  public void emptyBatchResultToFinalOutputTest() {
+    verifyEmptyFinalOutputs(
+        "batch_to_final",
+        sqlTransformTask(EMPTY_RESULT_THREE_ROWS_SQL),
+        pythonTransformTask("DropAllTransformer", DataFlowType.BATCH));
+  }
+
+  @Test
+  public void emptyStreamResultToFinalOutputTest() {
+    // three empty outputs still leave a single header in the file
+    verifyEmptyFinalOutputs(
+        "stream_to_final",
+        sqlTransformTask(EMPTY_RESULT_MANY_ROWS_SQL),
+        pythonTransformTask("DropAllTransformer", DataFlowType.STREAM));
+  }
+
+  /** Lines exported by CountTransformer: the row count and the columns it received, per call. */
+  private static List<String> countLines(String columns, int calls) {
+    List<String> lines = new ArrayList<>();
+    lines.add("count,columns");
+    for (int i = 0; i < calls; i++) {
+      lines.add("0," + columns);
+    }
+    return lines;
+  }
+
+  /** The file keeps only the header, the log export finishes, IGinX receives no row. */
+  private void verifyEmptyFinalOutputs(String name, TaskInfo... tasks) {
+    List<String> lines = runEmptyResultTransform(name, ExportType.FILE, tasks);
+    assertEquals(Collections.singletonList(GlobalConstant.KEY_NAME + ",us.d1.s1"), lines);
+
+    runEmptyResultTransform(name, ExportType.LOG, tasks);
+
+    runEmptyResultTransform(name, ExportType.IGINX, tasks);
+    try {
+      SessionExecuteSqlResult result = session.executeSql("SELECT * FROM transform;");
+      assertTrue("IGinX export should insert no row", result.getValues().isEmpty());
+    } catch (SessionException e) {
+      LOGGER.error("Fail to query exported result: {}", name, e);
+      fail(e.toString());
+    }
+  }
+
+  private List<String> runEmptyResultTransform(String name, TaskInfo... tasks) {
+    return runEmptyResultTransform(name, ExportType.FILE, tasks);
+  }
+
+  /** Runs the job once and returns all lines of the exported file, or nothing for other exports. */
+  private List<String> runEmptyResultTransform(
+      String name, ExportType exportType, TaskInfo... tasks) {
+    Assume.assumeTrue(
+        "This storage configuration does not support deterministic key comparisons",
+        needCompareResult);
+    Path outputFile = Paths.get(OUTPUT_DIR_PREFIX, "export_file_empty_" + name + ".txt");
+    try {
+      Files.deleteIfExists(outputFile);
+      for (String task :
+          Arrays.asList(
+              "DropAllTransformer",
+              "CountTransformer",
+              "MarkEmptyTransformer",
+              "FillDefaultTransformer",
+              "PositiveFilterTransformer")) {
+        registerTask(task);
+      }
+      long jobId =
+          session.commitTransformJob(
+              Arrays.asList(tasks),
+              exportType,
+              exportType == ExportType.FILE ? outputFile.toString() : "");
+      verifyJobFinishedBlocked(jobId);
+      return exportType == ExportType.FILE
+          ? Files.readAllLines(outputFile)
+          : Collections.emptyList();
+    } catch (SessionException | InterruptedException | IOException e) {
+      LOGGER.error("Empty result transform failed: {} ({})", name, exportType, e);
+      fail(e.toString());
+      return Collections.emptyList();
+    } finally {
+      try {
+        Files.deleteIfExists(outputFile);
+      } catch (IOException e) {
+        LOGGER.warn("Fail to delete result file: {}", outputFile, e);
       }
     }
   }
@@ -1170,15 +1454,27 @@ public class TransformIT {
 
       SessionExecuteSqlResult queryResult = session.executeSql("SELECT * FROM transform;");
       SessionExecuteSqlResult oriResult = session.executeSql("select * from pics;");
-      assertEquals(queryResult.getPaths().size() - 1, oriResult.getPaths().size());
-      List<Object> oriRow, row;
-      for (int i = 0; i < queryResult.getValues().size(); i++) {
-        row = queryResult.getValues().get(i);
-        // remove transform.key
-        row.remove(0);
-        oriRow = oriResult.getValues().get(i);
-        CollectionUtil.isEqualList(row, oriRow);
-        i++;
+      assertEquals("transform.key", queryResult.getPaths().get(0));
+      assertEquals(oriResult.getPaths().size() + 1, queryResult.getPaths().size());
+      assertEquals(
+          oriResult.getDataTypeList(),
+          queryResult.getDataTypeList().subList(1, queryResult.getDataTypeList().size()));
+      assertEquals(oriResult.getValues().size(), queryResult.getValues().size());
+
+      for (int rowIndex = 0; rowIndex < oriResult.getValues().size(); rowIndex++) {
+        List<Object> oriRow = oriResult.getValues().get(rowIndex);
+        List<Object> transformedRow = queryResult.getValues().get(rowIndex);
+        assertEquals(oriRow.size() + 1, transformedRow.size());
+
+        for (int columnIndex = 0; columnIndex < oriRow.size(); columnIndex++) {
+          Object expected = oriRow.get(columnIndex);
+          Object actual = transformedRow.get(columnIndex + 1);
+          String message =
+              String.format("binary content differs at row %d, column %d", rowIndex, columnIndex);
+          assertTrue(message + ": original value is not byte[]", expected instanceof byte[]);
+          assertTrue(message + ": transformed value is not byte[]", actual instanceof byte[]);
+          assertArrayEquals(message, (byte[]) expected, (byte[]) actual);
+        }
       }
     } catch (SessionException | InterruptedException | IOException e) {
       LOGGER.error("Transform:  execute fail. Caused by:", e);

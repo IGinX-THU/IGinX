@@ -62,12 +62,14 @@ import cn.edu.tsinghua.iginx.relational.meta.JDBCMeta;
 import cn.edu.tsinghua.iginx.relational.query.entity.RelationQueryRowStream;
 import cn.edu.tsinghua.iginx.relational.strategy.DatabaseStrategy;
 import cn.edu.tsinghua.iginx.relational.strategy.DatabaseStrategyFactory;
+import cn.edu.tsinghua.iginx.relational.tools.BinaryShadowUtils;
 import cn.edu.tsinghua.iginx.relational.tools.ColumnField;
 import cn.edu.tsinghua.iginx.relational.tools.FilterTransformer;
 import cn.edu.tsinghua.iginx.relational.tools.QuoteBaseExpressionDecorator;
 import cn.edu.tsinghua.iginx.relational.tools.RelationSchema;
 import cn.edu.tsinghua.iginx.relational.tools.SqlStringUtils;
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.utils.BinaryValueUtils;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.utils.StringUtils;
 import com.google.common.util.concurrent.Futures;
@@ -368,6 +370,24 @@ public class RelationalStorage implements IStorage {
         });
   }
 
+  /**
+   * 查询表的列信息，结果里同时包含 BINARY 列的影子列。
+   *
+   * <p>列名模式含通配符时，影子列（列名加 $bin）本来就能被匹配到；不含通配符时只能精确匹配原列名，所以要再按影子列名查一次。
+   */
+  private List<ColumnField> getColumnsWithShadow(
+      String databaseName, String tableName, String columnNamePattern, boolean isDummy)
+      throws SQLException {
+    List<ColumnField> columnFields =
+        getColumns(databaseName, tableName, columnNamePattern, isDummy);
+    if (!columnNamePattern.contains("%")) {
+      columnFields.addAll(
+          getColumns(
+              databaseName, tableName, BinaryShadowUtils.toShadow(columnNamePattern), isDummy));
+    }
+    return columnFields;
+  }
+
   private boolean filterContainsType(List<FilterType> types, Filter filter) {
     boolean res = false;
     if (types.contains(filter.getType())) {
@@ -400,6 +420,7 @@ public class RelationalStorage implements IStorage {
   public Flowable<Column> getColumns(Set<String> patterns, TagFilter tagFilter)
       throws RelationalTaskExecuteFailureException {
     List<Column> columns = new ArrayList<>();
+    Set<String> columnKeys = new HashSet<>();
     Map<String, String> extraParams = meta.getExtraParams();
     try {
       String colPattern;
@@ -436,20 +457,26 @@ public class RelationalStorage implements IStorage {
               if (columnName.equals(KEY_NAME)) { // key 列不显示
                 continue;
               }
-              Pair<String, Map<String, String>> nameAndTags = splitFullName(columnName);
+              boolean isShadow = BinaryShadowUtils.isShadow(columnName);
+              Pair<String, Map<String, String>> nameAndTags =
+                  splitFullName(isShadow ? BinaryShadowUtils.toBase(columnName) : columnName);
               columnName = getLogicalTableName(tableName) + DOT + nameAndTags.k;
               if (tagFilter != null && !TagKVUtils.match(nameAndTags.v, tagFilter)) {
                 continue;
               }
-              columns.add(
+              addColumn(
+                  columns,
+                  columnKeys,
                   new Column(
                       columnName,
-                      relationalMeta
-                          .getDataTypeTransformer()
-                          .fromEngineType(
-                              columnField.getColumnType(),
-                              columnField.getColumnSize(),
-                              columnField.getDecimalDigits()),
+                      isShadow
+                          ? DataType.BINARY
+                          : relationalMeta
+                              .getDataTypeTransformer()
+                              .fromEngineType(
+                                  columnField.getColumnType(),
+                                  columnField.getColumnSize(),
+                                  columnField.getDecimalDigits()),
                       nameAndTags.v,
                       isDummy));
             }
@@ -506,20 +533,26 @@ public class RelationalStorage implements IStorage {
               if (columnName.equals(KEY_NAME)) { // key 列不显示
                 continue;
               }
-              Pair<String, Map<String, String>> nameAndTags = splitFullName(columnName);
+              boolean isShadow = BinaryShadowUtils.isShadow(columnName);
+              Pair<String, Map<String, String>> nameAndTags =
+                  splitFullName(isShadow ? BinaryShadowUtils.toBase(columnName) : columnName);
               columnName = databaseName + DOT + tableName + DOT + nameAndTags.k;
               if (tagFilter != null && !TagKVUtils.match(nameAndTags.v, tagFilter)) {
                 continue;
               }
-              columns.add(
+              addColumn(
+                  columns,
+                  columnKeys,
                   new Column(
                       columnName,
-                      relationalMeta
-                          .getDataTypeTransformer()
-                          .fromEngineType(
-                              columnField.getColumnType(),
-                              columnField.getColumnSize(),
-                              columnField.getDecimalDigits()),
+                      isShadow
+                          ? DataType.BINARY
+                          : relationalMeta
+                              .getDataTypeTransformer()
+                              .fromEngineType(
+                                  columnField.getColumnType(),
+                                  columnField.getColumnSize(),
+                                  columnField.getDecimalDigits()),
                       nameAndTags.v,
                       true));
             }
@@ -530,6 +563,15 @@ public class RelationalStorage implements IStorage {
       throw new RelationalTaskExecuteFailureException("failed to get columns ", e);
     }
     return Flowable.fromIterable(columns);
+  }
+
+  /** 往列信息结果里加一列，已经加过的同名列不再重复加：原列和它的影子列对外是同一个 BINARY 列，只显示一次。 */
+  private static void addColumn(List<Column> columns, Set<String> columnKeys, Column column) {
+    Map<String, String> tags = column.getTags() == null ? new TreeMap<>() : column.getTags();
+    String key = column.getPath() + new TreeMap<>(tags) + column.isDummy();
+    if (columnKeys.add(key)) {
+      columns.add(column);
+    }
   }
 
   @Override
@@ -728,7 +770,10 @@ public class RelationalStorage implements IStorage {
     String filterStr = filterTransformer.toString(copyFilter);
     String orderByKey =
         buildConcat(
-            fullQuoteColumnNamesList.stream().flatMap(List::stream).collect(Collectors.toList()));
+            fullQuoteColumnNamesList.stream()
+                .flatMap(List::stream)
+                .filter(s -> !isQuotedShadow(s))
+                .collect(Collectors.toList()));
     if (!relationalMeta.isSupportFullJoin()) {
       // 如果不支持full join,需要为left join + union模拟的full join表起别名，同时select、where、order by的部分都要调整
       fullQuoteColumnNamesList.forEach(
@@ -742,7 +787,10 @@ public class RelationalStorage implements IStorage {
     return String.format(
         relationalMeta.getConcatQueryStatement(),
         buildConcat(
-            fullQuoteColumnNamesList.stream().flatMap(List::stream).collect(Collectors.toList())),
+            fullQuoteColumnNamesList.stream()
+                .flatMap(List::stream)
+                .filter(s -> !isQuotedShadow(s))
+                .collect(Collectors.toList())),
         fullQuoteColumnNamesList.stream().flatMap(List::stream).collect(Collectors.joining(", ")),
         fullTableName,
         filterStr.isEmpty() ? "" : "WHERE " + filterStr,
@@ -777,10 +825,19 @@ public class RelationalStorage implements IStorage {
       if (!relationalMeta.isSupportCreateDatabase()) {
         filter = reshapeFilterBeforeQuery(filter, databaseName);
       }
+      Set<String> shadowedPaths =
+          getShadowedPaths(
+              physicalTableToColumnNames,
+              relationalMeta.isSupportCreateDatabase() ? null : databaseName,
+              false);
+      Filter pushDownFilter =
+          shadowedPaths.isEmpty()
+              ? filter
+              : BinaryShadowUtils.pushDownFilter(filter.copy(), shadowedPaths);
 
       // 按列顺序加上表名
       Filter expandFilter =
-          expandFilter(filter.copy(), logicalTableToColumnNames, databaseName, false);
+          expandFilter(pushDownFilter.copy(), logicalTableToColumnNames, databaseName, false);
 
       String statement;
       // 如果table>1的情况下存在Value或Path Filter，说明filter的匹配需要跨table，此时需要将所有table join到一起进行查询
@@ -825,7 +882,8 @@ public class RelationalStorage implements IStorage {
       // table中带有了通配符，将所有table都join到一起进行查询，以便输入filter.
       else if (!physicalTableToColumnNames.isEmpty()) {
         statement =
-            getProjectWithFilterSQL(databaseName, filter.copy(), physicalTableToColumnNames, false);
+            getProjectWithFilterSQL(
+                databaseName, pushDownFilter.copy(), physicalTableToColumnNames, false);
 
         ResultSet rs = null;
         try {
@@ -865,6 +923,35 @@ public class RelationalStorage implements IStorage {
           new RelationalTaskExecuteFailureException(
               String.format("execute project task in %s failure", engineName), e));
     }
+  }
+
+  /**
+   * 找出本次查询涉及的列里，哪些有影子列，返回它们在 IGinX 中的路径（不含 tag），格式和过滤条件里的路径一致。
+   *
+   * <p>用于决定过滤条件要不要改写（见 {@code BinaryShadowUtils.pushDownFilter}）。
+   *
+   * @param tableNameToColumnNames 表名到本次查询的列名（多个列名用 ", " 分隔）
+   * @param pathPrefix 路径前缀：dummy 为库名，不支持建库的方言为存储单元名，其余为 null
+   */
+  private Set<String> getShadowedPaths(
+      Map<String, String> tableNameToColumnNames, @Nullable String pathPrefix, boolean isDummy) {
+    Set<String> shadowedPaths = new HashSet<>();
+    for (Map.Entry<String, String> entry : tableNameToColumnNames.entrySet()) {
+      for (String columnName : entry.getValue().split(", ")) {
+        if (!BinaryShadowUtils.isShadow(columnName)) {
+          continue;
+        }
+        String name = splitFullName(BinaryShadowUtils.toBase(columnName)).k;
+        String tableName = isDummy ? entry.getKey() : getLogicalTableName(entry.getKey());
+        shadowedPaths.add((pathPrefix == null ? "" : pathPrefix + DOT) + tableName + DOT + name);
+      }
+    }
+    return shadowedPaths;
+  }
+
+  /** 判断带引号的列名是不是影子列。 */
+  private boolean isQuotedShadow(String quotedFullName) {
+    return quotedFullName.endsWith(BINARY_SHADOW_SUFFIX + quote);
   }
 
   private String reshapeTableNameBeforeQuery(String tableName, String databaseName) {
@@ -1430,6 +1517,9 @@ public class RelationalStorage implements IStorage {
     Pattern pattern = Pattern.compile("^" + path + "$");
     for (List<String> columnNames : columnNamesList) {
       for (String columnName : columnNames) {
+        if (BinaryShadowUtils.isShadow(columnName)) {
+          continue;
+        }
         Matcher matcher = pattern.matcher(splitFullName(columnName).k);
         if (matcher.find()) {
           matchedPath.add(columnName);
@@ -1508,6 +1598,9 @@ public class RelationalStorage implements IStorage {
       List<ColumnField> columnFieldList = getColumns(databaseName, tableName, "%", true);
       for (ColumnField columnField : columnFieldList) {
         String columnName = columnField.getColumnName();
+        if (BinaryShadowUtils.isShadow(columnName)) {
+          continue;
+        }
 
         if (allColumnNameForTable.containsKey(tableName)) {
           allColumnNameForTable
@@ -1621,13 +1714,50 @@ public class RelationalStorage implements IStorage {
       }
     }
 
-    return true;
+    Set<String> paths = new HashSet<>(ExprUtils.getPathFromExprList(exprList));
+    functionCalls.forEach(fc -> paths.addAll(fc.getParams().getPaths()));
+    return !hasShadowColumn(paths, dataArea, isDummy);
   }
 
   @Override
   public boolean isSupportProjectWithAggSelect(
       Operator agg, Select select, DataArea dataArea, boolean isDummy) {
-    return isSupportProjectWithAgg(agg, dataArea, isDummy) && isSupportProjectWithSelect();
+    return isSupportProjectWithAgg(agg, dataArea, isDummy)
+        && isSupportProjectWithSelect()
+        && !hasShadowColumn(
+            new HashSet<>(FilterUtils.getAllPathsFromFilter(select.getFilter())),
+            dataArea,
+            isDummy);
+  }
+
+  /**
+   * 判断给定路径里有没有带影子列的列。
+   *
+   * <p>有影子列的列，值分散在原列和影子列两个物理列里，在数据库里做聚合（如 COUNT、MAX）只能算到其中一部分，所以这种情况下不能把聚合下推给数据库。
+   *
+   * @return true 表示至少有一列有影子列，不能下推聚合
+   */
+  private boolean hasShadowColumn(Set<String> paths, DataArea dataArea, boolean isDummy) {
+    if (paths.isEmpty()) {
+      return false;
+    }
+    try {
+      Collection<String> columnNames;
+      if (isDummy) {
+        columnNames =
+            splitAndMergeHistoryQueryPatterns(paths).values().stream()
+                .flatMap(m -> m.values().stream())
+                .collect(Collectors.toList());
+      } else {
+        columnNames = splitAndMergeQueryPatterns(dataArea.getStorageUnit(), paths).values();
+      }
+      return columnNames.stream()
+          .flatMap(names -> Arrays.stream(names.split(", ")))
+          .anyMatch(BinaryShadowUtils::isShadow);
+    } catch (SQLException e) {
+      LOGGER.error("failed to check shadow columns: ", e);
+      return true;
+    }
   }
 
   @Override
@@ -2199,13 +2329,19 @@ public class RelationalStorage implements IStorage {
         }
         connList.add(conn);
 
+        Set<String> shadowedPaths = getShadowedPaths(tableNameToColumnNames, databaseName, true);
+        Filter pushDownFilter =
+            shadowedPaths.isEmpty()
+                ? filter
+                : BinaryShadowUtils.pushDownFilter(filter.copy(), shadowedPaths);
+
         // 如果table没有带通配符，那直接简单构建起查询语句即可
         if (!filter.toString().contains("*")
             && !(tableNameToColumnNames.size() > 1
                 && filterContainsType(Arrays.asList(FilterType.Value, FilterType.Path), filter))) {
           Filter expandFilter =
               expandFilter(
-                  cutFilterDatabaseNameForDummy(filter.copy(), databaseName),
+                  cutFilterDatabaseNameForDummy(pushDownFilter.copy(), databaseName),
                   tableNameToColumnNames,
                   databaseName,
                   true);
@@ -2217,8 +2353,11 @@ public class RelationalStorage implements IStorage {
             }
             List<String> fullPathList = Arrays.asList(entry.getValue().split(", "));
             fullPathList.replaceAll(s -> RelationSchema.getFullName(tableName, s));
-            List<String> fullQuotePathList = Arrays.asList(entry.getValue().split(", "));
-            fullQuotePathList.replaceAll(s -> RelationSchema.getQuoteFullName(tableName, s, quote));
+            List<String> fullQuotePathList =
+                Arrays.stream(entry.getValue().split(", "))
+                    .filter(s -> !BinaryShadowUtils.isShadow(s))
+                    .map(s -> RelationSchema.getQuoteFullName(tableName, s, quote))
+                    .collect(Collectors.toList());
 
             String filterStr =
                 filterTransformer.toString(
@@ -2247,7 +2386,7 @@ public class RelationalStorage implements IStorage {
         }
         // table中带有了通配符，将所有table都join到一起进行查询，以便输入filter.
         else if (!tableNameToColumnNames.isEmpty()) {
-          statement = getProjectDummyWithSQL(filter, databaseName, tableNameToColumnNames);
+          statement = getProjectDummyWithSQL(pushDownFilter, databaseName, tableNameToColumnNames);
 
           try {
             stmt = conn.createStatement();
@@ -2393,7 +2532,7 @@ public class RelationalStorage implements IStorage {
             }
           }
         } else {
-          deletedPaths = determineDeletedPaths(paths, delete.getTagFilter());
+          deletedPaths = withShadowColumns(determineDeletedPaths(paths, delete.getTagFilter()));
           for (Pair<String, String> pair : deletedPaths) {
             logicalTableName = pair.k;
             columnName = pair.v;
@@ -2430,7 +2569,7 @@ public class RelationalStorage implements IStorage {
           }
         }
       } else {
-        deletedPaths = determineDeletedPaths(paths, delete.getTagFilter());
+        deletedPaths = withShadowColumns(determineDeletedPaths(paths, delete.getTagFilter()));
         for (Pair<String, String> pair : deletedPaths) {
           logicalTableName = pair.k;
           columnName = pair.v;
@@ -2535,6 +2674,9 @@ public class RelationalStorage implements IStorage {
           List<ColumnField> columnFieldList = getColumns(databaseName, tableName, "%", true);
           for (ColumnField columnField : columnFieldList) {
             String columnName = columnField.getColumnName(); // 获取列名称
+            if (BinaryShadowUtils.isShadow(columnName)) {
+              columnName = BinaryShadowUtils.toBase(columnName);
+            }
             String path = databaseName + DOT + getLogicalTableName(tableName) + DOT + columnName;
             if (dataPrefix != null && !path.startsWith(dataPrefix)) {
               continue;
@@ -2594,6 +2736,9 @@ public class RelationalStorage implements IStorage {
         columnNameRegex = StringUtils.reformatPath(columnNameRegex);
         columnNameRegex = columnNameRegex.replace("%", "(" + TAGKV_SEPARATOR + ".*)?");
       }
+    }
+    if (!columnNameRegex.equals(".*")) {
+      columnNameRegex += "(" + Pattern.quote(BINARY_SHADOW_SUFFIX) + ")?";
     }
     Pattern columnNamePattern = Pattern.compile("^" + columnNameRegex + "$");
 
@@ -2784,7 +2929,8 @@ public class RelationalStorage implements IStorage {
           if (!tableNamePattern.matcher(table).find()) {
             continue;
           }
-          List<ColumnField> columnFieldList = getColumns(database, table, columnNames, true);
+          List<ColumnField> columnFieldList =
+              getColumnsWithShadow(database, table, columnNames, true);
           for (ColumnField columnField : columnFieldList) {
             String column = columnField.getColumnName();
             if (!columnNamePattern.matcher(column).find()) {
@@ -2804,7 +2950,8 @@ public class RelationalStorage implements IStorage {
       if (!databases.contains(databaseName)) {
         return splitResults;
       }
-      List<ColumnField> columnFieldList = getColumns(databaseName, tableName, columnNames, true);
+      List<ColumnField> columnFieldList =
+          getColumnsWithShadow(databaseName, tableName, columnNames, true);
       Map<String, String> tableNameToColumnNames = new HashMap<>();
       for (ColumnField columnField : columnFieldList) {
         tableName = columnField.getTableName();
@@ -2844,7 +2991,7 @@ public class RelationalStorage implements IStorage {
     columnIndexList.add(0);
     int singleRowSize = existedRowSize, columnNum = existedColumnNum;
     for (int i = 0; i < columnCount; i++) {
-      int colSize = relationalMeta.getDataTypeTransformer().getDataTypeSize(columnList.get(i).v);
+      int colSize = getColumnSize(columnList.get(i).k, columnList.get(i).v);
       // 单列超限
       if (colSize > maxSingleRowSizeLimit) {
         if (columnNum > 0) {
@@ -2871,6 +3018,22 @@ public class RelationalStorage implements IStorage {
     return columnIndexList;
   }
 
+  /** 建列时使用的数据库列类型：影子列用配置的字节类型，其余按 IGinX 类型映射。 */
+  private String getEngineType(String columnName, DataType dataType) {
+    if (BinaryShadowUtils.isShadow(columnName)) {
+      return relationalMeta.getBinaryShadowType();
+    }
+    return relationalMeta.getDataTypeTransformer().toEngineType(dataType);
+  }
+
+  /** 估算一列在一行中占用的字节数，用于判断一张表是否放得下（超过单行大小上限时把列放到新的物理表）。 */
+  private int getColumnSize(String columnName, DataType dataType) {
+    if (BinaryShadowUtils.isShadow(columnName)) {
+      return relationalMeta.getBinaryShadowSize();
+    }
+    return relationalMeta.getDataTypeTransformer().getDataTypeSize(dataType);
+  }
+
   private void executeCreateTable(
       String tableName, List<Pair<String, DataType>> columns, Statement stmt) throws SQLException {
     // 拼接列信息
@@ -2882,10 +3045,7 @@ public class RelationalStorage implements IStorage {
         columnDefinitions.append(", ");
       }
       columnDefinitions.append(
-          String.format(
-              "%s %s",
-              getQuotName(columnName),
-              relationalMeta.getDataTypeTransformer().toEngineType(dataType)));
+          String.format("%s %s", getQuotName(columnName), getEngineType(columnName, dataType)));
     }
     // 创建表语句
     String statement =
@@ -2945,7 +3105,7 @@ public class RelationalStorage implements IStorage {
               relationalMeta.getAlterTableAddColumnStatement(),
               getQuotName(reshapeTableNameBeforeQuery(lastTableName, databaseName)),
               getQuotName(columnName),
-              relationalMeta.getDataTypeTransformer().toEngineType(dataType));
+              getEngineType(columnName, dataType));
       LOGGER.info("[Alter] execute alter: {}", statement);
       stmt.execute(statement);
     }
@@ -2968,7 +3128,8 @@ public class RelationalStorage implements IStorage {
       String databseName,
       List<String> paths,
       List<Map<String, String>> tagsList,
-      List<DataType> dataTypeList) {
+      List<DataType> dataTypeList,
+      Set<Integer> binaryRoutedPaths) {
     // 对每个路径，重构为<tableName, LinkedHashSet<Pair<String, DataType> columns>>的形式
     Map<String, List<Pair<String, DataType>>> tableToColumns = new ConcurrentHashMap<>();
     // 建立已有逻辑表到列名和物理表的映射
@@ -3015,13 +3176,19 @@ public class RelationalStorage implements IStorage {
       String tableName = schema.getTableName();
       String columnName = schema.getColumnName();
       columnName = toFullName(columnName, tags);
-      if (columnToPhysicalTableMap.containsKey(tableName)
-          && columnToPhysicalTableMap.get(tableName).containsKey(columnName)) {
-        continue;
+      Map<String, String> existedColumns =
+          columnToPhysicalTableMap.getOrDefault(tableName, Collections.emptyMap());
+      if (!existedColumns.containsKey(columnName)) {
+        tableToColumns
+            .computeIfAbsent(tableName, k -> new ArrayList<>())
+            .add(new Pair<>(columnName, dataType));
       }
-      tableToColumns
-          .computeIfAbsent(tableName, k -> new ArrayList<>())
-          .add(new Pair<>(columnName, dataType));
+      String shadowColumnName = BinaryShadowUtils.toShadow(columnName);
+      if (binaryRoutedPaths.contains(i) && !existedColumns.containsKey(shadowColumnName)) {
+        tableToColumns
+            .computeIfAbsent(tableName, k -> new ArrayList<>())
+            .add(new Pair<>(shadowColumnName, DataType.BINARY));
+      }
     }
     for (Map.Entry<String, List<Pair<String, DataType>>> entry : tableToColumns.entrySet()) {
       String tableName = entry.getKey();
@@ -3069,7 +3236,7 @@ public class RelationalStorage implements IStorage {
                                     columnField.getColumnType(),
                                     columnField.getColumnSize(),
                                     columnField.getDecimalDigits());
-                        return relationalMeta.getDataTypeTransformer().getDataTypeSize(dataType);
+                        return getColumnSize(columnField.getColumnName(), dataType);
                       })
                   .sum();
           int existedColumnCount = lastTableColumns.size();
@@ -3098,14 +3265,23 @@ public class RelationalStorage implements IStorage {
     try {
       Statement stmt = conn.createStatement();
 
+      Set<Integer> binaryRoutedPaths = findBinaryRoutedPaths(data);
+      checkColumnNames(data.getPaths(), data.getTagsList(), binaryRoutedPaths);
+
       // 创建表，同时建立逻辑表到列名和物理表的映射
       Map<String, Map<String, String>> logicalToPhysicalTableMapForColumn =
           createOrAlterTables(
-              conn, databaseName, data.getPaths(), data.getTagsList(), data.getDataTypeList());
+              conn,
+              databaseName,
+              data.getPaths(),
+              data.getTagsList(),
+              data.getDataTypeList(),
+              binaryRoutedPaths);
 
       // 插入数据
       Map<String, Pair<String, List<String>>> tableToColumnEntries =
           new HashMap<>(); // <表名, <列名，值列表>>
+      Map<String, Map<String, List<Long>>> nullUpdates = new HashMap<>();
 
       int cnt = 0;
       boolean firstRound = true;
@@ -3119,65 +3295,58 @@ public class RelationalStorage implements IStorage {
             String path = data.getPath(j);
             DataType dataType = data.getDataType(j);
             RelationSchema schema = new RelationSchema(path, quote);
-            String logicalTableName = schema.getTableName();
+            String columnName = toFullName(schema.getColumnName(), data.getTags(j));
+            Map<String, String> columnToPhysicalTable =
+                logicalToPhysicalTableMapForColumn.get(schema.getTableName());
 
             // 获取该列应该插入的物理表名
-            String physicalTableName =
-                logicalToPhysicalTableMapForColumn
-                    .get(logicalTableName)
-                    .get(toFullName(schema.getColumnName(), data.getTags(j)));
+            String physicalTableName = columnToPhysicalTable.get(columnName);
             if (physicalTableName == null) {
               throw new SQLException("physical table name is null");
             }
+            String shadowColumnName = BinaryShadowUtils.toShadow(columnName);
+            String shadowTableName =
+                dataType == DataType.BINARY ? columnToPhysicalTable.get(shadowColumnName) : null;
 
-            // 直接取已有 entry，避免频繁 new
-            Pair<String, List<String>> entry = tableToColumnEntries.get(physicalTableName);
-            StringBuilder columnKeys;
-            List<String> columnValues;
-
-            if (entry != null) {
-              columnKeys = new StringBuilder(entry.k);
-              columnValues = entry.v;
-            } else {
-              columnKeys = new StringBuilder();
-              columnValues = new ArrayList<>();
-            }
-
-            String value = "null";
-            if (bitmapView.get(j)) {
-              Object rawValue = data.getValue(i, index);
-              if (rawValue != null) {
-                if (dataType == DataType.BINARY) {
-                  value =
-                      "'"
-                          + SqlStringUtils.escapeSqlSingleQuotedLiteral(
-                              new String((byte[]) rawValue, StandardCharsets.UTF_8),
-                              relationalMeta.isStringLiteralBackslashEscape())
-                          + "'";
-                } else {
-                  value = rawValue.toString();
-                }
-              }
+            boolean hasValue = bitmapView.get(j);
+            Object rawValue = null;
+            if (hasValue) {
+              rawValue = data.getValue(i, index);
               index++;
-
-              // 简化成一行
-              tableHasData.computeIfAbsent(physicalTableName, k -> new boolean[size])[i - cnt] =
-                  true;
             }
+            boolean toShadow = shadowTableName != null && isBinaryRouted(rawValue);
 
-            if (firstRound) {
-              columnKeys.append(toFullName(schema.getColumnName(), data.getTags(j))).append(", ");
+            appendRowValue(
+                tableToColumnEntries,
+                tableHasData,
+                physicalTableName,
+                columnName,
+                toShadow ? "null" : toSqlLiteral(rawValue, dataType),
+                hasValue && !toShadow,
+                i - cnt,
+                data.getKey(i),
+                size,
+                firstRound);
+            if (shadowTableName != null) {
+              appendRowValue(
+                  tableToColumnEntries,
+                  tableHasData,
+                  shadowTableName,
+                  shadowColumnName,
+                  toShadow ? toBinaryLiteral((byte[]) rawValue) : "null",
+                  toShadow,
+                  i - cnt,
+                  data.getKey(i),
+                  size,
+                  firstRound);
+              if (hasValue && !shadowTableName.equals(physicalTableName)) {
+                addNullUpdate(
+                    nullUpdates,
+                    toShadow ? physicalTableName : shadowTableName,
+                    toShadow ? columnName : shadowColumnName,
+                    data.getKey(i));
+              }
             }
-
-            if (i - cnt < columnValues.size()) {
-              columnValues.set(i - cnt, columnValues.get(i - cnt) + value + ", ");
-            } else {
-              columnValues.add(data.getKey(i) + ", " + value + ", "); // 添加 key 列
-            }
-
-            // 更新 entry
-            tableToColumnEntries.put(
-                physicalTableName, new Pair<>(columnKeys.toString(), columnValues));
           }
 
           firstRound = false;
@@ -3204,6 +3373,7 @@ public class RelationalStorage implements IStorage {
         }
 
         dbStrategy.executeBatchInsert(conn, databaseName, stmt, tableToColumnEntries, quote);
+        executeNullUpdates(stmt, databaseName, nullUpdates);
         for (Pair<String, List<String>> columnEntries : tableToColumnEntries.values()) {
           columnEntries.v.clear();
         }
@@ -3225,14 +3395,23 @@ public class RelationalStorage implements IStorage {
     try {
       Statement stmt = conn.createStatement();
 
+      Set<Integer> binaryRoutedPaths = findBinaryRoutedPaths(data);
+      checkColumnNames(data.getPaths(), data.getTagsList(), binaryRoutedPaths);
+
       // 创建表，同时建立逻辑表到列名和物理表的映射
       Map<String, Map<String, String>> logicalToPhysicalTableMapForColumn =
           createOrAlterTables(
-              conn, databaseName, data.getPaths(), data.getTagsList(), data.getDataTypeList());
+              conn,
+              databaseName,
+              data.getPaths(),
+              data.getTagsList(),
+              data.getDataTypeList(),
+              binaryRoutedPaths);
 
       // 插入数据
       Map<String, Pair<String, List<String>>> tableToColumnEntries =
           new HashMap<>(); // <物理表名, <列名，值列表>>
+      Map<String, Map<String, List<Long>>> nullUpdates = new HashMap<>();
 
       Map<Integer, Integer> pathIndexToBitmapIndex = new HashMap<>();
       int cnt = 0;
@@ -3245,78 +3424,73 @@ public class RelationalStorage implements IStorage {
           String path = data.getPath(i);
           DataType dataType = data.getDataType(i);
           RelationSchema schema = new RelationSchema(path, quote);
-          String logicalTableName = schema.getTableName();
+          String columnName = toFullName(schema.getColumnName(), data.getTags(i));
           BitmapView bitmapView = data.getBitmapView(i);
+          Map<String, String> columnToPhysicalTable =
+              logicalToPhysicalTableMapForColumn.get(schema.getTableName());
 
           // 获取该列应该插入的物理表名
-          String physicalTableName =
-              logicalToPhysicalTableMapForColumn
-                  .get(logicalTableName)
-                  .get(toFullName(schema.getColumnName(), data.getTags(i)));
+          String physicalTableName = columnToPhysicalTable.get(columnName);
           if (physicalTableName == null) {
             throw new SQLException("physical table name is null");
           }
-
-          Pair<String, List<String>> entry = tableToColumnEntries.get(physicalTableName);
-          StringBuilder columnKeys;
-          List<StringBuilder> columnValues;
-
-          if (entry != null) {
-            // 取出已有的
-            columnKeys = new StringBuilder(entry.k);
-            columnValues =
-                entry.v.stream()
-                    .map(StringBuilder::new) // 转换成 StringBuilder 方便拼接
-                    .collect(Collectors.toList());
-          } else {
-            columnKeys = new StringBuilder();
-            columnValues = new ArrayList<>();
-          }
+          String shadowColumnName = BinaryShadowUtils.toShadow(columnName);
+          String shadowTableName =
+              dataType == DataType.BINARY ? columnToPhysicalTable.get(shadowColumnName) : null;
 
           int index = pathIndexToBitmapIndex.getOrDefault(i, 0);
-
+          String[] textValues = new String[size];
+          boolean[] textHasData = new boolean[size];
+          String[] shadowValues = new String[size];
+          boolean[] shadowHasData = new boolean[size];
           for (int j = cnt; j < cnt + size; j++) {
-            String value = "null";
-            if (bitmapView.get(j)) {
-              Object rawValue = data.getValue(i, index);
-              if (rawValue != null) {
-                if (dataType == DataType.BINARY) {
-                  value =
-                      "'"
-                          + SqlStringUtils.escapeSqlSingleQuotedLiteral(
-                              new String((byte[]) rawValue, StandardCharsets.UTF_8),
-                              relationalMeta.isStringLiteralBackslashEscape())
-                          + "'";
-                } else {
-                  value = rawValue.toString();
-                }
-              }
-              index++;
-
-              tableHasData.computeIfAbsent(physicalTableName, k -> new boolean[size])[j - cnt] =
-                  true;
+            textValues[j - cnt] = "null";
+            shadowValues[j - cnt] = "null";
+            if (!bitmapView.get(j)) {
+              continue;
             }
-
-            if (j - cnt < columnValues.size()) {
-              columnValues.get(j - cnt).append(value).append(", ");
+            Object rawValue = data.getValue(i, index);
+            index++;
+            boolean toShadow = shadowTableName != null && isBinaryRouted(rawValue);
+            if (toShadow) {
+              shadowValues[j - cnt] = toBinaryLiteral((byte[]) rawValue);
+              shadowHasData[j - cnt] = true;
             } else {
-              StringBuilder sb = new StringBuilder();
-              sb.append(data.getKey(j)).append(", ").append(value).append(", ");
-              columnValues.add(sb);
+              textValues[j - cnt] = toSqlLiteral(rawValue, dataType);
+              textHasData[j - cnt] = true;
+            }
+            if (shadowTableName != null && !shadowTableName.equals(physicalTableName)) {
+              addNullUpdate(
+                  nullUpdates,
+                  toShadow ? physicalTableName : shadowTableName,
+                  toShadow ? columnName : shadowColumnName,
+                  data.getKey(j));
             }
           }
           pathIndexToBitmapIndex.put(i, index);
 
-          if (firstRound) {
-            columnKeys.append(toFullName(schema.getColumnName(), data.getTags(i))).append(", ");
-          }
-
-          // 先存成 StringBuilder，最后再转成 String
-          tableToColumnEntries.put(
+          appendColumnValues(
+              tableToColumnEntries,
+              tableHasData,
               physicalTableName,
-              new Pair<>(
-                  columnKeys.toString(),
-                  columnValues.stream().map(StringBuilder::toString).collect(Collectors.toList())));
+              columnName,
+              textValues,
+              textHasData,
+              data,
+              cnt,
+              firstRound);
+          if (shadowTableName != null) {
+            appendColumnValues(
+                tableToColumnEntries,
+                tableHasData,
+                shadowTableName,
+                shadowColumnName,
+                shadowValues,
+                shadowHasData,
+                data,
+                cnt,
+                firstRound);
+          }
         }
 
         // 第二轮过滤无效数据
@@ -3338,6 +3512,7 @@ public class RelationalStorage implements IStorage {
           }
         }
         dbStrategy.executeBatchInsert(conn, databaseName, stmt, tableToColumnEntries, quote);
+        executeNullUpdates(stmt, databaseName, nullUpdates);
         for (Map.Entry<String, Pair<String, List<String>>> entry :
             tableToColumnEntries.entrySet()) {
           entry.getValue().v.clear();
@@ -3353,6 +3528,221 @@ public class RelationalStorage implements IStorage {
     }
 
     return null;
+  }
+
+  /** 判断一个写入值是否要写进影子列：是 BINARY 值且不能当作字符串存。 */
+  private static boolean isBinaryRouted(Object rawValue) {
+    return rawValue instanceof byte[] && !BinaryValueUtils.isText((byte[]) rawValue);
+  }
+
+  /** 扫描本批写入数据，返回含有需要写进影子列的值的列下标；这些列在写入前要确保影子列已经建好。按行组织的数据用这个版本。 */
+  private static Set<Integer> findBinaryRoutedPaths(RowDataView data) {
+    Set<Integer> result = new HashSet<>();
+    for (int i = 0; i < data.getKeySize(); i++) {
+      BitmapView bitmapView = data.getBitmapView(i);
+      int index = 0;
+      for (int j = 0; j < data.getPathNum(); j++) {
+        if (!bitmapView.get(j)) {
+          continue;
+        }
+        if (data.getDataType(j) == DataType.BINARY && isBinaryRouted(data.getValue(i, index))) {
+          result.add(j);
+        }
+        index++;
+      }
+    }
+    return result;
+  }
+
+  /** 同 {@link #findBinaryRoutedPaths(RowDataView)}，按列组织的数据用这个版本。 */
+  private static Set<Integer> findBinaryRoutedPaths(ColumnDataView data) {
+    Set<Integer> result = new HashSet<>();
+    for (int i = 0; i < data.getPathNum(); i++) {
+      if (data.getDataType(i) != DataType.BINARY) {
+        continue;
+      }
+      BitmapView bitmapView = data.getBitmapView(i);
+      int index = 0;
+      for (int j = 0; j < data.getKeySize(); j++) {
+        if (!bitmapView.get(j)) {
+          continue;
+        }
+        if (isBinaryRouted(data.getValue(i, index))) {
+          result.add(i);
+          break;
+        }
+        index++;
+      }
+    }
+    return result;
+  }
+
+  /**
+   * 写入前检查列名，不合法时报错，不写入任何数据：
+   *
+   * <ul>
+   *   <li>用户的列名不能以影子列后缀 $bin 结尾，否则会和影子列混淆；
+   *   <li>需要建影子列的列，加上后缀后不能超过数据库的列名长度上限。
+   * </ul>
+   */
+  private void checkColumnNames(
+      List<String> paths, List<Map<String, String>> tagsList, Set<Integer> binaryRoutedPaths)
+      throws SQLException {
+    for (int i = 0; i < paths.size(); i++) {
+      Map<String, String> tags =
+          tagsList == null || tagsList.isEmpty() ? new HashMap<>() : tagsList.get(i);
+      String rawColumnName = new RelationSchema(paths.get(i), quote).getColumnName();
+      String columnName = toFullName(rawColumnName, tags);
+      if (BinaryShadowUtils.isShadow(rawColumnName) || BinaryShadowUtils.isShadow(columnName)) {
+        throw new SQLException(
+            String.format(
+                "column name of path %s ends with reserved suffix %s",
+                paths.get(i), BINARY_SHADOW_SUFFIX));
+      }
+      if (binaryRoutedPaths.contains(i)
+          && BinaryShadowUtils.toShadow(columnName).getBytes(StandardCharsets.UTF_8).length
+              > relationalMeta.getMaxIdentifierLength()) {
+        throw new SQLException(
+            String.format(
+                "column name of path %s is too long to store binary values, limit is %d bytes",
+                paths.get(i), relationalMeta.getMaxIdentifierLength()));
+      }
+    }
+  }
+
+  /** 把一个写入值转成拼进 INSERT 语句的 SQL 字面量；BINARY 值在这里按字符串处理，写影子列的值用 {@link #toBinaryLiteral}。 */
+  private String toSqlLiteral(Object rawValue, DataType dataType) {
+    if (rawValue == null) {
+      return "null";
+    }
+    if (dataType == DataType.BINARY) {
+      return "'"
+          + SqlStringUtils.escapeSqlSingleQuotedLiteral(
+              new String((byte[]) rawValue, StandardCharsets.UTF_8),
+              relationalMeta.isStringLiteralBackslashEscape())
+          + "'";
+    }
+    return rawValue.toString();
+  }
+
+  /** 把字节转成写入影子列用的 SQL 字节字面量，格式由各数据库的配置决定（如 MySQL 为 X'...'）。 */
+  private String toBinaryLiteral(byte[] bytes) {
+    return String.format(relationalMeta.getBinaryLiteralFormat(), BinaryShadowUtils.toHex(bytes));
+  }
+
+  /** 按行写入时，把一列的一个值追加到所属物理表待写入的那一行，同时记录列名和该行是否有非空值。 */
+  private static void appendRowValue(
+      Map<String, Pair<String, List<String>>> tableToColumnEntries,
+      Map<String, boolean[]> tableHasData,
+      String physicalTableName,
+      String columnName,
+      String value,
+      boolean hasData,
+      int row,
+      long key,
+      int size,
+      boolean firstRound) {
+    Pair<String, List<String>> entry = tableToColumnEntries.get(physicalTableName);
+    String columnKeys = entry != null ? entry.k : "";
+    List<String> columnValues = entry != null ? entry.v : new ArrayList<>();
+    if (hasData) {
+      tableHasData.computeIfAbsent(physicalTableName, k -> new boolean[size])[row] = true;
+    }
+    if (firstRound) {
+      columnKeys += columnName + ", ";
+    }
+    if (row < columnValues.size()) {
+      columnValues.set(row, columnValues.get(row) + value + ", ");
+    } else {
+      columnValues.add(key + ", " + value + ", "); // 添加 key 列
+    }
+    tableToColumnEntries.put(physicalTableName, new Pair<>(columnKeys, columnValues));
+  }
+
+  /** 按列写入时，把一列的一批值追加到所属物理表的待写入行，同时记录列名和各行是否有非空值。 */
+  private static void appendColumnValues(
+      Map<String, Pair<String, List<String>>> tableToColumnEntries,
+      Map<String, boolean[]> tableHasData,
+      String physicalTableName,
+      String columnName,
+      String[] values,
+      boolean[] hasData,
+      ColumnDataView data,
+      int cnt,
+      boolean firstRound) {
+    int size = values.length;
+    Pair<String, List<String>> entry = tableToColumnEntries.get(physicalTableName);
+    String columnKeys = entry != null ? entry.k : "";
+    List<StringBuilder> columnValues =
+        entry != null
+            ? entry.v.stream().map(StringBuilder::new).collect(Collectors.toList())
+            : new ArrayList<>();
+    for (int j = 0; j < size; j++) {
+      if (hasData[j]) {
+        tableHasData.computeIfAbsent(physicalTableName, k -> new boolean[size])[j] = true;
+      }
+      if (j < columnValues.size()) {
+        columnValues.get(j).append(values[j]).append(", ");
+      } else {
+        columnValues.add(
+            new StringBuilder()
+                .append(data.getKey(cnt + j))
+                .append(", ")
+                .append(values[j])
+                .append(", "));
+      }
+    }
+    if (firstRound) {
+      columnKeys += columnName + ", ";
+    }
+    tableToColumnEntries.put(
+        physicalTableName,
+        new Pair<>(
+            columnKeys,
+            columnValues.stream().map(StringBuilder::toString).collect(Collectors.toList())));
+  }
+
+  /** 记录某个物理表某一列在这些 key 上需要被置为 NULL，之后由 {@link #executeNullUpdates} 统一执行。 */
+  private static void addNullUpdate(
+      Map<String, Map<String, List<Long>>> nullUpdates,
+      String physicalTableName,
+      String columnName,
+      long key) {
+    nullUpdates
+        .computeIfAbsent(physicalTableName, k -> new HashMap<>())
+        .computeIfAbsent(columnName, k -> new ArrayList<>())
+        .add(key);
+  }
+
+  /**
+   * 执行 {@link #addNullUpdate} 记录的置空操作。
+   *
+   * <p>一个 BINARY 值写进原列时要把影子列清空，反之亦然，否则覆盖写后会留下旧值。两列在同一张物理表时，写入行里直接带上 NULL 即可；不在同一张表时
+   * （列太多被拆到了不同的物理表），另一张表不会收到这一行，只能用 UPDATE 单独置空。
+   */
+  private void executeNullUpdates(
+      Statement stmt, String databaseName, Map<String, Map<String, List<Long>>> nullUpdates)
+      throws SQLException {
+    for (Map.Entry<String, Map<String, List<Long>>> tableEntry : nullUpdates.entrySet()) {
+      String tableName =
+          getQuotName(reshapeTableNameBeforeQuery(tableEntry.getKey(), databaseName));
+      for (Map.Entry<String, List<Long>> columnEntry : tableEntry.getValue().entrySet()) {
+        List<Long> keys = columnEntry.getValue();
+        for (int start = 0; start < keys.size(); start += 1000) {
+          String keyList =
+              keys.subList(start, Math.min(start + 1000, keys.size())).stream()
+                  .map(String::valueOf)
+                  .collect(Collectors.joining(", "));
+          String statement =
+              String.format(
+                  "UPDATE %s SET %s = NULL WHERE %s IN (%s)",
+                  tableName, getQuotName(columnEntry.getKey()), getQuotName(KEY_NAME), keyList);
+          LOGGER.info("[Insert] execute update: {}", statement);
+          stmt.execute(statement);
+        }
+      }
+    }
+    nullUpdates.clear();
   }
 
   /** 获取指定列应该插入的物理表名 */
@@ -3413,6 +3803,17 @@ public class RelationalStorage implements IStorage {
       }
     }
     return sb.toString();
+  }
+
+  /** 删除列时把对应的影子列一起加入待删除列表。影子列不存在也没关系，后续查不到它所在的物理表就会跳过。 */
+  private static List<Pair<String, String>> withShadowColumns(
+      List<Pair<String, String>> deletedPaths) {
+    List<Pair<String, String>> result = new ArrayList<>();
+    for (Pair<String, String> pair : deletedPaths) {
+      result.add(pair);
+      result.add(new Pair<>(pair.k, BinaryShadowUtils.toShadow(pair.v)));
+    }
+    return result;
   }
 
   private List<Pair<String, String>> determineDeletedPaths(

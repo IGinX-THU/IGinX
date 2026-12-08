@@ -20,6 +20,7 @@
 package cn.edu.tsinghua.iginx.neo4j.tools;
 
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.utils.BinaryValueUtils;
 import java.nio.charset.StandardCharsets;
 
 public class DataTransformer {
@@ -89,6 +90,9 @@ public class DataTransformer {
         return DataType.FLOAT;
       case "DOUBLE":
         return DataType.DOUBLE;
+        // BINARY 列里字符串存成 String、二进制存成 ByteArray，推断列类型时两种都要算作 BINARY
+      case "STRING":
+      case "BYTEARRAY":
       case "BINARY":
       default:
         return DataType.BINARY;
@@ -150,7 +154,8 @@ public class DataTransformer {
       return null;
     }
     if (value instanceof byte[]) {
-      return new String((byte[]) value, StandardCharsets.UTF_8);
+      byte[] bytes = (byte[]) value;
+      return BinaryValueUtils.isText(bytes) ? new String(bytes, StandardCharsets.UTF_8) : bytes;
     }
     return value;
   }
