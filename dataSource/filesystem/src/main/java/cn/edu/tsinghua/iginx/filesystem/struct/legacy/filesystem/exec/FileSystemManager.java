@@ -131,13 +131,20 @@ public class FileSystemManager {
       throw new IllegalArgumentException(
           String.format("invalid byte range startKey: %d endKey: %d", startKey, endKey));
     }
-    if (endKey > file.length()) {
-      endKey = file.length() - 1;
+    // endKey is inclusive here (KeyRange.getActualEndKey() already turned an
+    // exclusive end into end - 1). Read the bytes [startKey, endKey] clamped to
+    // the file, i.e. up to the exclusive bound endExclusive. Treating endKey as
+    // exclusive dropped the block holding byte endKey whenever
+    // endKey - startKey was a multiple of the chunk size.
+    long endExclusive =
+        endKey >= file.length() ? file.length() : endKey + 1; // no overflow: endKey < length
+    if (startKey >= endExclusive) {
+      return new ArrayList<>();
     }
     ExecutorService executorService = null;
     List<Future<Void>> futures = new ArrayList<>();
     List<byte[]> res = new ArrayList<>();
-    long size = endKey - startKey;
+    long size = endExclusive - startKey;
     int chunkSize = memoryPool.chunkSize;
     int round = (int) (size % chunkSize == 0 ? size / chunkSize : size / chunkSize + 1);
     for (int i = 0; i < round; i++) {
@@ -152,7 +159,7 @@ public class FileSystemManager {
     }
     // Move the file pointer to the starting position
     try {
-      while (readPos.get() < endKey) {
+      while (readPos.get() < endExclusive) {
         long finalReadPos = readPos.get();
         int finalIndex = index.get();
         byte[] buffer = memoryPool.allocate();
