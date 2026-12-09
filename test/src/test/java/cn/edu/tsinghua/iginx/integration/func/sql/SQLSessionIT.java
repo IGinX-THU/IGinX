@@ -7272,7 +7272,7 @@ public class SQLSessionIT {
                 "asyncRestThreadPool",
                 "fragmentCompactionWriteThreshold",
                 "expectedStorageUnitNum",
-                "maxThriftWrokerThreadNum",
+                "maxThriftWorkerThreadNum",
                 "isUTTestEnv",
                 "tagSuffix",
                 "port",

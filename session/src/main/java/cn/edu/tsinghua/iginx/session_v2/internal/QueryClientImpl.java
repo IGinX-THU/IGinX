@@ -64,6 +64,10 @@ public class QueryClientImpl extends AbstractFunctionClient implements QueryClie
   @SuppressWarnings("unused")
   private static final Logger LOGGER = LoggerFactory.getLogger(QueryClientImpl.class);
 
+  private static final String SQL_QUERY_UNSUPPORTED =
+      "SQL query is not supported by session_v2 yet, "
+          + "please use cn.edu.tsinghua.iginx.session.Session#executeSql(String) instead.";
+
   private final ResultMapper resultMapper;
 
   public QueryClientImpl(IginXClientImpl iginXClient, ResultMapper resultMapper) {
@@ -243,8 +247,11 @@ public class QueryClientImpl extends AbstractFunctionClient implements QueryClie
 
   @Override
   public IginXTable query(String query) throws IginXException {
-    // TODO: 执行查询 SQL
-    return null;
+    // TODO: SQL queries are not implemented in session_v2 yet. A full implementation needs to
+    //  call client.executeSql, convert the ExecuteSqlResp into an IginXTable, and decide what to
+    //  return for non-query statements. Until then, fail fast instead of returning null (which
+    //  used to surface later as a NullPointerException in the overloads below).
+    throw new UnsupportedOperationException(SQL_QUERY_UNSUPPORTED);
   }
 
   @Override
