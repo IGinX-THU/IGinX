@@ -185,7 +185,7 @@ public class Config {
 
   private int minThriftWorkerThreadNum = 20;
 
-  private int maxThriftWrokerThreadNum = 2147483647;
+  private int maxThriftWorkerThreadNum = 2147483647;
 
   private String ruleBasedOptimizer =
       "NotFilterRemoveRule=on,FragmentPruningByFilterRule=on,ColumnPruningRule=on,FragmentPruningByPatternRule=on";
@@ -846,12 +846,12 @@ public class Config {
     this.minThriftWorkerThreadNum = minThriftWorkerThreadNum;
   }
 
-  public int getMaxThriftWrokerThreadNum() {
-    return maxThriftWrokerThreadNum;
+  public int getMaxThriftWorkerThreadNum() {
+    return maxThriftWorkerThreadNum;
   }
 
-  public void setMaxThriftWrokerThreadNum(int maxThriftWrokerThreadNum) {
-    this.maxThriftWrokerThreadNum = maxThriftWrokerThreadNum;
+  public void setMaxThriftWorkerThreadNum(int maxThriftWorkerThreadNum) {
+    this.maxThriftWorkerThreadNum = maxThriftWorkerThreadNum;
   }
 
   public int getParallelFilterThreshold() {

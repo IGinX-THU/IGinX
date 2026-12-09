@@ -24,20 +24,22 @@ class RedisInstallTests(unittest.TestCase):
                 }
                 curl() { echo download >> calls; [ "$MODE" != download-failure ]; }
                 shasum() { cat > checksum-input; [ "$MODE" != bad-checksum ]; }
-                tar() { mkdir -p "$RUNNER_TEMP/iginx-redis-build-8.10.3/redis-8.10.3/src"; }
+                tar() { mkdir -p "$RUNNER_TEMP/iginx-redis-build-8.0.5/redis-8.0.5/src"; }
                 make() {
                     echo build >> calls
                     [ "$MODE" != build-failure ] || return 17
-                    local version=8.10.3
+                    local version=8.0.5
+                    local malloc=jemalloc
                     [ "$MODE" != wrong-build ] || version=8.12.0
-                    binary "$RUNNER_TEMP/iginx-redis-build-8.10.3/redis-8.10.3/src/redis-server" "Redis server v=$version sha=000"
-                    binary "$RUNNER_TEMP/iginx-redis-build-8.10.3/redis-8.10.3/src/redis-cli" "redis-cli $version"
+                    [ "$MODE" != wrong-allocator ] || malloc=libc
+                    binary "$RUNNER_TEMP/iginx-redis-build-8.0.5/redis-8.0.5/src/redis-server" "Redis server v=$version sha=000 malloc=$malloc"
+                    binary "$RUNNER_TEMP/iginx-redis-build-8.0.5/redis-8.0.5/src/redis-cli" "redis-cli $version"
                 }
                 if [ "$MODE" = cached ] || [ "$MODE" = stale-cache ]; then
-                    version=8.10.3
+                    version=8.0.5
                     [ "$MODE" != stale-cache ] || version=8.12.0
-                    binary "$RUNNER_TEMP/iginx-redis-8.10.3/bin/redis-server" "Redis server v=$version sha=000"
-                    binary "$RUNNER_TEMP/iginx-redis-8.10.3/bin/redis-cli" "redis-cli $version"
+                    binary "$RUNNER_TEMP/iginx-redis-8.0.5/bin/redis-server" "Redis server v=$version sha=000 malloc=jemalloc"
+                    binary "$RUNNER_TEMP/iginx-redis-8.0.5/bin/redis-cli" "redis-cli $version"
                 fi
                 source ./install.sh
             '''], cwd=root, capture_output=True, text=True, encoding="utf-8", timeout=20,
@@ -51,7 +53,7 @@ class RedisInstallTests(unittest.TestCase):
         result, calls, exported = self.install("cached")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual([], calls)
-        self.assertTrue(exported.endswith("/iginx-redis-8.10.3/bin\n"))
+        self.assertTrue(exported.endswith("/iginx-redis-8.0.5/bin\n"))
 
     def test_stale_cache_is_rebuilt_before_being_exported(self):
         result, calls, exported = self.install("stale-cache")
@@ -68,7 +70,7 @@ class RedisInstallTests(unittest.TestCase):
                 self.assertEqual("", exported)
 
     def test_failed_or_wrong_version_build_is_not_exported(self):
-        for mode in ("build-failure", "wrong-build"):
+        for mode in ("build-failure", "wrong-build", "wrong-allocator"):
             with self.subTest(mode=mode):
                 result, calls, exported = self.install(mode)
                 self.assertNotEqual(0, result.returncode)
