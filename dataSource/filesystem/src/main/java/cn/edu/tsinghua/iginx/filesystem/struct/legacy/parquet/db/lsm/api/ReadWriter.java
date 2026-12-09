@@ -24,7 +24,11 @@ import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.util.AreaSet;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.util.iterator.Scanner;
 import com.google.common.collect.RangeSet;
 import java.io.IOException;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Map;
 import java.util.Set;
+import javax.annotation.Nullable;
 
 public interface ReadWriter {
 
@@ -38,11 +42,36 @@ public interface ReadWriter {
   Scanner<Long, Scanner<String, Object>> scanData(
       String name, Set<String> fields, RangeSet<Long> ranges, Filter predicate) throws IOException;
 
-  void delete(String name, AreaSet<Long, String> areas) throws IOException;
+  /**
+   * Record that the given areas of a table are deleted.
+   *
+   * @param prepared what {@link #prepareDelete} returned for the table, or null
+   * @return true if no data of the table is visible any more, so that the table can be dropped
+   */
+  boolean delete(String name, AreaSet<Long, String> areas, @Nullable Object prepared)
+      throws IOException;
+
+  /**
+   * Called before deleting the areas from the tables, outside of the exclusive lock of the
+   * database, to read what the deletions need.
+   *
+   * @return for some of the tables, what to pass to {@link #delete(String, AreaSet, Object)}
+   */
+  default Map<String, Object> prepareDelete(Collection<String> names, AreaSet<Long, String> areas) {
+    return Collections.emptyMap();
+  }
 
   void delete(String name);
 
   Iterable<String> reload() throws IOException;
+
+  /**
+   * Names that new tables must not take although no such table exists, e.g. of files left behind by
+   * a table whose deletion was interrupted.
+   */
+  default Iterable<String> reservedNames() throws IOException {
+    return Collections.emptyList();
+  }
 
   void clear() throws IOException;
 }
