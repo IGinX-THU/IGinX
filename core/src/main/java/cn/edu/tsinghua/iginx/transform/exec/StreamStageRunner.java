@@ -44,6 +44,7 @@ import cn.edu.tsinghua.iginx.transform.pojo.Task;
 import cn.edu.tsinghua.iginx.utils.RpcUtils;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -69,6 +70,8 @@ public class StreamStageRunner implements Runner {
 
   private static final Config config = ConfigDescriptor.getInstance().getConfig();
 
+  private long stageDeadlineNanos;
+
   public StreamStageRunner(StreamStage stage) {
     this.streamStage = stage;
     this.batchSize = config.getBatchSize();
@@ -78,9 +81,25 @@ public class StreamStageRunner implements Runner {
 
   @Override
   public void start() throws TransformException {
+    long stageTimeoutMillis = getTimeoutMillis();
+    stageDeadlineNanos =
+        stageTimeoutMillis > 0L
+            ? System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(stageTimeoutMillis)
+            : 0L;
+
     if (streamStage.isStartWithIginX()) {
       SQLTask firstTask = (SQLTask) streamStage.getTaskList().get(0);
-      RowStream rowStream = getRowStream(streamStage.getSessionId(), firstTask.getSqlList());
+      long sqlTimeoutMillis = firstTask.getEffectiveTimeoutMillis();
+      long sqlDeadlineNanos =
+          sqlTimeoutMillis > 0L
+              ? System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(sqlTimeoutMillis)
+              : 0L;
+      RowStream rowStream =
+          getRowStream(
+              streamStage.getSessionId(),
+              firstTask.getSqlList(),
+              sqlTimeoutMillis,
+              sqlDeadlineNanos);
       reader = new RowStreamReader(rowStream, batchSize);
     } else {
       CollectionWriter collectionWriter =
@@ -96,16 +115,33 @@ public class StreamStageRunner implements Runner {
       Task task = taskList.get(i);
       if (task.isPythonTask()) {
         PemjaWorker pemjaWorker = driver.createWorker((PythonTask) task, writer);
+        pemjaWorker.startExecution();
         pemjaWorkerList.add(0, pemjaWorker);
         writer = new PemjaWriter(pemjaWorker);
       }
     }
   }
 
-  private RowStream getRowStream(long sessionId, List<String> sqlList) throws TransformException {
+  private void checkNotInterruptedOrTimedOut(long timeoutMillis, long deadlineNanos, String scope)
+      throws TransformException {
+    if (Thread.currentThread().isInterrupted()) {
+      throw new TransformException(scope + " was interrupted.");
+    }
+    if (deadlineNanos > 0L && System.nanoTime() >= deadlineNanos) {
+      throw new TransformException(scope + " timed out after " + timeoutMillis + " ms.");
+    }
+  }
+
+  private RowStream getRowStream(
+      long sessionId, List<String> sqlList, long sqlTimeoutMillis, long sqlDeadlineNanos)
+      throws TransformException {
     for (int i = 0; i < sqlList.size() - 1; i++) {
+      checkNotInterruptedOrTimedOut(sqlTimeoutMillis, sqlDeadlineNanos, "SQL task stage");
       ExecuteStatementReq req =
           new ExecuteStatementReq(sessionId, replaceTableNameIgnoreCase(sqlList.get(i)));
+      if (sqlTimeoutMillis > 0L) {
+        req.setTimeout(sqlTimeoutMillis);
+      }
       RequestContext context = contextBuilder.build(req);
       executor.execute(context);
       if (context.getResult().getStatus().code != RpcUtils.SUCCESS.code) {
@@ -122,9 +158,13 @@ public class StreamStageRunner implements Runner {
       }
     }
 
+    checkNotInterruptedOrTimedOut(sqlTimeoutMillis, sqlDeadlineNanos, "SQL task stage");
     ExecuteStatementReq req =
         new ExecuteStatementReq(
             sessionId, replaceTableNameIgnoreCase(sqlList.get(sqlList.size() - 1)));
+    if (sqlTimeoutMillis > 0L) {
+      req.setTimeout(sqlTimeoutMillis);
+    }
     RequestContext context = contextBuilder.build(req);
     executor.execute(context);
     if (context.getResult().getStatus().code != RpcUtils.SUCCESS.code) {
@@ -150,7 +190,15 @@ public class StreamStageRunner implements Runner {
 
   @Override
   public void run() throws ReadBatchException, WriteBatchException {
+    long stageTimeoutMillis = getTimeoutMillis();
     while (reader.hasNextBatch()) {
+      if (Thread.currentThread().isInterrupted()) {
+        throw new WriteBatchException("Stream stage execution was interrupted.");
+      }
+      if (stageDeadlineNanos > 0L && System.nanoTime() >= stageDeadlineNanos) {
+        throw new WriteBatchException(
+            "Stream stage execution timed out after " + stageTimeoutMillis + " ms.");
+      }
       BatchData batchData = reader.loadNextBatch();
       writer.writeBatch(batchData);
     }
@@ -171,5 +219,10 @@ public class StreamStageRunner implements Runner {
   @Override
   public boolean scheduled() {
     return false;
+  }
+
+  @Override
+  public long getTimeoutMillis() {
+    return ScheduledJob.computeTasksTimeoutMillis(streamStage.getTaskList());
   }
 }

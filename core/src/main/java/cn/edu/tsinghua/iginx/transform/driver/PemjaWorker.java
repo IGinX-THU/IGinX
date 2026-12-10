@@ -19,6 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.transform.driver;
 
+import static cn.edu.tsinghua.iginx.engine.shared.function.udf.utils.Constants.TIMEOUT_SCRIPT;
+import static cn.edu.tsinghua.iginx.engine.shared.function.udf.utils.Constants.TIMEOUT_WRAPPER;
 import static cn.edu.tsinghua.iginx.transform.utils.Constants.UDF_FUNC;
 
 import cn.edu.tsinghua.iginx.conf.Config;
@@ -31,6 +33,7 @@ import cn.edu.tsinghua.iginx.transform.data.PemjaReader;
 import cn.edu.tsinghua.iginx.transform.exception.ReadBatchException;
 import cn.edu.tsinghua.iginx.transform.exception.WriteBatchException;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pemja.core.PythonInterpreter;
@@ -42,6 +45,8 @@ public class PemjaWorker {
 
   private static final String TRANSFORM_OUTPUT = "__iginx_transform_output";
 
+  private static final String TRANSFORM_SAFE_OBJ = "__iginx_transform_safe_obj";
+
   private final String identifier;
 
   private final String moduleName;
@@ -52,6 +57,10 @@ public class PemjaWorker {
 
   private final Writer writer;
 
+  private final long timeoutMillis;
+
+  private long deadlineNanos;
+
   private static final Config config = ConfigDescriptor.getInstance().getConfig();
 
   public PemjaWorker(
@@ -60,14 +69,66 @@ public class PemjaWorker {
       String className,
       PythonInterpreter interpreter,
       Writer writer) {
+    this(identifier, moduleName, className, interpreter, writer, 0L);
+  }
+
+  public PemjaWorker(
+      String identifier,
+      String moduleName,
+      String className,
+      PythonInterpreter interpreter,
+      Writer writer,
+      long timeoutMillis) {
     this.identifier = identifier;
     this.moduleName = moduleName;
     this.className = className;
     this.interpreter = interpreter;
     this.writer = writer;
+    this.timeoutMillis = timeoutMillis > 0L && timeoutMillis < Long.MAX_VALUE ? timeoutMillis : 0L;
+  }
+
+  public void startExecution() {
+    if (timeoutMillis > 0L) {
+      deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+    } else {
+      deadlineNanos = 0L;
+    }
+  }
+
+  public long getTimeoutMillis() {
+    return timeoutMillis;
+  }
+
+  static double nanosToTimeoutSeconds(long remainingNanos) {
+    return Math.max(remainingNanos / 1_000_000_000.0, 0.001);
+  }
+
+  static String buildTimeoutWrapperImportStatement() {
+    return String.format("from %s import %s", TIMEOUT_SCRIPT, TIMEOUT_WRAPPER);
+  }
+
+  static String buildTimeoutWrapperStatement(String obj, double timeoutSeconds) {
+    return String.format(
+        Locale.ROOT, "%s = %s(%s, %.6f)", TRANSFORM_SAFE_OBJ, TIMEOUT_WRAPPER, obj, timeoutSeconds);
+  }
+
+  private void checkNotInterruptedOrTimedOut() throws WriteBatchException {
+    if (Thread.currentThread().isInterrupted()) {
+      throw new WriteBatchException(
+          "Python transformer " + identifier + " was interrupted before completion.");
+    }
+    if (timeoutMillis > 0L && deadlineNanos > 0L && System.nanoTime() >= deadlineNanos) {
+      throw new WriteBatchException(
+          "Python transformer " + identifier + " timed out after " + timeoutMillis + " ms.");
+    }
   }
 
   public void process(BatchData batchData) throws WriteBatchException {
+    if (timeoutMillis > 0L && deadlineNanos == 0L) {
+      startExecution();
+    }
+    checkNotInterruptedOrTimedOut();
+
     List<List<Object>> data = new ArrayList<>();
 
     List<Object> headerRow = new ArrayList<>();
@@ -104,20 +165,37 @@ public class PemjaWorker {
     Object res;
     try {
       interpreter.set(TRANSFORM_INPUT, data);
-      interpreter.exec(
-          String.format("%s = %s.%s(%s)", TRANSFORM_OUTPUT, obj, UDF_FUNC, TRANSFORM_INPUT));
+      if (timeoutMillis > 0L) {
+        long remainingNanos = deadlineNanos - System.nanoTime();
+        if (remainingNanos <= 0L) {
+          throw new WriteBatchException(
+              "Python transformer " + identifier + " timed out after " + timeoutMillis + " ms.");
+        }
+        double timeoutSeconds = nanosToTimeoutSeconds(remainingNanos);
+        interpreter.exec(buildTimeoutWrapperImportStatement());
+        interpreter.exec(buildTimeoutWrapperStatement(obj, timeoutSeconds));
+        interpreter.exec(
+            String.format(
+                "%s = %s.%s(%s)", TRANSFORM_OUTPUT, TRANSFORM_SAFE_OBJ, UDF_FUNC, TRANSFORM_INPUT));
+      } else {
+        interpreter.exec(
+            String.format("%s = %s.%s(%s)", TRANSFORM_OUTPUT, obj, UDF_FUNC, TRANSFORM_INPUT));
+      }
       res = interpreter.get(TRANSFORM_OUTPUT);
     } finally {
       interpreter.exec(
           String.format(
-              "globals().pop('%s', None); globals().pop('%s', None)",
-              TRANSFORM_INPUT, TRANSFORM_OUTPUT));
+              "globals().pop('%s', None); globals().pop('%s', None); globals().pop('%s', None)",
+              TRANSFORM_INPUT, TRANSFORM_OUTPUT, TRANSFORM_SAFE_OBJ));
     }
+
+    checkNotInterruptedOrTimedOut();
 
     PemjaReader reader = null;
     try {
       reader = new PemjaReader(res, config.getBatchSize());
       while (reader.hasNextBatch()) {
+        checkNotInterruptedOrTimedOut();
         BatchData nextBatchData = reader.loadNextBatch();
         writer.writeBatch(nextBatchData);
       }

@@ -155,7 +155,7 @@ public class TriggerDescriptor {
         .withSchedule(
             SimpleScheduleBuilder.simpleSchedule()
                 .withIntervalInMilliseconds(interval)
-                .withMisfireHandlingInstructionFireNow()
+                .withMisfireHandlingInstructionNextWithRemainingCount()
                 .repeatForever())
         .build();
   }
@@ -182,7 +182,9 @@ public class TriggerDescriptor {
   private static Trigger fromCronTriggerDescriptor(
       TriggerBuilder<Trigger> builder, TriggerDescriptor descriptor) {
     return builder
-        .withSchedule(CronScheduleBuilder.cronSchedule(descriptor.getCronExpression()))
+        .withSchedule(
+            CronScheduleBuilder.cronSchedule(descriptor.getCronExpression())
+                .withMisfireHandlingInstructionDoNothing())
         .build();
   }
 

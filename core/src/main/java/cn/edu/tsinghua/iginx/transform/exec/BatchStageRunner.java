@@ -19,6 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.transform.exec;
 
+import cn.edu.tsinghua.iginx.conf.Config;
+import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.transform.api.Runner;
 import cn.edu.tsinghua.iginx.transform.api.Writer;
 import cn.edu.tsinghua.iginx.transform.data.*;
@@ -35,6 +37,8 @@ import org.slf4j.LoggerFactory;
 
 public class BatchStageRunner implements Runner {
   private static final Logger LOGGER = LoggerFactory.getLogger(BatchStageRunner.class);
+
+  private static final Config config = ConfigDescriptor.getInstance().getConfig();
 
   private final BatchStage batchStage;
 
@@ -56,6 +60,7 @@ public class BatchStageRunner implements Runner {
     Task task = batchStage.getTask();
     if (task.isPythonTask()) {
       pemjaWorker = driver.createWorker((PythonTask) task, writer);
+      pemjaWorker.startExecution();
     } else {
       LOGGER.error("Batch task must be python task.");
       throw new CreateWorkerException("Only python task can create worker.");
@@ -65,6 +70,9 @@ public class BatchStageRunner implements Runner {
 
   @Override
   public void run() throws WriteBatchException {
+    if (Thread.currentThread().isInterrupted()) {
+      throw new WriteBatchException("Batch stage execution was interrupted.");
+    }
     CollectionWriter collectionWriter =
         (CollectionWriter) batchStage.getBeforeStage().getExportWriter();
     BatchData batchData = collectionWriter.takeCollectedData();
@@ -82,5 +90,14 @@ public class BatchStageRunner implements Runner {
   @Override
   public boolean scheduled() {
     return false;
+  }
+
+  @Override
+  public long getTimeoutMillis() {
+    Task task = batchStage.getTask();
+    if (task.isPythonTask()) {
+      return ((PythonTask) task).getEffectiveTimeoutMillis(config.getUDFTimeout());
+    }
+    return task.getEffectiveTimeoutMillis();
   }
 }
