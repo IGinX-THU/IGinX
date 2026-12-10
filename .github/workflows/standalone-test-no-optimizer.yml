@@ -78,7 +78,7 @@ jobs:
             - name: Install IGinX with Maven
               shell: bash
               run: |
-                  mvn clean package -DskipTests -P-format -q
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label standalone-noopt-package --retry-downloads 2 -- mvn clean package -DskipTests -P-format -q
 
             - name: Change IGinX config
               uses: ./.github/actions/confWriter
@@ -98,7 +98,7 @@ jobs:
                   METADATA_STORAGE: ${{ matrix.metadata }}
               run: |
                   chmod +x "${GITHUB_WORKSPACE}/.github/scripts/test/test_union.sh"
-                  mvn test -q -Dtest=Controller -DfailIfNoTests=false -P-format
+                  python .github/scripts/test/run_bounded.py --timeout 14400 --label standalone-noopt-controller --retry-downloads 2 -- mvn test -q -Dtest=Controller -DfailIfNoTests=false -P-format
 
             - name: Show test result
               if: always()

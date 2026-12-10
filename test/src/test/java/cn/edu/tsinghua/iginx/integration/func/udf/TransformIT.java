@@ -1836,7 +1836,7 @@ public class TransformIT {
       registerTask("SumTransformer");
       long jobId =
           session.commitTransformJob(
-              tasks, ExportType.FILE, outputFile.toString(), "every 5 second");
+              tasks, ExportType.FILE, outputFile.toString(), "every 10 second");
       try {
         for (int execution = 1; execution <= 3; execution++) {
           waitForScheduledFileResults(jobId, outputFile, execution, temporaryTable, 30000L);
@@ -1900,7 +1900,7 @@ public class TransformIT {
           "Scheduled transform failed",
           JobState.JOB_FAILED,
           session.queryTransformJobStatus(jobId));
-      Thread.sleep(200L);
+      Thread.sleep(50L);
       rows = readScheduledFileResults(outputFile, temporaryTable);
     }
     assertTrue(
@@ -1913,7 +1913,7 @@ public class TransformIT {
     long deadline = System.currentTimeMillis() + timeoutMs;
     JobState state = session.queryTransformJobStatus(jobId);
     while (state != expectedState && System.currentTimeMillis() < deadline) {
-      Thread.sleep(200L);
+      Thread.sleep(50L);
       state = session.queryTransformJobStatus(jobId);
     }
     assertEquals(expectedState, state);

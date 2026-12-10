@@ -37,10 +37,23 @@ public class AbstractTaskThreadPoolExecutor extends ThreadPoolExecutor {
 
   private static class TaskThreadFactory implements ThreadFactory {
     private final ThreadFactory defaultFactory = Executors.defaultThreadFactory();
+    private final Runnable onThreadExit;
+
+    private TaskThreadFactory(Runnable onThreadExit) {
+      this.onThreadExit = onThreadExit;
+    }
 
     @Override
     public Thread newThread(@NotNull Runnable r) {
-      Thread thread = defaultFactory.newThread(r);
+      Runnable wrapped =
+          () -> {
+            try {
+              r.run();
+            } finally {
+              onThreadExit.run();
+            }
+          };
+      Thread thread = defaultFactory.newThread(wrapped);
       thread.setUncaughtExceptionHandler(
           (t, e) -> {
             LOGGER.error("Uncaught exception in thread: {}", t.getName(), e);
@@ -51,26 +64,12 @@ public class AbstractTaskThreadPoolExecutor extends ThreadPoolExecutor {
 
   /** 创建固定大小线程池，使用LinkedBlockingQueue */
   public AbstractTaskThreadPoolExecutor(int poolSize) {
-    super(
-        poolSize,
-        poolSize,
-        0L,
-        TimeUnit.MILLISECONDS,
-        new LinkedBlockingQueue<>(),
-        new TaskThreadFactory());
-    this.config = FunctionManager.getInstance().getConfig();
+    this(poolSize, FunctionManager.getInstance().getConfig());
   }
 
   /** 创建固定大小线程池，使用LinkedBlockingQueue, 并指定interpreter config */
   public AbstractTaskThreadPoolExecutor(int poolSize, PythonInterpreterConfig config) {
-    super(
-        poolSize,
-        poolSize,
-        0L,
-        TimeUnit.MILLISECONDS,
-        new LinkedBlockingQueue<>(),
-        new TaskThreadFactory());
-    this.config = config;
+    this(poolSize, poolSize, 0L, TimeUnit.MILLISECONDS, new LinkedBlockingQueue<>(), config);
   }
 
   /** 创建参数自定义的线程池 */
@@ -80,8 +79,25 @@ public class AbstractTaskThreadPoolExecutor extends ThreadPoolExecutor {
       long keepAliveTime,
       TimeUnit unit,
       BlockingQueue<Runnable> queue) {
-    super(corePoolSize, maximumPoolSize, keepAliveTime, unit, queue, new TaskThreadFactory());
-    this.config = FunctionManager.getInstance().getConfig();
+    this(
+        corePoolSize,
+        maximumPoolSize,
+        keepAliveTime,
+        unit,
+        queue,
+        FunctionManager.getInstance().getConfig());
+  }
+
+  private AbstractTaskThreadPoolExecutor(
+      int corePoolSize,
+      int maximumPoolSize,
+      long keepAliveTime,
+      TimeUnit unit,
+      BlockingQueue<Runnable> queue,
+      PythonInterpreterConfig config) {
+    super(corePoolSize, maximumPoolSize, keepAliveTime, unit, queue);
+    this.config = config;
+    setThreadFactory(new TaskThreadFactory(this::cleanupThreadInterpreter));
   }
 
   /** 为每个线程创建interpreter config，并将其保存到threadlocal中 */
@@ -96,12 +112,7 @@ public class AbstractTaskThreadPoolExecutor extends ThreadPoolExecutor {
     super.afterExecute(r, t);
   }
 
-  /** 所有线程已被关闭，线程池退出前关闭所有interpreter资源 */
-  @Override
-  protected void terminated() {
-    super.terminated();
-    if (ThreadInterpreterManager.isInterpreterSet()) {
-      ThreadInterpreterManager.getInterpreter().close();
-    }
+  protected void cleanupThreadInterpreter() {
+    ThreadInterpreterManager.cleanupInterpreter();
   }
 }

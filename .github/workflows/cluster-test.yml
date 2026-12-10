@@ -74,7 +74,7 @@ jobs:
             - name: Install IGinX with Maven
               shell: bash
               run: |
-                  mvn clean package -DskipTests -P-format -q
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label cluster-package --retry-downloads 2 -- mvn clean package -DskipTests -P-format -q
 
             - name: Copy IGinX
               shell: bash
@@ -118,7 +118,7 @@ jobs:
 
             - name: ClusterIT
               shell: bash -el {0}
-              run: mvn test -q -Dtest=ClusterIT -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 1800 --label cluster-it --retry-downloads 2 -- mvn test -q -Dtest=ClusterIT -DfailIfNoTests=false -P-format
 
             - name: Show IGinX-6888 log
               if: always()

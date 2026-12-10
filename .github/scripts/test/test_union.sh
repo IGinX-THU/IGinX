@@ -40,7 +40,7 @@ for line in ${LISTS[@]}
 do
    echo "test IT name : "$line
    echo "test IT name : "$line >> ./test/src/test/resources/testResult.txt
-   mvn test -q -Dtest=$line -DfailIfNoTests=false  -P-format
+   python .github/scripts/test/run_bounded.py --timeout 900 --label "$line" --retry-downloads 2 -- mvn test -q -Dtest=$line -DfailIfNoTests=false -P-format
 
    if [ $? -ne 0 ];then
      echo " test  -- Faile  : "$?
