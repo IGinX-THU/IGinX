@@ -106,7 +106,14 @@ final class SecurityTestEnvironment implements AutoCloseable {
       StringBuilder prefix = new StringBuilder();
       Set<Path> patched = new HashSet<>();
       for (String module :
-          Arrays.asList("dataSource/filesystem", "core", "shared", "thrift", "session", "antlr")) {
+          Arrays.asList(
+              "dataSource/filesystem",
+              "core",
+              "optimizer",
+              "shared",
+              "thrift",
+              "session",
+              "antlr")) {
         Path classes = Paths.get(baseline).resolve(module).resolve("target/classes");
         if (!Files.isDirectory(classes))
           throw new IllegalStateException("Missing compiled baseline classes: " + classes);

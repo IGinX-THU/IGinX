@@ -51,6 +51,65 @@ public class EtcdClusterAuthIT {
     void run() throws Exception;
   }
 
+  @Test(timeout = 120000)
+  public void migrationCommandChecksRealAuthenticationAndFailsClosed() throws Exception {
+    try (SecurityTestEnvironment env = new SecurityTestEnvironment();
+        EtcdTestServer server = new EtcdTestServer(env.directory);
+        Client bootstrap = client(server.endpoint, null)) {
+      await(bootstrap.getAuthClient().userAdd(b("root"), b(SECRET)));
+      await(bootstrap.getAuthClient().userGrantRole(b("root"), b("root")));
+      await(bootstrap.getAuthClient().authEnable());
+      SecurityTestEnvironment.Node node =
+          env.node(0, "etcd.user=iginx\netcd.password=" + SECRET + "\n");
+      node.config.setProperty("metaStorage", "etcd");
+      node.config.setProperty("etcdEndpoints", server.endpoint);
+      node.environment.put("IGINX_ETCD_ROOT_PASSWORD", SECRET);
+      node.writeConfig();
+      migrationCommand(node, "apply", 0);
+      migrationCommand(node, "check", 0);
+      // Satisfy the configuration length rule so the real etcd authentication is exercised.
+      node.security("etcd.user=iginx\netcd.password=wrong-test-password-123456\n");
+      migrationCommand(node, "check", 1);
+      assertFalse(node.logs(), node.logs().contains("wrong-test-password"));
+      assertTrue(
+          node.logs(),
+          node.logs().contains("etcd authentication command failed: ExecutionException"));
+      node.security("etcd.user=iginx\netcd.password=" + SECRET + "\n");
+      try (Client root = client(server.endpoint, "root")) {
+        await(root.getAuthClient().userRevokeRole(b("iginx"), b("iginx_iginx_metadata")));
+        migrationCommand(node, "check", 1);
+        migrationCommand(node, "apply", 0);
+        migrationCommand(node, "check", 0);
+        await(root.getAuthClient().authDisable());
+        migrationCommand(node, "check", 1);
+      }
+    }
+  }
+
+  private static void migrationCommand(
+      SecurityTestEnvironment.Node node, String action, int expected) throws Exception {
+    node.process =
+        node.launch(
+            Arrays.asList(
+                java(),
+                "-Xmx256m",
+                "-XX:ActiveProcessorCount=2",
+                "-cp",
+                classpath(),
+                EtcdAuthMigration.class.getName(),
+                action),
+            "migration-" + action);
+    assertTrue(
+        "Migration command hung: " + node.logs(), node.process.waitFor(25, TimeUnit.SECONDS));
+    assertEquals(node.logs(), expected, node.process.exitValue());
+    assertFalse("Migration logs exposed credentials", node.logs().contains(SECRET));
+    assertFalse(node.logs(), node.logs().contains("ExceptionInInitializerError"));
+    if (action.equals("check") && expected == 0)
+      assertTrue(
+          node.logs(),
+          node.logs().contains("etcd metadata permissions and authentication verified"));
+  }
+
   static void rejected(Operation operation) throws Exception {
     try {
       operation.run();
@@ -64,6 +123,35 @@ public class EtcdClusterAuthIT {
               || code == io.grpc.Status.Code.UNAUTHENTICATED
               || (code == io.grpc.Status.Code.INVALID_ARGUMENT
                   && "etcdserver: user name is empty".equals(status.getDescription())));
+    }
+  }
+
+  @Test(timeout = 60000)
+  public void authenticatedStatisticsReadTheSameKeysAsWrites() throws Exception {
+    try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
+      String previous = System.getProperty("iginx.security.backend");
+      try {
+        System.setProperty("iginx.security.backend", "etcd");
+        AuthenticatedClusterFixture cluster = new AuthenticatedClusterFixture(env);
+        SecurityTestEnvironment.Node node = cluster.node(0);
+        node.writeConfig();
+        node.process =
+            node.launch(
+                Arrays.asList(
+                    java(),
+                    "-Xmx256m",
+                    "-XX:ActiveProcessorCount=2",
+                    "-cp",
+                    classpath(),
+                    EtcdStatisticsProbe.class.getName(),
+                    cluster.etcd.endpoint),
+                "statistics");
+        assertTrue(node.process.waitFor(40, TimeUnit.SECONDS));
+        assertEquals(node.logs(), 0, node.process.exitValue());
+      } finally {
+        if (previous == null) System.clearProperty("iginx.security.backend");
+        else System.setProperty("iginx.security.backend", previous);
+      }
     }
   }
 

@@ -1,0 +1,46 @@
+"""Keep the original Jupiter evidence, but require the current suite to actually pass."""
+import json
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+REFERENCE = Path(__file__).with_name("jupiter-baseline.json")
+
+
+def clear_reports(root):
+    # Only generated XML in this module; never delete the source tree or audit archives.
+    for report in (root / "dataSource/filesystem/target/surefire-reports").glob("TEST-*.xml"):
+        report.unlink()
+
+
+def filesystem_results(root):
+    failures, methods = {}, set()
+    for report in (root / "dataSource/filesystem/target/surefire-reports").glob("TEST-*.xml"):
+        suite = ET.parse(report).getroot()
+        if ".filesystem." not in suite.get("name", ""):
+            continue
+        for case in suite.iter("testcase"):
+            key = case.get("classname", suite.get("name")) + "#" + case.get("name")
+            if key in methods:
+                raise ValueError("Duplicate Jupiter method: " + key)
+            if case.find("skipped") is not None:
+                raise ValueError("Skipped Jupiter method: " + key)
+            methods.add(key)
+            for kind in ("failure", "error"):
+                problem = case.find(kind)
+                if problem is not None:
+                    failures[key] = dict(kind=kind, type=problem.get("type"), message=problem.get("message"))
+    return {"methods": sorted(methods), "failures": failures}
+
+
+def verify_jupiter(before, after, reference=None):
+    reference = reference or json.loads(REFERENCE.read_text(encoding="utf-8"))
+    if before != reference["result"]:
+        raise ValueError("Original Jupiter evidence changed or is incomplete")
+    if after["failures"]:
+        raise ValueError("Current Jupiter failures/errors: " + json.dumps(after["failures"], sort_keys=True))
+    required = (set(before["methods"]) - {reference["abstract_fixture"]}) | set(reference["required_current"])
+    missing = required - set(after["methods"])
+    if missing:
+        raise ValueError("Missing current Jupiter methods: " + ", ".join(sorted(missing)))
+    if reference["abstract_fixture"] in after["methods"]:
+        raise ValueError("The abstract fixture must only run through concrete subclasses")

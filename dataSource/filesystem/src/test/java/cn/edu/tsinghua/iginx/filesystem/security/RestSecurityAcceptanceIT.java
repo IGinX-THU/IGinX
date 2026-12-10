@@ -63,10 +63,21 @@ public class RestSecurityAcceptanceIT {
       String authorization,
       String body)
       throws Exception {
+    return http(node, method, path, authorization, body, 5000);
+  }
+
+  static Response http(
+      SecurityTestEnvironment.Node node,
+      String method,
+      String path,
+      String authorization,
+      String body,
+      int readTimeout)
+      throws Exception {
     HttpURLConnection c =
         (HttpURLConnection) new URL("http://127.0.0.1:" + node.rest + path).openConnection();
     c.setConnectTimeout(3000);
-    c.setReadTimeout(5000);
+    c.setReadTimeout(readTimeout);
     c.setRequestMethod(method);
     if (authorization != null) c.setRequestProperty("Authorization", authorization);
     if (body != null) {

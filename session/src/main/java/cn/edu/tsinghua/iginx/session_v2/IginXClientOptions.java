@@ -19,11 +19,15 @@
  */
 package cn.edu.tsinghua.iginx.session_v2;
 
+import java.net.URI;
+
 public final class IginXClientOptions {
 
   private static final String DEFAULT_USERNAME = "root";
 
   private static final String DEFAULT_PASSWORD = "root";
+
+  public static final int DEFAULT_PORT = 6888;
 
   private final String host;
 
@@ -72,9 +76,18 @@ public final class IginXClientOptions {
 
     private Builder() {}
 
+    /**
+     * Sets host and port from a url of the form {@code [iginx://]host[:port]}, e.g. {@code
+     * 127.0.0.1:6888} or {@code iginx://[::1]:6888}. The port defaults to 6888.
+     */
     public IginXClientOptions.Builder url(String url) {
-      Arguments.checkUrl(url, "url");
-      // TODO: 将 url 拆分成 host + port
+      URI uri = Arguments.parseUrl(url, "url");
+      String parsedHost = uri.getHost();
+      if (parsedHost.startsWith("[") && parsedHost.endsWith("]")) {
+        parsedHost = parsedHost.substring(1, parsedHost.length() - 1);
+      }
+      this.host = parsedHost;
+      this.port = uri.getPort() == -1 ? DEFAULT_PORT : uri.getPort();
       return this;
     }
 

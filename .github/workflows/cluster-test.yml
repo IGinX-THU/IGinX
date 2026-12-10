@@ -85,16 +85,8 @@ jobs:
 
             - name: Configure security for all packaged nodes
               if: inputs.security-mode
-              shell: python
-              run: |
-                  from pathlib import Path
-                  import os
-                  files = list(Path('core/target').glob('iginx-core-*/conf/config.properties'))
-                  assert files
-                  for config in files:
-                      security = config.with_name('security.properties')
-                      security.write_text('zookeeper.user=cluster_ci\nzookeeper.password=cluster-ci-metadata-test-secret\nzookeeper.acl=creator\ninternal.secret=cluster-ci-internal-test-secret-32\ninternal.auth=required\nreserved.prefixes=indagent,bigfile,sys.blob\nreserved.accounts=indagent_data_*\n', encoding='utf-8')
-                      if os.name != 'nt': security.chmod(0o600)
+              shell: bash
+              run: python .github/scripts/test/configure_secure_cluster.py "${{ matrix.metadata }}"
 
             - name: Copy IGinX
               shell: bash
@@ -144,17 +136,17 @@ jobs:
             - name: Show IGinX-6888 log
               if: always()
               shell: bash
-              run: cat iginx-6888.log
+              run: if [ -f iginx-6888.log ]; then cat iginx-6888.log; else echo "Node 6888 was not started; see the preceding setup failure."; fi
 
             - name: Show IGinX-6889 log
               if: always()
               shell: bash
-              run: cat iginx-6889.log
+              run: if [ -f iginx-6889.log ]; then cat iginx-6889.log; else echo "Node 6889 was not started; see the preceding setup failure."; fi
 
             - name: Show IGinX-6890 log
               if: always()
               shell: bash
-              run: cat iginx-6890.log
+              run: if [ -f iginx-6890.log ]; then cat iginx-6890.log; else echo "Node 6890 was not started; see the preceding setup failure."; fi
 
             - name: Archive test evidence
               if: always()

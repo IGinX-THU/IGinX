@@ -29,8 +29,13 @@ import static cn.edu.tsinghua.iginx.neo4j.tools.RegexEscaper.escapeRegex;
 import static cn.edu.tsinghua.iginx.neo4j.tools.TagKVUtils.splitFullName;
 import static org.neo4j.driver.Values.parameters;
 
+import cn.edu.tsinghua.iginx.engine.logical.utils.LogicalFilterUtils;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.InFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.ValueFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.neo4j.Neo4jStorage;
 import cn.edu.tsinghua.iginx.neo4j.entity.Column;
@@ -317,18 +322,18 @@ public class Neo4jClientUtils {
         if (keyProperty == null) {
           expr =
               new FilterTransformer("id(" + quotedLabel + ")", storageUnit, label)
-                  .toString(expandFilter(filter, labelToProperties));
+                  .toString(pushDownFilter(filter, labelToProperties));
         } else {
           expr =
               new FilterTransformer(
                       quotedLabel + "." + getQuoteName(keyProperty), storageUnit, label)
-                  .toString(expandFilter(filter, labelToProperties));
+                  .toString(pushDownFilter(filter, labelToProperties));
         }
       } else {
         expr =
             new FilterTransformer(
                     quotedLabel + "." + getQuoteName(IDENTITY_PROPERTY_NAME), storageUnit, label)
-                .toString(expandFilter(filter, labelToProperties));
+                .toString(pushDownFilter(filter, labelToProperties));
       }
       if (StringUtils.isNotEmpty(expr)) {
         expr = "WHERE " + expr + " ";
@@ -381,11 +386,7 @@ public class Neo4jClientUtils {
           if (record.get(property) != null
               && !record.get(property).isNull()
               && !(record.get(property) instanceof NullValue)) {
-            data.put(
-                record.get(IDENTITY_PROPERTY_NAME).asLong(),
-                "String".equals(properties.get(property))
-                    ? record.get(property).asString()
-                    : transform(record.get(property)));
+            data.put(record.get(IDENTITY_PROPERTY_NAME).asLong(), transform(record.get(property)));
           }
         }
         Column c = new Column(trimPrefix(pathName), type, data);
@@ -496,7 +497,7 @@ public class Neo4jClientUtils {
       filter = filter.copy();
       FilterTransformer filterTransformer =
           new FilterTransformer(IDENTITY_PROPERTY_NAME, storageUnit, null);
-      filter = expandFilter(filter, labelToProperties);
+      filter = pushDownFilter(filter, labelToProperties);
       String filterStr = filterTransformer.toString(filter);
 
       String where = filterStr.isEmpty() ? "" : " WHERE " + filterStr;
@@ -531,10 +532,7 @@ public class Neo4jClientUtils {
                 && !record.get(pathName).isNull()
                 && !(record.get(pathName) instanceof NullValue)) {
               data.put(
-                  record.get(IDENTITY_PROPERTY_NAME).asLong(),
-                  "String".equals(property.getValue())
-                      ? record.get(pathName).asString()
-                      : transform(record.get(pathName)));
+                  record.get(IDENTITY_PROPERTY_NAME).asLong(), transform(record.get(pathName)));
             }
           }
           Column c = new Column(trimPrefix(pathName), type, data);
@@ -549,6 +547,43 @@ public class Neo4jClientUtils {
     }
   }
 
+  private static Filter pushDownFilter(
+      Filter filter, Map<String, Map<String, String>> labelToProperties) {
+    return LogicalFilterUtils.superSetPushDownIfMatch(
+        expandFilter(filter, labelToProperties), Neo4jClientUtils::isUnsupportedFilter);
+  }
+
+  /**
+   * 判断一个原子条件能否直接下推给 Neo4j，返回 true 表示不能（下推时换成 true，由 IGinX 在内存中过滤）。
+   *
+   * <p>BINARY 列在 Neo4j 里字符串存成 String、二进制存成 byte[]，同一列两种都可能有。Cypher 在两种类型之间做范围比较或正则匹配时返回 null，
+   * 不等于的结果也和 IGinX 不一致，所以 BINARY 条件只下推“等于某个字符串”和“IN 一组字符串”；常量是二进制时一律不下推。两列之间的比较只下推等于。
+   */
+  private static boolean isUnsupportedFilter(Filter filter) {
+    switch (filter.getType()) {
+      case Value:
+        ValueFilter valueFilter = (ValueFilter) filter;
+        if (valueFilter.getValue().getDataType() != DataType.BINARY) {
+          return false;
+        }
+        Op op = valueFilter.getOp();
+        return LogicalFilterUtils.hasNonTextBinaryConstant(filter)
+            || (op != Op.E && op != Op.E_AND);
+      case In:
+        InFilter inFilter = (InFilter) filter;
+        boolean hasBinary =
+            inFilter.getValues().stream().anyMatch(v -> v.getDataType() == DataType.BINARY);
+        return hasBinary
+            && (inFilter.getInOp().isNotOp()
+                || LogicalFilterUtils.hasNonTextBinaryConstant(filter));
+      case Path:
+        Op pathOp = ((PathFilter) filter).getOp();
+        return pathOp != Op.E && pathOp != Op.E_AND;
+      default:
+        return false;
+    }
+  }
+
   public static Object transform(Object value) {
     if (value instanceof org.neo4j.driver.internal.value.IntegerValue) {
       return ((IntegerValue) value).asLong();
@@ -556,6 +591,10 @@ public class Neo4jClientUtils {
       return ((FloatValue) value).asDouble();
     } else if (value instanceof org.neo4j.driver.internal.value.BooleanValue) {
       return ((BooleanValue) value).asBoolean();
+    } else if (value instanceof org.neo4j.driver.internal.value.StringValue) {
+      return ((StringValue) value).asString();
+    } else if (value instanceof org.neo4j.driver.internal.value.BytesValue) {
+      return ((BytesValue) value).asByteArray();
     } else {
       return value.toString();
     }

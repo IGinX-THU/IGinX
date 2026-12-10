@@ -114,7 +114,7 @@ jobs:
         needs: scope
         if: needs.scope.outputs.stage == 8
         runs-on: ubuntu-24.04
-        timeout-minutes: 30
+        timeout-minutes: 40
         steps:
             - uses: actions/checkout@v5
               with:
@@ -127,6 +127,20 @@ jobs:
             - uses: actions/setup-python@v6
               with:
                   python-version: "3.12.6"
+            - name: Prepare Python for real Transform tasks
+              shell: python
+              run: |
+                  import os, subprocess, sys
+                  from pathlib import Path
+                  bridge = next(line for line in Path('.github/python/requirements.txt').read_text().splitlines() if line.startswith('pemjax=='))
+                  subprocess.run([sys.executable, '-m', 'pip', 'install', bridge, 'pandas==2.3.1', 'numpy==2.3.2', 'python-dateutil==2.9.0.post0'], check=True)
+                  with open(os.environ['GITHUB_ENV'], 'a') as out:
+                      out.write('IGINX_TEST_PYTHON=' + sys.executable + '\n')
+            - name: Install pinned etcd
+              run: |
+                  curl --fail --location --retry 3 https://github.com/etcd-io/etcd/releases/download/v3.5.13/etcd-v3.5.13-linux-amd64.tar.gz -o "$RUNNER_TEMP/etcd.tar.gz"
+                  tar -xzf "$RUNNER_TEMP/etcd.tar.gz" -C "$RUNNER_TEMP"
+                  echo "IGINX_TEST_ETCD=$RUNNER_TEMP/etcd-v3.5.13-linux-amd64/etcd" >> "$GITHUB_ENV"
             - name: Original sources and protocol counterexamples
               run: python .github/scripts/test/run_security_baseline.py
             - name: Archive test evidence
@@ -212,7 +226,7 @@ jobs:
         with:
             security-mode: true
             os-matrix: '["ubuntu-24.04"]'
-            metadata-matrix: '["zookeeper"]'
+            metadata-matrix: '["zookeeper", "etcd"]'
             timeout-minutes: 60
     required-security-check:
         if: ${{ !cancelled() }}

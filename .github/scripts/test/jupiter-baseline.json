@@ -1,0 +1,79 @@
+{
+  "baseline": "51b58d9f6",
+  "result": {
+    "methods": [
+      "cn.edu.tsinghua.iginx.filesystem.common.FiltersTest#testSuperSet",
+      "cn.edu.tsinghua.iginx.filesystem.format.csv.CsvReaderTest#testAllowDuplicateColumnNamesFalse",
+      "cn.edu.tsinghua.iginx.filesystem.format.csv.CsvReaderTest#testAllowDuplicateColumnNamesTrue",
+      "cn.edu.tsinghua.iginx.filesystem.format.csv.CsvReaderTest#testCustomDatetimeFormat",
+      "cn.edu.tsinghua.iginx.filesystem.format.csv.CsvReaderTest#testCustomSampleSize",
+      "cn.edu.tsinghua.iginx.filesystem.format.csv.CsvReaderTest#testTpchLineitemTsv",
+      "cn.edu.tsinghua.iginx.filesystem.format.csv.CsvReaderTest#testTpchLineitemTsvWithTypeHint",
+      "cn.edu.tsinghua.iginx.filesystem.server.ServerTest#testServe",
+      "cn.edu.tsinghua.iginx.filesystem.service.remote.AbstractRemoteServiceTest#testInsertAndClear",
+      "cn.edu.tsinghua.iginx.filesystem.service.remote.LegacyParquetRemoteServiceTest#testInsertAndClear",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testEmptyDir",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testEmptyDirPrefix",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testNestedPrefix",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testNotExistedPrefix",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testNullPrefix",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testQueryAllColumn",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testQueryNotExisted(String)[10]",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testQueryNotExisted(String)[11]",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testQueryNotExisted(String)[12]",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testQueryNotExisted(String)[1]",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testQueryNotExisted(String)[2]",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testQueryNotExisted(String)[3]",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testQueryNotExisted(String)[4]",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testQueryNotExisted(String)[5]",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testQueryNotExisted(String)[6]",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testQueryNotExisted(String)[7]",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testQueryNotExisted(String)[8]",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testQueryNotExisted(String)[9]",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testQueryOneColumn",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testSingleFile",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testSinglePrefix",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testUpperCasePrefix",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeParquetDummyTest#testNestedSingleFile",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeParquetDummyTest#testSingleFileAsRoot",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.LegacyParquetHistoryDataTest#testMultipleUnits",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.LegacyParquetHistoryDataTest#testNoData",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.LegacyParquetHistoryDataTest#testSingleUnit",
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.LegacyParquetStorageServiceTest#testInsertAndClear",
+      "cn.edu.tsinghua.iginx.filesystem.struct.tree.FileTreeConfigTest#testEmptyFormats",
+      "cn.edu.tsinghua.iginx.filesystem.struct.tree.FileTreeConfigTest#testFormats",
+      "cn.edu.tsinghua.iginx.filesystem.struct.tree.FileTreeConfigTest#testIgnoreInvalidDot",
+      "cn.edu.tsinghua.iginx.filesystem.struct.tree.FileTreeConfigTest#testIgnoreInvalidFormats",
+      "cn.edu.tsinghua.iginx.filesystem.struct.tree.FileTreeConfigTest#testIgnoreInvalidFormatsField"
+    ],
+    "failures": {
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testEmptyDirPrefix": {
+        "kind": "failure",
+        "type": "org.opentest4j.AssertionFailedError",
+        "message": "expected: <DataBoundary(startKey:0, endKey:0)> but was: <DataBoundary(startColumn:home, endColumn:home~, startKey:-9223372036854775807, endKey:9223372036854775807)>"
+      },
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testNestedPrefix": {
+        "kind": "failure",
+        "type": "org.opentest4j.AssertionFailedError",
+        "message": "expected: <false> but was: <true>"
+      },
+      "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeDummyTest#testEmptyDir": {
+        "kind": "failure",
+        "type": "org.opentest4j.AssertionFailedError",
+        "message": "expected: <DataBoundary(startKey:0, endKey:0)> but was: <DataBoundary(startColumn:home, endColumn:home~, startKey:-9223372036854775807, endKey:9223372036854775807)>"
+      },
+      "cn.edu.tsinghua.iginx.filesystem.service.remote.AbstractRemoteServiceTest#testInsertAndClear": {
+        "kind": "error",
+        "type": "org.junit.jupiter.api.extension.ParameterResolutionException",
+        "message": "No ParameterResolver registered for parameter [java.lang.String arg0] in constructor [protected cn.edu.tsinghua.iginx.filesystem.service.remote.AbstractRemoteServiceTest(java.lang.String,com.typesafe.config.Config)]."
+      }
+    }
+  },
+  "abstract_fixture": "cn.edu.tsinghua.iginx.filesystem.service.remote.AbstractRemoteServiceTest#testInsertAndClear",
+  "required_current": [
+    "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeBoundaryLevelTest#testDefaultEmptyDirectoryBoundary",
+    "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeBoundaryLevelTest#testDefaultEmptyChildBoundary",
+    "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeBoundaryLevelTest#testDefaultNestedPrefixBoundary",
+    "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeBoundaryLevelTest#testDefaultUnrelatedPrefixIsEmpty"
+  ]
+}

@@ -52,7 +52,12 @@ public class Constants {
 
   public static final int MAX_HELP_CONSOLE_WIDTH = 88;
 
-  public static final String SCRIPT_HINT = "./start-cli.sh(start-cli.bat if Windows)";
+  public static final String SCRIPT_HINT = "./start_cli.sh(start_cli.bat if Windows)";
+
+  public static final String PARAMS_HINT =
+      "Require more params input, eg. "
+          + SCRIPT_HINT
+          + " -h xxx.xxx.xxx.xxx -p xxxx -u xxx -pw xxx -fs xxx.";
 
   public static final Pattern EXIT_OR_QUIT_PATTERN =
       Pattern.compile("^\\s*(exit|quit)\\s*;\\s*$", Pattern.CASE_INSENSITIVE);

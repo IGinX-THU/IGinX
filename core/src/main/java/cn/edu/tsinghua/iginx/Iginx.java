@@ -62,7 +62,7 @@ public class Iginx {
         new TThreadPoolServer.Args(serverTransport)
             .processor(processor)
             .minWorkerThreads(config.getMinThriftWorkerThreadNum())
-            .maxWorkerThreads(config.getMaxThriftWrokerThreadNum());
+            .maxWorkerThreads(config.getMaxThriftWorkerThreadNum());
     args.protocolFactory(new TBinaryProtocol.Factory());
     TServer server = new TThreadPoolServer(args);
     LOGGER.info("iginx starts successfully!");

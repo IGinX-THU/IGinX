@@ -19,10 +19,15 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.task;
 
+import cn.edu.tsinghua.iginx.auth.SessionManager;
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
+import cn.edu.tsinghua.iginx.security.SecurityConfig;
+import cn.edu.tsinghua.iginx.sql.statement.StatementType;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,6 +44,7 @@ public abstract class AbstractPhysicalTask implements PhysicalTask {
   private final CountDownLatch resultLatch = new CountDownLatch(1);
   private PhysicalTask followerTask;
   private TaskExecuteResult result;
+  private boolean cancelled;
 
   private int affectRows = 0;
 
@@ -81,18 +87,51 @@ public abstract class AbstractPhysicalTask implements PhysicalTask {
   @Override
   public TaskExecuteResult getResult() {
     try {
-      this.resultLatch.await();
+      if (SecurityConfig.getInstance().isEnabled()
+          && !context.isInternal()
+          && context.getStatement() != null
+          && context.getStatement().getType() == StatementType.SELECT) {
+        while (!resultLatch.await(100, TimeUnit.MILLISECONDS)) {
+          if (SessionManager.getInstance().isSessionClosed(context.getSessionId())) {
+            cancelResult("Session has been closed");
+          }
+        }
+      } else {
+        // Acknowledged writes and internal replica work must finish independently of login state.
+        resultLatch.await();
+      }
     } catch (InterruptedException e) {
-      LOGGER.error("unexpected interrupted when get result: ", e);
+      Thread.currentThread().interrupt();
+      cancelResult("Interrupted while waiting for query result");
     }
     return result;
   }
 
   @Override
-  public void setResult(TaskExecuteResult result) {
+  public synchronized void setResult(TaskExecuteResult result) {
+    if (cancelled) {
+      // The storage driver may finish after the public request was cancelled.
+      // Its stream no longer has a consumer and must not be retained or overwrite cancellation.
+      cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream stream = result.getRowStream();
+      if (stream != null) {
+        try {
+          stream.close();
+        } catch (PhysicalException e) {
+          LOGGER.warn("Could not release a cancelled query result", e);
+        }
+      }
+      return;
+    }
     this.result = result;
-    this.resultLatch.countDown();
     this.affectRows = result.getAffectRows();
+    this.resultLatch.countDown();
+  }
+
+  private synchronized void cancelResult(String message) {
+    if (resultLatch.getCount() == 0) return;
+    cancelled = true;
+    result = new TaskExecuteResult(new PhysicalException(message));
+    resultLatch.countDown();
   }
 
   @Override

@@ -109,7 +109,6 @@ public class MilvusStorage implements IStorage {
   }
 
   private Exception insertRecords(MilvusClientV2 client, String databaseName, DataView data) {
-    int batchSize = Math.min(data.getKeySize(), 10000);
     try {
       Set<String> collections = new HashSet<>();
       collections.addAll(client.listCollections().getCollectionNames());
@@ -133,17 +132,24 @@ public class MilvusStorage implements IStorage {
         String collectionName =
             collectionAndField.getK() + "." + collectionAndField.getV() + "[[" + dataType + "]]";
 
-        if (!collections.contains(NameUtils.escape(collectionName))) {
+        String collectionNameEscaped = NameUtils.escape(collectionName);
+        if (!collections.contains(collectionNameEscaped)) {
           MilvusClientUtils.createCollection(
               client, databaseName, collectionName, DataType.LONG, data.getDataType(j), pathSystem);
         }
+        boolean withBinaryField =
+            dataType == DataType.BINARY
+                && BinaryFieldUtils.hasBinaryField(client, databaseName, collectionNameEscaped);
+        int batchSize = (int) Math.min(data.getKeySize(), MILVUS_BATCH_SIZE);
 
         int cnt = 0;
         int rowIndex = 0;
         while (cnt < data.getKeySize()) {
           int size = Math.min(data.getKeySize() - cnt, batchSize);
           List<JsonObject> rowData = new ArrayList<>();
-          for (int i = cnt; i < cnt + size; i++) {
+          long rowDataBytes = 0;
+          int i = cnt;
+          for (; i < cnt + size && rowDataBytes < MILVUS_BINARY_UPSERT_MAX_BYTES; i++) {
             JsonObject row = new JsonObject();
             Object obj;
             if (data instanceof RowDataView) {
@@ -160,8 +166,14 @@ public class MilvusStorage implements IStorage {
               }
             }
 
-            if (obj != null
-                && MilvusClientUtils.addProperty(row, MILVUS_DATA_FIELD_NAME, obj, dataType)) {
+            if (obj == null) {
+              continue;
+            }
+            if (withBinaryField) {
+              rowDataBytes += BinaryFieldUtils.addBinaryValue(row, (byte[]) obj);
+            }
+            if (withBinaryField
+                || MilvusClientUtils.addProperty(row, MILVUS_DATA_FIELD_NAME, obj, dataType)) {
               row.addProperty(MILVUS_PRIMARY_FIELD_NAME, data.getKey(i));
               row.add(
                   MILVUS_VECTOR_FIELD_NAME,
@@ -179,15 +191,18 @@ public class MilvusStorage implements IStorage {
                     c.useDatabase(NameUtils.escape(databaseName));
                     return c.upsert(
                         UpsertReq.builder()
-                            .collectionName(NameUtils.escape(collectionName))
+                            .collectionName(collectionNameEscaped)
                             .data(rowData)
                             .build());
+                  } catch (Exception e) {
+                    BinaryFieldUtils.invalidate(databaseName, collectionNameEscaped);
+                    throw e;
                   }
                 };
             completionService.submit(task);
             taskCount++;
           }
-          cnt += size;
+          cnt = i;
         }
       }
 
@@ -537,7 +552,8 @@ public class MilvusStorage implements IStorage {
       return new TaskExecuteResult(null, null);
     } catch (Exception e) {
       LOGGER.error("unexpected error: ", e);
-      return new TaskExecuteResult(null, null);
+      return new TaskExecuteResult(
+          null, new PhysicalException("execute insert task in milvus failure", e));
     }
   }
 

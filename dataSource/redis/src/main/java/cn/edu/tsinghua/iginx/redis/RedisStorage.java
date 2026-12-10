@@ -177,15 +177,14 @@ public class RedisStorage implements IStorage {
         if (type != null) {
           byte[] hashKey =
               DataCoder.encode(String.format(KEY_FORMAT_HASH_VALUES, storageUnit, queryPath));
-          Map<Long, String> colData = new HashMap<>();
+          Map<Long, byte[]> colData = new HashMap<>();
           if (keyRanges == null) {
             Map<byte[], byte[]> allData = jedis.hgetAll(hashKey);
             colData =
                 allData.entrySet().stream()
                     .collect(
                         Collectors.toMap(
-                            e -> DataCoder.decodeToLong(e.getKey()),
-                            e -> DataCoder.decodeToString(e.getValue())));
+                            e -> DataCoder.decodeToLong(e.getKey()), Map.Entry::getValue));
           } else if (!keyRanges.isEmpty()) {
             byte[] zSetKey =
                 DataCoder.encode(String.format(KEY_FORMAT_ZSET_KEYS, storageUnit, queryPath));
@@ -204,8 +203,7 @@ public class RedisStorage implements IStorage {
                 byte[] rawKey = keyIter.next();
                 byte[] rawValue = valueIter.next();
                 long key = DataCoder.decodeToLong(rawKey);
-                String value = DataCoder.decodeToString(rawValue);
-                colData.put(key, value);
+                colData.put(key, rawValue);
               }
             }
           }
@@ -312,12 +310,11 @@ public class RedisStorage implements IStorage {
           byte[] hashKey =
               DataCoder.encode(String.format(KEY_FORMAT_HASH_VALUES, storageUnit, queryPath));
           Map<byte[], byte[]> allData = jedis.hgetAll(hashKey);
-          Map<Long, String> colData =
+          Map<Long, byte[]> colData =
               allData.entrySet().stream()
                   .collect(
                       Collectors.toMap(
-                          e -> DataCoder.decodeToLong(e.getKey()),
-                          e -> DataCoder.decodeToString(e.getValue())));
+                          e -> DataCoder.decodeToLong(e.getKey()), Map.Entry::getValue));
           cn.edu.tsinghua.iginx.redis.entity.Column column =
               new cn.edu.tsinghua.iginx.redis.entity.Column(queryPath, type, colData);
           columns.add(column);

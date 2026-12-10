@@ -28,7 +28,7 @@ import com.typesafe.config.Config;
 import java.net.InetSocketAddress;
 import java.util.Random;
 
-public class AbstractRemoteServiceTest extends AbstractStorageServiceTest {
+public abstract class AbstractRemoteServiceTest extends AbstractStorageServiceTest {
 
   private final InetSocketAddress address;
 

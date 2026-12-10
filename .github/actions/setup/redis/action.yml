@@ -14,12 +14,12 @@ runs:
 
         - if: runner.os == 'macOS'
           name: Cache pinned Redis
-          uses: actions/cache@v4
+          uses: actions/cache@v5
           with:
-              path: ${{ runner.temp }}/iginx-redis-8.10.3
-              key: redis-8.10.3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup/redis/install_macos.sh') }}
+              path: ${{ runner.temp }}/iginx-redis-8.0.5
+              key: redis-8.0.5-jemalloc-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/actions/setup/redis/install_macos.sh') }}
 
         - if: runner.os == 'macOS'
-          name: Install verified Redis release
+          name: Install pinned Redis release
           shell: bash
           run: bash .github/actions/setup/redis/install_macos.sh
