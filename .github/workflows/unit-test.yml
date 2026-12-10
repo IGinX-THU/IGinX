@@ -36,6 +36,9 @@ jobs:
                   python-version: ${{ matrix.python-version }}
                   java: ${{ matrix.java }}
 
+            - name: Test CI helper scripts
+              run: python -m unittest discover -s .github/scripts/test -p "test_*.py" -v
+
             - name: Test with Maven
               run: |
-                  mvn clean package -DutTestEnv=true -pl dependency,core -am -P-format -q
+                  python .github/scripts/test/run_bounded.py --timeout 1200 --label core-unit --retry-downloads 2 -- mvn clean package -DutTestEnv=true -pl dependency,core -am -P-format -q
