@@ -57,8 +57,14 @@ public class AreaSet<K extends Comparable<K>, F> {
   }
 
   public void add(Set<F> fields, RangeSet<K> ranges) {
+    if (ranges.isEmpty()) {
+      return;
+    }
     RangeSet<K> validRanges = TreeRangeSet.create(ranges);
-    validRanges.removeAll(deletedRows);
+    if (!deletedRows.isEmpty()) {
+      // only the deleted rows that overlap the new ranges matter
+      validRanges.removeAll(deletedRows.subRangeSet(validRanges.span()));
+    }
     if (validRanges.isEmpty()) {
       return;
     }
