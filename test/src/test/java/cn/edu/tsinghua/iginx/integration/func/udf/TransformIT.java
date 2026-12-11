@@ -31,6 +31,7 @@ import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.integration.controller.Controller;
 import cn.edu.tsinghua.iginx.integration.func.session.InsertAPIType;
 import cn.edu.tsinghua.iginx.integration.tool.ConfLoader;
+import cn.edu.tsinghua.iginx.integration.tool.PostgresQueryLock;
 import cn.edu.tsinghua.iginx.session.Session;
 import cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult;
 import cn.edu.tsinghua.iginx.thrift.*;
@@ -47,6 +48,7 @@ import java.nio.file.Paths;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.concurrent.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -1836,7 +1838,7 @@ public class TransformIT {
       registerTask("SumTransformer");
       long jobId =
           session.commitTransformJob(
-              tasks, ExportType.FILE, outputFile.toString(), "every 5 second");
+              tasks, ExportType.FILE, outputFile.toString(), "every 10 second");
       try {
         for (int execution = 1; execution <= 3; execution++) {
           waitForScheduledFileResults(jobId, outputFile, execution, temporaryTable, 30000L);
@@ -1900,7 +1902,7 @@ public class TransformIT {
           "Scheduled transform failed",
           JobState.JOB_FAILED,
           session.queryTransformJobStatus(jobId));
-      Thread.sleep(200L);
+      Thread.sleep(50L);
       rows = readScheduledFileResults(outputFile, temporaryTable);
     }
     assertTrue(
@@ -1913,7 +1915,7 @@ public class TransformIT {
     long deadline = System.currentTimeMillis() + timeoutMs;
     JobState state = session.queryTransformJobStatus(jobId);
     while (state != expectedState && System.currentTimeMillis() < deadline) {
-      Thread.sleep(200L);
+      Thread.sleep(50L);
       state = session.queryTransformJobStatus(jobId);
     }
     assertEquals(expectedState, state);
@@ -1948,6 +1950,203 @@ public class TransformIT {
     } catch (SessionException | InterruptedException e) {
       LOGGER.error("Transform:  execute fail. Caused by:", e);
       fail();
+    }
+  }
+
+  private static void waitForMarker(Path marker, long timeoutMillis) throws Exception {
+    long started = System.nanoTime();
+    while (!Files.exists(marker)) {
+      if (TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) >= timeoutMillis) {
+        fail("Missing execution marker: " + marker);
+      }
+      Thread.sleep(25);
+    }
+  }
+
+  private static String pythonPath(Path path) {
+    return "'" + path.toAbsolutePath().toString().replace("\\", "\\\\").replace("'", "\\'") + "'";
+  }
+
+  private static void assertNoExport(Path output) throws IOException {
+    assertTrue(
+        "Cancelled/timed-out execution exported data",
+        !Files.exists(output) || Files.size(output) == 0);
+  }
+
+  private Future<Void> cancelFromAnotherSession(long jobId, ExecutorService executor) {
+    return executor.submit(
+        () -> {
+          Session other = new Session("127.0.0.1", 6888, "root", "root");
+          other.openSession();
+          try {
+            other.cancelTransformJob(jobId);
+            return null;
+          } finally {
+            other.closeSession();
+          }
+        });
+  }
+
+  private final class ManagedProbe implements AutoCloseable {
+    final String name = "ManagedProbe" + UUID.randomUUID().toString().replace("-", "");
+    final Path directory;
+    final Path entered;
+    final Path release;
+    final Path exited;
+    final Path output;
+    long jobId = -1;
+
+    ManagedProbe() throws Exception {
+      Path root = Paths.get("target", "pr716-transform");
+      Files.createDirectories(root);
+      directory = Files.createTempDirectory(root, "probe-").toAbsolutePath();
+      entered = directory.resolve("entered");
+      release = directory.resolve("release");
+      exited = directory.resolve("exited");
+      output = directory.resolve("output.txt");
+      Path script = directory.resolve(name + ".py");
+      String source =
+          "import pathlib, time\nclass ManagedProbe:\n"
+              + "    def transform(self, rows):\n"
+              + "        pathlib.Path("
+              + pythonPath(entered)
+              + ").write_text('entered')\n"
+              + "        try:\n"
+              + "            while not pathlib.Path("
+              + pythonPath(release)
+              + ").exists():\n"
+              + "                time.sleep(0.02)\n"
+              + "            return rows\n"
+              + "        finally:\n"
+              + "            pathlib.Path("
+              + pythonPath(exited)
+              + ").write_text('exited')\n";
+      Files.write(script, source.getBytes(StandardCharsets.UTF_8));
+      registerTask(name, "ManagedProbe", script.toString());
+    }
+
+    long start(long pythonTimeout) throws Exception {
+      TaskInfo sql = sqlTransformTask(EMPTY_RESULT_THREE_ROWS_SQL);
+      sql.setTimeout(0);
+      TaskInfo python = pythonTransformTask(name, DataFlowType.STREAM);
+      python.setTimeout(pythonTimeout);
+      jobId =
+          session.commitTransformJob(
+              Arrays.asList(sql, python), ExportType.FILE, output.toString());
+      waitForMarker(entered, 15000);
+      return jobId;
+    }
+
+    void release() throws Exception {
+      Files.write(release, new byte[] {1});
+    }
+
+    @Override
+    public void close() throws Exception {
+      release();
+      try {
+        if (jobId >= 0) {
+          JobState state = session.queryTransformJobStatus(jobId);
+          if (state != JobState.JOB_CLOSED
+              && state != JobState.JOB_FINISHED
+              && state != JobState.JOB_FAILED) {
+            try {
+              session.cancelTransformJob(jobId);
+            } catch (SessionException error) {
+              state = session.queryTransformJobStatus(jobId);
+              if (state != JobState.JOB_CLOSED
+                  && state != JobState.JOB_FINISHED
+                  && state != JobState.JOB_FAILED) throw error;
+            }
+          }
+        }
+      } finally {
+        dropTask(name);
+      }
+    }
+  }
+
+  @Test(timeout = 45000)
+  public void mixedStageKeepsFinitePythonBudget() throws Exception {
+    try (ManagedProbe probe = new ManagedProbe()) {
+      long jobId = probe.start(500);
+      Thread.sleep(800);
+      assertEquals(
+          "Pending Python must retain the execution slot",
+          JobState.JOB_RUNNING,
+          session.queryTransformJobStatus(jobId));
+      assertFalse(Files.exists(probe.exited));
+      probe.release();
+      waitForJobState(jobId, JobState.JOB_FAILED, 10000);
+      waitForMarker(probe.exited, 5000);
+      assertNoExport(probe.output);
+    }
+  }
+
+  @Test(timeout = 60000)
+  public void manualCancelWaitsForPythonExit() throws Exception {
+    ExecutorService cancellation = Executors.newSingleThreadExecutor();
+    try (ManagedProbe probe = new ManagedProbe()) {
+      long jobId = probe.start(0);
+      Future<Void> cancelled = cancelFromAnotherSession(jobId, cancellation);
+      waitForJobState(jobId, JobState.JOB_CLOSING, 5000);
+      assertFalse(Files.exists(probe.exited));
+      assertNoExport(probe.output);
+      try {
+        cancelled.get(15, TimeUnit.SECONDS);
+        fail("Cancel must report still-closing while the Python worker is held");
+      } catch (ExecutionException expected) {
+        assertTrue(
+            String.valueOf(expected.getCause()),
+            String.valueOf(expected.getCause()).contains("still closing"));
+      }
+      assertEquals(JobState.JOB_CLOSING, session.queryTransformJobStatus(jobId));
+      assertFalse(Files.exists(probe.exited));
+      probe.release();
+      waitForMarker(probe.exited, 5000);
+      session.cancelTransformJob(jobId);
+      assertEquals(JobState.JOB_CLOSED, session.queryTransformJobStatus(jobId));
+      assertNoExport(probe.output);
+    } finally {
+      cancellation.shutdownNow();
+      assertTrue(cancellation.awaitTermination(15, TimeUnit.SECONDS));
+    }
+  }
+
+  @Test(timeout = 60000)
+  public void blockedSqlStopsAtNextBoundary() throws Exception {
+    Assume.assumeTrue(
+        "Requires PostgreSQL lock observation",
+        "PostgreSQL".equals(new ConfLoader(Controller.CONFIG_FILE).getStorageType()));
+    Path output =
+        Paths.get("target", "pr716-transform", "blocked-sql-" + UUID.randomUUID() + ".txt")
+            .toAbsolutePath();
+    Files.createDirectories(output.getParent());
+    ExecutorService cancellation = Executors.newSingleThreadExecutor();
+    long jobId = -1;
+    try (PostgresQueryLock lock = new PostgresQueryLock()) {
+      TaskInfo sql = sqlTransformTask(EMPTY_RESULT_THREE_ROWS_SQL);
+      sql.setTimeout(0);
+      jobId =
+          session.commitTransformJob(
+              Collections.singletonList(sql), ExportType.FILE, output.toString());
+      int backend = lock.awaitBlockedQuery(15000);
+      Future<Void> cancelled = cancelFromAnotherSession(jobId, cancellation);
+      waitForJobState(jobId, JobState.JOB_CLOSING, 5000);
+      Thread.sleep(300);
+      assertFalse("C1 must retain a physically blocked SQL execution", cancelled.isDone());
+      assertTrue(lock.isBlocked(backend));
+      assertNoExport(output);
+      lock.release();
+      cancelled.get(10, TimeUnit.SECONDS);
+      assertEquals(JobState.JOB_CLOSED, session.queryTransformJobStatus(jobId));
+      assertFalse(lock.isBlocked(backend));
+      assertNoExport(output);
+    } finally {
+      if (jobId >= 0 && session.queryTransformJobStatus(jobId) == JobState.JOB_CLOSING)
+        session.cancelTransformJob(jobId);
+      cancellation.shutdownNow();
+      assertTrue(cancellation.awaitTermination(15, TimeUnit.SECONDS));
     }
   }
 }

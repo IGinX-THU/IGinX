@@ -31,4 +31,12 @@ public interface Runner {
   void close() throws TransformException;
 
   boolean scheduled();
+
+  /**
+   * Returns the timeout in milliseconds for a single execution of this runner, or {@code 0} if no
+   * timeout is configured.
+   */
+  default long getTimeoutMillis() {
+    return 0L;
+  }
 }

@@ -8,16 +8,19 @@ on:
                 required: true
         outputs:
             methods:
-                value: ${{ jobs.targeted.outputs.methods || jobs.ci.outputs.methods }}
+                value: ${{ jobs.targeted.outputs.methods || jobs.ci.outputs.methods || jobs.transform.outputs.methods }}
             count:
-                value: ${{ jobs.targeted.outputs.count || jobs.ci.outputs.count }}
+                value: ${{ jobs.targeted.outputs.count || jobs.ci.outputs.count || jobs.transform.outputs.count }}
 
 jobs:
+    transform:
+        if: inputs.part == 'c1'
+        uses: ./.github/workflows/pr716-transform.yml
     ci:
         if: inputs.part == 'd'
         uses: ./.github/workflows/pr716-ci.yml
     targeted:
-        if: inputs.part != 'd'
+        if: inputs.part != 'd' && inputs.part != 'c1'
         runs-on: ubuntu-latest
         timeout-minutes: 30
         outputs:

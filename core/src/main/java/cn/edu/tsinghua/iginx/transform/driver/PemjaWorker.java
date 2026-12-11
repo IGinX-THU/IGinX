@@ -21,7 +21,6 @@ package cn.edu.tsinghua.iginx.transform.driver;
 
 import static cn.edu.tsinghua.iginx.transform.utils.Constants.UDF_FUNC;
 
-import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.constant.GlobalConstant;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
@@ -30,29 +29,30 @@ import cn.edu.tsinghua.iginx.transform.data.BatchData;
 import cn.edu.tsinghua.iginx.transform.data.PemjaReader;
 import cn.edu.tsinghua.iginx.transform.exception.ReadBatchException;
 import cn.edu.tsinghua.iginx.transform.exception.WriteBatchException;
-import java.util.*;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import cn.edu.tsinghua.iginx.transform.exec.TransformExecution;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import pemja.core.PythonInterpreter;
 
 public class PemjaWorker {
-  private static final Logger LOGGER = LoggerFactory.getLogger(PemjaWorker.class);
-
-  private static final String TRANSFORM_INPUT = "__iginx_transform_input";
-
-  private static final String TRANSFORM_OUTPUT = "__iginx_transform_output";
-
+  private static final AtomicLong IDS = new AtomicLong();
   private final String identifier;
-
   private final String moduleName;
-
   private final String className;
-
   private final PythonInterpreter interpreter;
-
   private final Writer writer;
-
-  private static final Config config = ConfigDescriptor.getInstance().getConfig();
+  private final long timeoutMillis;
+  private final long limitNanos;
+  private final String prefix = "__iginx_transform_" + IDS.incrementAndGet() + "_";
+  private long activeNanos;
+  private TransformExecution execution;
 
   public PemjaWorker(
       String identifier,
@@ -60,74 +60,156 @@ public class PemjaWorker {
       String className,
       PythonInterpreter interpreter,
       Writer writer) {
+    this(identifier, moduleName, className, interpreter, writer, 0);
+  }
+
+  public PemjaWorker(
+      String identifier,
+      String moduleName,
+      String className,
+      PythonInterpreter interpreter,
+      Writer writer,
+      long timeoutMillis) {
     this.identifier = identifier;
     this.moduleName = moduleName;
     this.className = className;
     this.interpreter = interpreter;
     this.writer = writer;
+    this.timeoutMillis = timeoutMillis > 0 && timeoutMillis < Long.MAX_VALUE ? timeoutMillis : 0;
+    this.limitNanos = TimeUnit.MILLISECONDS.toNanos(this.timeoutMillis);
+    startExecution();
+  }
+
+  public void startExecution() {
+    activeNanos = 0;
+    execution = TransformExecution.current();
+    if (execution == null) execution = new TransformExecution();
+  }
+
+  public long getTimeoutMillis() {
+    return timeoutMillis;
+  }
+
+  private String timeoutMessage() {
+    return "Python transformer " + identifier + " timed out after " + timeoutMillis + " ms.";
+  }
+
+  private void checkCancellation() throws WriteBatchException {
+    String failure = execution.getCancellation();
+    if (failure != null) throw new WriteBatchException(failure);
+    if (Thread.currentThread().isInterrupted()) {
+      execution.cancel("Python transformer " + identifier + " was interrupted.");
+      throw new WriteBatchException(execution.getCancellation());
+    }
+    if (limitNanos > 0 && activeNanos >= limitNanos) {
+      execution.cancel(timeoutMessage());
+      throw new WriteBatchException(timeoutMessage());
+    }
+  }
+
+  private static String managedCallScript() throws WriteBatchException {
+    try (InputStream input = PemjaWorker.class.getResourceAsStream("/transform/managed_call.py")) {
+      if (input == null) throw new IOException("Missing managed Python call resource");
+      ByteArrayOutputStream output = new ByteArrayOutputStream();
+      byte[] buffer = new byte[4096];
+      int count;
+      while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+      return new String(output.toByteArray(), StandardCharsets.UTF_8);
+    } catch (IOException error) {
+      throw new WriteBatchException("Cannot initialize managed Python call", error);
+    }
+  }
+
+  private Object invoke(List<List<Object>> data) throws WriteBatchException {
+    String input = prefix + "input";
+    String object = prefix + "object";
+    String call = prefix + "call";
+    String result = prefix + "result";
+    String done = prefix + "done";
+    boolean started = false;
+    long began = System.nanoTime();
+    try {
+      interpreter.exec(managedCallScript());
+      interpreter.exec("import importlib; importlib.reload(" + moduleName + ")");
+      interpreter.exec(object + " = " + moduleName + "." + className + "()");
+      checkCancellation();
+      interpreter.set(input, data);
+      interpreter.exec(
+          call + " = _IGINXTransformCall(" + object + ", '" + UDF_FUNC + "', " + input + ")");
+      started = true;
+      while (true) {
+        long elapsed = System.nanoTime() - began;
+        if (limitNanos > 0 && elapsed >= limitNanos - activeNanos)
+          execution.cancel(timeoutMessage());
+        if (Thread.currentThread().isInterrupted())
+          execution.cancel("Python transformer " + identifier + " was interrupted.");
+        // Only the interpreter-owning scheduler worker enters JNI. Cancellation callers set a flag.
+        if (execution.getCancellation() != null) interpreter.exec(call + ".cancel()");
+        interpreter.exec(done + " = " + call + ".poll()");
+        if (Boolean.TRUE.equals(interpreter.get(done))) break;
+      }
+      checkCancellation();
+      interpreter.exec(result + " = " + call + ".take_result()");
+      return interpreter.get(result);
+    } finally {
+      long elapsed = Math.max(0, System.nanoTime() - began);
+      activeNanos =
+          elapsed >= Long.MAX_VALUE - activeNanos ? Long.MAX_VALUE : activeNanos + elapsed;
+      // No result, input, owner or interpreter is released while a managed worker/hook is live.
+      if (started) {
+        interpreter.exec(done + " = " + call + ".poll()");
+        while (!Boolean.TRUE.equals(interpreter.get(done))) {
+          interpreter.exec(call + ".cancel(); " + done + " = " + call + ".poll()");
+        }
+      }
+      interpreter.exec(
+          "globals().pop('"
+              + input
+              + "', None); globals().pop('"
+              + object
+              + "', None); globals().pop('"
+              + call
+              + "', None); globals().pop('"
+              + result
+              + "', None); globals().pop('"
+              + done
+              + "', None)");
+    }
   }
 
   public void process(BatchData batchData) throws WriteBatchException {
+    checkCancellation();
     List<List<Object>> data = new ArrayList<>();
-
     List<Object> headerRow = new ArrayList<>();
     Header header = batchData.getHeader();
-    if (header.hasKey()) {
-      headerRow.add(GlobalConstant.KEY_NAME);
-    }
+    if (header.hasKey()) headerRow.add(GlobalConstant.KEY_NAME);
     header.getFields().forEach(field -> headerRow.add(field.getFullName()));
     data.add(headerRow);
-
     batchData
         .getRowList()
         .forEach(
             row -> {
-              if (row.getHeader().hasKey()) {
-                List<Object> rowData = new ArrayList<>();
-                rowData.add(row.getKey());
-                rowData.addAll(Arrays.asList(row.getValues()));
-                data.add(rowData);
-              } else {
-                data.add(Arrays.asList(row.getValues()));
-              }
+              List<Object> values = new ArrayList<>();
+              if (row.getHeader().hasKey()) values.add(row.getKey());
+              values.addAll(Arrays.asList(row.getValues()));
+              data.add(values);
             });
-
-    // no need to use a new thread because the whole job is running on a seperated
-    // thread(scheduler).
-    // reload module in case of script modification
-    interpreter.exec("import importlib;importlib.reload(" + moduleName + ")");
-    // use unique name in shared interpreter
-    String obj = (moduleName + className).replace(".", "a");
-    interpreter.exec(String.format("%s = %s.%s()", obj, moduleName, className));
-    // Pemja caches bound methods, so invokeMethod can keep calling an old instance after reload.
-    // Execute the call directly; a global helper passed to invoke also has unsafe cache ownership.
-    Object res;
-    try {
-      interpreter.set(TRANSFORM_INPUT, data);
-      interpreter.exec(
-          String.format("%s = %s.%s(%s)", TRANSFORM_OUTPUT, obj, UDF_FUNC, TRANSFORM_INPUT));
-      res = interpreter.get(TRANSFORM_OUTPUT);
-    } finally {
-      interpreter.exec(
-          String.format(
-              "globals().pop('%s', None); globals().pop('%s', None)",
-              TRANSFORM_INPUT, TRANSFORM_OUTPUT));
-    }
-
+    Object result = invoke(data);
+    checkCancellation();
     PemjaReader reader = null;
     try {
-      reader = new PemjaReader(res, config.getBatchSize());
+      reader = new PemjaReader(result, ConfigDescriptor.getInstance().getConfig().getBatchSize());
       while (reader.hasNextBatch()) {
-        BatchData nextBatchData = reader.loadNextBatch();
-        writer.writeBatch(nextBatchData);
+        checkCancellation();
+        BatchData output = reader.loadNextBatch();
+        writer.writeBatch(output);
+        checkCancellation();
       }
-    } catch (ReadBatchException e) {
+    } catch (ReadBatchException error) {
       throw new WriteBatchException(
-          "Failed to read data from python transformer " + identifier + ".", e);
+          "Failed to read data from python transformer " + identifier + ".", error);
     } finally {
-      if (reader != null) {
-        reader.close();
-      }
+      if (reader != null) reader.close();
     }
   }
 
@@ -139,6 +221,5 @@ public class PemjaWorker {
     return writer;
   }
 
-  /** leave for future */
   public void close() {}
 }

@@ -22,6 +22,7 @@ package cn.edu.tsinghua.iginx.transform.exec.tools;
 import cn.edu.tsinghua.iginx.thrift.JobState;
 import cn.edu.tsinghua.iginx.transform.exception.TransformException;
 import cn.edu.tsinghua.iginx.transform.exec.JobRunner;
+import cn.edu.tsinghua.iginx.transform.exec.ScheduledJob;
 import cn.edu.tsinghua.iginx.transform.exec.TransformJobManager;
 import cn.edu.tsinghua.iginx.transform.pojo.Job;
 import org.quartz.JobExecutionContext;
@@ -61,36 +62,31 @@ public class TransformTriggerListener extends TriggerListenerSupport {
       Trigger.CompletedExecutionInstruction triggerInstructionCode) {
     Job job = (Job) context.getMergedJobDataMap().get("job");
     JobRunner runner = (JobRunner) context.getMergedJobDataMap().get("jobRunner");
+    boolean skipped = Boolean.TRUE.equals(context.get(ScheduledJob.EXECUTION_SKIPPED_KEY));
+    boolean complete = false;
     synchronized (job) {
-      // Completion callbacks can arrive after cancellation has started or even returned.
-      if (runner.isClosing()) {
-        return;
+      if (runner.isClosing()) return;
+      Exception failure = job.getException();
+      boolean exhausted = trigger.getNextFireTime() == null;
+      boolean stop = failure != null && job.isStopOnFailure();
+      if (skipped && !exhausted) return;
+      if (exhausted || stop) {
+        if (!runner.finishScheduleOnce()) return;
+        // A skipped final tick retains the last completed execution's result.
+        job.setState(
+            failure == null
+                ? JobState.JOB_FINISHED
+                : (job.isStopOnFailure() ? JobState.JOB_FAILED : JobState.JOB_PARTIALLY_FAILED));
+        complete = true;
+      } else if (failure != null) {
+        job.setState(JobState.JOB_PARTIALLY_FAILED);
       }
-      Exception jobException = job.getException();
-      if (jobException != null) {
-        // failed in this execution
-        if (job.isStopOnFailure()) {
-          job.setState(JobState.JOB_FAILED);
-          LOGGER.error("Job {} has failed. Detailed information:", job.getJobId(), jobException);
-          try {
-            TransformJobManager.getInstance().removeFailedScheduleJob(job.getJobId());
-          } catch (TransformException | InterruptedException e) {
-            throw new RuntimeException(e);
-          }
-        } else {
-          // failed but continue to next execution
-          LOGGER.error("One execution of job {} failed.", job.getJobId(), jobException);
-          job.setState(JobState.JOB_PARTIALLY_FAILED);
-        }
-      } else if (trigger.getNextFireTime() == null) {
-        // whole schedule completes
-        job.setState(JobState.JOB_FINISHED);
-        LOGGER.info("Job {} has completed all executions.", job.getJobId());
-        try {
-          TransformJobManager.getInstance().removeFinishedScheduleJob(job.getJobId());
-        } catch (TransformException e) {
-          throw new RuntimeException(e);
-        }
+    }
+    if (complete) {
+      try {
+        TransformJobManager.getInstance().removeCompletedScheduleJob(job.getJobId());
+      } catch (TransformException error) {
+        LOGGER.error("Cannot remove completed schedule {}", job.getJobId(), error);
       }
     }
   }

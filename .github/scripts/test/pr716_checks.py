@@ -43,6 +43,12 @@ POOL_TEST = "cn.edu.tsinghua.iginx.engine.physical.AbstractTaskThreadPoolExecuto
 ETCD_TEST = "cn.edu.tsinghua.iginx.integration.mds.ETCDSyncProtocolTest"
 # Each subsequent PR adds its own manifest and execution steps.
 EXPECTED = {
+    "c1": {
+        "cn.edu.tsinghua.iginx.integration.func.udf.TransformIT#mixedStageKeepsFinitePythonBudget",
+        "cn.edu.tsinghua.iginx.integration.func.udf.TransformIT#manualCancelWaitsForPythonExit",
+        "cn.edu.tsinghua.iginx.transform.exec.TransformTimeoutAndOverlapTest#scheduledEveryJobDoesNotOverlapAndSkipsOverdueCatchUpRuns",
+        "cn.edu.tsinghua.iginx.integration.func.udf.TransformIT#blockedSqlStopsAtNextBoundary",
+    },
     "d": {
         "ci_integration_acceptance.CiIntegrationTests#test_nested_timeout_preserves_code_and_stack",
         "test_run_bounded.DeadlineTests#test_central_rate_limit_uses_mirror_but_assertions_do_not_retry",

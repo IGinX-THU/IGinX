@@ -16,13 +16,16 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #
  
-import time
+import threading
 
 
 class SleepTransformer:
     def __init__(self):
-        pass
+        self.cancelled = threading.Event()
 
     def transform(self, rows):
-        while True:
-            time.sleep(60)
+        self.cancelled.wait()
+        return rows
+
+    def interrupt(self):
+        self.cancelled.set()

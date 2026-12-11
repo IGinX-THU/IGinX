@@ -190,35 +190,41 @@ public class JobScheduleTriggerMaker {
           triggerBuilder.withSchedule(
               SimpleScheduleBuilder.simpleSchedule()
                   .withIntervalInSeconds(intervalValue)
+                  .withMisfireHandlingInstructionNextWithRemainingCount()
                   .repeatForever());
           break;
         case MINUTE:
           triggerBuilder.withSchedule(
               SimpleScheduleBuilder.simpleSchedule()
                   .withIntervalInMinutes(intervalValue)
+                  .withMisfireHandlingInstructionNextWithRemainingCount()
                   .repeatForever());
           break;
         case HOUR:
           triggerBuilder.withSchedule(
               SimpleScheduleBuilder.simpleSchedule()
                   .withIntervalInHours(intervalValue)
+                  .withMisfireHandlingInstructionNextWithRemainingCount()
                   .repeatForever());
           break;
         case DAY:
           triggerBuilder.withSchedule(
               SimpleScheduleBuilder.simpleSchedule()
                   .withIntervalInHours(intervalValue * 24)
+                  .withMisfireHandlingInstructionNextWithRemainingCount()
                   .repeatForever());
           break;
         case MONTH:
           triggerBuilder.withSchedule(
               CalendarIntervalScheduleBuilder.calendarIntervalSchedule()
-                  .withIntervalInMonths(intervalValue));
+                  .withIntervalInMonths(intervalValue)
+                  .withMisfireHandlingInstructionDoNothing());
           break;
         case YEAR:
           triggerBuilder.withSchedule(
               CalendarIntervalScheduleBuilder.calendarIntervalSchedule()
-                  .withIntervalInYears(intervalValue));
+                  .withIntervalInYears(intervalValue)
+                  .withMisfireHandlingInstructionDoNothing());
           break;
       }
 
@@ -330,7 +336,11 @@ public class JobScheduleTriggerMaker {
       // ?: any day of month; *: every month
       String cronString =
           second + " " + minute + " " + hour + " ? * " + String.join(",", daysOfWeek);
-      return triggerBuilder.withSchedule(CronScheduleBuilder.cronSchedule(cronString)).build();
+      return triggerBuilder
+          .withSchedule(
+              CronScheduleBuilder.cronSchedule(cronString)
+                  .withMisfireHandlingInstructionDoNothing())
+          .build();
     }
     throw new IllegalArgumentException("Invalid weekly format: " + jobSchedule);
   }
@@ -437,7 +447,11 @@ public class JobScheduleTriggerMaker {
       LOGGER.error(errMsg);
       throw new IllegalArgumentException(errMsg);
     }
-    return triggerBuilder.withSchedule(CronScheduleBuilder.cronSchedule(cronExpression)).build();
+    return triggerBuilder
+        .withSchedule(
+            CronScheduleBuilder.cronSchedule(cronExpression)
+                .withMisfireHandlingInstructionDoNothing())
+        .build();
   }
 
   /**

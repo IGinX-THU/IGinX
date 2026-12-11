@@ -21,7 +21,6 @@ package cn.edu.tsinghua.iginx.transform.exec.tools;
 
 import cn.edu.tsinghua.iginx.engine.shared.function.manager.ThreadInterpreterManager;
 import cn.edu.tsinghua.iginx.transform.driver.PemjaDriver;
-import cn.edu.tsinghua.iginx.transform.pojo.Job;
 import org.quartz.JobExecutionContext;
 import org.quartz.JobExecutionException;
 import org.quartz.JobListener;
@@ -45,9 +44,7 @@ public class TransformJobListener implements JobListener {
 
   @Override
   public void jobWasExecuted(JobExecutionContext context, JobExecutionException jobException) {
-    if (jobException != null) {
-      Job job = (Job) context.getMergedJobDataMap().get("job");
-      job.setException(jobException);
-    }
+    // ScheduledJob publishes the outcome under the job monitor after cleanup.
+    // A late Quartz callback must not overwrite cancellation or a later execution.
   }
 }
