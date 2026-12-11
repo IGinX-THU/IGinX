@@ -66,6 +66,11 @@ jobs:
                     python .github/scripts/test/pr716_checks.py verify c1 test/target/surefire-reports "$method"
                     cp test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.func.udf.TransformIT.xml "target/pr716/reports/TEST-$method.xml"
                   done
+            - name: Verify managed interpreter lifetimes and Python budgets
+              shell: bash -el {0}
+              run: |
+                  python .github/scripts/test/run_bounded.py --timeout 240 --label interpreter-lifetimes --retry-downloads 2 -- mvn -B -P-format -pl core -am -Dtest=PemjaWorkerTimeoutTest -DfailIfNoTests=false test
+                  python -c "import xml.etree.ElementTree as E; r = E.parse('core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.transform.driver.PemjaWorkerTimeoutTest.xml').getroot(); assert int(r.get('tests')) == 6; assert all(int(r.get(k, 0)) == 0 for k in ('failures', 'errors', 'skipped'))"
             - name: Verify exact selected methods and results
               id: verify
               run: python .github/scripts/test/pr716_checks.py verify c1 target/pr716/reports

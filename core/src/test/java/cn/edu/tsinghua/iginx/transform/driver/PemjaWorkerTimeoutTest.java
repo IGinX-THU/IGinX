@@ -24,6 +24,8 @@ import static org.junit.Assert.*;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
+import cn.edu.tsinghua.iginx.engine.shared.function.manager.ThreadInterpreterManager;
 import cn.edu.tsinghua.iginx.thrift.DataFlowType;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.thrift.TaskType;
@@ -34,6 +36,7 @@ import cn.edu.tsinghua.iginx.transform.exception.WriteBatchException;
 import cn.edu.tsinghua.iginx.transform.pojo.PythonTask;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -86,6 +89,55 @@ public class PemjaWorkerTimeoutTest {
         1500,
         new PythonTask(TaskType.PYTHON, DataFlowType.STREAM, 1500, "Probe")
             .getEffectiveTimeoutMillis(1));
+  }
+
+  @Test
+  public void chainedPandasWorkersCanProcessRowsAcrossInterpreterLifetimes() throws Exception {
+    String module = "pandas_probe_" + UUID.randomUUID().toString().replace("-", "");
+    Files.write(
+        temporary.getRoot().toPath().resolve(module + ".py"),
+        ("import pandas as pd\n"
+                + "class Probe:\n"
+                + "    def transform(self, rows):\n"
+                + "        frame = pd.DataFrame(rows[1:], columns=rows[0]) + 1\n"
+                + "        return [frame.columns.tolist()] + frame.values.tolist()\n")
+            .getBytes(StandardCharsets.UTF_8));
+    Header header =
+        new Header(Arrays.asList(new Field("s1", DataType.LONG), new Field("s2", DataType.LONG)));
+    BatchData batch = new BatchData(header);
+    for (int row = 0; row < 200; row++)
+      batch.getRowList().add(new Row(header, new Object[] {(long) row, (long) row}));
+    for (int iteration = 0; iteration < 16; iteration++) {
+      ThreadInterpreterManager.setConfig(
+          PythonInterpreterConfig.newBuilder()
+              .setPythonExec(
+                  System.getProperty(
+                      "pemjax.python", ConfigDescriptor.getInstance().getConfig().getPythonCMD()))
+              .addPythonPaths(temporary.getRoot().getAbsolutePath())
+              .build());
+      try {
+        PythonInterpreter interpreter = ThreadInterpreterManager.getInterpreter();
+        interpreter.exec("import " + module);
+        CollectionWriter output = new CollectionWriter();
+        PemjaWorker downstream = new PemjaWorker("second", module, "Probe", interpreter, output);
+        Writer forward =
+            new Writer() {
+              @Override
+              public void reset() {}
+
+              @Override
+              public void writeBatch(BatchData data) throws WriteBatchException {
+                downstream.process(data);
+              }
+            };
+        new PemjaWorker("first", module, "Probe", interpreter, forward).process(batch);
+        BatchData result = output.takeCollectedData();
+        assertEquals(200, result.getRowList().size());
+        assertArrayEquals(new Object[] {2L, 2L}, result.getRowList().get(0).getValues());
+      } finally {
+        ThreadInterpreterManager.cleanupInterpreter();
+      }
+    }
   }
 
   @Test
