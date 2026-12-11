@@ -31,7 +31,7 @@ runs:
               ls -l
               if [ "$RUNNER_OS" == "Windows" ]; then
                python -m pip install numpy==2.3.2 thrift==0.22.0 -c "$GITHUB_WORKSPACE/.github/python/constraints.txt"
-               python -m pip install pandas*.whl
+               python -m pip install pandas*.whl -c "$GITHUB_WORKSPACE/.github/python/constraints.txt"
               else
                python -m pip install pandas==2.2.3 numpy==2.3.2 thrift==0.22.0 -c "$GITHUB_WORKSPACE/.github/python/constraints.txt"
               fi
