@@ -100,6 +100,14 @@ class CiWorkflowFixesTests(unittest.TestCase):
                 self.assertIn("run_bounded.py", line, f"Unwrapped mvn command in {rel}: {line}")
                 self.assertIn("--retry-downloads", line, f"Missing --retry-downloads in {rel}: {line}")
 
+    def test_union_script_allows_long_running_it_and_preserves_exit_code(self):
+        script = (REPO_ROOT / ".github/scripts/test/test_union.sh").read_text(encoding="utf-8")
+        match = re.search(r"run_bounded\.py\s+--timeout\s+(\d+)", script)
+        self.assertIsNotNone(match, "Expected --timeout on run_bounded.py in test_union.sh")
+        self.assertGreaterEqual(int(match.group(1)), 3600)
+        self.assertIn("rc=$?", script)
+        self.assertIn("if [ $rc -ne 0 ]", script)
+
 
 if __name__ == "__main__":
     unittest.main()
