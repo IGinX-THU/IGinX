@@ -133,6 +133,14 @@ public class ThreadInterpreterManager {
     // block dangerous modules dynamically
     interpreter.exec(
         String.format("from %s import %s", IMPORT_SENTINEL_SCRIPT, BLOCK_MODULES_METHOD));
-    interpreter.invoke(BLOCK_MODULES_METHOD, MODULES_TO_BLOCK);
+    // Pemjax 0.2.4 caches a borrowed global callable in invoke(). Closing that interpreter can
+    // release the function still owned by import_sentinel and corrupt the next interpreter.
+    String blocked = "__iginx_blocked_modules";
+    interpreter.set(blocked, MODULES_TO_BLOCK);
+    try {
+      interpreter.exec(BLOCK_MODULES_METHOD + "(" + blocked + ")");
+    } finally {
+      interpreter.exec("globals().pop('" + blocked + "', None)");
+    }
   }
 }
