@@ -33,11 +33,26 @@ jobs:
               run: >-
                   mvn -B -P-format -pl core -am
                   -Dtest=AbstractTaskThreadPoolExecutorTest -DfailIfNoTests=false test
+            - name: Start a dedicated etcd for B1
+              if: inputs.part == 'b1'
+              uses: ./.github/actions/etcdRunner
+            - name: Run B1's three replay and compaction tests
+              if: inputs.part == 'b1'
+              run: |
+                  mkdir -p target/pr716/reports
+                  for method in proposalWrittenBeforeWatchRegistrationIsDelivered voteWrittenBeforeWatchRegistrationIsDelivered compactionSignalsRetryWithoutDuplicateCommit; do
+                    mvn -B -P-format -pl test -am "-Dtest=ETCDSyncProtocolTest#$method" -DfailIfNoTests=false test
+                    python3 .github/scripts/test/pr716_checks.py verify b1 test/target/surefire-reports "$method"
+                    cp test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.mds.ETCDSyncProtocolTest.xml "target/pr716/reports/TEST-$method.xml"
+                  done
             - name: Verify exact method names, count and results
               id: verify
               env:
                   PR716_PART: ${{ inputs.part }}
-              run: python3 .github/scripts/test/pr716_checks.py verify "$PR716_PART" core/target/surefire-reports
+              run: |
+                  reports=core/target/surefire-reports
+                  if [ "$PR716_PART" = b1 ]; then reports=target/pr716/reports; fi
+                  python3 .github/scripts/test/pr716_checks.py verify "$PR716_PART" "$reports"
             - name: Preserve the test reports and checked-out version
               if: always()
               run: |
@@ -52,3 +67,8 @@ jobs:
                       core/target/surefire-reports/
                       target/pr716/
                   if-no-files-found: error
+            - name: Stop B1's etcd
+              if: always() && inputs.part == 'b1'
+              uses: ./.github/actions/etcdRunner
+              with:
+                  if-stop: "true"
