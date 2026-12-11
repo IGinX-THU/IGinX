@@ -51,7 +51,7 @@ public class Result {
   private List<ByteBuffer> valuesList;
   private List<ByteBuffer> bitmapList;
 
-  private SqlType sqlType;
+  private SqlType sqlType = SqlType.Unknown;
   private Long pointsNum;
   private Integer replicaNum;
 

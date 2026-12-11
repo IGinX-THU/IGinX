@@ -257,6 +257,7 @@ public class StatementExecutor {
       ctx.setResult(
           new Result(RpcUtils.status(StatusCode.STATEMENT_EXECUTION_ERROR, error.getMessage())));
     } finally {
+      if (ctx.isFromSQL() && ctx.getResult() != null) ctx.getResult().setSqlType(ctx.getSqlType());
       if (ctx.getResult() != null
           && ctx.getResult().getStatus().code != RpcUtils.SUCCESS.code
           && ctx.getResult().getStatus().code != StatusCode.PARTIAL_SUCCESS.getStatusCode())

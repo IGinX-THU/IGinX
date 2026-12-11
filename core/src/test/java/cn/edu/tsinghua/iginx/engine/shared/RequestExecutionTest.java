@@ -52,6 +52,24 @@ public class RequestExecutionTest {
     cn.edu.tsinghua.iginx.utils.SnowFlakeUtils.init(0);
   }
 
+  @Test
+  public void cancellationFailuresRemainValidThriftResponses() throws Exception {
+    Result failure =
+        new Result(
+            cn.edu.tsinghua.iginx.utils.RpcUtils.status(
+                cn.edu.tsinghua.iginx.exception.StatusCode.STATEMENT_EXECUTION_ERROR,
+                "SQL request timed out."));
+    org.apache.thrift.TSerializer serializer = new org.apache.thrift.TSerializer();
+    cn.edu.tsinghua.iginx.thrift.ExecuteStatementResp statement =
+        failure.getExecuteStatementResp(10);
+    cn.edu.tsinghua.iginx.thrift.ExecuteStatementResp decoded =
+        new cn.edu.tsinghua.iginx.thrift.ExecuteStatementResp();
+    new org.apache.thrift.TDeserializer().deserialize(decoded, serializer.serialize(statement));
+    assertEquals(cn.edu.tsinghua.iginx.thrift.SqlType.Unknown, decoded.getType());
+    assertEquals("SQL request timed out.", decoded.getStatus().getMessage());
+    serializer.serialize(failure.getExecuteSqlResp());
+  }
+
   @Test(timeout = 5000)
   public void derivedContextsShareTheOriginalDeadlineAndOmittedTimeoutIsUnlimited()
       throws Exception {

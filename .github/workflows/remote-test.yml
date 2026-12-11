@@ -93,6 +93,26 @@ jobs:
                   New-NetFirewallRule -DisplayName "Allow ICMPv4-In" -Protocol ICMPv4 -IcmpType 8 -Action Allow -Direction Inbound
                   New-NetFirewallRule -DisplayName "Allow ICMPv4-Out" -Protocol ICMPv4 -IcmpType 8 -Action Allow -Direction Outbound
 
+            - if: runner.os == 'Windows'
+              name: Wait for the Windows Docker daemon
+              shell: pwsh
+              timeout-minutes: 3
+              run: |
+                  for ($attempt = 0; $attempt -lt 60; $attempt++) {
+                    if ((Get-Service docker).Status -ne 'Running') {
+                      Start-Service docker -ErrorAction Continue
+                    }
+                    $containerOS = docker info --format '{{.OSType}}' 2>$null
+                    if ($LASTEXITCODE -eq 0) {
+                      if ($containerOS -ne 'windows') { throw 'The remote client requires Windows containers.' }
+                      Write-Host 'Windows Docker daemon is ready.'
+                      exit 0
+                    }
+                    Start-Sleep -Seconds 2
+                  }
+                  docker info
+                  throw 'Windows Docker daemon did not become ready.'
+
             - name: Run Metadata
               uses: ./.github/actions/metadataRunner
               with:
