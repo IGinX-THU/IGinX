@@ -474,6 +474,23 @@ public class TransformTimeoutAndOverlapTest {
     assertEquals(4, scheduler.getMetaData().getThreadPoolSize());
     Job job = newJob(201L, 0L, 0L, "every 1 second", true);
 
+    AtomicReference<Long> scheduledTime = new AtomicReference<>();
+    List<Long> acceptedSlots = new CopyOnWriteArrayList<>();
+    List<Long> finishedAt = new CopyOnWriteArrayList<>();
+    scheduler
+        .getListenerManager()
+        .addJobListener(
+            new JobListenerSupport() {
+              @Override
+              public String getName() {
+                return "record-scheduled-slot";
+              }
+
+              @Override
+              public void jobToBeExecuted(JobExecutionContext context) {
+                scheduledTime.set(context.getScheduledFireTime().getTime());
+              }
+            });
     AtomicInteger startedCount = new AtomicInteger();
     AtomicInteger inFlight = new AtomicInteger();
     AtomicInteger maxConcurrent = new AtomicInteger();
@@ -497,6 +514,7 @@ public class TransformTimeoutAndOverlapTest {
                 int current = inFlight.incrementAndGet();
                 maxConcurrent.accumulateAndGet(current, Math::max);
                 startNanos.add(System.nanoTime());
+                acceptedSlots.add(scheduledTime.get());
                 try {
                   if (runIndex == 1) {
                     firstEntered.countDown();
@@ -504,6 +522,7 @@ public class TransformTimeoutAndOverlapTest {
                   }
                 } finally {
                   endNanos.add(System.nanoTime());
+                  finishedAt.add(System.currentTimeMillis());
                   inFlight.decrementAndGet();
                   secondDone.countDown();
                 }
@@ -522,25 +541,26 @@ public class TransformTimeoutAndOverlapTest {
     await(firstEntered, 5);
 
     // Hold execution #1 for 1.4s across the t+1s scheduled tick.
-    Thread.sleep(1400);
+    while (System.nanoTime() - startNanos.get(0) < TimeUnit.MILLISECONDS.toNanos(1400))
+      Thread.sleep(10);
     assertEquals(1, startedCount.get());
     assertEquals(1, inFlight.get());
     assertEquals(1, maxConcurrent.get());
     assertEquals(JobState.JOB_RUNNING, job.getState());
 
-    // Release execution #1 at ~1.4s. The overdue tick (1s) must be skipped rather than firing
-    // back-to-back catch-up bursts; execution #2 should wait for the next future tick (~2.0s).
+    // Compare the accepted scheduled slot with completion, independent of scheduler startup delay.
     firstRelease.countDown();
     await(secondDone, 5);
     jobRunner.close();
 
     assertEquals(1, maxConcurrent.get());
     assertTrue(endNanos.get(0) <= startNanos.get(1));
-    long gapMs = TimeUnit.NANOSECONDS.toMillis(startNanos.get(1) - endNanos.get(0));
     assertTrue(
-        "Expected overdue ticks to be skipped and #2 to wait for next scheduled slot, gapMs="
-            + gapMs,
-        gapMs >= 300);
+        "The actual overrun must last at least 1.4s",
+        TimeUnit.NANOSECONDS.toMillis(endNanos.get(0) - startNanos.get(0)) >= 1400);
+    assertTrue(
+        "The accepted second slot must be after the previous execution, not an overdue tick",
+        acceptedSlots.get(1) > finishedAt.get(0));
     assertEquals(
         "Expected no immediate catch-up burst right after execution #1 finished",
         2,
