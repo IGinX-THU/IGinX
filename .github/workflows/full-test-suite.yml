@@ -10,6 +10,10 @@ concurrency:
     cancel-in-progress: true
 
 jobs:
+    ci-regression:
+        uses: ./.github/workflows/pr716-ci.yml
+    cancellation-regression:
+        uses: ./.github/workflows/pr716-transform.yml
     unit-test:
         uses: ./.github/workflows/unit-test.yml
     unit-mds:

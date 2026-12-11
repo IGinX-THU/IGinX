@@ -42,6 +42,7 @@ import cn.edu.tsinghua.iginx.engine.physical.task.GlobalPhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.MemoryPhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.StoragePhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.TaskExecuteResult;
+import cn.edu.tsinghua.iginx.engine.shared.RequestExecution;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.*;
 import cn.edu.tsinghua.iginx.metadata.DefaultMetaManager;
@@ -142,6 +143,15 @@ public class StoragePhysicalTaskExecutor {
       boolean hasInitialized = p != null;
       while (true) {
         StoragePhysicalTask task = taskQueue.getTask();
+        if (isCancelled(task.getSessionId()))
+          task.getContext().getExecution().cancel("SQL session closed.");
+        if (task.getContext().getExecution().getCancellation() != null) {
+          task.setResult(
+              new TaskExecuteResult(
+                  new PhysicalException(task.getContext().getExecution().getCancellation())));
+          executeParentTaskIfNeed(task);
+          continue;
+        }
         task.setStorageUnit(id);
         task.setDummyStorageUnit(isDummy);
 
@@ -239,7 +249,9 @@ public class StoragePhysicalTaskExecutor {
         }
 
         if (isCancelled(task.getSessionId())) {
-          LOGGER.warn("StoragePhysicalTask[sessionId={}] is cancelled.", task.getSessionId());
+          task.getContext().getExecution().cancel("SQL session closed.");
+          task.setResult(new TaskExecuteResult(new PhysicalException("SQL session closed.")));
+          executeParentTaskIfNeed(task);
           continue;
         }
 
@@ -254,6 +266,20 @@ public class StoragePhysicalTaskExecutor {
   }
 
   private void executeStorageTask(
+      StoragePhysicalTask task,
+      String storageUnit,
+      Operator op,
+      List<Operator> operators,
+      Pair<IStorage, ThreadPoolExecutor> pair) {
+    try (RequestExecution.Scope ignored = task.getContext().getExecution().enter()) {
+      executeAdmittedStorageTask(task, storageUnit, op, operators, pair);
+    } catch (PhysicalException error) {
+      task.setResult(new TaskExecuteResult(error));
+      executeParentTaskIfNeed(task);
+    }
+  }
+
+  private void executeAdmittedStorageTask(
       StoragePhysicalTask task,
       String storageUnit,
       Operator op,
@@ -307,7 +333,8 @@ public class StoragePhysicalTaskExecutor {
 
     executeParentTaskIfNeed(task);
 
-    if (task.isNeedBroadcasting()) { // 需要传播
+    if (task.isNeedBroadcasting()
+        && task.getContext().getExecution().getCancellation() == null) { // 需要传播
       PhysicalException exception = result.getException();
       if (exception != null) {
         LOGGER.error(
@@ -391,6 +418,16 @@ public class StoragePhysicalTaskExecutor {
   }
 
   public TaskExecuteResult executeGlobalTask(GlobalPhysicalTask task) {
+    try (RequestExecution.Scope ignored = task.getContext().getExecution().enter()) {
+      return executeAdmittedGlobalTask(task);
+    } catch (PhysicalException error) {
+      TaskExecuteResult failure = new TaskExecuteResult(error);
+      task.setResult(failure);
+      return failure;
+    }
+  }
+
+  private TaskExecuteResult executeAdmittedGlobalTask(GlobalPhysicalTask task) {
     switch (task.getOperator().getType()) {
       case ShowColumns:
         long startTime = System.currentTimeMillis();
@@ -399,6 +436,7 @@ public class StoragePhysicalTaskExecutor {
           result = executeShowColumns((ShowColumns) task.getOperator());
         } catch (PhysicalException e) {
           LOGGER.error("unexpected exception during execute show columns", e);
+          result = new TaskExecuteResult(e);
         }
         long span = System.currentTimeMillis() - startTime;
         task.setSpan(span);

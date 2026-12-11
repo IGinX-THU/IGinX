@@ -84,10 +84,14 @@ public class TransformTriggerListener extends TriggerListenerSupport {
     }
     if (complete) {
       try {
-        TransformJobManager.getInstance().removeCompletedScheduleJob(job.getJobId());
+        removeCompletedJob(job.getJobId());
       } catch (TransformException error) {
         LOGGER.error("Cannot remove completed schedule {}", job.getJobId(), error);
       }
     }
+  }
+
+  protected void removeCompletedJob(long jobId) throws TransformException {
+    TransformJobManager.getInstance().removeCompletedScheduleJob(jobId);
   }
 }

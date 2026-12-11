@@ -27,27 +27,19 @@ import sys
 import xml.etree.ElementTree as ET
 
 
-BRANCHES = {
-    "codex/pr716-a": "a",
-    "codex/pr716-b1": "b1",
-    "codex/pr716-d": "d",
-    "codex/pr716-c1": "c1",
-}
-STACK_BASES = {
-    "codex/pr716-a": "main",
-    "codex/pr716-b1": "codex/pr716-a",
-    "codex/pr716-d": "codex/pr716-b1",
-    "codex/pr716-c1": "codex/pr716-d",
-}
 POOL_TEST = "cn.edu.tsinghua.iginx.engine.physical.AbstractTaskThreadPoolExecutorTest"
 ETCD_TEST = "cn.edu.tsinghua.iginx.integration.mds.ETCDSyncProtocolTest"
 # Each subsequent PR adds its own manifest and execution steps.
 EXPECTED = {
-    "c1": {
+    "c2": {
+        "cn.edu.tsinghua.iginx.integration.func.udf.TransformIT#sqlDeadlineDuringPythonCallDiscardsItsLateOutput",
         "cn.edu.tsinghua.iginx.integration.func.udf.TransformIT#mixedStageKeepsFinitePythonBudget",
         "cn.edu.tsinghua.iginx.integration.func.udf.TransformIT#manualCancelWaitsForPythonExit",
         "cn.edu.tsinghua.iginx.transform.exec.TransformTimeoutAndOverlapTest#scheduledEveryJobDoesNotOverlapAndSkipsOverdueCatchUpRuns",
-        "cn.edu.tsinghua.iginx.integration.func.udf.TransformIT#blockedSqlStopsAtNextBoundary",
+        "cn.edu.tsinghua.iginx.integration.func.udf.TransformIT#blockedSqlCancelsBeforeLockRelease",
+        "cn.edu.tsinghua.iginx.integration.func.udf.TransformIT#sqlRequestDeadlineCancelsBlockedBackendWhileLockRemainsHeld",
+        "cn.edu.tsinghua.iginx.integration.func.udf.TransformIT#omittedSqlTimeoutRemainsUnlimitedUntilTheLockIsReleased",
+        "cn.edu.tsinghua.iginx.integration.func.udf.TransformIT#transformSqlDeadlineStopsBlockedQueryBeforePublishingFailure",
     },
     "d": {
         "ci_integration_acceptance.CiIntegrationTests#test_nested_timeout_preserves_code_and_stack",
@@ -66,6 +58,7 @@ EXPECTED = {
     },
 }
 FULL_JOBS = {
+    "ci-regression", "cancellation-regression",
     "unit-test", "unit-mds", "case-regression", "standalone-test",
     "standalone-test-no-optimizer", "db-ce", "db-ce-no-optimizer",
     "standalone-test-no-mac-relational",
@@ -86,19 +79,6 @@ def output(name, value):
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
             stream.write("{}={}\n".format(name, value))
-
-
-def select(event):
-    pr = event.get("pull_request", {})
-    base = pr.get("base", {})
-    head = pr.get("head", {})
-    repository = event.get("repository", {}).get("full_name")
-    if (repository == "IGinX-THU/IGinX"
-            and base.get("ref") in {"main", STACK_BASES.get(head.get("ref"))}
-            and base.get("repo", {}).get("full_name") == repository
-            and head.get("repo", {}).get("full_name") == repository):
-        return BRANCHES.get(head.get("ref"), "full")
-    return "full"
 
 
 def verify_reports(part, directory, method=None):
@@ -127,37 +107,26 @@ def verify_reports(part, directory, method=None):
 
 
 def aggregate(needs):
-    if set(needs) != FULL_JOBS | {"select-tests", "pr716-targeted"}:
+    if set(needs) != FULL_JOBS:
         raise ValueError("Required job inventory does not match the workflow")
-    selection = needs["select-tests"]
-    if selection["result"] != "success":
-        raise ValueError("Test selection did not succeed")
-    part = selection["outputs"]["mode"]
-    if part == "full":
-        for job in sorted(FULL_JOBS):
-            if needs[job]["result"] != "success":
-                raise ValueError("{}: {}".format(job, needs[job]["result"]))
-    else:
-        targeted = needs["pr716-targeted"]
-        if targeted["result"] != "success":
-            raise ValueError("Required targeted job did not succeed")
-        methods = json.loads(targeted["outputs"].get("methods", "[]"))
-        expected = EXPECTED[part]
-        if (len(methods) != len(expected) or set(methods) != expected
-                or targeted["outputs"].get("count") != str(len(expected))):
-            raise ValueError("Targeted test evidence is incomplete")
-        if any(needs[job]["result"] != "skipped" for job in FULL_JOBS):
-            raise ValueError("Unexpected full-matrix execution in targeted mode")
-    print("All required checks passed for {}".format(part))
+    for job in sorted(FULL_JOBS):
+        if needs[job]["result"] != "success":
+            raise ValueError("{}: {}".format(job, needs[job]["result"]))
+    print("All full-matrix and regression checks passed")
 
 
 if __name__ == "__main__":
     command = sys.argv[1]
-    if command == "select":
-        with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as stream:
-            output("mode", select(json.load(stream)))
-    elif command == "verify":
+    if command == "verify":
         verify_reports(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
+    elif command == "classes":
+        for name in sys.argv[3:]:
+            matches = list(Path(sys.argv[2]).glob("TEST-*." + name + ".xml"))
+            if len(matches) != 1:
+                raise ValueError("Missing class report: " + name)
+            root = ET.parse(matches[0]).getroot()
+            if int(root.get("tests", "0")) < 1 or any(int(root.get(k, "0")) for k in ("failures", "errors", "skipped")):
+                raise ValueError("Failed or skipped class: " + name)
     elif command == "aggregate":
         aggregate(json.loads(os.environ["NEEDS_JSON"]))
     else:

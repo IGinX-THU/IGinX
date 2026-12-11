@@ -19,13 +19,51 @@
  */
 package cn.edu.tsinghua.iginx.transform.exec;
 
+import cn.edu.tsinghua.iginx.engine.shared.RequestExecution;
 import cn.edu.tsinghua.iginx.transform.exception.TransformException;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** Cancellation belongs to one execution, never to a reusable scheduler thread. */
 public final class TransformExecution {
   private static final ThreadLocal<TransformExecution> CURRENT = new ThreadLocal<>();
   private volatile String cancellation;
   private Object activeStage;
+  private final Set<RequestExecution> sqlRequests =
+      Collections.newSetFromMap(new ConcurrentHashMap<RequestExecution, Boolean>());
+
+  void trackSql(RequestExecution request) {
+    sqlRequests.add(request);
+  }
+
+  void untrackSql(RequestExecution request) {
+    sqlRequests.remove(request);
+  }
+
+  private final Set<Runnable> cancellations = new HashSet<>();
+
+  public synchronized CancellationLink onCancel(Runnable callback) {
+    cancellations.add(callback);
+    if (cancellation != null) callback.run();
+    return new CancellationLink(callback);
+  }
+
+  public final class CancellationLink implements AutoCloseable {
+    private final Runnable callback;
+
+    private CancellationLink(Runnable callback) {
+      this.callback = callback;
+    }
+
+    @Override
+    public void close() {
+      synchronized (TransformExecution.this) {
+        cancellations.remove(callback);
+      }
+    }
+  }
 
   public static TransformExecution current() {
     return CURRENT.get();
@@ -40,7 +78,9 @@ public final class TransformExecution {
   }
 
   public synchronized void cancel(String message) {
-    if (cancellation == null) cancellation = message;
+    if (cancellation != null) return;
+    cancellation = message;
+    for (Runnable callback : cancellations) callback.run();
   }
 
   synchronized Object beginStage() {
@@ -61,6 +101,10 @@ public final class TransformExecution {
   }
 
   public void check() throws TransformException {
+    for (RequestExecution request : sqlRequests) {
+      String reason = request.getCancellation();
+      if (reason != null) cancel(reason);
+    }
     String message = cancellation;
     if (message != null) throw new TransformException(message);
   }

@@ -26,6 +26,7 @@ import cn.edu.tsinghua.iginx.engine.physical.memory.queue.MemoryPhysicalTaskQueu
 import cn.edu.tsinghua.iginx.engine.physical.memory.queue.MemoryPhysicalTaskQueueImpl;
 import cn.edu.tsinghua.iginx.engine.physical.task.MemoryPhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.TaskExecuteResult;
+import cn.edu.tsinghua.iginx.engine.shared.RequestExecution;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.slf4j.Logger;
@@ -66,8 +67,7 @@ public class MemoryPhysicalTaskDispatcher {
             while (true) {
               final MemoryPhysicalTask task = taskQueue.getTask();
               if (isCancelled(task.getSessionId())) {
-                LOGGER.warn("MemoryPhysicalTask[sessionId={}] is cancelled.", task.getSessionId());
-                continue;
+                task.getContext().getExecution().cancel("SQL session closed.");
               }
               taskExecuteThreadPool.submit(
                   () -> {
@@ -75,15 +75,17 @@ public class MemoryPhysicalTaskDispatcher {
                     while (currentTask != null) {
                       TaskExecuteResult result;
                       long startTime = System.currentTimeMillis();
-                      try {
+                      try (RequestExecution.Scope ignored =
+                          currentTask.getContext().getExecution().enter()) {
                         result = currentTask.execute();
+                        currentTask.setResult(result);
                       } catch (Exception e) {
                         LOGGER.error("execute memory task failure: ", e);
                         result = new TaskExecuteResult(new PhysicalException(e));
+                        currentTask.setResult(result);
                       }
                       long span = System.currentTimeMillis() - startTime;
                       currentTask.setSpan(span);
-                      currentTask.setResult(result);
                       if (currentTask.getFollowerTask() != null) { // 链式执行可以被执行的任务
                         MemoryPhysicalTask followerTask =
                             (MemoryPhysicalTask) currentTask.getFollowerTask();

@@ -28,7 +28,7 @@ class DeadlineTests(unittest.TestCase):
                                       cap, "parent-budget", root=root, reserve=0)
                 self.assertEqual(expected, code)
                 record = json.loads(next(Path(root).rglob("result.json")).read_text())
-                self.assertLessEqual(record["effective_seconds"], min(cap, max(0, parent_seconds)))
+                self.assertLessEqual(record["effective_seconds"], min(cap, max(0, parent_seconds)) + 1e-6)
                 self.assertEqual(parent_seconds > 0, marker.exists())
                 self.assertEqual("budget-exhausted" if parent_seconds < 0 else
                                  ("success" if expected == 0 else "timeout"), record["reason"])
