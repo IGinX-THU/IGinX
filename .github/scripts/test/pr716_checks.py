@@ -33,6 +33,12 @@ BRANCHES = {
     "codex/pr716-d": "d",
     "codex/pr716-c1": "c1",
 }
+STACK_BASES = {
+    "codex/pr716-a": "main",
+    "codex/pr716-b1": "codex/pr716-a",
+    "codex/pr716-d": "codex/pr716-b1",
+    "codex/pr716-c1": "codex/pr716-d",
+}
 POOL_TEST = "cn.edu.tsinghua.iginx.engine.physical.AbstractTaskThreadPoolExecutorTest"
 ETCD_TEST = "cn.edu.tsinghua.iginx.integration.mds.ETCDSyncProtocolTest"
 # Each subsequent PR adds its own manifest and execution steps.
@@ -77,7 +83,7 @@ def select(event):
     head = pr.get("head", {})
     repository = event.get("repository", {}).get("full_name")
     if (repository == "IGinX-THU/IGinX"
-            and base.get("ref") == "main"
+            and base.get("ref") in {"main", STACK_BASES.get(head.get("ref"))}
             and base.get("repo", {}).get("full_name") == repository
             and head.get("repo", {}).get("full_name") == repository):
         return BRANCHES.get(head.get("ref"), "full")
