@@ -19,9 +19,14 @@
  */
 package cn.edu.tsinghua.iginx.metadata.sync.proposal;
 
+import cn.edu.tsinghua.iginx.metadata.sync.protocol.ProposalRetryException;
+
 public interface VoteListener {
 
   void receive(String key, SyncVote vote);
 
   void end(String key);
+
+  /** Watch history was lost or the protocol closed before the result could be confirmed. */
+  default void failed(ProposalRetryException failure) {}
 }

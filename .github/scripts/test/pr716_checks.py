@@ -40,8 +40,14 @@ STACK_BASES = {
     "codex/pr716-c1": "codex/pr716-d",
 }
 POOL_TEST = "cn.edu.tsinghua.iginx.engine.physical.AbstractTaskThreadPoolExecutorTest"
+ETCD_TEST = "cn.edu.tsinghua.iginx.integration.mds.ETCDSyncProtocolTest"
 # Each subsequent PR adds its own manifest and execution steps.
 EXPECTED = {
+    "b1": {
+        ETCD_TEST + "#proposalWrittenBeforeWatchRegistrationIsDelivered",
+        ETCD_TEST + "#voteWrittenBeforeWatchRegistrationIsDelivered",
+        ETCD_TEST + "#compactionSignalsRetryWithoutDuplicateCommit",
+    },
     "a": {
         POOL_TEST + "#shutdownIdlePoolDoesNotCleanUpCallerThreadInterpreter",
         POOL_TEST + "#workerThreadCleansUpItsOwnInterpreterOnExitWithoutTouchingCaller",
@@ -84,8 +90,12 @@ def select(event):
     return "full"
 
 
-def verify_reports(part, directory):
+def verify_reports(part, directory, method=None):
     expected = EXPECTED[part]
+    if method is not None:
+        expected = {name for name in expected if name.endswith("#" + method)}
+        if len(expected) != 1:
+            raise ValueError("Unknown selected method: " + method)
     actual = []
     for path in sorted(Path(directory).glob("TEST-*.xml")):
         root = ET.parse(path).getroot()
@@ -136,7 +146,7 @@ if __name__ == "__main__":
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as stream:
             output("mode", select(json.load(stream)))
     elif command == "verify":
-        verify_reports(sys.argv[2], sys.argv[3])
+        verify_reports(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
     elif command == "aggregate":
         aggregate(json.loads(os.environ["NEEDS_JSON"]))
     else:

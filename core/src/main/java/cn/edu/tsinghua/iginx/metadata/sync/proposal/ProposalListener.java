@@ -19,6 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.metadata.sync.proposal;
 
+import cn.edu.tsinghua.iginx.metadata.sync.protocol.ProposalRetryException;
+
 public interface ProposalListener {
 
   /**
@@ -37,4 +39,7 @@ public interface ProposalListener {
    * @param afterSyncProposal proposal content after update
    */
   void onUpdate(String key, SyncProposal beforeSyncProposal, SyncProposal afterSyncProposal);
+
+  /** Notify participants waiting for a decision that the original round needs verification. */
+  default void failed(ProposalRetryException failure) {}
 }
