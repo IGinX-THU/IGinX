@@ -46,7 +46,15 @@ def capture_stacks(directory, process=None, budget=45):
         return
     deadline = time.monotonic() + max(0, budget)
     try:
-        related = descendants(process.pid) if process is not None else set()
+        related = set()
+        if process is not None:
+            try:
+                related = descendants(process.pid)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                # Windows process inventory can stall independently of the JVMs.
+                # Retain that failure and still use jps on a dedicated CI runner.
+                # Local runs continue to require a verified descendant identity.
+                (directory / "descendants-error.txt").write_text(str(error), encoding="utf-8")
         listing = subprocess.run(["jps", "-l"], capture_output=True, text=True,
                                  timeout=max(0.1, min(8, deadline - time.monotonic())))
         (directory / "jps.txt").write_text(listing.stdout + listing.stderr, encoding="utf-8")

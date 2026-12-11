@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -21,6 +22,31 @@ class DeadlineTests(unittest.TestCase):
         export_environment = patch.dict(os.environ, {"GITHUB_ENV": ""})
         export_environment.start()
         self.addCleanup(export_environment.stop)
+
+    def test_process_inventory_timeout_does_not_hide_ci_jvm_stacks(self):
+        for dedicated_ci in (False, True):
+            with self.subTest(dedicated_ci=dedicated_ci), tempfile.TemporaryDirectory() as root:
+                directory = Path(root)
+
+                def command(arguments, **kwargs):
+                    if arguments[0] == "jps":
+                        return subprocess.CompletedProcess(arguments, 0,
+                                                           "42 surefirebooter.jar\n43 UnrelatedApp\n", "")
+                    self.assertEqual(["jstack", "-l", "42"], arguments)
+                    kwargs["stdout"].write("BoundedProcessIT.runWorkload\n")
+                    return subprocess.CompletedProcess(arguments, 0)
+
+                with patch.dict(os.environ, {"GITHUB_ACTIONS": str(dedicated_ci).lower()}), \
+                        patch.object(runner, "descendants",
+                                     side_effect=subprocess.TimeoutExpired(["powershell"], 10)), \
+                        patch.object(runner.subprocess, "run", side_effect=command):
+                    runner.capture_stacks(directory, SimpleNamespace(pid=1))
+                self.assertIn("timed out", (directory / "descendants-error.txt").read_text())
+                self.assertEqual(dedicated_ci, (directory / "jstack-42.txt").is_file())
+                self.assertFalse((directory / "jstack-43.txt").exists())
+                if dedicated_ci:
+                    self.assertIn("BoundedProcessIT.runWorkload",
+                                  (directory / "jstack-42.txt").read_text())
 
     def test_short_long_and_exhausted_parent_budgets(self):
         for parent_seconds, cap, sleep_seconds, expected in (
