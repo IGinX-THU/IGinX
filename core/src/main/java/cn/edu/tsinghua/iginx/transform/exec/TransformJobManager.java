@@ -324,6 +324,20 @@ public class TransformJobManager {
     }
   }
 
+  public void removeCompletedScheduleJob(long jobId) throws TransformException {
+    Pair<Job, JobRunner> pair = getJobAndRunner(jobId);
+    synchronized (pair.k) {
+      JobState state = pair.k.getState();
+      if (state != JobState.JOB_FINISHED
+          && state != JobState.JOB_FAILED
+          && state != JobState.JOB_PARTIALLY_FAILED) {
+        return;
+      }
+    }
+    pair.v.close();
+    removeJob(jobId);
+  }
+
   private Pair<Job, JobRunner> getJobAndRunner(long jobId) throws TransformException {
     Job job = jobMap.get(jobId);
     if (job == null) {

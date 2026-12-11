@@ -1,0 +1,106 @@
+name: PR716 Transform acceptance
+
+on:
+    workflow_call:
+        outputs:
+            methods:
+                value: ${{ jobs.acceptance.outputs.methods }}
+            count:
+                value: ${{ jobs.acceptance.outputs.count }}
+
+jobs:
+    acceptance:
+        runs-on: ubuntu-latest
+        timeout-minutes: 45
+        outputs:
+            methods: ${{ steps.verify.outputs.methods }}
+            count: ${{ steps.verify.outputs.count }}
+        steps:
+            - name: Record job deadline before setup
+              shell: python
+              run: |
+                  import os, time
+                  with open(os.environ['GITHUB_ENV'], 'a') as output:
+                      print('IGINX_CI_DEADLINE=' + str(time.time() + 45 * 60), file=output)
+                      print('IGINX_CI_DEPTH=0', file=output)
+                      print('IGINX_CI_BACKEND=PostgreSQL', file=output)
+            - uses: actions/checkout@v5
+            - uses: ./.github/actions/dependence
+              with:
+                  python-version: "3.11"
+                  java: "8"
+                  iginx-conda-flag: "true"
+                  iginx-conda-env: iginxEnv
+            - name: Verify the actual Pemjax runtime version
+              shell: bash -el {0}
+              run: python -c "from importlib.metadata import version; assert version('pemjax') == '0.2.4'"
+            - uses: ./.github/actions/metadataRunner
+              with:
+                  metadata: etcd
+            - uses: ./.github/actions/dbRunner
+              with:
+                  DB-name: PostgreSQL
+            - name: Package the server and test reactor without running tests
+              shell: bash -el {0}
+              run: |
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label bundled-dependencies --retry-downloads 2 -- mvn -B -P-format -pl dependency -am -DskipTests install
+                  python .github/scripts/test/run_bounded.py --timeout 1800 --label transform-package --retry-downloads 2 -- mvn -B -P-format -pl dependency,optimizer,dataSource/relational,test -am -DskipTests package
+            - uses: ./.github/actions/confWriter
+              with:
+                  DB-name: PostgreSQL
+                  Metadata: etcd
+            - uses: ./.github/actions/iginxRunner
+            - name: Verify configured Quartz scheduling and the 1.4 second overrun
+              shell: bash -el {0}
+              run: |
+                  mkdir -p target/pr716/reports
+                  method=scheduledEveryJobDoesNotOverlapAndSkipsOverdueCatchUpRuns
+                  python .github/scripts/test/run_bounded.py --timeout 240 --label quartz-overrun --retry-downloads 2 -- mvn -B -P-format -pl core -am "-Dtest=TransformTimeoutAndOverlapTest#$method" -DfailIfNoTests=false test
+                  python .github/scripts/test/pr716_checks.py verify c1 core/target/surefire-reports "$method"
+                  cp core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.transform.exec.TransformTimeoutAndOverlapTest.xml "target/pr716/reports/TEST-$method.xml"
+            - name: Verify real Python cancellation and blocked PostgreSQL boundaries
+              shell: bash -el {0}
+              run: |
+                  for method in mixedStageKeepsFinitePythonBudget manualCancelWaitsForPythonExit blockedSqlStopsAtNextBoundary; do
+                    python .github/scripts/test/run_bounded.py --timeout 300 --label "$method" --retry-downloads 2 -- mvn -B -P-format -pl test -am "-Dtest=TransformIT#$method" -DfailIfNoTests=false test
+                    python .github/scripts/test/pr716_checks.py verify c1 test/target/surefire-reports "$method"
+                    cp test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.func.udf.TransformIT.xml "target/pr716/reports/TEST-$method.xml"
+                  done
+            - name: Verify managed interpreter lifetimes and Python budgets
+              shell: bash -el {0}
+              run: |
+                  python .github/scripts/test/run_bounded.py --timeout 240 --label interpreter-lifetimes --retry-downloads 2 -- mvn -B -P-format -pl core -am -Dtest=PemjaWorkerTimeoutTest -DfailIfNoTests=false test
+                  python -c "import xml.etree.ElementTree as E; r = E.parse('core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.transform.driver.PemjaWorkerTimeoutTest.xml').getroot(); assert int(r.get('tests')) == 6; assert all(int(r.get(k, 0)) == 0 for k in ('failures', 'errors', 'skipped'))"
+            - name: Verify exact selected methods and results
+              id: verify
+              run: python .github/scripts/test/pr716_checks.py verify c1 target/pr716/reports
+            - name: Stop the server
+              if: always()
+              uses: ./.github/actions/iginxRunner
+              with:
+                  if-stop: "true"
+            - name: Record the tested code tree
+              if: always()
+              run: |
+                  mkdir -p target/pr716
+                  git rev-parse HEAD > target/pr716/merge-sha.txt
+                  git rev-parse HEAD^{tree} > target/pr716/tree-sha.txt
+            - uses: actions/upload-artifact@v4
+              if: always()
+              with:
+                  name: pr716-c1-${{ github.run_id }}-${{ github.run_attempt }}
+                  include-hidden-files: true
+                  path: |
+                      .ci-diagnostics/
+                      target/pr716/
+                      core/target/surefire-reports/
+                      test/target/surefire-reports/
+                      test/target/pr716-transform/
+                      iginx-*.log
+                  if-no-files-found: error
+            - name: Stop metadata
+              if: always()
+              uses: ./.github/actions/metadataRunner
+              with:
+                  metadata: etcd
+                  if-stop: "true"

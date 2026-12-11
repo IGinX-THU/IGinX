@@ -72,4 +72,9 @@ public class PythonTask extends Task {
   public boolean isSetOutputPrefix() {
     return outputPrefix != null && !outputPrefix.isEmpty();
   }
+
+  /** Transform task limits are independent of the SQL UDF timeout setting. */
+  public long getEffectiveTimeoutMillis(long udfTimeoutSeconds) {
+    return getEffectiveTimeoutMillis();
+  }
 }

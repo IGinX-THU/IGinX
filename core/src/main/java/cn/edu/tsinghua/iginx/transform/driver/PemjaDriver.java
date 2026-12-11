@@ -85,6 +85,7 @@ public class PemjaDriver {
     // importlib is used to update python scripts
     interpreter.exec(String.format("import %s; import importlib", moduleName));
 
-    return new PemjaWorker(identifier, moduleName, className, interpreter, writer);
+    long timeoutMillis = task.getEffectiveTimeoutMillis();
+    return new PemjaWorker(identifier, moduleName, className, interpreter, writer, timeoutMillis);
   }
 }
