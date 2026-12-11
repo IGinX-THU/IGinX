@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- CI fallback for Central HTTP 429 or missing artifacts; other repositories stay intact.
+     Keep a distinct repository identity; every nested Maven call must use the same effective settings.
+     https://docs.cloud.google.com/docs/buildpacks/java#google_cloud_hosted_maven_central_mirror -->
+<settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+    <mirrors>
+        <mirror>
+            <id>google-central</id>
+            <name>Google-hosted Maven Central mirror</name>
+            <url>https://maven-central.storage-download.googleapis.com/maven2/</url>
+            <mirrorOf>central</mirrorOf>
+        </mirror>
+    </mirrors>
+</settings>

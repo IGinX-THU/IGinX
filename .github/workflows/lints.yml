@@ -8,8 +8,24 @@ permissions:
 
 jobs:
     formatting:
+        timeout-minutes: 360
         runs-on: ubuntu-latest
         steps:
+            - name: Record job deadline before setup
+              shell: python
+              env:
+                  CI_JOB_MINUTES: 360
+                  CI_MATRIX: ${{ toJSON(matrix) }}
+                  CI_INPUTS: ${{ toJSON(inputs) }}
+              run: |
+                  import hashlib, json, os, time
+                  matrix = json.loads(os.environ['CI_MATRIX']) or {}
+                  identity = os.environ['CI_MATRIX'] + os.environ['CI_INPUTS'] + 'lints.yml'
+                  with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as output:
+                      print('IGINX_CI_DEADLINE=' + str(time.time() + float(os.environ['CI_JOB_MINUTES']) * 60), file=output)
+                      print('IGINX_CI_DEPTH=0', file=output)
+                      print('IGINX_CI_BACKEND=' + str(matrix.get('DB-name', '')), file=output)
+                      print('IGINX_CI_MATRIX_ID=' + hashlib.sha256(identity.encode()).hexdigest()[:12], file=output)
             - uses: actions/checkout@v5
             # pin the JDK: the runner default changes between images (Ubuntu 26.04 defaults
             # to Java 25), and google-java-format 1.7 does not run on new JDKs
@@ -21,10 +37,38 @@ jobs:
             - name: Check format with Maven
               shell: bash
               run: |
-                  mvn clean spotless:check
+                  python3 .github/scripts/test/run_bounded.py --timeout 900 --label formatting --retry-downloads 2 -- mvn clean spotless:check
+
+            - name: Upload timeout diagnostics and timing samples
+              if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: ci-${{ github.job }}-${{ env.IGINX_CI_MATRIX_ID }}-${{ github.run_id }}-${{ github.run_attempt }}
+                  path: |
+                      .ci-diagnostics/
+                      IGinX/.ci-diagnostics/
+                  include-hidden-files: true
+                  if-no-files-found: warn
+
     license:
+        timeout-minutes: 360
         runs-on: ubuntu-latest
         steps:
+            - name: Record job deadline before setup
+              shell: python
+              env:
+                  CI_JOB_MINUTES: 360
+                  CI_MATRIX: ${{ toJSON(matrix) }}
+                  CI_INPUTS: ${{ toJSON(inputs) }}
+              run: |
+                  import hashlib, json, os, time
+                  matrix = json.loads(os.environ['CI_MATRIX']) or {}
+                  identity = os.environ['CI_MATRIX'] + os.environ['CI_INPUTS'] + 'lints.yml'
+                  with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as output:
+                      print('IGINX_CI_DEADLINE=' + str(time.time() + float(os.environ['CI_JOB_MINUTES']) * 60), file=output)
+                      print('IGINX_CI_DEPTH=0', file=output)
+                      print('IGINX_CI_BACKEND=' + str(matrix.get('DB-name', '')), file=output)
+                      print('IGINX_CI_MATRIX_ID=' + hashlib.sha256(identity.encode()).hexdigest()[:12], file=output)
             - uses: actions/checkout@v5
             - uses: actions/setup-java@v5
               with:
@@ -34,10 +78,38 @@ jobs:
             - name: Check license headers
               shell: bash
               run: |
-                  mvn clean license:check
+                  python3 .github/scripts/test/run_bounded.py --timeout 900 --label license --retry-downloads 2 -- mvn clean license:check
+
+            - name: Upload timeout diagnostics and timing samples
+              if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: ci-${{ github.job }}-${{ env.IGINX_CI_MATRIX_ID }}-${{ github.run_id }}-${{ github.run_attempt }}
+                  path: |
+                      .ci-diagnostics/
+                      IGinX/.ci-diagnostics/
+                  include-hidden-files: true
+                  if-no-files-found: warn
+
     py-session:
+        timeout-minutes: 360
         runs-on: ubuntu-latest
         steps:
+            - name: Record job deadline before setup
+              shell: python
+              env:
+                  CI_JOB_MINUTES: 360
+                  CI_MATRIX: ${{ toJSON(matrix) }}
+                  CI_INPUTS: ${{ toJSON(inputs) }}
+              run: |
+                  import hashlib, json, os, time
+                  matrix = json.loads(os.environ['CI_MATRIX']) or {}
+                  identity = os.environ['CI_MATRIX'] + os.environ['CI_INPUTS'] + 'lints.yml'
+                  with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as output:
+                      print('IGINX_CI_DEADLINE=' + str(time.time() + float(os.environ['CI_JOB_MINUTES']) * 60), file=output)
+                      print('IGINX_CI_DEPTH=0', file=output)
+                      print('IGINX_CI_BACKEND=' + str(matrix.get('DB-name', '')), file=output)
+                      print('IGINX_CI_MATRIX_ID=' + hashlib.sha256(identity.encode()).hexdigest()[:12], file=output)
             - uses: actions/checkout@v5
             - uses: actions/setup-java@v5
               with:
@@ -48,10 +120,21 @@ jobs:
               working-directory: session_py
               run: rm -rf iginx/iginx_pyclient/thrift
             - name: generate py-session thrift
-              run: mvn clean compile -pl thrift,session_py -DskipTests
+              run: python3 .github/scripts/test/run_bounded.py --timeout 900 --label py-session --retry-downloads 2 -- mvn clean compile -pl thrift,session_py -DskipTests
             - name: check py-session difference
               working-directory: session_py
               run: git diff --minimal --exit-code
+
+            - name: Upload timeout diagnostics and timing samples
+              if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: ci-${{ github.job }}-${{ env.IGINX_CI_MATRIX_ID }}-${{ github.run_id }}-${{ github.run_attempt }}
+                  path: |
+                      .ci-diagnostics/
+                      IGinX/.ci-diagnostics/
+                  include-hidden-files: true
+                  if-no-files-found: warn
 
     pull-request-name:
         name: Validate PR title

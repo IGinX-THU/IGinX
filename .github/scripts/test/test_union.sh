@@ -20,32 +20,46 @@
 python -VV
 pwd
 
-cd ..
+cd .. || exit 1
 
-cat ./test/src/test/resources/testTask.txt
+task_file=${IGINX_CI_TASK_FILE:-./test/src/test/resources/testTask.txt}
+cat "$task_file" || exit 1
 
 i=0
 
-while read line
+while IFS= read -r line || [ -n "$line" ]
 do
-  LISTS[$i]=$line
+  line=${line%$'\r'}
+  [ -z "$line" ] && continue
+  LISTS[$i]="$line"
   let i+=1
-done <  ./test/src/test/resources/testTask.txt
+done < "$task_file"
+
+if [ "$i" -eq 0 ]; then
+  echo "No integration tests were selected" >&2
+  exit 1
+fi
 
 echo "test IT name list : "${LISTS[*]}
 
 echo "test IT name list : "${LISTS[*]} > ./test/src/test/resources/testResult.txt
 
-for line in ${LISTS[@]}
+maven_projects=()
+if [ -n "${IGINX_CI_MAVEN_PROJECTS:-}" ]; then
+  maven_projects=(-pl "$IGINX_CI_MAVEN_PROJECTS" -am)
+fi
+
+for line in "${LISTS[@]}"
 do
    echo "test IT name : "$line
    echo "test IT name : "$line >> ./test/src/test/resources/testResult.txt
-   mvn test -q -Dtest=$line -DfailIfNoTests=false  -P-format
+   python .github/scripts/test/run_bounded.py --timeout "${IGINX_CI_IT_TIMEOUT:-3600}" --label "$line" --retry-downloads 2 -- mvn test -q "${maven_projects[@]}" "-Dtest=$line" -DfailIfNoTests=false -P-format
+   rc=$?
 
-   if [ $? -ne 0 ];then
-     echo " test  -- Faile  : "$?
-     echo " test  -- Faile  : "$? >> ./test/src/test/resources/testResult.txt
-     exit 1
+   if [ $rc -ne 0 ];then
+     echo " test  -- Faile  : "$rc
+     echo " test  -- Faile  : "$rc >> ./test/src/test/resources/testResult.txt
+     exit "$rc"
    else
      echo " test  -- Success !"
      echo " test  -- Success !" >> ./test/src/test/resources/testResult.txt

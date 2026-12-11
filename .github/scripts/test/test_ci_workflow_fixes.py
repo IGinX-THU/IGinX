@@ -1,0 +1,104 @@
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+import zipfile
+
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+class CiWorkflowFixesTests(unittest.TestCase):
+    def test_neo4j_windows_setup_does_not_depend_on_unzip(self):
+        action = (REPO_ROOT / ".github/actions/setup/neo4j/action.yml").read_text(encoding="utf-8")
+        self.assertNotRegex(action, r"\bunzip\b")
+        self.assertIn("tar.exe -xf jdk.zip -C jdk17_temp", action)
+        self.assertIn("Expand-Archive", action)
+
+    @unittest.skipUnless(os.name == "nt", "Windows native tar.exe zip extraction check")
+    def test_windows_native_tar_extracts_jdk_style_zip(self):
+        tar_exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "tar.exe"
+        self.assertTrue(tar_exe.exists(), f"Expected built-in bsdtar at {tar_exe}")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            archive = tmp_path / "jdk.zip"
+            with zipfile.ZipFile(archive, "w") as zf:
+                zf.writestr("jdk-17.0.9+9/bin/java.exe", "stub-java")
+                zf.writestr("jdk-17.0.9+9/release", 'JAVA_VERSION="17.0.9"\n')
+            extract_dir = tmp_path / "jdk17_temp"
+            extract_dir.mkdir()
+            result = subprocess.run(
+                [str(tar_exe), "-xf", str(archive), "-C", str(extract_dir)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertTrue((extract_dir / "jdk-17.0.9+9" / "bin" / "java.exe").is_file())
+            self.assertIn("17.0.9", (extract_dir / "jdk-17.0.9+9" / "release").read_text(encoding="utf-8"))
+
+    def test_maven_central_mirror_uses_distinct_id(self):
+        mirror_xml = REPO_ROOT / ".github/maven-central-mirror.xml"
+        root = ET.parse(mirror_xml).getroot()
+        ns = {"m": "http://maven.apache.org/SETTINGS/1.0.0"}
+        mirrors = root.findall(".//m:mirror", ns)
+        self.assertEqual(1, len(mirrors))
+        mirror = mirrors[0]
+        self.assertEqual("google-central", mirror.findtext("m:id", namespaces=ns))
+        self.assertEqual("central", mirror.findtext("m:mirrorOf", namespaces=ns))
+        url = mirror.findtext("m:url", namespaces=ns) or ""
+        self.assertTrue(url.startswith("https://maven-central.storage-download.googleapis.com/maven2"))
+
+    def test_project_action_reads_version_from_pom_without_mvn_help_plugin(self):
+        action = (REPO_ROOT / ".github/actions/project/action.yml").read_text(encoding="utf-8")
+        self.assertNotIn("help:evaluate", action)
+        self.assertNotRegex(action, r"\bmvn\b")
+
+        root = ET.parse(REPO_ROOT / "pom.xml").getroot()
+        m = re.match(r"(\{[^}]+\})", root.tag)
+        ns = m.group(1) if m else ""
+        props_elem = root.find(f"{ns}properties")
+        props = {
+            child.tag[len(ns):]: (child.text or "").strip()
+            for child in (props_elem if props_elem is not None else ())
+        }
+        version = (root.findtext(f"{ns}version") or "").strip()
+        for _ in range(5):
+            resolved = re.sub(r"\$\{([^}]+)\}", lambda x: props.get(x.group(1), x.group(0)), version)
+            if resolved == version:
+                break
+            version = resolved
+        self.assertTrue(version)
+        self.assertNotIn("${", version)
+
+    def test_pr_ci_workflows_wrap_every_maven_step_with_run_bounded(self):
+        files = [
+            ".github/workflows/restart-test.yml",
+            ".github/workflows/unit-mds.yml",
+            ".github/workflows/unit-test.yml",
+            ".github/workflows/DB-CE.yml",
+            ".github/workflows/standalone-test.yml",
+            ".github/workflows/standalone-test-no-optimizer.yml",
+            ".github/workflows/case-regression.yml",
+            ".github/workflows/cluster-test.yml",
+            ".github/workflows/free-thread-test.yml",
+            ".github/workflows/remote-test.yml",
+            ".github/workflows/assembly-test.yml",
+            ".github/workflows/tpc-h.yml",
+            ".github/workflows/lints.yml",
+            ".github/actions/tpchSingleTest/action.yml",
+            ".github/scripts/test/test_union.sh",
+        ]
+        for rel in files:
+            content = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            mvn_lines = [line.strip() for line in content.splitlines() if re.search(r"\bmvn\b", line)]
+            self.assertGreaterEqual(len(mvn_lines), 1, f"Expected mvn calls in {rel}")
+            for line in mvn_lines:
+                self.assertIn("run_bounded.py", line, f"Unwrapped mvn command in {rel}: {line}")
+                self.assertIn("--retry-downloads", line, f"Missing --retry-downloads in {rel}: {line}")
+
+if __name__ == "__main__":
+    unittest.main()

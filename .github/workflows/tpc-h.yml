@@ -58,6 +58,21 @@ jobs:
         timeout-minutes: ${{ contains(fromJSON(inputs.long-timeout-matrix), matrix.DB-name) && 360 || 60 }}
         runs-on: ${{ matrix.os }}
         steps:
+            - name: Record job deadline before setup
+              shell: python
+              env:
+                  CI_JOB_MINUTES: ${{ contains(fromJSON(inputs.long-timeout-matrix), matrix.DB-name) && 360 || 60 }}
+                  CI_MATRIX: ${{ toJSON(matrix) }}
+                  CI_INPUTS: ${{ toJSON(inputs) }}
+              run: |
+                  import hashlib, json, os, time
+                  matrix = json.loads(os.environ['CI_MATRIX']) or {}
+                  identity = os.environ['CI_MATRIX'] + os.environ['CI_INPUTS'] + 'tpc-h.yml'
+                  with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as output:
+                      print('IGINX_CI_DEADLINE=' + str(time.time() + float(os.environ['CI_JOB_MINUTES']) * 60), file=output)
+                      print('IGINX_CI_DEPTH=0', file=output)
+                      print('IGINX_CI_BACKEND=' + str(matrix.get('DB-name', '')), file=output)
+                      print('IGINX_CI_MATRIX_ID=' + hashlib.sha256(identity.encode()).hexdigest()[:12], file=output)
             - name: Get New Version IGinX
               uses: actions/checkout@v5
             - name: Get Old Version IGinX
@@ -115,12 +130,12 @@ jobs:
 
             - name: Install New IGinX with Maven
               shell: bash
-              run: mvn clean package -DskipTests -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 900 --label tpch-new-package --retry-downloads 2 -- mvn clean package -DskipTests -P-format
 
             - name: Install Old IGinX with Maven
               working-directory: IGinX
               shell: bash
-              run: mvn clean package -DskipTests -P-format
+              run: python "${GITHUB_WORKSPACE}/.github/scripts/test/run_bounded.py" --timeout 900 --label tpch-old-package --retry-downloads 2 -- mvn clean package -DskipTests -P-format
 
             - name: Change New IGinX Config
               uses: ./.github/actions/confWriter
@@ -228,6 +243,17 @@ jobs:
                   name: tpch-costs-${{ matrix.java }}-${{ matrix.python-version }}-${{ matrix.os }}-${{ matrix.metadata }}-${{ matrix.DB-name }}-${{ matrix.close-optimizer }}
                   path: tpch-costs-*.txt
                   if-no-files-found: error
+
+            - name: Upload timeout diagnostics and timing samples
+              if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: ci-${{ github.job }}-${{ env.IGINX_CI_MATRIX_ID }}-${{ github.run_id }}-${{ github.run_attempt }}
+                  path: |
+                      .ci-diagnostics/
+                      IGinX/.ci-diagnostics/
+                  include-hidden-files: true
+                  if-no-files-found: warn
 
     TPC-H-Collect:
         needs: TPC-H-Test

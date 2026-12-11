@@ -1,0 +1,79 @@
+name: PR716 CI acceptance
+
+on:
+    workflow_call:
+        outputs:
+            methods:
+                value: ${{ jobs.acceptance.outputs.methods }}
+            count:
+                value: ${{ jobs.acceptance.outputs.count }}
+
+jobs:
+    acceptance:
+        runs-on: windows-latest
+        timeout-minutes: 90
+        outputs:
+            methods: ${{ steps.verify.outputs.methods }}
+            count: ${{ steps.verify.outputs.count }}
+        steps:
+            - name: Record deadline before setup
+              shell: python
+              run: |
+                  import os, time
+                  with open(os.environ['GITHUB_ENV'], 'a') as output:
+                      print('IGINX_CI_DEADLINE=' + str(time.time() + 90 * 60), file=output)
+                      print('IGINX_CI_DEPTH=0', file=output)
+            - uses: actions/checkout@v5
+            - uses: actions/setup-java@v5
+              with:
+                  java-version: 8
+                  distribution: temurin
+                  cache: maven
+            - uses: actions/setup-python@v5
+              with:
+                  python-version: "3.11"
+            - name: Compile the fixed acceptance reactor without running tests
+              shell: bash
+              run: |
+                  python .github/scripts/test/run_bounded.py --timeout 1200 --label bundled-dependencies --retry-downloads 2 -- mvn -B -P-format -pl dependency -am -DskipTests install
+                  python .github/scripts/test/run_bounded.py --timeout 1200 --label compile --retry-downloads 2 -- mvn -B -P-format -pl dependency,test -am -DskipTests test-compile
+            - name: Run the three selected acceptance methods
+              shell: bash
+              run: |
+                  python .github/scripts/test/run_selected_check.py ci_integration_acceptance.CiIntegrationTests.test_nested_timeout_preserves_code_and_stack target/pr716/reports/TEST-nested.xml
+                  python .github/scripts/test/run_selected_check.py test_run_bounded.DeadlineTests.test_central_rate_limit_uses_mirror_but_assertions_do_not_retry target/pr716/reports/TEST-retry.xml
+                  python .github/scripts/test/run_selected_check.py ci_integration_acceptance.CiIntegrationTests.test_empty_repository_supports_offline_nested_maven target/pr716/reports/TEST-offline.xml
+            - name: Verify exact selected tests
+              id: verify
+              shell: bash
+              run: python .github/scripts/test/pr716_checks.py verify d target/pr716/reports
+            - name: Record the tested tree
+              if: always()
+              shell: bash
+              run: |
+                  mkdir -p target/pr716
+                  git rev-parse HEAD > target/pr716/merge-sha.txt
+                  git rev-parse HEAD^{tree} > target/pr716/tree-sha.txt
+            - name: Upload real JVM diagnostics and test evidence
+              if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: pr716-d-${{ github.run_id }}-${{ github.run_attempt }}
+                  include-hidden-files: true
+                  path: |
+                      .ci-diagnostics/
+                      target/pr716/
+                  if-no-files-found: error
+            - name: Download the uploaded evidence
+              uses: actions/download-artifact@v4
+              with:
+                  name: pr716-d-${{ github.run_id }}-${{ github.run_attempt }}
+                  path: target/downloaded-evidence
+            - name: Verify the uploaded hung JVM stack is readable
+              shell: python
+              run: |
+                  from pathlib import Path
+                  root = Path('target/downloaded-evidence')
+                  stacks = list(root.rglob('jstack-*.txt'))
+                  assert any('BoundedProcessIT.runWorkload' in path.read_text(encoding='utf-8') for path in stacks), 'Missing hung IT stack in downloaded artifact'
+                  assert list(root.rglob('controller-timeout.xml')), 'Missing Controller timeout evidence'

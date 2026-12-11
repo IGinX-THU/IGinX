@@ -36,6 +36,9 @@ import cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
 import cn.edu.tsinghua.iginx.utils.ShellRunner;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.*;
 import org.junit.Test;
 import org.slf4j.Logger;
@@ -394,16 +397,35 @@ public class Controller {
     ConfLoader testConfLoader = new ConfLoader(CONFIG_FILE);
     testConfLoader.loadTestConf();
 
-    ShellRunner shellRunner = new ShellRunner();
-    TestEnvironmentController envir = new TestEnvironmentController();
-
-    // set the task list
-    envir.setTestTasks(
+    runSelectedTests(
         testConfLoader
             .getTaskMap()
-            .get(StorageEngineType.valueOf(testConfLoader.getStorageType(false).toLowerCase())),
-        TEST_TASK_FILE);
-    // run the test together
-    shellRunner.runShellCommand(MVN_RUN_TEST);
+            .get(StorageEngineType.valueOf(testConfLoader.getStorageType(false).toLowerCase())));
+  }
+
+  public void runSelectedTests(List<String> tests) throws Exception {
+    String taskFile = System.getenv("IGINX_CI_TASK_FILE");
+    if (taskFile == null) taskFile = TEST_TASK_FILE;
+    Files.write(Paths.get(taskFile), tests, StandardCharsets.UTF_8);
+    runTestScript(new ShellRunner());
+  }
+
+  private void runTestScript(ShellRunner shellRunner) throws Exception {
+    try {
+      shellRunner.runShellCommand(MVN_RUN_TEST);
+    } catch (ShellRunner.ShellCommandException e) {
+      String taskFile = System.getenv("IGINX_CI_TASK_FILE");
+      if (taskFile == null) taskFile = TEST_TASK_FILE;
+      String tests =
+          String.join(", ", Files.readAllLines(Paths.get(taskFile), StandardCharsets.UTF_8));
+      throw new AssertionError(
+          "Controller "
+              + (e.getExitCode() == 124 ? "timeout" : "failure")
+              + ": exit code "
+              + e.getExitCode()
+              + "; tests: "
+              + tests,
+          e);
+    }
   }
 }
