@@ -50,6 +50,7 @@ jobs:
                   DB-name: PostgreSQL
                   Metadata: etcd
             - uses: ./.github/actions/iginxRunner
+              id: server
             - name: Verify configured Quartz scheduling and the 1.4 second overrun
               shell: bash -el {0}
               run: |
@@ -59,19 +60,27 @@ jobs:
                   python .github/scripts/test/pr716_checks.py verify c2 core/target/surefire-reports "$method"
                   cp core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.transform.exec.TransformTimeoutAndOverlapTest.xml "target/pr716/reports/TEST-$method.xml"
             - name: Verify real Python cancellation and blocked PostgreSQL boundaries
+              if: ${{ !cancelled() && steps.server.outcome == 'success' }}
               shell: bash -el {0}
               run: |
+                  failures=0
                   for method in sqlDeadlineDuringPythonCallDiscardsItsLateOutput mixedStageKeepsFinitePythonBudget manualCancelWaitsForPythonExit blockedSqlCancelsBeforeLockRelease sqlRequestDeadlineCancelsBlockedBackendWhileLockRemainsHeld omittedSqlTimeoutRemainsUnlimitedUntilTheLockIsReleased transformSqlDeadlineStopsBlockedQueryBeforePublishingFailure; do
-                    python .github/scripts/test/run_bounded.py --timeout 300 --label "$method" --retry-downloads 2 -- mvn -B -P-format -pl test -am "-Dtest=TransformIT#$method" -DfailIfNoTests=false test
-                    python .github/scripts/test/pr716_checks.py verify c2 test/target/surefire-reports "$method"
-                    cp test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.func.udf.TransformIT.xml "target/pr716/reports/TEST-$method.xml"
+                    if python .github/scripts/test/run_bounded.py --timeout 300 --label "$method" --retry-downloads 2 -- mvn -B -P-format -pl test -am "-Dtest=TransformIT#$method" -DfailIfNoTests=false test; then
+                      python .github/scripts/test/pr716_checks.py verify c2 test/target/surefire-reports "$method" || failures=$((failures + 1))
+                    else
+                      failures=$((failures + 1))
+                    fi
+                    cp test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.func.udf.TransformIT.xml "target/pr716/reports/TEST-$method.xml" || failures=$((failures + 1))
                   done
+                  test "$failures" -eq 0
             - name: Run cumulative worker, Python and scheduler regressions
+              if: ${{ !cancelled() && steps.server.outcome == 'success' }}
               shell: bash -el {0}
               run: |
                   python .github/scripts/test/run_bounded.py --timeout 360 --label cumulative-core --retry-downloads 2 -- mvn -B -P-format -pl core -am '-Dtest=AbstractTaskThreadPoolExecutorTest,ThreadInterpreterManagerTest,RequestExecutionTest,TransformTimeoutAndOverlapTest,PemjaWorkerTimeoutTest' -DfailIfNoTests=false test
                   python .github/scripts/test/pr716_checks.py classes core/target/surefire-reports AbstractTaskThreadPoolExecutorTest ThreadInterpreterManagerTest RequestExecutionTest TransformTimeoutAndOverlapTest PemjaWorkerTimeoutTest
             - name: Verify exact selected methods and results
+              if: ${{ !cancelled() && steps.server.outcome == 'success' }}
               id: verify
               run: python .github/scripts/test/pr716_checks.py verify c2 target/pr716/reports
             - name: Stop the server

@@ -97,15 +97,16 @@ public final class TransformExecution {
   }
 
   public String getCancellation() {
-    return cancellation;
-  }
-
-  public void check() throws TransformException {
+    // Managed Python workers poll this accessor while their call is still running.
     for (RequestExecution request : sqlRequests) {
       String reason = request.getCancellation();
       if (reason != null) cancel(reason);
     }
-    String message = cancellation;
+    return cancellation;
+  }
+
+  public void check() throws TransformException {
+    String message = getCancellation();
     if (message != null) throw new TransformException(message);
   }
 }

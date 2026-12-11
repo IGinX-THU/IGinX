@@ -16,6 +16,12 @@ spec.loader.exec_module(runner)
 
 
 class DeadlineTests(unittest.TestCase):
+    def setUp(self):
+        # A simulated mirror failure must not change the next real GitHub Actions step.
+        export_environment = patch.dict(os.environ, {"GITHUB_ENV": ""})
+        export_environment.start()
+        self.addCleanup(export_environment.stop)
+
     def test_short_long_and_exhausted_parent_budgets(self):
         for parent_seconds, cap, sleep_seconds, expected in (
                 (0.4, 3600, 30, 124), (60, 0.4, 30, 124), (60, 10, 0, 0), (-1, 3600, 0, 124)):
