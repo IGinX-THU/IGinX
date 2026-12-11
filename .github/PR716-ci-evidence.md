@@ -6,11 +6,11 @@ Every bounded invocation records its OS, backend, label, elapsed time, effective
 
 Historical observations from [run 48538118711](https://github.com/IGinX-THU/IGinX/actions/runs/48538118711), head `8601ed29375b37a7c4f1bb791f92b9e0e0a19bd9`:
 
-| OS / backend | Test | Evidence | Observation |
-| --- | --- | --- | --- |
+|    OS / backend    |     Test     |                                             Evidence                                             |                                                                                  Observation                                                                                  |
+|--------------------|--------------|--------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | Windows / VectorDB | SQLSessionIT | [job 149649533186](https://github.com/IGinX-THU/IGinX/actions/runs/48538118711/job/149649533186) | Started at 01:14:03 UTC on December 11; wrapper killed it at 01:29:03 under the old 900-second cap. The outer Controller failed. This is a timeout, not a completed duration. |
-| Windows / Oracle | SQLSessionIT | [job 149649535072](https://github.com/IGinX-THU/IGinX/actions/runs/48538118711/job/149649535072) | 64 tests, no failures/errors/skips; test body 245.981 seconds. One sample. |
-| Windows / Oracle | TransformIT | Same Oracle job | 48 tests, no failures/errors, 2 skips; test body 428.491 seconds. This is historical timing only, not the acceptance evidence for this change. |
+| Windows / Oracle   | SQLSessionIT | [job 149649535072](https://github.com/IGinX-THU/IGinX/actions/runs/48538118711/job/149649535072) | 64 tests, no failures/errors/skips; test body 245.981 seconds. One sample.                                                                                                    |
+| Windows / Oracle   | TransformIT  | Same Oracle job                                                                                  | 48 tests, no failures/errors, 2 skips; test body 428.491 seconds. This is historical timing only, not the acceptance evidence for this change.                                |
 
 These samples cannot establish a cross-backend p95 or show that 3600 seconds suits every backend. C2's full matrix must supply additional samples and any further adjustment. Setup, compilation and JVM startup also consume the enclosing budget.
 
