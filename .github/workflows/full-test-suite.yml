@@ -1,8 +1,7 @@
 name: Full Test Suite
+run-name: "PR716 diagnostic: Dameng read-only on C1 and C2"
 
 on:
-    schedule:
-        - cron: "0 0 * * 0" # every Sunday
     workflow_dispatch:
 
 concurrency:
@@ -10,23 +9,18 @@ concurrency:
     cancel-in-progress: true
 
 jobs:
-    ci-regression:
-        uses: ./.github/workflows/pr716-ci.yml
-    cancellation-regression:
-        uses: ./.github/workflows/pr716-transform.yml
-    unit-test:
-        uses: ./.github/workflows/unit-test.yml
-    unit-mds:
-        uses: ./.github/workflows/unit-mds.yml
-    case-regression:
-        uses: ./.github/workflows/case-regression.yml
-    standalone-test:
-        uses: ./.github/workflows/standalone-test.yml
-    standalone-test-pushdown:
-        uses: ./.github/workflows/standalone-test-no-optimizer.yml
-    db-ce:
+    compare:
+        strategy:
+            fail-fast: false
+            matrix:
+                revision:
+                    - "86371a04e853f054fd27d9350ea18722e4a2fbd2"
+                    - "308e810ff77509d395955fe3c239c1062a3ee402"
         uses: ./.github/workflows/DB-CE.yml
-    remote-test:
-        uses: ./.github/workflows/remote-test.yml
-    assembly-test:
-        uses: ./.github/workflows/assembly-test.yml
+        with:
+            checkout-ref: ${{ matrix.revision }}
+            os-matrix: '["ubuntu-latest"]'
+            metadata-matrix: '["zookeeper"]'
+            db-matrix: '["Dameng"]'
+            test-way-matrix: '["testReadOnly"]'
+            functest: ""

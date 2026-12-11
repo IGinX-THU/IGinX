@@ -2,6 +2,14 @@ name: "Capacity-Expansion-Test"
 on:
     workflow_call:
         inputs:
+            checkout-ref:
+                type: string
+                required: false
+                default: ""
+            test-way-matrix:
+                type: string
+                required: false
+                default: '["oriHasDataExpHasData", "oriNoDataExpNoData", "oriHasDataExpNoData", "oriNoDataExpHasData", "testReadOnly"]'
             java-matrix:
                 description: "The java version to run the test on"
                 type: string
@@ -54,12 +62,7 @@ jobs:
                 os: ${{ fromJSON(inputs.os-matrix) }}
                 metadata: ${{ fromJSON(inputs.metadata-matrix) }}
                 DB-name: ${{ fromJSON(inputs.db-matrix) }}
-                test-way:
-                    - "oriHasDataExpHasData"
-                    - "oriNoDataExpNoData"
-                    - "oriHasDataExpNoData"
-                    - "oriNoDataExpHasData"
-                    - "testReadOnly"
+                test-way: ${{ fromJSON(inputs.test-way-matrix) }}
         runs-on: ${{ matrix.os }}
         env:
             METADATA_STORAGE: ${{ matrix.metadata }}
@@ -80,6 +83,14 @@ jobs:
                       print('IGINX_CI_BACKEND=' + str(matrix.get('DB-name', '')), file=output)
                       print('IGINX_CI_MATRIX_ID=' + hashlib.sha256(identity.encode()).hexdigest()[:12], file=output)
             - uses: actions/checkout@v5
+              with:
+                  ref: ${{ inputs.checkout-ref || github.sha }}
+            - name: Record compared source tree
+              shell: bash
+              run: |
+                  mkdir -p .ci-diagnostics
+                  git rev-parse HEAD > .ci-diagnostics/tested-sha.txt
+                  git rev-parse HEAD^{tree} > .ci-diagnostics/tested-tree.txt
             - name: Environment dependence
               uses: ./.github/actions/dependence
               with:
@@ -141,6 +152,7 @@ jobs:
               run: python .github/scripts/test/run_bounded.py --timeout 300 --label dbce-clear-history --retry-downloads 2 -- mvn test -q -Dtest=${{ matrix.DB-name }}HistoryDataGenerator#clearHistoryData -DfailIfNoTests=false -P-format
 
             - name: ${{ matrix.test-way }} Normal IT
+              if: inputs.functest != ''
               shell: bash -el {0}
               run: python .github/scripts/test/run_bounded.py --timeout 14400 --label dbce-normal-it --retry-downloads 2 -- mvn test -q -Dtest=${{ inputs.functest }} -DfailIfNoTests=false -P-format
 
@@ -168,5 +180,7 @@ jobs:
                   path: |
                       .ci-diagnostics/
                       IGinX/.ci-diagnostics/
+                      test/target/surefire-reports/
+                      iginx-*.log
                   include-hidden-files: true
                   if-no-files-found: warn
