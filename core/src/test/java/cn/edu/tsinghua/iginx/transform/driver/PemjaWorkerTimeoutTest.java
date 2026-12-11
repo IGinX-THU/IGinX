@@ -26,6 +26,7 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.function.manager.ThreadInterpreterManager;
+import cn.edu.tsinghua.iginx.engine.shared.function.udf.utils.CheckUtils;
 import cn.edu.tsinghua.iginx.thrift.DataFlowType;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.thrift.TaskType;
@@ -117,6 +118,9 @@ public class PemjaWorkerTimeoutTest {
               .build());
       try {
         PythonInterpreter interpreter = ThreadInterpreterManager.getInterpreter();
+        assertTrue(
+            CheckUtils.importCheck(temporary.getRoot().toPath().resolve(module + ".py").toString())
+                .isEmpty());
         interpreter.exec("import " + module);
         CollectionWriter output = new CollectionWriter();
         PemjaWorker downstream = new PemjaWorker("second", module, "Probe", interpreter, output);
