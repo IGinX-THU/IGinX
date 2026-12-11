@@ -64,6 +64,21 @@ jobs:
         env:
             METADATA_STORAGE: ${{ matrix.metadata }}
         steps:
+            - name: Record job deadline before setup
+              shell: python
+              env:
+                  CI_JOB_MINUTES: ${{ inputs.timeout-minutes }}
+                  CI_MATRIX: ${{ toJSON(matrix) }}
+                  CI_INPUTS: ${{ toJSON(inputs) }}
+              run: |
+                  import hashlib, json, os, time
+                  matrix = json.loads(os.environ['CI_MATRIX']) or {}
+                  identity = os.environ['CI_MATRIX'] + os.environ['CI_INPUTS'] + 'DB-CE.yml'
+                  with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as output:
+                      print('IGINX_CI_DEADLINE=' + str(time.time() + float(os.environ['CI_JOB_MINUTES']) * 60), file=output)
+                      print('IGINX_CI_DEPTH=0', file=output)
+                      print('IGINX_CI_BACKEND=' + str(matrix.get('DB-name', '')), file=output)
+                      print('IGINX_CI_MATRIX_ID=' + hashlib.sha256(identity.encode()).hexdigest()[:12], file=output)
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -97,7 +112,7 @@ jobs:
             - name: Install IGinX with Maven
               shell: bash
               run: |
-                  mvn clean package -DskipTests -P-format -q
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label dbce-package --retry-downloads 2 -- mvn clean package -DskipTests -P-format -q
 
             - name: Change IGinX config
               uses: ./.github/actions/confWriter
@@ -112,22 +127,22 @@ jobs:
 
             - name: Write DB history data
               shell: bash -el {0}
-              run: mvn test -q -Dtest=${{ matrix.DB-name }}HistoryDataGenerator#${{ matrix.test-way }} -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 900 --label dbce-history-data --retry-downloads 2 -- mvn test -q -Dtest=${{ matrix.DB-name }}HistoryDataGenerator#${{ matrix.test-way }} -DfailIfNoTests=false -P-format
 
             - name: Start IGinX
               uses: ./.github/actions/iginxRunner
 
             - name: ${{ matrix.test-way }} IT
               shell: bash -el {0}
-              run: mvn test -q -Dtest=${{ matrix.DB-name }}CapacityExpansionIT#${{ matrix.test-way }} -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 1800 --label dbce-expansion-it --retry-downloads 2 -- mvn test -q -Dtest=${{ matrix.DB-name }}CapacityExpansionIT#${{ matrix.test-way }} -DfailIfNoTests=false -P-format
 
             - name: Clear history data
               shell: bash
-              run: mvn test -q -Dtest=${{ matrix.DB-name }}HistoryDataGenerator#clearHistoryData -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 300 --label dbce-clear-history --retry-downloads 2 -- mvn test -q -Dtest=${{ matrix.DB-name }}HistoryDataGenerator#clearHistoryData -DfailIfNoTests=false -P-format
 
             - name: ${{ matrix.test-way }} Normal IT
               shell: bash -el {0}
-              run: mvn test -q -Dtest=${{ inputs.functest }} -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 14400 --label dbce-normal-it --retry-downloads 2 -- mvn test -q -Dtest=${{ inputs.functest }} -DfailIfNoTests=false -P-format
 
             - name: Show IGinX log
               if: always()
@@ -144,3 +159,14 @@ jobs:
               with:
                   files: ./**/target/site/jacoco/jacoco.xml
                   name: codecov
+
+            - name: Upload timeout diagnostics and timing samples
+              if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: ci-${{ github.job }}-${{ env.IGINX_CI_MATRIX_ID }}-${{ github.run_id }}-${{ github.run_attempt }}
+                  path: |
+                      .ci-diagnostics/
+                      IGinX/.ci-diagnostics/
+                  include-hidden-files: true
+                  if-no-files-found: warn

@@ -54,6 +54,21 @@ jobs:
                 DB-name: ${{ fromJSON(inputs.db-matrix) }}
         runs-on: ${{ matrix.os }}
         steps:
+            - name: Record job deadline before setup
+              shell: python
+              env:
+                  CI_JOB_MINUTES: ${{ inputs.timeout-minutes }}
+                  CI_MATRIX: ${{ toJSON(matrix) }}
+                  CI_INPUTS: ${{ toJSON(inputs) }}
+              run: |
+                  import hashlib, json, os, time
+                  matrix = json.loads(os.environ['CI_MATRIX']) or {}
+                  identity = os.environ['CI_MATRIX'] + os.environ['CI_INPUTS'] + 'remote-test.yml'
+                  with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as output:
+                      print('IGINX_CI_DEADLINE=' + str(time.time() + float(os.environ['CI_JOB_MINUTES']) * 60), file=output)
+                      print('IGINX_CI_DEPTH=0', file=output)
+                      print('IGINX_CI_BACKEND=' + str(matrix.get('DB-name', '')), file=output)
+                      print('IGINX_CI_MATRIX_ID=' + hashlib.sha256(identity.encode()).hexdigest()[:12], file=output)
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -91,7 +106,7 @@ jobs:
             - name: Install IGinX with Maven
               shell: bash
               run: |
-                  mvn clean package -DskipTests -P-format -q
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label remote-package --retry-downloads 2 -- mvn clean package -DskipTests -P-format -q
 
             - if: runner.os == 'Windows'
               name: Build & Run Client image
@@ -136,10 +151,21 @@ jobs:
             - name: Run Tests
               shell: bash -el {0}
               run: |
-                  mvn test -q -Dtest=${FUNCTEST} -DfailIfNoTests=false -P-format
+                  python .github/scripts/test/run_bounded.py --timeout 1800 --label remote-tests --retry-downloads 2 -- mvn test -q -Dtest=${FUNCTEST} -DfailIfNoTests=false -P-format
 
             - name: Show IGinX log
               if: always()
               shell: bash
               run: |
                   cat iginx-*.log
+
+            - name: Upload timeout diagnostics and timing samples
+              if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: ci-${{ github.job }}-${{ env.IGINX_CI_MATRIX_ID }}-${{ github.run_id }}-${{ github.run_attempt }}
+                  path: |
+                      .ci-diagnostics/
+                      IGinX/.ci-diagnostics/
+                  include-hidden-files: true
+                  if-no-files-found: warn

@@ -32,6 +32,21 @@ jobs:
                 os: ${{ fromJSON(inputs.os-matrix) }}
         runs-on: ${{ matrix.os }}
         steps:
+            - name: Record job deadline before setup
+              shell: python
+              env:
+                  CI_JOB_MINUTES: 30
+                  CI_MATRIX: ${{ toJSON(matrix) }}
+                  CI_INPUTS: ${{ toJSON(inputs) }}
+              run: |
+                  import hashlib, json, os, time
+                  matrix = json.loads(os.environ['CI_MATRIX']) or {}
+                  identity = os.environ['CI_MATRIX'] + os.environ['CI_INPUTS'] + 'assembly-test.yml'
+                  with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as output:
+                      print('IGINX_CI_DEADLINE=' + str(time.time() + float(os.environ['CI_JOB_MINUTES']) * 60), file=output)
+                      print('IGINX_CI_DEPTH=0', file=output)
+                      print('IGINX_CI_BACKEND=' + str(matrix.get('DB-name', '')), file=output)
+                      print('IGINX_CI_MATRIX_ID=' + hashlib.sha256(identity.encode()).hexdigest()[:12], file=output)
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -40,7 +55,7 @@ jobs:
                   java: ${{ matrix.java }}
 
             - name: assembly include package
-              run: mvn clean package -D skipTests -P-format -P release
+              run: python .github/scripts/test/run_bounded.py --timeout 900 --label assembly-package --retry-downloads 2 -- mvn clean package -D skipTests -P-format -P release
 
             - name: Setup Platform Dependence
               id: platform
@@ -84,7 +99,7 @@ jobs:
 
             - name: Run Tests
               shell: bash -el {0}
-              run: mvn test -Dtest=${{ env.FUNCTEST }} -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 1800 --label assembly-tests --retry-downloads 2 -- mvn test -Dtest=${{ env.FUNCTEST }} -DfailIfNoTests=false -P-format
 
             - name: Check Whether Logs Contains Error
               shell: bash
@@ -121,3 +136,14 @@ jobs:
             - name: Show Final Workspace Tree
               if: always()
               run: cat final-tree.txt
+
+            - name: Upload timeout diagnostics and timing samples
+              if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: ci-${{ github.job }}-${{ env.IGINX_CI_MATRIX_ID }}-${{ github.run_id }}-${{ github.run_attempt }}
+                  path: |
+                      .ci-diagnostics/
+                      IGinX/.ci-diagnostics/
+                  include-hidden-files: true
+                  if-no-files-found: warn

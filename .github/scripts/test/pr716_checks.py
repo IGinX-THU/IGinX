@@ -43,6 +43,11 @@ POOL_TEST = "cn.edu.tsinghua.iginx.engine.physical.AbstractTaskThreadPoolExecuto
 ETCD_TEST = "cn.edu.tsinghua.iginx.integration.mds.ETCDSyncProtocolTest"
 # Each subsequent PR adds its own manifest and execution steps.
 EXPECTED = {
+    "d": {
+        "ci_integration_acceptance.CiIntegrationTests#test_nested_timeout_preserves_code_and_stack",
+        "test_run_bounded.DeadlineTests#test_central_rate_limit_uses_mirror_but_assertions_do_not_retry",
+        "ci_integration_acceptance.CiIntegrationTests#test_empty_repository_supports_offline_nested_maven",
+    },
     "b1": {
         ETCD_TEST + "#proposalWrittenBeforeWatchRegistrationIsDelivered",
         ETCD_TEST + "#voteWrittenBeforeWatchRegistrationIsDelivered",

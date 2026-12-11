@@ -481,6 +481,7 @@
                                     <exclude>**/test/resources/**</exclude>
                                     <exclude>**/requirements.txt</exclude>
                                     <exclude>**/constraints.txt</exclude>
+                                    <exclude>**/.ci-diagnostics/**</exclude>
                                 </excludes>
                             </licenseSet>
                         </licenseSets>

@@ -26,6 +26,19 @@ import java.util.Arrays;
 
 public class ShellRunner {
 
+  public static class ShellCommandException extends Exception {
+    private final int exitCode;
+
+    public ShellCommandException(String command, int exitCode, String output) {
+      super("Command " + command + " exited with code " + exitCode + "\n" + output);
+      this.exitCode = exitCode;
+    }
+
+    public int getExitCode() {
+      return exitCode;
+    }
+  }
+
   // to run .sh script on WindowsOS in github action tests
   // bash.exe path in action windows runners
   public static final String BASH_PATH = "C:/Program Files/Git/bin/bash.exe";
@@ -42,15 +55,18 @@ public class ShellRunner {
       builder.redirectErrorStream(true);
       p = builder.start();
       BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
+      java.util.ArrayDeque<String> tail = new java.util.ArrayDeque<>();
       String line;
       while ((line = br.readLine()) != null) {
         System.out.println(line);
+        if (tail.size() == 20) tail.removeFirst();
+        tail.addLast(line);
       }
 
       int status = p.waitFor();
       System.err.printf("runShellCommand: %s, status: %s%n, %s%n", command, p.exitValue(), status);
       if (p.exitValue() != 0) {
-        throw new Exception("tests fail!");
+        throw new ShellCommandException(command, status, String.join("\n", tail));
       }
     } finally {
       if (p != null) {

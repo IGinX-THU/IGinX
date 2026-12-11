@@ -49,3 +49,5 @@ hs_err_pid*
 
 **/.flattened-pom.xml
 /dependency/src/main/resources/dameng-jdbc-1.8-SNAPSHOT.jar
+# CI diagnostics survive Maven clean and are uploaded by Actions.
+.ci-diagnostics/

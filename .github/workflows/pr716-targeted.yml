@@ -8,12 +8,16 @@ on:
                 required: true
         outputs:
             methods:
-                value: ${{ jobs.targeted.outputs.methods }}
+                value: ${{ jobs.targeted.outputs.methods || jobs.ci.outputs.methods }}
             count:
-                value: ${{ jobs.targeted.outputs.count }}
+                value: ${{ jobs.targeted.outputs.count || jobs.ci.outputs.count }}
 
 jobs:
+    ci:
+        if: inputs.part == 'd'
+        uses: ./.github/workflows/pr716-ci.yml
     targeted:
+        if: inputs.part != 'd'
         runs-on: ubuntu-latest
         timeout-minutes: 30
         outputs:
