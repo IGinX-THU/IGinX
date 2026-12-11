@@ -46,6 +46,9 @@ public interface DatabaseStrategy {
    */
   Connection getConnection(String databaseName);
 
+  /** Discard a failed lease without interrupting other borrowed connections. */
+  void evictConnection(String databaseName, Connection connection);
+
   /**
    * 关闭数据库连接
    *

@@ -34,6 +34,7 @@ import java.sql.Statement;
 import java.util.Collections;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -66,14 +67,36 @@ public final class RequestJdbc {
         : new RequestJdbc(connection, execution).proxy;
   }
 
+  private interface LeaseControl {
+    void discard(Consumer<Connection> discard) throws SQLException;
+  }
+
+  /** Retire this lease while serializing with cancellation and return to its pool. */
+  public static void discard(Connection connection, Consumer<Connection> discard)
+      throws SQLException {
+    if (connection instanceof LeaseControl) {
+      ((LeaseControl) connection).discard(discard);
+    } else {
+      discard.accept(connection);
+    }
+  }
+
   private Object proxy(Object target, Class<?> type) {
     return Proxy.newProxyInstance(
         RequestJdbc.class.getClassLoader(),
-        new Class<?>[] {type},
+        type == Connection.class
+            ? new Class<?>[] {type, LeaseControl.class}
+            : new Class<?>[] {type},
         (self, method, args) -> invoke(self, target, method, args));
   }
 
   private Object invoke(Object self, Object target, Method method, Object[] args) throws Throwable {
+    if (method.getDeclaringClass() == LeaseControl.class) {
+      @SuppressWarnings("unchecked")
+      Consumer<Connection> discard = (Consumer<Connection>) args[0];
+      close(discard);
+      return null;
+    }
     String name = method.getName();
     if (method.getDeclaringClass() == Object.class) {
       if (name.equals("equals")) return self == args[0];
@@ -152,15 +175,23 @@ public final class RequestJdbc {
   }
 
   private void close() throws SQLException {
+    close(null);
+  }
+
+  private void close(Consumer<Connection> discard) throws SQLException {
     synchronized (cancellationLock) {
       synchronized (operationLock) {
         if (closed) return;
         closed = true;
         try {
-          connection.close();
+          if (discard != null) discard.accept(connection);
         } finally {
-          statements.clear();
-          registration.close();
+          try {
+            connection.close();
+          } finally {
+            statements.clear();
+            registration.close();
+          }
         }
       }
     }

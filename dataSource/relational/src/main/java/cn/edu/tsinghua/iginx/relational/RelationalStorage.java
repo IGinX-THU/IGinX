@@ -65,6 +65,7 @@ import cn.edu.tsinghua.iginx.relational.strategy.DatabaseStrategyFactory;
 import cn.edu.tsinghua.iginx.relational.tools.BinaryShadowUtils;
 import cn.edu.tsinghua.iginx.relational.tools.ColumnField;
 import cn.edu.tsinghua.iginx.relational.tools.FilterTransformer;
+import cn.edu.tsinghua.iginx.relational.tools.JdbcMetadataReader;
 import cn.edu.tsinghua.iginx.relational.tools.QuoteBaseExpressionDecorator;
 import cn.edu.tsinghua.iginx.relational.tools.RelationSchema;
 import cn.edu.tsinghua.iginx.relational.tools.SqlStringUtils;
@@ -312,27 +313,29 @@ public class RelationalStorage implements IStorage {
     if (relationalMeta.jdbcNeedQuote()) {
       tablePattern = quote + tablePattern + quote;
     }
-    try (Connection conn = dbStrategy.getConnection(databaseName)) {
-      if (conn == null) {
-        throw new RelationalTaskExecuteFailureException(
-            "cannot connect to database " + databaseName);
-      }
-      DatabaseMetaData databaseMetaData = conn.getMetaData();
-      List<String> tableNames = new ArrayList<>();
-      try (ResultSet rs =
-          databaseMetaData.getTables(
-              databasePattern, schemaPattern, tablePattern, new String[] {"TABLE"})) {
-        while (rs.next()) {
-          String tableName = rs.getString("TABLE_NAME");
-          if (!isDummy) {
-            tableName = reshapeTableNameAfterQuery(tableName, databaseName);
-          }
-          tableNames.add(tableName);
-        }
-      }
-      return tableNames;
-    } catch (SQLException | RelationalTaskExecuteFailureException e) {
-      LOGGER.error("unexpected error: ", e);
+    final String matchedTablePattern = tablePattern;
+    try {
+      return JdbcMetadataReader.read(
+          dbStrategy,
+          databaseName,
+          conn -> {
+            DatabaseMetaData databaseMetaData = conn.getMetaData();
+            List<String> tableNames = new ArrayList<>();
+            try (ResultSet rs =
+                databaseMetaData.getTables(
+                    databasePattern, schemaPattern, matchedTablePattern, new String[] {"TABLE"})) {
+              while (rs.next()) {
+                String tableName = rs.getString("TABLE_NAME");
+                if (!isDummy) {
+                  tableName = reshapeTableNameAfterQuery(tableName, databaseName);
+                }
+                tableNames.add(tableName);
+              }
+            }
+            return tableNames;
+          });
+    } catch (SQLException e) {
+      LOGGER.error("Cannot read tables for database {}", databaseName, e);
       return new ArrayList<>();
     }
   }
@@ -344,32 +347,35 @@ public class RelationalStorage implements IStorage {
     if (!isDummy) {
       tableName = reshapeTableNameBeforeQuery(tableName, databaseName);
     }
-    try (Connection conn = dbStrategy.getConnection(databaseName)) {
-      if (conn == null) {
-        throw new RelationalTaskExecuteFailureException(
-            "cannot connect to database " + databaseName);
-      }
-      List<ColumnField> columnFields = new ArrayList<>();
-      DatabaseMetaData databaseMetaData = conn.getMetaData();
-      try (ResultSet rs =
-          databaseMetaData.getColumns(
-              databasePattern, schemaPattern, tableName, columnNamePattern)) {
-        while (rs.next()) {
-          String columnName = rs.getString("COLUMN_NAME");
-          String columnType = rs.getString("TYPE_NAME");
-          String columnTable = rs.getString("TABLE_NAME");
-          if (!isDummy) {
-            columnTable = reshapeTableNameAfterQuery(columnTable, databaseName);
-          }
-          int columnSize = rs.getInt("COLUMN_SIZE");
-          int decimalDigits = rs.getInt("DECIMAL_DIGITS");
-          columnFields.add(
-              new ColumnField(columnTable, columnName, columnType, columnSize, decimalDigits));
-        }
-      }
-      return columnFields;
-    } catch (SQLException | RelationalTaskExecuteFailureException e) {
-      LOGGER.error("unexpected error: ", e);
+    final String matchedTableName = tableName;
+    try {
+      return JdbcMetadataReader.read(
+          dbStrategy,
+          databaseName,
+          conn -> {
+            List<ColumnField> columnFields = new ArrayList<>();
+            DatabaseMetaData databaseMetaData = conn.getMetaData();
+            try (ResultSet rs =
+                databaseMetaData.getColumns(
+                    databasePattern, schemaPattern, matchedTableName, columnNamePattern)) {
+              while (rs.next()) {
+                String columnName = rs.getString("COLUMN_NAME");
+                String columnType = rs.getString("TYPE_NAME");
+                String columnTable = rs.getString("TABLE_NAME");
+                if (!isDummy) {
+                  columnTable = reshapeTableNameAfterQuery(columnTable, databaseName);
+                }
+                int columnSize = rs.getInt("COLUMN_SIZE");
+                int decimalDigits = rs.getInt("DECIMAL_DIGITS");
+                columnFields.add(
+                    new ColumnField(
+                        columnTable, columnName, columnType, columnSize, decimalDigits));
+              }
+            }
+            return columnFields;
+          });
+    } catch (SQLException e) {
+      LOGGER.error("Cannot read columns for database {} and table {}", databaseName, tableName, e);
       return new ArrayList<>();
     }
   }

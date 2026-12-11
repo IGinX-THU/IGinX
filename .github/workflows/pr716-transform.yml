@@ -79,6 +79,12 @@ jobs:
               run: |
                   python .github/scripts/test/run_bounded.py --timeout 360 --label cumulative-core --retry-downloads 2 -- mvn -B -P-format -pl core -am '-Dtest=AbstractTaskThreadPoolExecutorTest,ThreadInterpreterManagerTest,RequestExecutionTest,TransformTimeoutAndOverlapTest,PemjaWorkerTimeoutTest' -DfailIfNoTests=false test
                   python .github/scripts/test/pr716_checks.py classes core/target/surefire-reports AbstractTaskThreadPoolExecutorTest ThreadInterpreterManagerTest RequestExecutionTest TransformTimeoutAndOverlapTest PemjaWorkerTimeoutTest
+            - name: Verify JDBC metadata recovery and connection ownership
+              if: ${{ !cancelled() && steps.server.outcome == 'success' }}
+              shell: bash -el {0}
+              run: |
+                  python .github/scripts/test/run_bounded.py --timeout 360 --label jdbc-metadata --retry-downloads 2 -- mvn -B -P-format -pl dataSource/relational -am -Dtest=JdbcMetadataReaderTest -DfailIfNoTests=false test
+                  python -c "import xml.etree.ElementTree as E; r = E.parse('dataSource/relational/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.relational.tools.JdbcMetadataReaderTest.xml').getroot(); assert int(r.get('tests')) == 5; assert all(int(r.get(k, 0)) == 0 for k in ('failures', 'errors', 'skipped'))"
             - name: Verify exact selected methods and results
               if: ${{ !cancelled() && steps.server.outcome == 'success' }}
               id: verify
@@ -103,6 +109,7 @@ jobs:
                       .ci-diagnostics/
                       target/pr716/
                       core/target/surefire-reports/
+                      dataSource/relational/target/surefire-reports/
                       test/target/surefire-reports/
                       test/target/pr716-transform/
                       iginx-*.log
