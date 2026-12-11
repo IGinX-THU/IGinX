@@ -44,7 +44,7 @@ jobs:
               shell: bash -el {0}
               run: |
                   python .github/scripts/test/run_bounded.py --timeout 900 --label bundled-dependencies --retry-downloads 2 -- mvn -B -P-format -pl dependency -am -DskipTests install
-                  python .github/scripts/test/run_bounded.py --timeout 1800 --label transform-package --retry-downloads 2 -- mvn -B -P-format -pl dependency,test -am -DskipTests package
+                  python .github/scripts/test/run_bounded.py --timeout 1800 --label transform-package --retry-downloads 2 -- mvn -B -P-format -pl dependency,optimizer,dataSource/relational,test -am -DskipTests package
             - uses: ./.github/actions/confWriter
               with:
                   DB-name: PostgreSQL
