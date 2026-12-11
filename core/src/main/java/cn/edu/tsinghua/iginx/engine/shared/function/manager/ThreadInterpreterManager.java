@@ -60,6 +60,15 @@ public class ThreadInterpreterManager {
     return interpreterThreadLocal.get() != null;
   }
 
+  public static void cleanupInterpreter() {
+    PythonInterpreter interpreter = interpreterThreadLocal.get();
+    interpreterThreadLocal.remove();
+    configThreadLocal.remove();
+    if (interpreter != null) {
+      interpreter.close();
+    }
+  }
+
   public static void setConfig(@NotNull PythonInterpreterConfig config) {
     configThreadLocal.set(config);
   }
