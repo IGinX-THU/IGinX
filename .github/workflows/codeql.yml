@@ -14,7 +14,14 @@ name: "CodeQL"
 on:
     pull_request:
         types: [opened, reopened]
-        branches: ["main"]
+        branches:
+            [
+                "main",
+                "codex/pr716-a",
+                "codex/pr716-b1",
+                "codex/pr716-d",
+                "codex/pr716-c1",
+            ]
 
 jobs:
     analyze:
