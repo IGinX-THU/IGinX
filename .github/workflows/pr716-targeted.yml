@@ -1,0 +1,54 @@
+name: PR716 targeted tests
+
+on:
+    workflow_call:
+        inputs:
+            part:
+                type: string
+                required: true
+        outputs:
+            methods:
+                value: ${{ jobs.targeted.outputs.methods }}
+            count:
+                value: ${{ jobs.targeted.outputs.count }}
+
+jobs:
+    targeted:
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        outputs:
+            methods: ${{ steps.verify.outputs.methods }}
+            count: ${{ steps.verify.outputs.count }}
+        steps:
+            - uses: actions/checkout@v5
+            - uses: actions/setup-java@v5
+              with:
+                  java-version: 8
+                  distribution: temurin
+                  cache: maven
+            - name: Install bundled dependencies without running tests
+              run: mvn -B -P-format -pl dependency -am -DskipTests install
+            - name: Run A's three worker cleanup tests
+              if: inputs.part == 'a'
+              run: >-
+                  mvn -B -P-format -pl core -am
+                  -Dtest=AbstractTaskThreadPoolExecutorTest -DfailIfNoTests=false test
+            - name: Verify exact method names, count and results
+              id: verify
+              env:
+                  PR716_PART: ${{ inputs.part }}
+              run: python3 .github/scripts/test/pr716_checks.py verify "$PR716_PART" core/target/surefire-reports
+            - name: Preserve the test reports and checked-out version
+              if: always()
+              run: |
+                  mkdir -p target/pr716
+                  git rev-parse HEAD > target/pr716/merge-sha.txt
+                  git rev-parse HEAD^{tree} > target/pr716/tree-sha.txt
+            - uses: actions/upload-artifact@v4
+              if: always()
+              with:
+                  name: pr716-${{ inputs.part }}-${{ github.run_id }}-${{ github.run_attempt }}
+                  path: |
+                      core/target/surefire-reports/
+                      target/pr716/
+                  if-no-files-found: error
