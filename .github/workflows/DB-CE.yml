@@ -2,6 +2,10 @@ name: "Capacity-Expansion-Test"
 on:
     workflow_call:
         inputs:
+            diagnostic-sample:
+                type: string
+                required: false
+                default: ""
             checkout-ref:
                 type: string
                 required: false

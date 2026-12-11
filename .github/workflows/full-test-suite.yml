@@ -1,5 +1,5 @@
 name: Full Test Suite
-run-name: "PR716 diagnostic: Dameng read-only on C1 and C2"
+run-name: "PR716 diagnostic: Dameng metadata connection recovery"
 
 on:
     workflow_dispatch:
@@ -13,12 +13,11 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                revision:
-                    - "86371a04e853f054fd27d9350ea18722e4a2fbd2"
-                    - "308e810ff77509d395955fe3c239c1062a3ee402"
+                sample: ["first", "second"]
         uses: ./.github/workflows/DB-CE.yml
         with:
-            checkout-ref: ${{ matrix.revision }}
+            checkout-ref: ${{ github.sha }}
+            diagnostic-sample: ${{ matrix.sample }}
             os-matrix: '["ubuntu-latest"]'
             metadata-matrix: '["zookeeper"]'
             db-matrix: '["Dameng"]'
