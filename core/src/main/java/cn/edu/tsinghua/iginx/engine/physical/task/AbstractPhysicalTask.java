@@ -19,7 +19,9 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.task;
 
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -83,16 +85,47 @@ public abstract class AbstractPhysicalTask implements PhysicalTask {
     try {
       this.resultLatch.await();
     } catch (InterruptedException e) {
-      LOGGER.error("unexpected interrupted when get result: ", e);
+      Thread.currentThread().interrupt();
+      return abortWait(new PhysicalException("Interrupted while waiting for a physical task.", e));
     }
     return result;
   }
 
+  private TaskExecuteResult abortWait(PhysicalException cause) {
+    TaskExecuteResult failure = new TaskExecuteResult(cause);
+    TaskExecuteResult pending;
+    synchronized (resultLatch) {
+      pending = result;
+      result = failure;
+      resultLatch.countDown();
+    }
+    if (pending != null) closeDiscarded(pending.getRowStream());
+    return failure;
+  }
+
   @Override
-  public void setResult(TaskExecuteResult result) {
-    this.result = result;
-    this.resultLatch.countDown();
-    this.affectRows = result.getAffectRows();
+  public void setResult(TaskExecuteResult value) {
+    if (value == null)
+      value = new TaskExecuteResult(new PhysicalException("Missing physical task result."));
+    synchronized (resultLatch) {
+      if (result == null) {
+        affectRows = value.getAffectRows();
+        result = value;
+        resultLatch.countDown();
+        return;
+      }
+      if (result == value) return;
+    }
+    closeDiscarded(value.getRowStream());
+  }
+
+  private static void closeDiscarded(RowStream stream) {
+    if (stream == null) return;
+    try {
+      stream.close();
+    } catch (Exception e) {
+      LOGGER.warn("Cannot close discarded physical result", e);
+    }
   }
 
   @Override
