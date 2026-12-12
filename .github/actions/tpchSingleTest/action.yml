@@ -19,12 +19,12 @@ runs:
         - name: Run SQL Warmup on New IGinX
           if: inputs.status != 'ok'
           shell: bash -el {0}
-          run: mvn test -q -Dtest=SQLWarmupIT -DfailIfNoTests=false -P-format
+          run: python "${GITHUB_WORKSPACE}/.github/scripts/test/run_bounded.py" --timeout 900 --label tpch-new-warmup --retry-downloads 2 -- mvn test -q -Dtest=SQLWarmupIT -DfailIfNoTests=false -P-format
 
         - name: Run TPCH Test on New IGinX
           if: inputs.status != 'ok'
           shell: bash -el {0}
-          run: mvn test -q -Dtest=TPCHNewIT -DfailIfNoTests=false -P-format
+          run: python "${GITHUB_WORKSPACE}/.github/scripts/test/run_bounded.py" --timeout 1800 --label tpch-new-it --retry-downloads 2 -- mvn test -q -Dtest=TPCHNewIT -DfailIfNoTests=false -P-format
 
         - name: Show New IGinX Time Costs
           if: inputs.status != 'ok'
@@ -55,7 +55,7 @@ runs:
           if: inputs.status != 'ok'
           shell: bash -el {0}
           working-directory: IGinX
-          run: mvn test -q -Dtest=SQLWarmupIT -DfailIfNoTests=false -P-format
+          run: python "${GITHUB_WORKSPACE}/.github/scripts/test/run_bounded.py" --timeout 900 --label tpch-old-warmup --retry-downloads 2 -- mvn test -q -Dtest=SQLWarmupIT -DfailIfNoTests=false -P-format
 
         - name: Run TPCH Test on Old IGinX
           if: inputs.status != 'ok'
@@ -64,7 +64,7 @@ runs:
           run: |
               mkdir -p test/src/test/resources/tpch/runtimeInfo
               cp -f ../test/src/test/resources/tpch/runtimeInfo/newTimeCosts.txt test/src/test/resources/tpch/runtimeInfo/newTimeCosts.txt
-              mvn test -q -Dtest=TPCHOldIT -DfailIfNoTests=false -P-format
+              python "${GITHUB_WORKSPACE}/.github/scripts/test/run_bounded.py" --timeout 1800 --label tpch-old-it --retry-downloads 2 -- mvn test -q -Dtest=TPCHOldIT -DfailIfNoTests=false -P-format
               mkdir -p ../test/src/test/resources/tpch/runtimeInfo
               cp -f test/src/test/resources/tpch/runtimeInfo/failedQueryIds.txt ../test/src/test/resources/tpch/runtimeInfo/failedQueryIds.txt
               cp -f test/src/test/resources/tpch/runtimeInfo/iterationTimes.txt ../test/src/test/resources/tpch/runtimeInfo/iterationTimes.txt

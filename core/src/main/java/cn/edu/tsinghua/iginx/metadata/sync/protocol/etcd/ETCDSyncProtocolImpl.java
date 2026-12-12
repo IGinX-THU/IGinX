@@ -38,6 +38,7 @@ import io.etcd.jetcd.watch.WatchEvent;
 import io.etcd.jetcd.watch.WatchResponse;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import org.slf4j.Logger;
@@ -84,7 +85,9 @@ public class ETCDSyncProtocolImpl implements SyncProtocol {
 
   private final ReadWriteLock proposalLock;
 
-  private ProposalListener listener;
+  private volatile ProposalListener listener;
+
+  private final long watchStartRevision;
 
   public ETCDSyncProtocolImpl(String category, Client client) {
     this(category, client, null);
@@ -99,8 +102,27 @@ public class ETCDSyncProtocolImpl implements SyncProtocol {
     this.proposalLock = new ReentrantReadWriteLock();
     this.latestProposalTimes = new HashMap<>();
 
-    this.registerProposalListener();
+    // watch() returns before the server creates its stream. Anchor both streams
+    // before accepting proposals, so writes during registration are replayed.
+    try {
+      this.watchStartRevision =
+          client
+                  .getKVClient()
+                  .get(
+                      ByteSequence.from(
+                          String.format(PROTOCOL_PROPOSAL_CONTAINER_TEMPLATE, category).getBytes()))
+                  .get(MAX_NETWORK_LATENCY, TimeUnit.MILLISECONDS)
+                  .getHeader()
+                  .getRevision()
+              + 1;
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("Interrupted while initializing protocol watches", e);
+    } catch (Exception e) {
+      throw new IllegalStateException("Cannot initialize protocol watches", e);
+    }
     this.registerGlobalVoteListener();
+    if (listener != null) this.registerProposalListener();
   }
 
   private void registerProposalListener() {
@@ -111,6 +133,7 @@ public class ETCDSyncProtocolImpl implements SyncProtocol {
                 ByteSequence.from(
                     String.format(PROTOCOL_PROPOSAL_CONTAINER_TEMPLATE, category).getBytes()),
                 WatchOption.newBuilder()
+                    .withRevision(watchStartRevision)
                     .withPrefix(
                         ByteSequence.from(
                             String.format(PROTOCOL_PROPOSAL_CONTAINER_TEMPLATE, category)
@@ -121,7 +144,8 @@ public class ETCDSyncProtocolImpl implements SyncProtocol {
 
                   @Override
                   public void onNext(WatchResponse watchResponse) {
-                    if (ETCDSyncProtocolImpl.this.listener == null) {
+                    ProposalListener currentListener = ETCDSyncProtocolImpl.this.listener;
+                    if (currentListener == null) {
                       return;
                     }
                     for (WatchEvent event : watchResponse.getEvents()) {
@@ -143,7 +167,7 @@ public class ETCDSyncProtocolImpl implements SyncProtocol {
                             SyncProposal newSyncProposal =
                                 JsonUtils.fromJson(
                                     event.getKeyValue().getValue().getBytes(), SyncProposal.class);
-                            ETCDSyncProtocolImpl.this.listener.onCreate(key, newSyncProposal);
+                            currentListener.onCreate(key, newSyncProposal);
                           } else {
                             SyncProposal afterSyncProposal =
                                 JsonUtils.fromJson(
@@ -151,8 +175,7 @@ public class ETCDSyncProtocolImpl implements SyncProtocol {
                             SyncProposal beforeSyncProposal =
                                 JsonUtils.fromJson(
                                     event.getPrevKV().getValue().getBytes(), SyncProposal.class);
-                            ETCDSyncProtocolImpl.this.listener.onUpdate(
-                                key, beforeSyncProposal, afterSyncProposal);
+                            currentListener.onUpdate(key, beforeSyncProposal, afterSyncProposal);
                           }
                           break;
                         case DELETE:
@@ -165,7 +188,9 @@ public class ETCDSyncProtocolImpl implements SyncProtocol {
                   }
 
                   @Override
-                  public void onError(Throwable throwable) {}
+                  public void onError(Throwable throwable) {
+                    LOGGER.error("Protocol watch failed for category " + category, throwable);
+                  }
 
                   @Override
                   public void onCompleted() {}
@@ -180,6 +205,7 @@ public class ETCDSyncProtocolImpl implements SyncProtocol {
                 ByteSequence.from(
                     String.format(VOTE_PROPOSAL_CONTAINER_TEMPLATE, category).getBytes()),
                 WatchOption.newBuilder()
+                    .withRevision(watchStartRevision)
                     .withPrefix(
                         ByteSequence.from(
                             String.format(VOTE_PROPOSAL_CONTAINER_TEMPLATE, category).getBytes()))
@@ -216,7 +242,9 @@ public class ETCDSyncProtocolImpl implements SyncProtocol {
                   }
 
                   @Override
-                  public void onError(Throwable throwable) {}
+                  public void onError(Throwable throwable) {
+                    LOGGER.error("Protocol watch failed for category " + category, throwable);
+                  }
 
                   @Override
                   public void onCompleted() {}
@@ -289,8 +317,10 @@ public class ETCDSyncProtocolImpl implements SyncProtocol {
   }
 
   @Override
-  public void registerProposalListener(ProposalListener listener) {
+  public synchronized void registerProposalListener(ProposalListener listener) {
     this.listener = listener;
+    // Do not consume and discard notifications before the caller installs its listener.
+    if (listener != null && proposalWatcher == null) registerProposalListener();
   }
 
   @Override
@@ -390,8 +420,8 @@ public class ETCDSyncProtocolImpl implements SyncProtocol {
   }
 
   @Override
-  public void close() {
-    this.proposalWatcher.close();
-    this.voteWatcher.close();
+  public synchronized void close() {
+    if (this.proposalWatcher != null) this.proposalWatcher.close();
+    if (this.voteWatcher != null) this.voteWatcher.close();
   }
 }

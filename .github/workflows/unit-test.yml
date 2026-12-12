@@ -29,6 +29,9 @@ jobs:
                 os: ${{ fromJSON(inputs.os-matrix) }}
         runs-on: ${{ matrix.os }}
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * 360))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -36,6 +39,11 @@ jobs:
                   python-version: ${{ matrix.python-version }}
                   java: ${{ matrix.java }}
 
+            - name: Test CI helper scripts
+              run: python -m unittest discover -s .github/scripts/test -p "test_*.py" -v
+
             - name: Test with Maven
               run: |
-                  mvn clean package -DutTestEnv=true -pl dependency,core -am -P-format -q
+                  python .github/scripts/test/run_bounded.py --timeout 1200 --label core-unit --retry-downloads 2 -- mvn clean package -DutTestEnv=true -pl dependency,core -am -P-format -q
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()

@@ -49,12 +49,13 @@ public class CheckUtils {
   }
 
   public static Set<String> importCheck(String filepath) {
-    ThreadInterpreterManager.exec(
-        String.format("from %s import %s", IMPORT_SENTINEL_SCRIPT, GET_FILE_MODULES_METHOD));
+    ThreadInterpreterManager.exec("import " + IMPORT_SENTINEL_SCRIPT);
     List<String> modules =
         (List<String>)
             ThreadInterpreterManager.executeWithInterpreterAndReturn(
-                interpreter -> interpreter.invoke(GET_FILE_MODULES_METHOD, filepath));
+                interpreter ->
+                    interpreter.invoke(
+                        IMPORT_SENTINEL_SCRIPT + "." + GET_FILE_MODULES_METHOD, filepath));
     Set<String> res = new HashSet<>();
     for (String module : MODULES_TO_BLOCK) {
       if (modules.contains(module)) {

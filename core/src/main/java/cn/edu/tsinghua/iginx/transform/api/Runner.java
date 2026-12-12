@@ -30,5 +30,21 @@ public interface Runner {
 
   void close() throws TransformException;
 
+  /** Signal a currently blocked backend without waiting on the scheduler lock. */
+  default void cancelActiveWork() {}
+
+  /** A cancelled backend may still own resources after the scheduler worker returns. */
+  default boolean isDraining() {
+    return false;
+  }
+
   boolean scheduled();
+
+  /**
+   * Returns the timeout in milliseconds for a single execution of this runner, or {@code 0} if no
+   * timeout is configured.
+   */
+  default long getTimeoutMillis() {
+    return 0L;
+  }
 }

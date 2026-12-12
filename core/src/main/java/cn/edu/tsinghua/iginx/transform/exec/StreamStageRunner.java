@@ -25,8 +25,11 @@ import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.ContextBuilder;
 import cn.edu.tsinghua.iginx.engine.StatementExecutor;
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
+import cn.edu.tsinghua.iginx.engine.shared.SqlControl;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
+import cn.edu.tsinghua.iginx.exception.StatusCode;
 import cn.edu.tsinghua.iginx.thrift.ExecuteStatementReq;
 import cn.edu.tsinghua.iginx.transform.api.Reader;
 import cn.edu.tsinghua.iginx.transform.api.Runner;
@@ -69,6 +72,10 @@ public class StreamStageRunner implements Runner {
 
   private static final Config config = ConfigDescriptor.getInstance().getConfig();
 
+  private ExecutionBudget stageBudget;
+  private ExecutionBudget sqlBudget;
+  private volatile SqlControl activeSql;
+
   public StreamStageRunner(StreamStage stage) {
     this.streamStage = stage;
     this.batchSize = config.getBatchSize();
@@ -78,9 +85,16 @@ public class StreamStageRunner implements Runner {
 
   @Override
   public void start() throws TransformException {
+    activeSql = null;
+    long stageTimeoutMillis = getTimeoutMillis();
+    stageBudget = new ExecutionBudget(stageTimeoutMillis);
+
     if (streamStage.isStartWithIginX()) {
       SQLTask firstTask = (SQLTask) streamStage.getTaskList().get(0);
-      RowStream rowStream = getRowStream(streamStage.getSessionId(), firstTask.getSqlList());
+      long sqlTimeoutMillis = firstTask.getEffectiveTimeoutMillis();
+      sqlBudget = new ExecutionBudget(sqlTimeoutMillis);
+      RowStream rowStream =
+          getRowStream(streamStage.getSessionId(), firstTask.getSqlList(), sqlTimeoutMillis);
       reader = new RowStreamReader(rowStream, batchSize);
     } else {
       CollectionWriter collectionWriter =
@@ -92,76 +106,137 @@ public class StreamStageRunner implements Runner {
     pemjaWorkerList.clear();
     this.writer = streamStage.getExportWriter();
     writer.reset();
+    Writer destination = writer;
+    writer =
+        new Writer() {
+          @Override
+          public void writeBatch(BatchData data) throws WriteBatchException {
+            checkBeforeDelivery(stageTimeoutMillis);
+            destination.writeBatch(data);
+          }
+
+          @Override
+          public void reset() {
+            destination.reset();
+          }
+        };
     for (int i = taskList.size() - 1; i >= 0; i--) {
       Task task = taskList.get(i);
       if (task.isPythonTask()) {
         PemjaWorker pemjaWorker = driver.createWorker((PythonTask) task, writer);
+        pemjaWorker.startExecution();
         pemjaWorkerList.add(0, pemjaWorker);
         writer = new PemjaWriter(pemjaWorker);
       }
     }
   }
 
-  private RowStream getRowStream(long sessionId, List<String> sqlList) throws TransformException {
-    for (int i = 0; i < sqlList.size() - 1; i++) {
-      ExecuteStatementReq req =
+  private void checkNotInterruptedOrTimedOut(long timeoutMillis, String scope)
+      throws TransformException {
+    if (Thread.currentThread().isInterrupted()) {
+      throw new TransformException(scope + " was interrupted.");
+    }
+    if (sqlBudget.expired() || stageBudget.expired()) {
+      throw new TransformException(scope + " timed out after " + timeoutMillis + " ms.");
+    }
+  }
+
+  private RowStream getRowStream(long sessionId, List<String> sqlList, long sqlTimeoutMillis)
+      throws TransformException {
+    for (int i = 0; i < sqlList.size(); i++) {
+      checkNotInterruptedOrTimedOut(sqlTimeoutMillis, "SQL task stage");
+      ExecuteStatementReq request =
           new ExecuteStatementReq(sessionId, replaceTableNameIgnoreCase(sqlList.get(i)));
-      RequestContext context = contextBuilder.build(req);
+      long remaining = sqlBudget.remainingMillis();
+      if (remaining > 0) request.setTimeout(remaining);
+      RequestContext context = contextBuilder.build(request);
+      // Untimed Transform still supports explicit cancellation. Plain SQL does not opt in.
+      if (context.getSqlControl() == null) context.setSqlControl(new SqlControl());
+      activeSql = context.getSqlControl();
+      checkNotInterruptedOrTimedOut(sqlTimeoutMillis, "SQL task stage");
       executor.execute(context);
-      if (context.getResult().getStatus().code != RpcUtils.SUCCESS.code) {
-        if (!context.getWarningMsg().contains("overlapped keys")) {
-          throw new TransformException(
-              "Unexpected error occurred during SQL task stage: "
-                  + context.getResult().getStatus().getMessage());
-        } else {
-          // warn about overlapped keys but continue job
-          LOGGER.warn(
-              "Result of IGinX query task in transform job contains overlapped keys! Query: {}",
-              sqlList.get(i));
+      RowStream result = context.getResult().getResultStream();
+      boolean transferred = false;
+      try {
+        checkNotInterruptedOrTimedOut(sqlTimeoutMillis, "SQL task stage");
+        int code = context.getResult().getStatus().code;
+        if (code != RpcUtils.SUCCESS.code) {
+          if (code != StatusCode.PARTIAL_SUCCESS.getStatusCode()
+              || !String.valueOf(context.getWarningMsg()).contains("overlapped keys")) {
+            throw new TransformException(
+                "SQL task failed: " + context.getResult().getStatus().getMessage());
+          }
+          LOGGER.warn("Overlapped keys in transform query: {}", sqlList.get(i));
+        }
+        if (i == sqlList.size() - 1) {
+          if (result == null)
+            throw new TransformException(
+                "The last SQL statement returns no result set: " + sqlList.get(i));
+          transferred = true;
+          return result;
+        }
+      } finally {
+        if (!transferred && result != null) {
+          try {
+            result.close();
+          } catch (PhysicalException error) {
+            LOGGER.warn("Cannot close intermediate SQL result", error);
+          }
         }
       }
     }
-
-    ExecuteStatementReq req =
-        new ExecuteStatementReq(
-            sessionId, replaceTableNameIgnoreCase(sqlList.get(sqlList.size() - 1)));
-    RequestContext context = contextBuilder.build(req);
-    executor.execute(context);
-    if (context.getResult().getStatus().code != RpcUtils.SUCCESS.code) {
-      if (!context.getWarningMsg().contains("overlapped keys")) {
-        throw new TransformException(
-            "Unexpected error occurred during SQL task stage: "
-                + context.getResult().getStatus().getMessage());
-      } else {
-        // warn about overlapped keys but continue job
-        LOGGER.warn(
-            "Result of IGinX query task in transform job contains overlapped keys! Query: {}",
-            sqlList.get(sqlList.size() - 1));
-      }
-    }
-    RowStream resultStream = context.getResult().getResultStream();
-    if (resultStream == null) {
-      throw new TransformException(
-          "The last statement of SQL task returns no result set: "
-              + sqlList.get(sqlList.size() - 1));
-    }
-    return resultStream;
+    throw new TransformException("Empty SQL task.");
   }
 
   @Override
   public void run() throws ReadBatchException, WriteBatchException {
-    while (reader.hasNextBatch()) {
+    long stageTimeoutMillis = getTimeoutMillis();
+    while (true) {
+      checkBeforeDelivery(stageTimeoutMillis);
+      if (!reader.hasNextBatch()) break;
+      checkBeforeDelivery(stageTimeoutMillis);
       BatchData batchData = reader.loadNextBatch();
+      checkBeforeDelivery(stageTimeoutMillis);
       writer.writeBatch(batchData);
     }
   }
 
+  private void checkBeforeDelivery(long stageTimeoutMillis) throws WriteBatchException {
+    if (Thread.currentThread().isInterrupted()) {
+      throw new WriteBatchException("Stream stage execution was interrupted.");
+    }
+    if (stageBudget.expired() || (sqlBudget != null && sqlBudget.expired())) {
+      throw new WriteBatchException(
+          "Stream stage execution timed out after " + stageTimeoutMillis + " ms.");
+    }
+    if (activeSql != null && activeSql.getCancellation() != null)
+      throw new WriteBatchException(activeSql.getCancellation());
+  }
+
+  @Override
+  public void cancelActiveWork() {
+    SqlControl control = activeSql;
+    if (control != null) control.cancel("Transform SQL cancelled.");
+  }
+
+  @Override
+  public boolean isDraining() {
+    SqlControl control = activeSql;
+    if (control != null && control.hasPendingWork()) return true;
+    for (PemjaWorker worker : pemjaWorkerList) {
+      if (worker.isDraining()) return true;
+    }
+    return false;
+  }
+
   @Override
   public void close() {
+    cancelActiveWork();
     if (reader != null) {
       reader.close();
       reader = null;
     }
+    if (activeSql != null) activeSql.awaitCleanup(1000);
     if (pemjaWorkerList.size() > 0) {
       pemjaWorkerList.forEach(PemjaWorker::close);
     }
@@ -171,5 +246,10 @@ public class StreamStageRunner implements Runner {
   @Override
   public boolean scheduled() {
     return false;
+  }
+
+  @Override
+  public long getTimeoutMillis() {
+    return ScheduledJob.computeTasksTimeoutMillis(streamStage.getTaskList());
   }
 }

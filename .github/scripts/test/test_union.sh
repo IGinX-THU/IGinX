@@ -40,12 +40,14 @@ for line in ${LISTS[@]}
 do
    echo "test IT name : "$line
    echo "test IT name : "$line >> ./test/src/test/resources/testResult.txt
-   mvn test -q -Dtest=$line -DfailIfNoTests=false  -P-format
+   python .github/scripts/test/run_bounded.py --timeout 3600 --label "$line" --retry-downloads 2 -- mvn test -q -Dtest=$line -DfailIfNoTests=false -P-format
+   rc=$?
 
-   if [ $? -ne 0 ];then
-     echo " test  -- Faile  : "$?
-     echo " test  -- Faile  : "$? >> ./test/src/test/resources/testResult.txt
-     exit 1
+   if [ $rc -ne 0 ];then
+     echo " test  -- Faile  : "$rc
+     echo " test  -- Faile  : "$rc >> ./test/src/test/resources/testResult.txt
+     echo "IGINX_FAILED_TEST=$line"
+     exit "$rc"
    else
      echo " test  -- Success !"
      echo " test  -- Success !" >> ./test/src/test/resources/testResult.txt

@@ -10,6 +10,9 @@ jobs:
     formatting:
         runs-on: ubuntu-latest
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * 360))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             # pin the JDK: the runner default changes between images (Ubuntu 26.04 defaults
             # to Java 25), and google-java-format 1.7 does not run on new JDKs
@@ -21,10 +24,16 @@ jobs:
             - name: Check format with Maven
               shell: bash
               run: |
-                  mvn clean spotless:check
+                  python3 .github/scripts/test/run_bounded.py --timeout 900 --label formatting --retry-downloads 2 -- mvn clean spotless:check
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()
+
     license:
         runs-on: ubuntu-latest
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * 360))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - uses: actions/setup-java@v5
               with:
@@ -34,10 +43,16 @@ jobs:
             - name: Check license headers
               shell: bash
               run: |
-                  mvn clean license:check
+                  python3 .github/scripts/test/run_bounded.py --timeout 900 --label license --retry-downloads 2 -- mvn clean license:check
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()
+
     py-session:
         runs-on: ubuntu-latest
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * 360))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - uses: actions/setup-java@v5
               with:
@@ -48,10 +63,12 @@ jobs:
               working-directory: session_py
               run: rm -rf iginx/iginx_pyclient/thrift
             - name: generate py-session thrift
-              run: mvn clean compile -pl thrift,session_py -DskipTests
+              run: python3 .github/scripts/test/run_bounded.py --timeout 900 --label py-session --retry-downloads 2 -- mvn clean compile -pl thrift,session_py -DskipTests
             - name: check py-session difference
               working-directory: session_py
               run: git diff --minimal --exit-code
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()
 
     pull-request-name:
         name: Validate PR title

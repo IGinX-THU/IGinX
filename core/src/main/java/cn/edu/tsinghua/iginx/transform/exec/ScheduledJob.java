@@ -19,6 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.transform.exec;
 
+import cn.edu.tsinghua.iginx.conf.Config;
+import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.ContextBuilder;
 import cn.edu.tsinghua.iginx.engine.StatementExecutor;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
@@ -28,9 +30,14 @@ import cn.edu.tsinghua.iginx.transform.api.Runner;
 import cn.edu.tsinghua.iginx.transform.exception.TransformException;
 import cn.edu.tsinghua.iginx.transform.exec.tools.ExecutionMetaManager;
 import cn.edu.tsinghua.iginx.transform.pojo.Job;
+import cn.edu.tsinghua.iginx.transform.pojo.PythonTask;
+import cn.edu.tsinghua.iginx.transform.pojo.Task;
 import cn.edu.tsinghua.iginx.utils.RpcUtils;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.quartz.DisallowConcurrentExecution;
 import org.quartz.JobExecutionContext;
@@ -42,12 +49,43 @@ import org.slf4j.LoggerFactory;
 public class ScheduledJob implements org.quartz.Job {
   private static final Logger LOGGER = LoggerFactory.getLogger(ScheduledJob.class);
 
+  public static final String EXECUTION_SKIPPED_KEY = "executionSkipped";
+
+  private static final Config config = ConfigDescriptor.getInstance().getConfig();
+
+  private static final ScheduledExecutorService TIMEOUT_WATCHDOG =
+      Executors.newSingleThreadScheduledExecutor(
+          r -> {
+            Thread thread = new Thread(r, "TransformTimeoutWatchdog");
+            thread.setDaemon(true);
+            return thread;
+          });
+
+  static long computeTasksTimeoutMillis(List<Task> tasks) {
+    if (tasks == null || tasks.isEmpty()) {
+      return 0L;
+    }
+    long udfTimeoutSeconds = config.getUDFTimeout();
+    long total = 0L;
+    for (Task task : tasks) {
+      long taskTimeout =
+          task.isPythonTask()
+              ? ((PythonTask) task).getEffectiveTimeoutMillis(udfTimeoutSeconds)
+              : task.getEffectiveTimeoutMillis();
+      // A finite sibling cannot impose a deadline on an unlimited task.
+      if (taskTimeout == 0L) return 0L;
+      total = taskTimeout >= Long.MAX_VALUE - total ? Long.MAX_VALUE - 1 : total + taskTimeout;
+    }
+    return total;
+  }
+
   @Override
   public void execute(JobExecutionContext context) throws JobExecutionException {
     Job job = (Job) context.getMergedJobDataMap().get("job");
     List<Runner> runnerList = (List<Runner>) context.getMergedJobDataMap().get("runnerList");
     JobRunner jobRunner = (JobRunner) context.getMergedJobDataMap().get("jobRunner");
-    if (!jobRunner.beginExecution()) {
+    if (!jobRunner.beginExecution(context.getScheduledFireTime())) {
+      context.put(EXECUTION_SKIPPED_KEY, Boolean.TRUE);
       return;
     }
     try {
@@ -60,6 +98,10 @@ public class ScheduledJob implements org.quartz.Job {
   private void execute(Job job, List<Runner> runnerList, JobRunner jobRunner)
       throws JobExecutionException {
     boolean stopOnFailure = job.isStopOnFailure();
+    long jobTimeoutMillis = computeTasksTimeoutMillis(job.getTaskList());
+    ExecutionBudget jobBudget = new ExecutionBudget(jobTimeoutMillis);
+    JobRunner.StageToken stage = null;
+    long activeTimeoutMillis = jobTimeoutMillis;
     try {
       // [important] the temp table that will be used to store mid-stage result, must be set before
       // run
@@ -67,33 +109,62 @@ public class ScheduledJob implements org.quartz.Job {
         ExecutionMetaManager.setTempTable(table, job.getJobId());
       }
       for (Runner runner : runnerList) {
-        runner.start();
-        runner.run();
-        runner.close();
+        if (jobRunner.isClosing()) {
+          break;
+        }
+        long stageTimeoutMillis = resolveStageTimeoutMillis(runner, jobBudget);
+        if (jobBudget.expired()) {
+          activeTimeoutMillis = jobTimeoutMillis;
+          throw new TransformException(
+              "Transform job " + job.getJobId() + " timed out after " + jobTimeoutMillis + " ms.");
+        }
+        activeTimeoutMillis = stageTimeoutMillis > 0L ? stageTimeoutMillis : jobTimeoutMillis;
+        stage = jobRunner.beginStage(runner);
+        if (stage == null) break;
+        runStage(jobRunner, stage, runner, stageTimeoutMillis);
+        if (jobRunner.isClosing()) break;
+        if (stage.timedOut()) {
+          throw new TransformException(
+              "Transform job "
+                  + job.getJobId()
+                  + " timed out after "
+                  + activeTimeoutMillis
+                  + " ms.");
+        }
       }
     } catch (Exception e) {
+      if (jobRunner.isClosing()) return;
+      Exception failure = e;
+      if (stage != null
+          && stage.timedOut()
+          && (e.getMessage() == null || !e.getMessage().toLowerCase().contains("timed out"))) {
+        failure =
+            new TransformException(
+                "Transform job "
+                    + job.getJobId()
+                    + " timed out after "
+                    + activeTimeoutMillis
+                    + " ms.",
+                e);
+      }
       synchronized (job) {
         job.getActive().set(false);
         if (!jobRunner.isClosing()) {
           job.setState(stopOnFailure ? JobState.JOB_FAILING : JobState.JOB_PARTIALLY_FAILING);
         }
-        job.setException(e);
+        job.setException(failure);
       }
-      List<Exception> closeExceptions = new ArrayList<>();
-      for (Runner runner : runnerList) {
-        try {
-          runner.close();
-        } catch (TransformException closeException) {
-          LOGGER.error("Can't close runner for job: {}", job.getJobId(), closeException);
-          closeExceptions.add(closeException);
-        }
-      }
-      closeExceptions.forEach(e::addSuppressed);
       // Quartz will automatically unschedule all triggers if stopOnFailure is set.
       throw getJobException(
-          "Unexpected error occurred during execution of job: " + job.getJobId(), e, stopOnFailure);
+          "Unexpected error occurred during execution of job: " + job.getJobId(),
+          failure,
+          stopOnFailure);
     } finally {
-      clearTempTables(job);
+      try {
+        clearTempTables(job);
+      } finally {
+        ExecutionMetaManager.clear();
+      }
     }
     synchronized (job) {
       job.getActive().set(false);
@@ -101,6 +172,42 @@ public class ScheduledJob implements org.quartz.Job {
         // Publish IDLE only after this execution's cleanup has completed.
         job.setException(null);
         job.setState(JobState.JOB_IDLE);
+      }
+    }
+  }
+
+  private static long resolveStageTimeoutMillis(Runner runner, ExecutionBudget jobBudget) {
+    long runnerTimeout = runner.getTimeoutMillis();
+    long remainingJobTimeout = jobBudget.remainingMillis();
+    if (runnerTimeout > 0L && remainingJobTimeout > 0L) {
+      return Math.min(runnerTimeout, remainingJobTimeout);
+    }
+    return runnerTimeout > 0L ? runnerTimeout : remainingJobTimeout;
+  }
+
+  private static void runStage(
+      JobRunner owner, JobRunner.StageToken stage, Runner runner, long timeout) throws Exception {
+    ScheduledFuture<?> watchdog = null;
+    Exception failure = null;
+    try {
+      if (timeout > 0) {
+        watchdog =
+            TIMEOUT_WATCHDOG.schedule(() -> owner.timeout(stage), timeout, TimeUnit.MILLISECONDS);
+      }
+      if (owner.isClosing() || stage.timedOut()) return;
+      runner.start();
+      if (!owner.isClosing() && !stage.timedOut()) runner.run();
+    } catch (Exception error) {
+      failure = error;
+      throw error;
+    } finally {
+      owner.endStage(stage);
+      if (watchdog != null) watchdog.cancel(false);
+      try {
+        runner.close();
+      } catch (Exception closeError) {
+        if (failure == null) throw closeError;
+        failure.addSuppressed(closeError);
       }
     }
   }

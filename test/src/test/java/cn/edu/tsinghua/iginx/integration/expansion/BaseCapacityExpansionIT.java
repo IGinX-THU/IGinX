@@ -781,19 +781,24 @@ public abstract class BaseCapacityExpansionIT {
     session.removeStorageEngine(
         Collections.singletonList(new RemovedStorageEngineInfo(hostname, readOnlyPort, prefix, "")),
         false);
-    // 等待删除完毕
-    Thread.sleep(100);
-    // 确认删除成功
-    remainingEngines =
-        session.getClusterInfo().getStorageEngineInfos().stream()
-            .filter(
-                engine ->
-                    engine.getIp().equals("127.0.0.1")
-                        && engine.getPort() == readOnlyPort
-                        && engine.getDataPrefix().equals("null")
-                        && engine.getSchemaPrefix().equals(prefix)
-                        && engine.getType().equals(type))
-            .collect(Collectors.toList());
+    // 等待删除事件同步到本地元数据缓存（ZooKeeper/ETCD 监听异步到达）
+    long deadline = System.currentTimeMillis() + 5000L;
+    do {
+      remainingEngines =
+          session.getClusterInfo().getStorageEngineInfos().stream()
+              .filter(
+                  engine ->
+                      engine.getIp().equals("127.0.0.1")
+                          && engine.getPort() == readOnlyPort
+                          && engine.getDataPrefix().equals("null")
+                          && engine.getSchemaPrefix().equals(prefix)
+                          && engine.getType().equals(type))
+              .collect(Collectors.toList());
+      if (remainingEngines.isEmpty()) {
+        break;
+      }
+      Thread.sleep(100);
+    } while (System.currentTimeMillis() < deadline);
     assertEquals(0, remainingEngines.size());
   }
 

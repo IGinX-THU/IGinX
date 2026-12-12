@@ -60,6 +60,15 @@ public class ThreadInterpreterManager {
     return interpreterThreadLocal.get() != null;
   }
 
+  public static void cleanupInterpreter() {
+    PythonInterpreter interpreter = interpreterThreadLocal.get();
+    interpreterThreadLocal.remove();
+    configThreadLocal.remove();
+    if (interpreter != null) {
+      interpreter.close();
+    }
+  }
+
   public static void setConfig(@NotNull PythonInterpreterConfig config) {
     configThreadLocal.set(config);
   }
@@ -124,6 +133,14 @@ public class ThreadInterpreterManager {
     // block dangerous modules dynamically
     interpreter.exec(
         String.format("from %s import %s", IMPORT_SENTINEL_SCRIPT, BLOCK_MODULES_METHOD));
-    interpreter.invoke(BLOCK_MODULES_METHOD, MODULES_TO_BLOCK);
+    // Pemjax 0.2.4 caches a borrowed global callable in invoke(). Closing the
+    // interpreter would then release a reference still owned by import_sentinel.
+    String blocked = "__iginx_blocked_modules";
+    interpreter.set(blocked, MODULES_TO_BLOCK);
+    try {
+      interpreter.exec(BLOCK_MODULES_METHOD + "(" + blocked + ")");
+    } finally {
+      interpreter.exec("globals().pop('" + blocked + "', None)");
+    }
   }
 }
