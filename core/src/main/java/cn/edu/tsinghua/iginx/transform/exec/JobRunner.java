@@ -201,6 +201,7 @@ public class JobRunner implements Runner {
       job.getActive().set(false);
       if (activeStage != null && !activeStage.interrupted) {
         activeStage.interrupted = true;
+        if (activeStage.runner != null) activeStage.runner.cancelActiveWork();
         executingThread.interrupt();
       }
     }
@@ -217,7 +218,7 @@ public class JobRunner implements Runner {
     // temporary-table cleanup, must finish before the caller can report JOB_CLOSED.
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
     synchronized (job) {
-      while (executing) {
+      while (executing || isDraining()) {
         long remaining = deadline - System.nanoTime();
         if (remaining <= 0) {
           throw new TransformException(
@@ -226,7 +227,8 @@ public class JobRunner implements Runner {
                   + " is still closing after 10 seconds. Retry later.");
         }
         try {
-          TimeUnit.NANOSECONDS.timedWait(job, remaining);
+          TimeUnit.NANOSECONDS.timedWait(
+              job, executing ? remaining : Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(50)));
         } catch (InterruptedException e) {
           Thread.currentThread().interrupt();
           throw new TransformException(
@@ -236,6 +238,12 @@ public class JobRunner implements Runner {
     }
   }
 
+  @Override
+  public boolean isDraining() {
+    for (Runner runner : runnerList) if (runner.isDraining()) return true;
+    return false;
+  }
+
   boolean beginExecution() {
     return beginExecution(null);
   }
@@ -243,7 +251,7 @@ public class JobRunner implements Runner {
   boolean beginExecution(Date scheduledFireTime) {
     synchronized (job) {
       // A trigger may already have been acquired when the job is deleted.
-      if (isClosing() || executing) {
+      if (isClosing() || executing || isDraining()) {
         return false;
       }
       // Skip overdue recurring triggers whose scheduled fire time fell while the previous
@@ -270,12 +278,14 @@ public class JobRunner implements Runner {
   }
 
   static final class StageToken {
+    final Runner runner;
     final long execution;
     final long number;
     private boolean interrupted;
     private volatile boolean timedOut;
 
-    StageToken(long execution, long number) {
+    StageToken(long execution, long number, Runner runner) {
+      this.runner = runner;
       this.execution = execution;
       this.number = number;
     }
@@ -286,9 +296,13 @@ public class JobRunner implements Runner {
   }
 
   StageToken beginStage() {
+    return beginStage(null);
+  }
+
+  StageToken beginStage(Runner runner) {
     synchronized (job) {
       if (!executing || isClosing()) return null;
-      activeStage = new StageToken(executionId, ++stageId);
+      activeStage = new StageToken(executionId, ++stageId, runner);
       return activeStage;
     }
   }
@@ -304,6 +318,7 @@ public class JobRunner implements Runner {
       expected.timedOut = true;
       job.getActive().set(false);
       expected.interrupted = true;
+      if (expected.runner != null) expected.runner.cancelActiveWork();
       executingThread.interrupt();
     }
   }

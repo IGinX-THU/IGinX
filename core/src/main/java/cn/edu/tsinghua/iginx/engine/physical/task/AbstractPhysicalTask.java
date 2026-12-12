@@ -20,7 +20,9 @@
 package cn.edu.tsinghua.iginx.engine.physical.task;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.DeadlineRowStream;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
 import java.util.List;
@@ -83,8 +85,13 @@ public abstract class AbstractPhysicalTask implements PhysicalTask {
   @Override
   public TaskExecuteResult getResult() {
     try {
-      this.resultLatch.await();
+      if (context == null || context.getSqlControl() == null) resultLatch.await();
+      else context.getSqlControl().await(resultLatch);
+    } catch (PhysicalException cancelled) {
+      return abortWait(cancelled);
     } catch (InterruptedException e) {
+      if (context != null && context.getSqlControl() != null)
+        context.getSqlControl().cancel("SQL request interrupted.");
       Thread.currentThread().interrupt();
       return abortWait(new PhysicalException("Interrupted while waiting for a physical task.", e));
     }
@@ -107,6 +114,12 @@ public abstract class AbstractPhysicalTask implements PhysicalTask {
   public void setResult(TaskExecuteResult value) {
     if (value == null)
       value = new TaskExecuteResult(new PhysicalException("Missing physical task result."));
+    if (context != null && context.getSqlControl() != null) {
+      // getRowStream transfers ownership. Read it once and restore the result.
+      RowStream stream = value.getRowStream();
+      value.setRowStream(
+          stream instanceof Table ? stream : DeadlineRowStream.wrap(stream, context));
+    }
     synchronized (resultLatch) {
       if (result == null) {
         affectRows = value.getAffectRows();

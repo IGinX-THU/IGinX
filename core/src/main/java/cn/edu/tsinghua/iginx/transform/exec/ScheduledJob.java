@@ -119,7 +119,7 @@ public class ScheduledJob implements org.quartz.Job {
               "Transform job " + job.getJobId() + " timed out after " + jobTimeoutMillis + " ms.");
         }
         activeTimeoutMillis = stageTimeoutMillis > 0L ? stageTimeoutMillis : jobTimeoutMillis;
-        stage = jobRunner.beginStage();
+        stage = jobRunner.beginStage(runner);
         if (stage == null) break;
         runStage(jobRunner, stage, runner, stageTimeoutMillis);
         if (jobRunner.isClosing()) break;

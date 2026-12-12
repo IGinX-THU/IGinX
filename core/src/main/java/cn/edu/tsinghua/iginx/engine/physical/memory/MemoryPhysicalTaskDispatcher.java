@@ -26,6 +26,7 @@ import cn.edu.tsinghua.iginx.engine.physical.memory.queue.MemoryPhysicalTaskQueu
 import cn.edu.tsinghua.iginx.engine.physical.memory.queue.MemoryPhysicalTaskQueueImpl;
 import cn.edu.tsinghua.iginx.engine.physical.task.MemoryPhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.TaskExecuteResult;
+import cn.edu.tsinghua.iginx.engine.shared.SqlControl;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.slf4j.Logger;
@@ -66,6 +67,8 @@ public class MemoryPhysicalTaskDispatcher {
             while (true) {
               final MemoryPhysicalTask task = taskQueue.getTask();
               if (isCancelled(task.getSessionId())) {
+                if (task.getContext() != null && task.getContext().getSqlControl() != null)
+                  task.getContext().getSqlControl().cancel("SQL session closed.");
                 LOGGER.warn("MemoryPhysicalTask[sessionId={}] is cancelled.", task.getSessionId());
                 continue;
               }
@@ -75,7 +78,7 @@ public class MemoryPhysicalTaskDispatcher {
                     while (currentTask != null) {
                       TaskExecuteResult result;
                       long startTime = System.currentTimeMillis();
-                      try {
+                      try (SqlControl.Scope ignored = SqlControl.enter(currentTask.getContext())) {
                         result = currentTask.execute();
                       } catch (Exception e) {
                         LOGGER.error("execute memory task failure: ", e);

@@ -22,6 +22,7 @@ package cn.edu.tsinghua.iginx.engine;
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
+import cn.edu.tsinghua.iginx.engine.shared.SqlControl;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RawDataType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.*;
 import cn.edu.tsinghua.iginx.sql.statement.*;
@@ -222,7 +223,10 @@ public class ContextBuilder {
   }
 
   public RequestContext build(ExecuteStatementReq req) {
-    return new RequestContext(req.getSessionId(), req.getStatement(), true);
+    RequestContext context = new RequestContext(req.getSessionId(), req.getStatement(), true);
+    if (req.isSetTimeout() && req.getTimeout() > 0 && req.getTimeout() < Long.MAX_VALUE)
+      context.setSqlControl(new SqlControl(req.getTimeout()));
+    return context;
   }
 
   public RequestContext build(LoadCSVReq req) {
