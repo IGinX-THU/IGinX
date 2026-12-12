@@ -32,8 +32,8 @@ import cn.edu.tsinghua.iginx.transform.data.BatchData;
 import cn.edu.tsinghua.iginx.transform.data.PemjaReader;
 import cn.edu.tsinghua.iginx.transform.exception.ReadBatchException;
 import cn.edu.tsinghua.iginx.transform.exception.WriteBatchException;
+import cn.edu.tsinghua.iginx.transform.exec.ExecutionBudget;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pemja.core.PythonInterpreter;
@@ -59,7 +59,7 @@ public class PemjaWorker {
 
   private final long timeoutMillis;
 
-  private long deadlineNanos;
+  private ExecutionBudget budget;
 
   private static final Config config = ConfigDescriptor.getInstance().getConfig();
 
@@ -88,11 +88,7 @@ public class PemjaWorker {
   }
 
   public void startExecution() {
-    if (timeoutMillis > 0L) {
-      deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
-    } else {
-      deadlineNanos = 0L;
-    }
+    budget = new ExecutionBudget(timeoutMillis);
   }
 
   public long getTimeoutMillis() {
@@ -117,14 +113,14 @@ public class PemjaWorker {
       throw new WriteBatchException(
           "Python transformer " + identifier + " was interrupted before completion.");
     }
-    if (timeoutMillis > 0L && deadlineNanos > 0L && System.nanoTime() >= deadlineNanos) {
+    if (budget != null && budget.expired()) {
       throw new WriteBatchException(
           "Python transformer " + identifier + " timed out after " + timeoutMillis + " ms.");
     }
   }
 
   public void process(BatchData batchData) throws WriteBatchException {
-    if (timeoutMillis > 0L && deadlineNanos == 0L) {
+    if (budget == null) {
       startExecution();
     }
     checkNotInterruptedOrTimedOut();
@@ -166,7 +162,7 @@ public class PemjaWorker {
     try {
       interpreter.set(TRANSFORM_INPUT, data);
       if (timeoutMillis > 0L) {
-        long remainingNanos = deadlineNanos - System.nanoTime();
+        long remainingNanos = budget.remainingNanos();
         if (remainingNanos <= 0L) {
           throw new WriteBatchException(
               "Python transformer " + identifier + " timed out after " + timeoutMillis + " ms.");

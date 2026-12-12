@@ -180,7 +180,7 @@ public class TransformTimeoutAndOverlapTest {
     // Single Quartz worker thread to prove that timeout releases the thread for subsequent jobs.
     Scheduler scheduler = createScheduler(1);
 
-    Job timedOutJob = newJob(101L, 0L, 250L, null, true);
+    Job timedOutJob = newJob(101L, 1L, 249L, null, true);
     CountDownLatch job1Entered = new CountDownLatch(1);
     CountDownLatch job1Done = new CountDownLatch(1);
     CountDownLatch blockForever = managedLatch();
@@ -346,7 +346,7 @@ public class TransformTimeoutAndOverlapTest {
   public void timeoutWithStopOnFailureFalseAllowsNextScheduledExecutionToSucceed()
       throws Exception {
     Scheduler scheduler = createScheduler(1);
-    Job job = newJob(104L, 0L, 250L, "every 1 second", false);
+    Job job = newJob(104L, 1L, 249L, "every 1 second", false);
 
     AtomicInteger attempts = new AtomicInteger();
     CountDownLatch blockFirstRun = managedLatch();
@@ -883,5 +883,20 @@ public class TransformTimeoutAndOverlapTest {
     cancel.get(5, TimeUnit.SECONDS);
     assertEquals(1, closed.get());
     assertFalse(dirty.get());
+  }
+
+  @Test
+  public void mixedTimeoutsDoNotImposeAFiniteAggregateLimit() {
+    Job mixed = newJob(401L, 0L, 250L, null, true);
+    assertEquals(0L, ScheduledJob.computeTasksTimeoutMillis(mixed.getTaskList()));
+    assertEquals(250L, mixed.getTaskList().get(1).getEffectiveTimeoutMillis());
+    assertEquals(
+        30L,
+        ScheduledJob.computeTasksTimeoutMillis(newJob(402L, 10L, 20L, null, true).getTaskList()));
+    assertEquals(
+        Long.MAX_VALUE - 1,
+        ScheduledJob.computeTasksTimeoutMillis(
+            newJob(403L, Long.MAX_VALUE - 2, 20L, null, true).getTaskList()));
+    assertFalse(new ExecutionBudget(Long.MAX_VALUE - 1).expired());
   }
 }

@@ -72,13 +72,9 @@ public class ScheduledJob implements org.quartz.Job {
           task.isPythonTask()
               ? ((PythonTask) task).getEffectiveTimeoutMillis(udfTimeoutSeconds)
               : task.getEffectiveTimeoutMillis();
-      if (taskTimeout > 0L) {
-        if (Long.MAX_VALUE - 1L - total <= taskTimeout) {
-          total = Long.MAX_VALUE - 1L;
-        } else {
-          total += taskTimeout;
-        }
-      }
+      // A finite sibling cannot impose a deadline on an unlimited task.
+      if (taskTimeout == 0L) return 0L;
+      total = taskTimeout >= Long.MAX_VALUE - total ? Long.MAX_VALUE - 1 : total + taskTimeout;
     }
     return total;
   }
@@ -103,10 +99,7 @@ public class ScheduledJob implements org.quartz.Job {
       throws JobExecutionException {
     boolean stopOnFailure = job.isStopOnFailure();
     long jobTimeoutMillis = computeTasksTimeoutMillis(job.getTaskList());
-    long jobDeadlineNanos =
-        jobTimeoutMillis > 0L
-            ? System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(jobTimeoutMillis)
-            : 0L;
+    ExecutionBudget jobBudget = new ExecutionBudget(jobTimeoutMillis);
     JobRunner.StageToken stage = null;
     long activeTimeoutMillis = jobTimeoutMillis;
     try {
@@ -119,8 +112,8 @@ public class ScheduledJob implements org.quartz.Job {
         if (jobRunner.isClosing()) {
           break;
         }
-        long stageTimeoutMillis = resolveStageTimeoutMillis(runner, jobDeadlineNanos);
-        if (jobDeadlineNanos > 0L && System.nanoTime() >= jobDeadlineNanos) {
+        long stageTimeoutMillis = resolveStageTimeoutMillis(runner, jobBudget);
+        if (jobBudget.expired()) {
           activeTimeoutMillis = jobTimeoutMillis;
           throw new TransformException(
               "Transform job " + job.getJobId() + " timed out after " + jobTimeoutMillis + " ms.");
@@ -183,22 +176,17 @@ public class ScheduledJob implements org.quartz.Job {
     }
   }
 
-  private static long resolveStageTimeoutMillis(Runner runner, long jobDeadlineNanos) {
+  private static long resolveStageTimeoutMillis(Runner runner, ExecutionBudget jobBudget) {
     long runnerTimeout = runner.getTimeoutMillis();
-    long remainingJobTimeout = 0L;
-    if (jobDeadlineNanos > 0L) {
-      long remainingNanos = jobDeadlineNanos - System.nanoTime();
-      remainingJobTimeout =
-          remainingNanos > 0L ? Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos)) : 1L;
-    }
+    long remainingJobTimeout = jobBudget.remainingMillis();
     if (runnerTimeout > 0L && remainingJobTimeout > 0L) {
       return Math.min(runnerTimeout, remainingJobTimeout);
     }
     return runnerTimeout > 0L ? runnerTimeout : remainingJobTimeout;
   }
 
-  private static void runStage(JobRunner owner, JobRunner.StageToken stage, Runner runner, long timeout)
-      throws Exception {
+  private static void runStage(
+      JobRunner owner, JobRunner.StageToken stage, Runner runner, long timeout) throws Exception {
     ScheduledFuture<?> watchdog = null;
     Exception failure = null;
     try {
