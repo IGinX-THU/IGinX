@@ -782,4 +782,106 @@ public class TransformTimeoutAndOverlapTest {
     Trigger at = JobScheduleTriggerMaker.getTrigger("at '2099-12-31 23:59:59'", 6L);
     assertEquals(SimpleTrigger.MISFIRE_INSTRUCTION_FIRE_NOW, at.getMisfireInstruction());
   }
+
+  @Test
+  public void expiredWatchdogCannotInterruptTheNextStageOrExecution() {
+    Job job = newJob(301L, 1000L, 1000L, null, true);
+    JobRunner owner = new JobRunner(job);
+    assertTrue(owner.beginExecution());
+    JobRunner.StageToken first = owner.beginStage();
+    owner.endStage(first);
+    JobRunner.StageToken second = owner.beginStage();
+    owner.timeout(first);
+    assertFalse(Thread.currentThread().isInterrupted());
+    assertFalse(second.timedOut());
+    assertTrue(job.getActive().get());
+    owner.endStage(second);
+    owner.endExecution();
+    assertTrue(owner.beginExecution());
+    JobRunner.StageToken next = owner.beginStage();
+    owner.timeout(first);
+    assertTrue(job.getActive().get());
+    assertFalse(Thread.currentThread().isInterrupted());
+    owner.endStage(next);
+    owner.endExecution();
+  }
+
+  @Test
+  public void timeoutCannotLeakIntoCleanupOrReusedWorker() {
+    JobRunner owner = new JobRunner(newJob(302L, 1000L, 1000L, null, false));
+    assertTrue(owner.beginExecution());
+    JobRunner.StageToken stage = owner.beginStage();
+    owner.timeout(stage);
+    try {
+      assertTrue(stage.timedOut());
+      assertTrue(Thread.currentThread().isInterrupted());
+    } finally {
+      owner.endStage(stage);
+    }
+    owner.timeout(stage);
+    assertFalse(Thread.currentThread().isInterrupted());
+    owner.endExecution();
+    assertTrue(owner.beginExecution());
+    assertFalse(Thread.currentThread().isInterrupted());
+    owner.endExecution();
+  }
+
+  @Test(timeout = 15000)
+  public void cancellationRacingWithTimeoutClosesRunnerOnce() throws Exception {
+    Scheduler scheduler = createScheduler(1);
+    CountDownLatch entered = managedLatch();
+    CountDownLatch stopped = managedLatch();
+    CountDownLatch finish = managedLatch();
+    AtomicInteger closed = new AtomicInteger();
+    AtomicBoolean dirty = new AtomicBoolean();
+    Job job = newJob(303L, 1000L, 1000L, null, false);
+    JobRunner owner =
+        scheduleWithStageRunner(
+            job,
+            scheduler,
+            new Runner() {
+              public void start() {}
+
+              public long getTimeoutMillis() {
+                return 300L;
+              }
+
+              public void run() throws TransformException {
+                entered.countDown();
+                try {
+                  finish.await();
+                } catch (InterruptedException expected) {
+                  stopped.countDown();
+                  await(finish, 5);
+                  throw new TransformException("timeout", expected);
+                }
+              }
+
+              public void close() {
+                dirty.set(Thread.currentThread().isInterrupted());
+                closed.incrementAndGet();
+              }
+
+              public boolean scheduled() {
+                return false;
+              }
+            });
+    scheduler.start();
+    await(entered, 5);
+    await(stopped, 5);
+    Future<?> cancel =
+        executor.submit(
+            () -> {
+              owner.close();
+              return null;
+            });
+    long start = System.nanoTime();
+    while (!owner.isClosing() && System.nanoTime() - start < TimeUnit.SECONDS.toNanos(3))
+      Thread.yield();
+    assertTrue(owner.isClosing());
+    finish.countDown();
+    cancel.get(5, TimeUnit.SECONDS);
+    assertEquals(1, closed.get());
+    assertFalse(dirty.get());
+  }
 }

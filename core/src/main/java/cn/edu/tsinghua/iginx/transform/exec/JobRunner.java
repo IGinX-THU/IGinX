@@ -63,7 +63,9 @@ public class JobRunner implements Runner {
 
   private boolean executing;
 
-  private boolean inStageExecution;
+  private long executionId;
+  private long stageId;
+  private StageToken activeStage;
 
   private Thread executingThread;
 
@@ -197,9 +199,8 @@ public class JobRunner implements Runner {
     synchronized (job) {
       closing = true;
       job.getActive().set(false);
-      // Interrupt stage execution so stuck stages can abort promptly, while leaving
-      // temporary-table cleanup (when inStageExecution is false) undisturbed.
-      if (inStageExecution && executingThread != null) {
+      if (activeStage != null && !activeStage.interrupted) {
+        activeStage.interrupted = true;
         executingThread.interrupt();
       }
     }
@@ -259,7 +260,8 @@ public class JobRunner implements Runner {
         return false;
       }
       executing = true;
-      inStageExecution = true;
+      executionId++;
+      stageId = 0;
       executingThread = Thread.currentThread();
       job.getActive().set(true);
       job.setState(JobState.JOB_RUNNING);
@@ -267,23 +269,57 @@ public class JobRunner implements Runner {
     }
   }
 
-  void endStageExecution() {
-    synchronized (job) {
-      inStageExecution = false;
+  static final class StageToken {
+    final long execution;
+    final long number;
+    private boolean interrupted;
+    private volatile boolean timedOut;
+
+    StageToken(long execution, long number) {
+      this.execution = execution;
+      this.number = number;
+    }
+
+    boolean timedOut() {
+      return timedOut;
     }
   }
 
-  void interruptStageExecution() {
+  StageToken beginStage() {
     synchronized (job) {
-      if (inStageExecution && executingThread != null) {
-        executingThread.interrupt();
-      }
+      if (!executing || isClosing()) return null;
+      activeStage = new StageToken(executionId, ++stageId);
+      return activeStage;
+    }
+  }
+
+  void timeout(StageToken expected) {
+    synchronized (job) {
+      // Cancelling a scheduled future cannot stop a callback already in flight.
+      if (activeStage != expected
+          || executionId != expected.execution
+          || stageId != expected.number
+          || expected.interrupted
+          || isClosing()) return;
+      expected.timedOut = true;
+      job.getActive().set(false);
+      expected.interrupted = true;
+      executingThread.interrupt();
+    }
+  }
+
+  void endStage(StageToken stage) {
+    synchronized (job) {
+      if (activeStage != stage) return;
+      activeStage = null;
+      // Only the owner consumes our interrupt, before it closes the runner.
+      if (stage.interrupted && executingThread == Thread.currentThread()) Thread.interrupted();
     }
   }
 
   void endExecution() {
     synchronized (job) {
-      inStageExecution = false;
+      activeStage = null;
       executingThread = null;
       executing = false;
       lastExecutionEndMillis = System.currentTimeMillis();
