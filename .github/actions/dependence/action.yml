@@ -170,14 +170,7 @@ runs:
           shell: bash -el {0}
           run: |
               conda activate "${{ inputs.iginx-conda-env }}"
-              if [ "$RUNNER_OS" == "Linux" ]; then
-                # PyPI has no 0.2.4 cp313t Linux wheel. Build the fixed 0.2.4 source after
-                # setup-java so JNI links against the same JDK used by the server.
-                package='pemjax @ https://github.com/IGinX-THU/pemjax/archive/67dfa00a16c2ea545396cfb085f693a44f3325ac.tar.gz'
-              else
-                package='pemjax==0.2.4'
-              fi
-              python .github/scripts/test/run_bounded.py --timeout 600 --label freethread-pemjax -- python -m pip install --retries 5 --timeout 30 -c "$GITHUB_WORKSPACE/.github/python/constraints.txt" "$package"
+              python .github/scripts/test/run_bounded.py --timeout 600 --label freethread-pemjax -- python -m pip install --retries 5 --timeout 30 -c "$GITHUB_WORKSPACE/.github/python/constraints.txt" pemjax==0.2.4
               python -c "import sys, sysconfig; from importlib.metadata import version; from pemja.timeout_handler import ThreadWithTimeout; assert version('pemjax') == '0.2.4'; assert sysconfig.get_config_var('Py_GIL_DISABLED'); assert not sys._is_gil_enabled(); task = ThreadWithTimeout(lambda: 7, owner=None, cancel_grace=0.05); assert task.run_with_timeout(1) == 7 and task.wait(0); print('Pemjax 0.2.4 managed calls verified with the GIL disabled')"
 
         # Maven Central occasionally resets connections; retry downloads instead of failing the job

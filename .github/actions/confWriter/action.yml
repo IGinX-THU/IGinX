@@ -34,7 +34,7 @@ inputs:
         required: false
         default: "."
     use-free-thread-python:
-        description: "use python3.13 free-threading mode"
+        description: "use Python free-threading mode"
         required: false
         default: "false"
     zookeeper-port:
