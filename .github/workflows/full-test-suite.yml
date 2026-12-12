@@ -1,5 +1,5 @@
 name: Full Test Suite
-run-name: "PR716 diagnostic: Dameng metadata connection recovery"
+run-name: "PR716 diagnostic: free-threading compatibility on all platforms"
 
 on:
     workflow_dispatch:
@@ -9,17 +9,9 @@ concurrency:
     cancel-in-progress: true
 
 jobs:
-    compare:
-        strategy:
-            fail-fast: false
-            matrix:
-                sample: ["first", "second"]
-        uses: ./.github/workflows/DB-CE.yml
+    free-thread-compatibility:
+        uses: ./.github/workflows/free-thread-test.yml
         with:
-            checkout-ref: ${{ github.sha }}
-            diagnostic-sample: ${{ matrix.sample }}
-            os-matrix: '["ubuntu-latest"]'
+            os-matrix: '["ubuntu-latest", "macos-latest", "windows-latest"]'
             metadata-matrix: '["zookeeper"]'
-            db-matrix: '["Dameng"]'
-            test-way-matrix: '["testReadOnly"]'
-            functest: ""
+            db-matrix: '["FileSystem"]'
