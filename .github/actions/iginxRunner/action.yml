@@ -22,9 +22,8 @@ inputs:
         required: false
         default: "7888"
     iginx-conda-flag:
-        # this step is only needed when using python3.13 by conda because latest conda supports py3.12,
-        # and we use conda-forge to support 3.13. Thus, the required env would not be activated automatically
-        # even when we use login mode of bash
+        # The dedicated free-threading environment needs explicit activation,
+        # including when using a login shell.
         description: "whether to manually activate conda env before start IGinX"
         required: false
         default: "false"
