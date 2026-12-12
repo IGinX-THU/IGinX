@@ -77,8 +77,9 @@ jobs:
               if: ${{ !cancelled() && steps.server.outcome == 'success' }}
               shell: bash -el {0}
               run: |
-                  python .github/scripts/test/run_bounded.py --timeout 360 --label cumulative-core --retry-downloads 2 -- mvn -B -P-format -pl core -am '-Dtest=AbstractTaskThreadPoolExecutorTest,ThreadInterpreterManagerTest,RequestExecutionTest,TransformTimeoutAndOverlapTest,PemjaWorkerTimeoutTest' -DfailIfNoTests=false test
+                  python .github/scripts/test/run_bounded.py --timeout 360 --label cumulative-core --retry-downloads 2 -- mvn -B -P-format -pl core,optimizer -am '-Dtest=AbstractTaskThreadPoolExecutorTest,ThreadInterpreterManagerTest,RequestExecutionTest,TransformTimeoutAndOverlapTest,PemjaWorkerTimeoutTest,ConstantPhysicalTaskTest' -DfailIfNoTests=false test
                   python .github/scripts/test/pr716_checks.py classes core/target/surefire-reports AbstractTaskThreadPoolExecutorTest ThreadInterpreterManagerTest RequestExecutionTest TransformTimeoutAndOverlapTest PemjaWorkerTimeoutTest
+                  python .github/scripts/test/pr716_checks.py classes optimizer/target/surefire-reports ConstantPhysicalTaskTest
             - name: Verify JDBC metadata recovery and connection ownership
               if: ${{ !cancelled() && steps.server.outcome == 'success' }}
               shell: bash -el {0}
@@ -109,6 +110,7 @@ jobs:
                       .ci-diagnostics/
                       target/pr716/
                       core/target/surefire-reports/
+                      optimizer/target/surefire-reports/
                       dataSource/relational/target/surefire-reports/
                       test/target/surefire-reports/
                       test/target/pr716-transform/
