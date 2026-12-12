@@ -31,6 +31,8 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.apache.commons.configuration2.ImmutableConfiguration;
 import org.apache.commons.configuration2.ex.ConfigurationException;
 import org.junit.After;
@@ -171,6 +173,13 @@ public class FilePermissionConfigTest {
       assertNull(config.getReloadInterval());
       config.reload();
       Assert.assertEquals(100, config.getReloadInterval().longValue());
+      CountDownLatch reloaded = new CountDownLatch(1);
+      config.onReload(
+          () -> {
+            if (Long.valueOf(10).equals(config.getReloadInterval())) {
+              reloaded.countDown();
+            }
+          });
       Path temp = Files.createTempFile("permission-test-temp", ".properties");
       Files.copy(Paths.get(PERMISSION_CONFIG_TEMP), temp, StandardCopyOption.REPLACE_EXISTING);
       try (RandomAccessFile file = new RandomAccessFile(temp.toString(), "rw")) {
@@ -178,8 +187,7 @@ public class FilePermissionConfigTest {
         file.write("010".getBytes());
       }
       Files.move(temp, Paths.get(PERMISSION_CONFIG_TEMP), StandardCopyOption.REPLACE_EXISTING);
-      Assert.assertEquals(100, config.getReloadInterval().longValue());
-      Thread.sleep(200);
+      assertTrue("Permission configuration did not reload", reloaded.await(5, TimeUnit.SECONDS));
       Assert.assertEquals(10, config.getReloadInterval().longValue());
     }
   }
