@@ -106,6 +106,20 @@ public class StreamStageRunner implements Runner {
     pemjaWorkerList.clear();
     this.writer = streamStage.getExportWriter();
     writer.reset();
+    Writer destination = writer;
+    writer =
+        new Writer() {
+          @Override
+          public void writeBatch(BatchData data) throws WriteBatchException {
+            checkBeforeDelivery(stageTimeoutMillis);
+            destination.writeBatch(data);
+          }
+
+          @Override
+          public void reset() {
+            destination.reset();
+          }
+        };
     for (int i = taskList.size() - 1; i >= 0; i--) {
       Task task = taskList.get(i);
       if (task.isPythonTask()) {
@@ -208,7 +222,11 @@ public class StreamStageRunner implements Runner {
   @Override
   public boolean isDraining() {
     SqlControl control = activeSql;
-    return control != null && control.hasPendingWork();
+    if (control != null && control.hasPendingWork()) return true;
+    for (PemjaWorker worker : pemjaWorkerList) {
+      if (worker.isDraining()) return true;
+    }
+    return false;
   }
 
   @Override

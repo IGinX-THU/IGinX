@@ -86,6 +86,11 @@ public class BatchStageRunner implements Runner {
     }
   }
 
+  @Override
+  public boolean isDraining() {
+    return pemjaWorker != null && pemjaWorker.isDraining();
+  }
+
   // schedule config would be set at higher level
   @Override
   public boolean scheduled() {

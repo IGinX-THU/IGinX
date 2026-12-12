@@ -21,14 +21,12 @@ package cn.edu.tsinghua.iginx.transform.driver;
 
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
-import cn.edu.tsinghua.iginx.engine.shared.function.manager.ThreadInterpreterManager;
 import cn.edu.tsinghua.iginx.metadata.DefaultMetaManager;
 import cn.edu.tsinghua.iginx.metadata.IMetaManager;
 import cn.edu.tsinghua.iginx.metadata.entity.PyFunctionMeta;
 import cn.edu.tsinghua.iginx.transform.api.Writer;
 import cn.edu.tsinghua.iginx.transform.pojo.PythonTask;
 import java.io.File;
-import pemja.core.PythonInterpreter;
 import pemja.core.PythonInterpreterConfig;
 
 public class PemjaDriver {
@@ -76,16 +74,12 @@ public class PemjaDriver {
           String.format("UDF %s not registered in node ip=%s", identifier, config.getIp()));
     }
 
-    PythonInterpreter interpreter = ThreadInterpreterManager.getInterpreter();
     String fileName = functionMeta.getFileName();
     String moduleName = fileName.substring(0, fileName.indexOf(PY_SUFFIX));
     String className = functionMeta.getClassName();
 
-    // to fail fast
-    // importlib is used to update python scripts
-    interpreter.exec(String.format("import %s; import importlib", moduleName));
-
+    // Module loading and invocation must share the Python owner thread.
     long timeoutMillis = task.getEffectiveTimeoutMillis(config.getUDFTimeout());
-    return new PemjaWorker(identifier, moduleName, className, interpreter, writer, timeoutMillis);
+    return new PemjaWorker(identifier, moduleName, className, null, writer, timeoutMillis);
   }
 }
