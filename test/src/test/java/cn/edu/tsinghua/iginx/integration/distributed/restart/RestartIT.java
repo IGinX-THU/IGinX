@@ -30,6 +30,7 @@ import cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineInfo;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.junit.Test;
 import org.slf4j.Logger;
@@ -262,6 +263,10 @@ public class RestartIT {
       session6889.openSession();
       testShowReplicaNumber(session6888);
       testShowReplicaNumber(session6889);
+      // Server readiness precedes storage reconnection, whose backoff can reach 128 seconds.
+      long recoveryDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(150);
+      awaitStorageRecovery(session6888, recoveryDeadline);
+      awaitStorageRecovery(session6889, recoveryDeadline);
       testStorageConnectivity(session6888, Arrays.asList("true", "true", "true"));
       testStorageConnectivity(session6889, Arrays.asList("true", "true", "true"));
 
@@ -343,6 +348,24 @@ public class RestartIT {
       LOGGER.error("fail to show cluster info, caused by: ", e);
       fail();
     }
+  }
+
+  private void awaitStorageRecovery(Session session, long deadline) throws SessionException {
+    List<String> expected = Arrays.asList("true", "true", "true");
+    while (System.nanoTime() - deadline < 0) {
+      List<String> actual =
+          session.getClusterInfo().getStorageEngineInfos().stream()
+              .map(StorageEngineInfo::getConnectable)
+              .collect(Collectors.toList());
+      if (expected.equals(actual)) return;
+      try {
+        Thread.sleep(200);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        fail("Interrupted while waiting for restarted storage connections");
+      }
+    }
+    // The original connectivity assertions below still fail if recovery did not complete.
   }
 
   private void testInsert(

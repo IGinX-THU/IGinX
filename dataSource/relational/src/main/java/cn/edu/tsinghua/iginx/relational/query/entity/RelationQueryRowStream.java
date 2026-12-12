@@ -29,6 +29,7 @@ import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.RowFetchException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
 import cn.edu.tsinghua.iginx.engine.physical.storage.utils.TagKVUtils;
+import cn.edu.tsinghua.iginx.engine.shared.RequestJdbc;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
@@ -336,53 +337,12 @@ public class RelationQueryRowStream implements RowStream {
         }
         endIndex += resultSetSizes[i];
         if (!gotNext[i]) {
-          boolean tempHasNext = resultSet.next();
-          hasNext |= tempHasNext;
-          gotNext[i] = true;
-
-          if (tempHasNext) {
-            long tempKey;
-
-            Set<String> tableNameSet = new HashSet<>();
-
-            for (int j = 0; j < resultSetSizes[i]; j++) {
-              String columnName = rawColumnNames.get(startIndex + j);
-              RelationSchema schema =
-                  new RelationSchema(
-                      rawFields.get(startIndex + j).getName(), isDummy, relationalMeta.getQuote());
-              String tableName = schema.getTableName();
-
-              tableNameSet.add(tableName);
-
-              Object value = null;
-              try {
-                value = getResultSetObject(resultSet, columnName, tableName);
-              } catch (IOException e) {
-                throw new RuntimeException(e);
-              }
-              DataType type = rawFields.get(startIndex + j).getType();
-              cachedValues[startIndex + j] = convertToIginxValue(value, type);
-            }
-            if (!isAgg) {
-              if (isDummy) {
-                // 在Dummy查询的Join操作中，key列的值是由多个Join表的所有列的值拼接而成的，但实际上的Key列仅由一个表的所有列的值拼接而成
-                // 所以在这里需要将key列的值截断为一个表的所有列的值，因为能合并在一行里的不同表的数据一定是key相同的
-                // 所以查询出来的KEY值一定是（我们需要的KEY值 * 表的数量），因此只需要裁剪取第一个表的key列的值即可
-                String keyString = resultSet.getString(fullKeyName);
-                keyString = keyString.substring(0, keyString.length() / tableNameSet.size());
-                tempKey = toHash(keyString);
-              } else {
-                tempKey = resultSet.getLong(fullKeyName);
-              }
-              cachedKeys[i] = tempKey;
-            }
-
-          } else {
-            cachedKeys[i] = Long.MAX_VALUE;
-            for (int j = startIndex; j < endIndex; j++) {
-              cachedValues[j] = null;
-            }
-          }
+          int resultIndex = i;
+          int firstColumn = startIndex;
+          int lastColumn = endIndex;
+          hasNext |=
+              RequestJdbc.readRow(
+                  resultSet, rows -> cacheNextRow(rows, resultIndex, firstColumn, lastColumn));
         } else {
           hasNext = true;
         }
@@ -419,6 +379,48 @@ public class RelationQueryRowStream implements RowStream {
       break;
     }
     hasCachedRow = true;
+  }
+
+  private boolean cacheNextRow(ResultSet rows, int resultIndex, int startIndex, int endIndex)
+      throws SQLException {
+    boolean hasNext = rows.next();
+    gotNext[resultIndex] = true;
+    if (!hasNext) {
+      cachedKeys[resultIndex] = Long.MAX_VALUE;
+      for (int j = startIndex; j < endIndex; j++) {
+        cachedValues[j] = null;
+      }
+      return false;
+    }
+
+    Set<String> tableNameSet = new HashSet<>();
+    for (int j = 0; j < resultSetSizes[resultIndex]; j++) {
+      String columnName = rawColumnNames.get(startIndex + j);
+      RelationSchema schema =
+          new RelationSchema(
+              rawFields.get(startIndex + j).getName(), isDummy, relationalMeta.getQuote());
+      String tableName = schema.getTableName();
+      tableNameSet.add(tableName);
+      Object value;
+      try {
+        value = getResultSetObject(rows, resultIndex, columnName, tableName);
+      } catch (IOException e) {
+        throw new RuntimeException(e);
+      }
+      DataType type = rawFields.get(startIndex + j).getType();
+      cachedValues[startIndex + j] = convertToIginxValue(value, type);
+    }
+    if (!isAgg) {
+      if (isDummy) {
+        // Dummy joins concatenate one key per table; retain the first table's key.
+        String keyString = rows.getString(fullKeyName);
+        keyString = keyString.substring(0, keyString.length() / tableNameSet.size());
+        cachedKeys[resultIndex] = toHash(keyString);
+      } else {
+        cachedKeys[resultIndex] = rows.getLong(fullKeyName);
+      }
+    }
+    return true;
   }
 
   /**
@@ -520,12 +522,13 @@ public class RelationQueryRowStream implements RowStream {
    * columnLabel)是因为：在pg的filter下推中，可能会存在column名字相同，但是table不同的情况 这时候用resultSet.getObject(String
    * columnLabel)就只能取到第一个column的值
    */
-  private Object getResultSetObject(ResultSet rs, String columnName, String tableName)
+  private Object getResultSetObject(
+      ResultSet rs, int resultIndex, String columnName, String tableName)
       throws SQLException, IOException {
     Object obj;
     if (!relationalMeta.isSupportFullJoin() && isPushDown) {
       obj = rs.getObject(tableName + DOT + columnName);
-    } else if (!resultSetHasColumnWithTheSameName.get(resultSets.indexOf(rs))) {
+    } else if (!resultSetHasColumnWithTheSameName.get(resultIndex)) {
       obj = rs.getObject(columnName);
     } else {
       ResultSetMetaData meta = rs.getMetaData();

@@ -26,6 +26,7 @@ import cn.edu.tsinghua.iginx.engine.ContextBuilder;
 import cn.edu.tsinghua.iginx.engine.StatementExecutor;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
+import cn.edu.tsinghua.iginx.engine.shared.RequestExecution;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.thrift.ExecuteStatementReq;
 import cn.edu.tsinghua.iginx.transform.api.Reader;
@@ -62,6 +63,8 @@ public class StreamStageRunner implements Runner {
   private ExecutionBudget stageBudget;
   private ExecutionBudget sqlBudget;
   private TransformExecution execution;
+  private final List<RequestExecution> sqlExecutions = new ArrayList<>();
+  private final List<TransformExecution.CancellationLink> cancellationLinks = new ArrayList<>();
 
   public StreamStageRunner(StreamStage stage) {
     streamStage = stage;
@@ -119,11 +122,17 @@ public class StreamStageRunner implements Runner {
       long remaining = sqlBudget.remainingMillis();
       if (remaining > 0) request.setTimeout(remaining);
       RequestContext context = contextBuilder.build(request);
+      RequestExecution sqlExecution = context.getExecution();
+      sqlExecutions.add(sqlExecution);
+      if (execution != null) execution.trackSql(sqlExecution);
+      if (execution != null)
+        cancellationLinks.add(
+            execution.onCancel(() -> sqlExecution.cancel(execution.getCancellation())));
       executor.execute(context);
       RowStream result = context.getResult().getResultStream();
       boolean transferred = false;
       try {
-        // A blocked SQL call retains this execution until it returns to this boundary.
+        // Physical cleanup is awaited by close(), including drivers without active cancellation.
         checkBoundary(true);
         if (context.getResult().getStatus().code != RpcUtils.SUCCESS.code) {
           if (!String.valueOf(context.getWarningMsg()).contains("overlapped keys")) {
@@ -169,12 +178,20 @@ public class StreamStageRunner implements Runner {
 
   @Override
   public void close() {
+    for (RequestExecution sqlExecution : sqlExecutions) {
+      if (execution != null) execution.untrackSql(sqlExecution);
+      sqlExecution.cancel("SQL stage closed.");
+    }
     if (reader != null) {
       reader.close();
       reader = null;
     }
     workers.forEach(PemjaWorker::close);
     workers.clear();
+    for (RequestExecution sqlExecution : sqlExecutions) sqlExecution.awaitDrained();
+    sqlExecutions.clear();
+    cancellationLinks.forEach(TransformExecution.CancellationLink::close);
+    cancellationLinks.clear();
   }
 
   @Override

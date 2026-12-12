@@ -32,6 +32,15 @@ import lombok.Data;
 @Data
 public class RequestContext {
 
+  private RequestExecution execution = new RequestExecution();
+
+  private boolean executionOwner = true;
+
+  public void inheritExecution(RequestContext parent) {
+    execution = parent.getExecution();
+    executionOwner = false;
+  }
+
   private long id;
 
   private long startTime;

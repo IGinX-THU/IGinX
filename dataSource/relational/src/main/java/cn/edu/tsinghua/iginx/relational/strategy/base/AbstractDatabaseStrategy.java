@@ -23,6 +23,7 @@ import static cn.edu.tsinghua.iginx.relational.tools.Constants.*;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.StorageInitializationException;
+import cn.edu.tsinghua.iginx.engine.shared.RequestJdbc;
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.relational.datatype.transformer.IDataTypeTransformer;
@@ -105,7 +106,7 @@ public abstract class AbstractDatabaseStrategy implements DatabaseStrategy {
       try {
         Connection conn;
         conn = dataSource.getConnection();
-        return conn;
+        return RequestJdbc.wrap(conn);
       } catch (SQLException e) {
         LOGGER.error("Cannot get connection for database {}", databaseName, e);
         dataSource.close();
@@ -140,10 +141,26 @@ public abstract class AbstractDatabaseStrategy implements DatabaseStrategy {
 
       HikariDataSource newDataSource = new HikariDataSource(config);
       connectionPoolMap.put(databaseName, newDataSource);
-      return newDataSource.getConnection();
+      return RequestJdbc.wrap(newDataSource.getConnection());
     } catch (SQLException | HikariPool.PoolInitializationException e) {
       LOGGER.error("Cannot get connection for database {}", databaseName, e);
       return null;
+    }
+  }
+
+  @Override
+  public void evictConnection(String databaseName, Connection connection) {
+    if (!relationalMeta.isSupportCreateDatabase()
+        && (databaseName.equals(relationalMeta.getDefaultDatabaseName())
+            || databaseName.matches("unit\\d{10}"))) {
+      databaseName = "";
+    }
+    HikariDataSource dataSource = connectionPoolMap.get(databaseName);
+    if (dataSource == null || connection == null) return;
+    try {
+      RequestJdbc.discard(connection, dataSource::evictConnection);
+    } catch (SQLException error) {
+      LOGGER.warn("Cannot evict failed connection for database {}", databaseName, error);
     }
   }
 

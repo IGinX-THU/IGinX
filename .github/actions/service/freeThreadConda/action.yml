@@ -16,22 +16,19 @@ runs:
               conda-remove-defaults: "true"
               run-post: "false"
 
-        # currently we can only install free-thread python 3.13 by conda-forge. latest miniconda only supports 3.12
-        # thus in action steps ahead, remember to 'conda activate $ENV_NAME' at start if conda should be used
-        - name: Check channels & install python3.13
+        # Pemjax 0.2.4 publishes Linux wheels for 3.14t and Windows/macOS wheels for 3.13t.
+        # Later steps must explicitly activate this environment, including in login shells.
+        - name: Install the platform's free-threading Python environment
           shell: bash -el {0}
+          env:
+              FREE_THREAD_PYTHON_VERSION: ${{ runner.os == 'Linux' && '3.14' || '3.13' }}
           run: |
               conda config --show channels
-              conda create -n ${{ inputs.iginx-conda-env }} python=3.13 python-freethreading pip -c conda-forge -q
-              conda activate ${{ inputs.iginx-conda-env }}
+              conda create --yes -n "${{ inputs.iginx-conda-env }}" "python=$FREE_THREAD_PYTHON_VERSION" python-freethreading pip -c conda-forge -q
+              conda activate "${{ inputs.iginx-conda-env }}"
               python -m pip --version
               python -VV
-              python -c "import sys;print(sys._is_gil_enabled())"
-              curl --retry 5 --retry-delay 5 --retry-all-errors -L -O https://github.com/IGinX-THU/IGinX-resources/raw/refs/heads/main/resources/python/pandas-3.0.0.dev0+1654.g32a97a969a-cp313-cp313t-win_amd64.whl
-              ls -l
-              if [ "$RUNNER_OS" == "Windows" ]; then
-               python -m pip install numpy thrift pemjax
-               python -m pip install pandas*.whl
-              else
-               python -m pip install pandas==2.2.3 numpy thrift pemjax
-              fi
+              python -c "import os, sys, sysconfig; assert '.'.join(map(str, sys.version_info[:2])) == os.environ['FREE_THREAD_PYTHON_VERSION']; assert sysconfig.get_config_var('Py_GIL_DISABLED'); assert not sys._is_gil_enabled()"
+              # Pandas 2.x's parser re-enables the GIL; 3.0.3 declares free-threading support.
+              python -m pip install --only-binary=pandas,numpy pandas==3.0.3 numpy==2.3.3 thrift==0.22.0 -c "$GITHUB_WORKSPACE/.github/python/constraints.txt"
+              python -c "import sys, numpy, pandas; assert not sys._is_gil_enabled(); print('NumPy', numpy.__version__, 'Pandas', pandas.__version__, 'verified with the GIL disabled')"

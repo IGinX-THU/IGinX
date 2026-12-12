@@ -15,62 +15,36 @@ concurrency:
     cancel-in-progress: true
 
 jobs:
-    select-tests:
-        runs-on: ubuntu-latest
-        outputs:
-            mode: ${{ steps.select.outputs.mode }}
-        steps:
-            - uses: actions/checkout@v5
-            - id: select
-              run: python3 .github/scripts/test/pr716_checks.py select
-    pr716-targeted:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode != 'full'
-        uses: ./.github/workflows/pr716-targeted.yml
-        with:
-            part: ${{ needs.select-tests.outputs.mode }}
+    ci-regression:
+        uses: ./.github/workflows/pr716-ci.yml
+    cancellation-regression:
+        uses: ./.github/workflows/pr716-transform.yml
     unit-test:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/unit-test.yml
     unit-mds:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/unit-mds.yml
     case-regression:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/case-regression.yml
         with:
             metadata-matrix: '["zookeeper"]'
     standalone-test:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/standalone-test.yml
         with:
             metadata-matrix: '["zookeeper"]'
     standalone-test-no-optimizer:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/standalone-test-no-optimizer.yml
         with:
             metadata-matrix: '["zookeeper"]'
     db-ce:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/DB-CE.yml
         with:
             metadata-matrix: '["zookeeper"]'
     db-ce-no-optimizer:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/DB-CE.yml
         with:
             metadata-matrix: '["zookeeper"]'
             close-optimizer: "true"
     standalone-test-no-mac-relational:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/standalone-test.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -78,8 +52,6 @@ jobs:
             db-matrix: '["Dameng", "Oracle"]'
             timeout-minutes: 100
     standalone-test-no-optimizer-no-mac-relational:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/standalone-test-no-optimizer.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -87,8 +59,6 @@ jobs:
             db-matrix: '["Dameng", "Oracle"]'
             timeout-minutes: 100
     standalone-test-no-mac-no-privs-dameng:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/standalone-test.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -97,8 +67,6 @@ jobs:
             db-support-create-database: false
             timeout-minutes: 120
     standalone-test-no-optimizer-no-mac-no-privs-dameng:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/standalone-test-no-optimizer.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -107,8 +75,6 @@ jobs:
             db-support-create-database: false
             timeout-minutes: 100
     standalone-test-oceanbase:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/standalone-test.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -116,8 +82,6 @@ jobs:
             db-matrix: '["OceanBase"]'
             timeout-minutes: 300
     standalone-test-no-optimizer-oceanbase:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/standalone-test-no-optimizer.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -125,8 +89,6 @@ jobs:
             db-matrix: '["OceanBase"]'
             timeout-minutes: 300
     db-ce-dameng:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/DB-CE.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -135,8 +97,6 @@ jobs:
             functest: "NewSessionIT,SQLCompareIT,TagIT,RestIT,TransformIT,UDFIT,RestAnnotationIT,SQLSessionIT,SQLSessionPoolIT,SessionV2IT,CompactionIT,TimePrecisionIT,PySessionIT"
             timeout-minutes: 120
     db-ce-no-optimizer-dameng:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/DB-CE.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -146,8 +106,6 @@ jobs:
             timeout-minutes: 120
             close-optimizer: "true"
     db-ce-only-linux-relational:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/DB-CE.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -156,8 +114,6 @@ jobs:
             functest: "NewSessionIT,SQLCompareIT,TagIT,RestIT,TransformIT,UDFIT,RestAnnotationIT,SQLSessionIT,SQLSessionPoolIT,SessionV2IT,CompactionIT,TimePrecisionIT,PySessionIT"
             timeout-minutes: 120
     db-ce-no-optimizer-only-linux-relational:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/DB-CE.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -167,8 +123,6 @@ jobs:
             timeout-minutes: 120
             close-optimizer: "true"
     standalone-test-vectordb:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/standalone-test.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -176,8 +130,6 @@ jobs:
             db-matrix: '["VectorDB"]'
             timeout-minutes: 300
     standalone-test-no-optimizer-vectordb:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/standalone-test-no-optimizer.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -185,8 +137,6 @@ jobs:
             db-matrix: '["VectorDB"]'
             timeout-minutes: 300
     db-ce-vectordb:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/DB-CE.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -195,8 +145,6 @@ jobs:
             functest: "NewSessionIT,SQLCompareIT,TagIT,RestIT,TransformIT,UDFIT,RestAnnotationIT,SQLSessionIT,SQLSessionPoolIT,SessionV2IT,CompactionIT,TimePrecisionIT,PySessionIT"
             timeout-minutes: 360
     db-ce-no-optimizer-vectordb:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/DB-CE.yml
         with:
             metadata-matrix: '["zookeeper"]'
@@ -206,41 +154,29 @@ jobs:
             timeout-minutes: 360
             close-optimizer: "true"
     remote-test:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/remote-test.yml
         with:
             metadata-matrix: '["zookeeper"]'
     assembly-test:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/assembly-test.yml
     free-thread-test:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/free-thread-test.yml
         with:
             metadata-matrix: '["zookeeper"]'
     tpc-h-test:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/tpc-h.yml
         with:
             os-matrix: '["ubuntu-latest"]'
             metadata-matrix: '["zookeeper"]'
     cluster-test:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/cluster-test.yml
     restart-test:
-        needs: select-tests
-        if: needs.select-tests.outputs.mode == 'full'
         uses: ./.github/workflows/restart-test.yml
     analyze-required-test-check:
         if: always()
         needs: # List of jobs that must pass. Add more jobs if needed.
-            - select-tests
-            - pr716-targeted
+            - ci-regression
+            - cancellation-regression
             - standalone-test-no-mac-no-privs-dameng
             - standalone-test-no-optimizer-no-mac-no-privs-dameng
             - unit-test

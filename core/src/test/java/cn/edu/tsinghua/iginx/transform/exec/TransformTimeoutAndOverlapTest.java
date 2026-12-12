@@ -68,7 +68,7 @@ import org.quartz.impl.StdSchedulerFactory;
 import org.quartz.listeners.JobListenerSupport;
 
 /**
- * Verifies Transform execution timeout enforcement, interruptible cancellation, worker thread
+ * Verifies Transform execution timeout enforcement, cooperative cancellation, worker thread
  * release, and recurring schedule non-overlap / overdue-skip behavior.
  */
 public class TransformTimeoutAndOverlapTest {
@@ -176,11 +176,11 @@ public class TransformTimeoutAndOverlapTest {
   }
 
   @Test(timeout = 15000)
-  public void taskTimeoutAbortsStuckExecutionAndFreesWorkerThread() throws Exception {
+  public void taskTimeoutRetainsWorkerUntilStageExits() throws Exception {
     // Single Quartz worker thread to prove that timeout releases the thread for subsequent jobs.
     Scheduler scheduler = createScheduler(1);
 
-    Job timedOutJob = newJob(101L, 0L, 250L, null, true);
+    Job timedOutJob = newJob(101L, 1L, 250L, null, true);
     CountDownLatch job1Entered = new CountDownLatch(1);
     CountDownLatch job1Done = new CountDownLatch(1);
     CountDownLatch blockForever = managedLatch();
@@ -263,9 +263,12 @@ public class TransformTimeoutAndOverlapTest {
           }
         });
 
-    // Job1 must time out promptly, record a timeout failure, and free the single worker thread.
+    Thread.sleep(500);
+    assertEquals("A pending stage retains its execution", 1L, job1Done.getCount());
+    assertEquals("The scheduler worker must remain occupied", 1L, job2Completed.getCount());
+    assertFalse("Cancellation must not interrupt a reusable worker", interruptedInStage.get());
+    blockForever.countDown();
     await(job1Done, 5);
-    assertTrue("Expected timeout watchdog to interrupt stuck stage", interruptedInStage.get());
     assertEquals(JobState.JOB_FAILING, timedOutJob.getState());
     assertNotNull(timedOutJob.getException());
     assertTrue(
@@ -313,7 +316,8 @@ public class TransformTimeoutAndOverlapTest {
           @Override
           public void run() throws TransformException {
             try {
-              blockForever.await();
+              while (!blockForever.await(10, TimeUnit.MILLISECONDS))
+                TransformExecution.current().check();
             } catch (InterruptedException e) {
               throw new TransformException("Interrupted", e);
             }
@@ -346,7 +350,7 @@ public class TransformTimeoutAndOverlapTest {
   public void timeoutWithStopOnFailureFalseAllowsNextScheduledExecutionToSucceed()
       throws Exception {
     Scheduler scheduler = createScheduler(1);
-    Job job = newJob(104L, 0L, 250L, "every 1 second", false);
+    Job job = newJob(104L, 1L, 250L, "every 1 second", false);
 
     AtomicInteger attempts = new AtomicInteger();
     CountDownLatch blockFirstRun = managedLatch();
@@ -364,7 +368,8 @@ public class TransformTimeoutAndOverlapTest {
               public void run() throws TransformException {
                 if (attempts.incrementAndGet() == 1) {
                   try {
-                    blockFirstRun.await();
+                    while (!blockFirstRun.await(10, TimeUnit.MILLISECONDS))
+                      TransformExecution.current().check();
                   } catch (InterruptedException e) {
                     throw new TransformException("First execution interrupted on timeout", e);
                   }
@@ -390,8 +395,7 @@ public class TransformTimeoutAndOverlapTest {
   }
 
   @Test(timeout = 15000)
-  public void cancelInterruptsStuckStageAndClosesPromptlyWithoutInterruptingCleanup()
-      throws Exception {
+  public void cooperativeCancelClosesPromptlyWithoutInterruptingCleanup() throws Exception {
     Scheduler scheduler = createScheduler(2);
     AtomicBoolean cleanupInterrupted = new AtomicBoolean(false);
     AtomicInteger cleanupCount = new AtomicInteger();
@@ -422,7 +426,8 @@ public class TransformTimeoutAndOverlapTest {
               public void run() throws TransformException {
                 entered.countDown();
                 try {
-                  blockForever.await();
+                  while (!blockForever.await(10, TimeUnit.MILLISECONDS))
+                    TransformExecution.current().check();
                 } catch (InterruptedException e) {
                   throw new TransformException("Cancelled during stage execution", e);
                 }
@@ -446,7 +451,7 @@ public class TransformTimeoutAndOverlapTest {
     long cancelElapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cancelStart);
 
     assertTrue(
-        "Expected cancel() to interrupt stuck stage promptly instead of waiting 10s, elapsedMs="
+        "Expected cooperative cancellation to reach the stage boundary promptly, elapsedMs="
             + cancelElapsedMs,
         cancelElapsedMs < 3000);
     assertEquals(JobState.JOB_CLOSED, manager.queryJobState(stuckJob.getJobId()));
@@ -774,6 +779,23 @@ public class TransformTimeoutAndOverlapTest {
 
     // State must remain untouched because this execution was skipped.
     assertEquals(JobState.JOB_IDLE, job.getState());
+    AtomicInteger completed = new AtomicInteger();
+    TransformTriggerListener terminalListener =
+        new TransformTriggerListener() {
+          @Override
+          protected void removeCompletedJob(long jobId) {
+            completed.incrementAndGet();
+          }
+        };
+    Trigger exhausted = org.quartz.TriggerBuilder.newTrigger().withIdentity("exhausted").build();
+    assertNull(exhausted.getNextFireTime());
+    terminalListener.triggerComplete(
+        exhausted, skippedContext, Trigger.CompletedExecutionInstruction.NOOP);
+    assertEquals(JobState.JOB_PARTIALLY_FAILED, job.getState());
+    assertEquals("earlier failure", job.getException().getMessage());
+    terminalListener.triggerComplete(
+        exhausted, skippedContext, Trigger.CompletedExecutionInstruction.NOOP);
+    assertEquals("Final cleanup/callback runs once", 1, completed.get());
     jobRunner.close();
   }
 
@@ -812,5 +834,67 @@ public class TransformTimeoutAndOverlapTest {
 
     Trigger at = JobScheduleTriggerMaker.getTrigger("at '2099-12-31 23:59:59'", 6L);
     assertEquals(SimpleTrigger.MISFIRE_INSTRUCTION_FIRE_NOW, at.getMisfireInstruction());
+  }
+
+  @Test
+  public void staleWatchdogCannotCancelTheFollowingStageOrExecution() throws Exception {
+    TransformExecution first = new TransformExecution();
+    Object oldStage = first.beginStage();
+    first.endStage(oldStage);
+    Object nextStage = first.beginStage();
+    first.timeout(oldStage, "stale timeout");
+    first.check();
+    first.endStage(nextStage);
+    TransformExecution second = new TransformExecution();
+    first.cancel("old execution cancelled");
+    second.check();
+    assertNull(second.getCancellation());
+  }
+
+  @Test(timeout = 15000)
+  public void cancellationRetainsOwnershipUntilTemporaryTableCleanupCompletes() throws Exception {
+    Scheduler scheduler = createScheduler(2);
+    CountDownLatch cleanupEntered = managedLatch();
+    CountDownLatch cleanupRelease = managedLatch();
+    AtomicBoolean interrupted = new AtomicBoolean();
+    scheduler.setJobFactory(
+        (bundle, ignored) ->
+            new ScheduledJob() {
+              @Override
+              protected void clearTempTables(Job job) {
+                cleanupEntered.countDown();
+                await(cleanupRelease, 10);
+                interrupted.set(Thread.currentThread().isInterrupted());
+              }
+            });
+    Job job = newJob(205L, 0L, 0L, null, true);
+    JobRunner runner =
+        scheduleWithStageRunner(
+            job,
+            scheduler,
+            new Runner() {
+              public void start() {}
+
+              public void run() {}
+
+              public void close() {}
+
+              public boolean scheduled() {
+                return false;
+              }
+            });
+    TransformJobManager manager = createManagerWithJob(job, runner);
+    scheduler.start();
+    await(cleanupEntered, 5);
+    assertFalse("Cleanup still owns the execution", runner.beginExecution());
+    Future<Boolean> cancel = executor.submit(() -> manager.cancel(job.getJobId()));
+    Thread.sleep(150);
+    assertFalse(cancel.isDone());
+    assertEquals(JobState.JOB_CLOSING, manager.queryJobState(job.getJobId()));
+    cleanupRelease.countDown();
+    assertTrue(cancel.get(5, TimeUnit.SECONDS));
+    assertEquals(JobState.JOB_CLOSED, manager.queryJobState(job.getJobId()));
+    assertFalse(interrupted.get());
+    assertFalse("A late trigger cannot reopen a closed job", runner.beginExecution());
   }
 }

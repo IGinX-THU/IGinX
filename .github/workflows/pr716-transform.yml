@@ -1,4 +1,4 @@
-name: PR716 Transform acceptance
+name: Request cancellation regression
 
 on:
     workflow_call:
@@ -50,30 +50,46 @@ jobs:
                   DB-name: PostgreSQL
                   Metadata: etcd
             - uses: ./.github/actions/iginxRunner
+              id: server
             - name: Verify configured Quartz scheduling and the 1.4 second overrun
               shell: bash -el {0}
               run: |
                   mkdir -p target/pr716/reports
                   method=scheduledEveryJobDoesNotOverlapAndSkipsOverdueCatchUpRuns
                   python .github/scripts/test/run_bounded.py --timeout 240 --label quartz-overrun --retry-downloads 2 -- mvn -B -P-format -pl core -am "-Dtest=TransformTimeoutAndOverlapTest#$method" -DfailIfNoTests=false test
-                  python .github/scripts/test/pr716_checks.py verify c1 core/target/surefire-reports "$method"
+                  python .github/scripts/test/pr716_checks.py verify c2 core/target/surefire-reports "$method"
                   cp core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.transform.exec.TransformTimeoutAndOverlapTest.xml "target/pr716/reports/TEST-$method.xml"
             - name: Verify real Python cancellation and blocked PostgreSQL boundaries
+              if: ${{ !cancelled() && steps.server.outcome == 'success' }}
               shell: bash -el {0}
               run: |
-                  for method in mixedStageKeepsFinitePythonBudget manualCancelWaitsForPythonExit blockedSqlStopsAtNextBoundary; do
-                    python .github/scripts/test/run_bounded.py --timeout 300 --label "$method" --retry-downloads 2 -- mvn -B -P-format -pl test -am "-Dtest=TransformIT#$method" -DfailIfNoTests=false test
-                    python .github/scripts/test/pr716_checks.py verify c1 test/target/surefire-reports "$method"
-                    cp test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.func.udf.TransformIT.xml "target/pr716/reports/TEST-$method.xml"
+                  failures=0
+                  for method in sqlDeadlineDuringPythonCallDiscardsItsLateOutput mixedStageKeepsFinitePythonBudget manualCancelWaitsForPythonExit blockedSqlCancelsBeforeLockRelease sqlRequestDeadlineCancelsBlockedBackendWhileLockRemainsHeld omittedSqlTimeoutRemainsUnlimitedUntilTheLockIsReleased transformSqlDeadlineStopsBlockedQueryBeforePublishingFailure; do
+                    if python .github/scripts/test/run_bounded.py --timeout 300 --label "$method" --retry-downloads 2 -- mvn -B -P-format -pl test -am "-Dtest=TransformIT#$method" -DfailIfNoTests=false test; then
+                      python .github/scripts/test/pr716_checks.py verify c2 test/target/surefire-reports "$method" || failures=$((failures + 1))
+                    else
+                      failures=$((failures + 1))
+                    fi
+                    cp test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.func.udf.TransformIT.xml "target/pr716/reports/TEST-$method.xml" || failures=$((failures + 1))
                   done
-            - name: Verify managed interpreter lifetimes and Python budgets
+                  test "$failures" -eq 0
+            - name: Run cumulative worker, Python and scheduler regressions
+              if: ${{ !cancelled() && steps.server.outcome == 'success' }}
               shell: bash -el {0}
               run: |
-                  python .github/scripts/test/run_bounded.py --timeout 240 --label interpreter-lifetimes --retry-downloads 2 -- mvn -B -P-format -pl core -am -Dtest=PemjaWorkerTimeoutTest -DfailIfNoTests=false test
-                  python -c "import xml.etree.ElementTree as E; r = E.parse('core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.transform.driver.PemjaWorkerTimeoutTest.xml').getroot(); assert int(r.get('tests')) == 6; assert all(int(r.get(k, 0)) == 0 for k in ('failures', 'errors', 'skipped'))"
+                  python .github/scripts/test/run_bounded.py --timeout 360 --label cumulative-core --retry-downloads 2 -- mvn -B -P-format -pl core,optimizer -am '-Dtest=AbstractTaskThreadPoolExecutorTest,ThreadInterpreterManagerTest,RequestExecutionTest,TransformTimeoutAndOverlapTest,PemjaWorkerTimeoutTest,ConstantPhysicalTaskTest' -DfailIfNoTests=false test
+                  python .github/scripts/test/pr716_checks.py classes core/target/surefire-reports AbstractTaskThreadPoolExecutorTest ThreadInterpreterManagerTest RequestExecutionTest TransformTimeoutAndOverlapTest PemjaWorkerTimeoutTest
+                  python .github/scripts/test/pr716_checks.py classes optimizer/target/surefire-reports ConstantPhysicalTaskTest
+            - name: Verify JDBC metadata recovery and connection ownership
+              if: ${{ !cancelled() && steps.server.outcome == 'success' }}
+              shell: bash -el {0}
+              run: |
+                  python .github/scripts/test/run_bounded.py --timeout 360 --label jdbc-metadata --retry-downloads 2 -- mvn -B -P-format -pl dataSource/relational -am -Dtest=JdbcMetadataReaderTest -DfailIfNoTests=false test
+                  python -c "import xml.etree.ElementTree as E; r = E.parse('dataSource/relational/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.relational.tools.JdbcMetadataReaderTest.xml').getroot(); assert int(r.get('tests')) == 5; assert all(int(r.get(k, 0)) == 0 for k in ('failures', 'errors', 'skipped'))"
             - name: Verify exact selected methods and results
+              if: ${{ !cancelled() && steps.server.outcome == 'success' }}
               id: verify
-              run: python .github/scripts/test/pr716_checks.py verify c1 target/pr716/reports
+              run: python .github/scripts/test/pr716_checks.py verify c2 target/pr716/reports
             - name: Stop the server
               if: always()
               uses: ./.github/actions/iginxRunner
@@ -88,12 +104,14 @@ jobs:
             - uses: actions/upload-artifact@v4
               if: always()
               with:
-                  name: pr716-c1-${{ github.run_id }}-${{ github.run_attempt }}
+                  name: pr716-c2-${{ github.run_id }}-${{ github.run_attempt }}
                   include-hidden-files: true
                   path: |
                       .ci-diagnostics/
                       target/pr716/
                       core/target/surefire-reports/
+                      optimizer/target/surefire-reports/
+                      dataSource/relational/target/surefire-reports/
                       test/target/surefire-reports/
                       test/target/pr716-transform/
                       iginx-*.log

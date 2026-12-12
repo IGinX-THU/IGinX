@@ -300,6 +300,153 @@ public class ETCDSyncProtocolTest extends SyncProtocolTest {
     }
   }
 
+  private static VoteListener listener(AtomicInteger ended, AtomicInteger failed) {
+    return new VoteListener() {
+      public void receive(String key, SyncVote vote) {}
+
+      public void end(String key) {
+        ended.incrementAndGet();
+      }
+
+      public void failed(ProposalRetryException error) {
+        failed.incrementAndGet();
+      }
+    };
+  }
+
+  @Test(timeout = 30000)
+  public void clockSkewNeverReplacesAnUnfinishedRound() throws Exception {
+    Client client = newClient();
+    for (long offset : new long[] {-TimeUnit.DAYS.toMillis(1), TimeUnit.DAYS.toMillis(1)}) {
+      String category = UUID.randomUUID().toString();
+      ETCDSyncProtocolImpl protocol = new ETCDSyncProtocolImpl(category, newClient());
+      try {
+        SyncProposal original = new SyncProposal(1L, bytes("original").getBytes());
+        original.setCreateTime(System.currentTimeMillis() + offset);
+        ByteSequence path =
+            bytes("/protocol/" + category + "/key/proposal_" + original.getCreateTime());
+        client
+            .getKVClient()
+            .put(path, ByteSequence.from(JsonUtils.toJson(original)))
+            .get(5, TimeUnit.SECONDS);
+        VoteListener votes = listener(new AtomicInteger(), new AtomicInteger());
+        assertFalse(
+            protocol.startProposal(
+                "key", new SyncProposal(2L, bytes("replacement").getBytes()), votes));
+        SyncProposal resumed = protocol.retryProposal("key", original.getCreateTime(), votes);
+        assertEquals(original.getCreateTime(), resumed.getCreateTime());
+        assertArrayEquals(original.getContent(), resumed.getContent());
+        assertEquals(
+            1,
+            client.getKVClient().get(path).get(5, TimeUnit.SECONDS).getKvs().get(0).getVersion());
+      } finally {
+        protocol.close();
+      }
+    }
+  }
+
+  @Test(timeout = 30000)
+  public void closeFailsPendingWaitersAndReinitializationConfirmsTheOriginalRound()
+      throws Exception {
+    String category = UUID.randomUUID().toString();
+    ETCDSyncProtocolImpl original = new ETCDSyncProtocolImpl(category, newClient());
+    AtomicInteger ended = new AtomicInteger();
+    AtomicInteger failed = new AtomicInteger();
+    SyncProposal proposal = new SyncProposal(1L, bytes("original").getBytes());
+    ExecutorService waiter = Executors.newSingleThreadExecutor();
+    ETCDSyncProtocolImpl resumed = null;
+    try {
+      assertTrue(original.startProposal("key", proposal, listener(ended, failed)));
+      CountDownLatch waiting = new CountDownLatch(1);
+      Future<?> pending =
+          waiter.submit(
+              () -> {
+                waiting.countDown();
+                try {
+                  original.awaitProposal("key", proposal.getCreateTime(), 20, TimeUnit.SECONDS);
+                  fail("Closing a pending round must fail its waiter");
+                } catch (ProposalRetryException expected) {
+                  assertEquals(proposal.getCreateTime(), expected.getCreateTime());
+                } catch (Exception error) {
+                  throw new RuntimeException(error);
+                }
+              });
+      assertTrue(waiting.await(5, TimeUnit.SECONDS));
+      original.close();
+      pending.get(5, TimeUnit.SECONDS);
+      original.close();
+      assertEquals(1, failed.get());
+      assertEquals(0, ended.get());
+      resumed = new ETCDSyncProtocolImpl(category, newClient());
+      SyncProposal same =
+          resumed.retryProposal(
+              "key", proposal.getCreateTime(), listener(new AtomicInteger(), new AtomicInteger()));
+      assertEquals(proposal.getCreateTime(), same.getCreateTime());
+      resumed.endProposal("key", same);
+      assertTrue(
+          resumed
+                  .awaitProposal("key", same.getCreateTime(), 1, TimeUnit.MILLISECONDS)
+                  .getUpdateTime()
+              > 0);
+      assertEquals(1, failed.get());
+      assertEquals(0, ended.get());
+    } finally {
+      original.close();
+      if (resumed != null) resumed.close();
+      waiter.shutdownNow();
+      assertTrue(waiter.awaitTermination(5, TimeUnit.SECONDS));
+    }
+  }
+
+  @Test(timeout = 30000)
+  public void concurrentFinalizersCommitOnlyOneDecision() throws Exception {
+    String category = UUID.randomUUID().toString();
+    Client client = newClient();
+    ETCDSyncProtocolImpl first = new ETCDSyncProtocolImpl(category, newClient());
+    ETCDSyncProtocolImpl second = new ETCDSyncProtocolImpl(category, newClient());
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    try {
+      VoteListener votes = listener(new AtomicInteger(), new AtomicInteger());
+      SyncProposal a = new SyncProposal(1L, bytes("a").getBytes());
+      assertTrue(first.startProposal("key", a, votes));
+      SyncProposal b = second.retryProposal("key", a.getCreateTime(), votes);
+      b.setContent(bytes("b").getBytes());
+      CountDownLatch start = new CountDownLatch(1);
+      Future<?> one =
+          pool.submit(
+              () -> {
+                start.await();
+                first.endProposal("key", a);
+                return null;
+              });
+      Future<?> two =
+          pool.submit(
+              () -> {
+                start.await();
+                second.endProposal("key", b);
+                return null;
+              });
+      start.countDown();
+      one.get(5, TimeUnit.SECONDS);
+      two.get(5, TimeUnit.SECONDS);
+      ByteSequence path = bytes("/protocol/" + category + "/key/proposal_" + a.getCreateTime());
+      io.etcd.jetcd.KeyValue stored =
+          client.getKVClient().get(path).get(5, TimeUnit.SECONDS).getKvs().get(0);
+      assertEquals(2, stored.getVersion());
+      assertArrayEquals(a.getContent(), b.getContent());
+      first.endProposal("key", a);
+      second.endProposal("key", b);
+      assertEquals(
+          stored.getModRevision(),
+          client.getKVClient().get(path).get(5, TimeUnit.SECONDS).getKvs().get(0).getModRevision());
+    } finally {
+      first.close();
+      second.close();
+      pool.shutdownNow();
+      assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+    }
+  }
+
   private static ByteSequence bytes(String value) {
     return ByteSequence.from(value, StandardCharsets.UTF_8);
   }

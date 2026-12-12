@@ -22,7 +22,6 @@ package cn.edu.tsinghua.iginx.engine.physical;
 import static cn.edu.tsinghua.iginx.engine.physical.task.utils.TaskUtils.getBottomTasks;
 
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
-import cn.edu.tsinghua.iginx.engine.logical.utils.OperatorUtils;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.MemoryPhysicalTaskDispatcher;
 import cn.edu.tsinghua.iginx.engine.physical.optimizer.PhysicalOptimizer;
@@ -32,6 +31,7 @@ import cn.edu.tsinghua.iginx.engine.physical.storage.execute.StoragePhysicalTask
 import cn.edu.tsinghua.iginx.engine.physical.task.*;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import cn.edu.tsinghua.iginx.engine.shared.constraint.ConstraintManager;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.RequestRowStream;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Migration;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
@@ -70,6 +70,7 @@ public class PhysicalEngineImpl implements PhysicalEngine {
 
   @Override
   public RowStream execute(RequestContext ctx, Operator root) throws PhysicalException {
+    ctx.getExecution().check();
     if (OperatorType.isGlobalOperator(root.getType())) { // 全局任务临时兼容逻辑
       // 迁移任务单独处理
       if (root.getType() == OperatorType.Migration) {
@@ -81,24 +82,21 @@ public class PhysicalEngineImpl implements PhysicalEngine {
         if (result.getException() != null) {
           throw result.getException();
         }
-        return result.getRowStream();
+        return RequestRowStream.wrap(result.getRowStream(), ctx);
       }
     }
     PhysicalTask task = optimizer.optimize(root, ctx);
     ctx.setPhysicalTree(task);
 
-    // 空表查询特殊处理，不需要getBottomTasks
-    if (!OperatorUtils.isProjectFromConstant(root)) {
-      List<PhysicalTask> bottomTasks = new ArrayList<>();
-      getBottomTasks(bottomTasks, task);
-      commitBottomTasks(bottomTasks);
-    }
+    List<PhysicalTask> bottomTasks = new ArrayList<>();
+    getBottomTasks(bottomTasks, task);
+    commitBottomTasks(bottomTasks);
 
     TaskExecuteResult result = task.getResult();
     if (result.getException() != null) {
       throw result.getException();
     }
-    return result.getRowStream();
+    return RequestRowStream.wrap(result.getRowStream(), ctx);
   }
 
   private void commitBottomTasks(List<PhysicalTask> bottomTasks) {
@@ -109,6 +107,8 @@ public class PhysicalEngineImpl implements PhysicalEngine {
         storageTasks.add((StoragePhysicalTask) task);
       } else if (task.getType().equals(TaskType.Global)) {
         globalTasks.add((GlobalPhysicalTask) task);
+      } else if (task instanceof MemoryPhysicalTask) {
+        memoryTaskExecutor.addMemoryTask((MemoryPhysicalTask) task);
       }
     }
     storageTaskExecutor.commit(storageTasks);

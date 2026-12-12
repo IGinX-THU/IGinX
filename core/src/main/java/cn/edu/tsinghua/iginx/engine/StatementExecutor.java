@@ -39,6 +39,7 @@ import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.EmptyRowStrea
 import cn.edu.tsinghua.iginx.engine.physical.task.PhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.visitor.TaskInfoVisitor;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
+import cn.edu.tsinghua.iginx.engine.shared.RequestExecution;
 import cn.edu.tsinghua.iginx.engine.shared.Result;
 import cn.edu.tsinghua.iginx.engine.shared.constraint.ConstraintManager;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
@@ -239,17 +240,34 @@ public class StatementExecutor {
   }
 
   public void execute(RequestContext ctx) {
-    if (config.isEnableMemoryControl() && resourceManager.reject(ctx)) {
-      ctx.setResult(new Result(RpcUtils.SERVICE_UNAVAILABLE));
-      return;
+    try (RequestExecution.Scope ignored = ctx.getExecution().enter()) {
+      if (config.isEnableMemoryControl() && resourceManager.reject(ctx)) {
+        ctx.setResult(new Result(RpcUtils.SERVICE_UNAVAILABLE));
+        return;
+      }
+      before(ctx, preExecuteProcessors);
+      if (ctx.isFromSQL()) {
+        executeSQL(ctx);
+      } else {
+        executeStatement(ctx);
+      }
+      after(ctx, postExecuteProcessors);
+      ctx.getExecution().check();
+    } catch (PhysicalException error) {
+      ctx.setResult(
+          new Result(RpcUtils.status(StatusCode.STATEMENT_EXECUTION_ERROR, error.getMessage())));
+    } finally {
+      if (ctx.isFromSQL() && ctx.getResult() != null) ctx.getResult().setSqlType(ctx.getSqlType());
+      if (ctx.getResult() != null
+          && ctx.getResult().getStatus().code != RpcUtils.SUCCESS.code
+          && ctx.getResult().getStatus().code != StatusCode.PARTIAL_SUCCESS.getStatusCode())
+        ctx.getExecution()
+            .cancel(
+                ctx.getResult().getStatus().getMessage() == null
+                    ? "SQL execution failed."
+                    : ctx.getResult().getStatus().getMessage());
+      if (ctx.isExecutionOwner()) ctx.getExecution().finish();
     }
-    before(ctx, preExecuteProcessors);
-    if (ctx.isFromSQL()) {
-      executeSQL(ctx);
-    } else {
-      executeStatement(ctx);
-    }
-    after(ctx, postExecuteProcessors);
   }
 
   public void executeSQL(RequestContext ctx) {
@@ -424,6 +442,7 @@ public class StatementExecutor {
     // step 1: select stage
     SelectStatement selectStatement = statement.getSelectStatement();
     RequestContext selectContext = new RequestContext(ctx.getSessionId(), selectStatement, true);
+    selectContext.inheritExecution(ctx);
     process(selectContext);
     RowStream stream = selectContext.getResult().getResultStream();
 
@@ -655,6 +674,7 @@ public class StatementExecutor {
         // do the actual insert
         LOGGER.info("Inserting {} rows, {} rows completed", recordsSize, count);
         RequestContext subInsertContext = new RequestContext(ctx.getSessionId(), insertStatement);
+        subInsertContext.inheritExecution(ctx);
         process(subInsertContext);
 
         if (!subInsertContext.getResult().getStatus().equals(RpcUtils.SUCCESS)) {
@@ -686,6 +706,7 @@ public class StatementExecutor {
     // step 1: select stage
     SelectStatement selectStatement = statement.getSubSelectStatement();
     RequestContext subSelectContext = new RequestContext(ctx.getSessionId(), selectStatement, true);
+    subSelectContext.inheritExecution(ctx);
     process(subSelectContext);
 
     RowStream rowStream = subSelectContext.getResult().getResultStream();
@@ -696,6 +717,7 @@ public class StatementExecutor {
     parseInsertValuesSpecFromRowStream(statement.getKeyOffset(), rowStream, insertStatement);
     RequestContext subInsertContext =
         new RequestContext(ctx.getSessionId(), insertStatement, ctx.isUseStream());
+    subInsertContext.inheritExecution(ctx);
     process(subInsertContext);
 
     ctx.setResult(subInsertContext.getResult());
@@ -796,70 +818,73 @@ public class StatementExecutor {
       return;
     }
 
-    List<String> paths = new ArrayList<>();
-    List<Map<String, String>> tagsList = new ArrayList<>();
-    List<DataType> types = new ArrayList<>();
-    stream
-        .getHeader()
-        .getFields()
-        .forEach(
-            field -> {
-              paths.add(field.getFullName());
-              types.add(field.getType());
-              if (field.getTags() == null) {
-                tagsList.add(new HashMap<>());
-              } else {
-                tagsList.add(field.getTags());
-              }
-            });
+    try {
+      List<String> paths = new ArrayList<>();
+      List<Map<String, String>> tagsList = new ArrayList<>();
+      List<DataType> types = new ArrayList<>();
+      stream
+          .getHeader()
+          .getFields()
+          .forEach(
+              field -> {
+                paths.add(field.getFullName());
+                types.add(field.getType());
+                if (field.getTags() == null) {
+                  tagsList.add(new HashMap<>());
+                } else {
+                  tagsList.add(field.getTags());
+                }
+              });
 
-    List<Long> keyList = new ArrayList<>();
-    List<ByteBuffer> valuesList = new ArrayList<>();
-    List<ByteBuffer> bitmapList = new ArrayList<>();
+      List<Long> keyList = new ArrayList<>();
+      List<ByteBuffer> valuesList = new ArrayList<>();
+      List<ByteBuffer> bitmapList = new ArrayList<>();
 
-    boolean hasKey = stream.getHeader().hasKey();
-    while (stream.hasNext()) {
-      Row row = stream.next();
+      boolean hasKey = stream.getHeader().hasKey();
+      while (stream.hasNext()) {
+        Row row = stream.next();
 
-      Object[] rowValues = row.getValues();
-      valuesList.add(ByteUtils.getRowByteBuffer(rowValues, types));
+        Object[] rowValues = row.getValues();
+        valuesList.add(ByteUtils.getRowByteBuffer(rowValues, types));
 
-      Bitmap bitmap = new Bitmap(rowValues.length);
-      for (int i = 0; i < rowValues.length; i++) {
-        if (rowValues[i] != null) {
-          bitmap.mark(i);
+        Bitmap bitmap = new Bitmap(rowValues.length);
+        for (int i = 0; i < rowValues.length; i++) {
+          if (rowValues[i] != null) {
+            bitmap.mark(i);
+          }
+        }
+        bitmapList.add(ByteBuffer.wrap(bitmap.getBytes()));
+
+        if (hasKey) {
+          keyList.add(row.getKey());
         }
       }
-      bitmapList.add(ByteBuffer.wrap(bitmap.getBytes()));
 
-      if (hasKey) {
-        keyList.add(row.getKey());
+      if (valuesList.isEmpty()) { // empty result
+        setEmptyQueryResp(ctx, paths, hasKey);
+        return;
       }
-    }
 
-    if (valuesList.isEmpty()) { // empty result
-      setEmptyQueryResp(ctx, paths, hasKey);
-      return;
-    }
+      Status status = RpcUtils.SUCCESS;
+      if (ctx.getWarningMsg() != null && !ctx.getWarningMsg().isEmpty()) {
+        status = new Status(StatusCode.PARTIAL_SUCCESS.getStatusCode());
+        status.setMessage(ctx.getWarningMsg());
+      }
+      result = new Result(status);
+      if (!keyList.isEmpty()) {
+        Long[] keys = keyList.toArray(new Long[keyList.size()]);
+        result.setKeys(keys);
+      }
+      result.setValuesList(valuesList);
+      result.setBitmapList(bitmapList);
+      result.setPaths(paths);
+      result.setTagsList(tagsList);
+      result.setDataTypes(types);
+      ctx.setResult(result);
 
-    Status status = RpcUtils.SUCCESS;
-    if (ctx.getWarningMsg() != null && !ctx.getWarningMsg().isEmpty()) {
-      status = new Status(StatusCode.PARTIAL_SUCCESS.getStatusCode());
-      status.setMessage(ctx.getWarningMsg());
+    } finally {
+      stream.close();
     }
-    result = new Result(status);
-    if (!keyList.isEmpty()) {
-      Long[] keys = keyList.toArray(new Long[keyList.size()]);
-      result.setKeys(keys);
-    }
-    result.setValuesList(valuesList);
-    result.setBitmapList(bitmapList);
-    result.setPaths(paths);
-    result.setTagsList(tagsList);
-    result.setDataTypes(types);
-    ctx.setResult(result);
-
-    stream.close();
   }
 
   private void setShowTSRowStreamResult(RequestContext ctx, RowStream stream)

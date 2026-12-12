@@ -207,6 +207,14 @@ jobs:
               shell: bash
               run: cat iginx-6889.log
 
+            - name: Show service error logs
+              if: always()
+              shell: bash
+              run: |
+                  for log in iginx-6888-error.log iginx-6889-error.log; do
+                      if [ -f "$log" ]; then cat "$log"; fi
+                  done
+
             - name: Upload timeout diagnostics and timing samples
               if: always()
               uses: actions/upload-artifact@v4
@@ -215,5 +223,8 @@ jobs:
                   path: |
                       .ci-diagnostics/
                       IGinX/.ci-diagnostics/
+                      iginx-*.log
+                      logs/
+                      test/target/surefire-reports/
                   include-hidden-files: true
                   if-no-files-found: warn

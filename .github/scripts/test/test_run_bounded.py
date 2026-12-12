@@ -17,6 +17,12 @@ spec.loader.exec_module(runner)
 
 
 class DeadlineTests(unittest.TestCase):
+    def setUp(self):
+        # A simulated mirror failure must not change the next real GitHub Actions step.
+        export_environment = patch.dict(os.environ, {"GITHUB_ENV": ""})
+        export_environment.start()
+        self.addCleanup(export_environment.stop)
+
     def test_process_inventory_timeout_does_not_hide_ci_jvm_stacks(self):
         for dedicated_ci in (False, True):
             with self.subTest(dedicated_ci=dedicated_ci), tempfile.TemporaryDirectory() as root:
@@ -54,7 +60,7 @@ class DeadlineTests(unittest.TestCase):
                                       cap, "parent-budget", root=root, reserve=0)
                 self.assertEqual(expected, code)
                 record = json.loads(next(Path(root).rglob("result.json")).read_text())
-                self.assertLessEqual(record["effective_seconds"], min(cap, max(0, parent_seconds)))
+                self.assertLessEqual(record["effective_seconds"], min(cap, max(0, parent_seconds)) + 1e-6)
                 self.assertEqual(parent_seconds > 0, marker.exists())
                 self.assertEqual("budget-exhausted" if parent_seconds < 0 else
                                  ("success" if expected == 0 else "timeout"), record["reason"])

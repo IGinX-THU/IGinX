@@ -19,10 +19,15 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.task;
 
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.RequestRowStream;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,7 +43,7 @@ public abstract class AbstractPhysicalTask implements PhysicalTask {
   private final List<Operator> operators;
   private final CountDownLatch resultLatch = new CountDownLatch(1);
   private PhysicalTask followerTask;
-  private TaskExecuteResult result;
+  private volatile TaskExecuteResult result;
 
   private int affectRows = 0;
 
@@ -81,18 +86,42 @@ public abstract class AbstractPhysicalTask implements PhysicalTask {
   @Override
   public TaskExecuteResult getResult() {
     try {
-      this.resultLatch.await();
+      while (!this.resultLatch.await(25, TimeUnit.MILLISECONDS)) {
+        context.getExecution().check();
+      }
+      context.getExecution().check();
     } catch (InterruptedException e) {
-      LOGGER.error("unexpected interrupted when get result: ", e);
+      context.getExecution().cancel("SQL request interrupted while waiting for a physical task.");
+      Thread.currentThread().interrupt();
+      return new TaskExecuteResult(
+          new PhysicalException(context.getExecution().getCancellation(), e));
+    } catch (PhysicalException e) {
+      return new TaskExecuteResult(e);
     }
     return result;
   }
 
   @Override
-  public void setResult(TaskExecuteResult result) {
+  public synchronized void setResult(TaskExecuteResult result) {
+    if (result == null)
+      result = new TaskExecuteResult(new PhysicalException("Physical task returned no result."));
+    RowStream stream = result.getRowStream();
+    // Materialized tables are passed directly to mapping operators and own no external resources.
+    if (!(stream instanceof Table)) stream = RequestRowStream.wrap(stream, context);
+    result.setRowStream(stream);
+    if (this.result != null) {
+      if (stream != null) {
+        try {
+          stream.close();
+        } catch (PhysicalException e) {
+          LOGGER.warn("Cannot close duplicate result", e);
+        }
+      }
+      return;
+    }
     this.result = result;
-    this.resultLatch.countDown();
     this.affectRows = result.getAffectRows();
+    this.resultLatch.countDown();
   }
 
   @Override
