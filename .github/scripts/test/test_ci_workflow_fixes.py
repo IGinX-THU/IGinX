@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -99,6 +100,33 @@ class CiWorkflowFixesTests(unittest.TestCase):
             for line in mvn_lines:
                 self.assertIn("run_bounded.py", line, f"Unwrapped mvn command in {rel}: {line}")
                 self.assertIn("--retry-downloads", line, f"Missing --retry-downloads in {rel}: {line}")
+
+    def test_union_propagates_real_shell_exit_codes_and_test_name(self):
+        shell = "C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else "bash"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root / ".github/scripts/test"
+            scripts.mkdir(parents=True)
+            data = root / "test/src/test/resources"
+            data.mkdir(parents=True)
+            (data / "testTask.txt").write_bytes(b"SQLSessionIT\nNeverRunIT\n")
+            shutil.copyfile(REPO_ROOT / ".github/scripts/test/test_union.sh", scripts / "test_union.sh")
+            for code in (1, 124):
+                (scripts / "run_bounded.py").write_text(f"raise SystemExit({code})\n")
+                result = subprocess.run([shell, "../.github/scripts/test/test_union.sh"],
+                                        cwd=root / "test", capture_output=True, timeout=30)
+                self.assertEqual(code, result.returncode, result.stderr)
+                self.assertIn(b"IGINX_FAILED_TEST=SQLSessionIT", result.stdout)
+                self.assertNotIn(b"test IT name : NeverRunIT", result.stdout)
+
+    def test_deadlines_cover_preparation_and_uploads_only_run_on_failure(self):
+        for path in (REPO_ROOT / ".github/workflows").glob("*.yml"):
+            text = path.read_text(encoding="utf-8")
+            for job in re.split(r"^    [\w-]+:\s*$", text, flags=re.MULTILINE):
+                if "run_bounded.py" not in job:
+                    continue
+                self.assertLess(job.index("IGINX_CI_DEADLINE"), job.index("actions/checkout"), path)
+                self.assertIn("uses: ./.github/actions/testDiagnostics\n              if: failure() || cancelled()", job, path)
 
     def test_union_script_allows_long_running_it_and_preserves_exit_code(self):
         script = (REPO_ROOT / ".github/scripts/test/test_union.sh").read_text(encoding="utf-8")

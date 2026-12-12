@@ -64,6 +64,9 @@ jobs:
         env:
             METADATA_STORAGE: ${{ matrix.metadata }}
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * ${{ inputs.timeout-minutes }}))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -144,3 +147,5 @@ jobs:
               with:
                   files: ./**/target/site/jacoco/jacoco.xml
                   name: codecov
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()

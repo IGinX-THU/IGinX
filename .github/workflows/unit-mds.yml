@@ -26,6 +26,9 @@ jobs:
             STORAGE: zookeeper
             ZOOKEEPER_CONNECTION_STRING: 127.0.0.1:2181
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * 360))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -45,6 +48,8 @@ jobs:
               with:
                   files: ./**/target/site/jacoco/jacoco.xml
                   name: codecov
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()
 
     ETCD-Test:
         strategy:
@@ -57,6 +62,9 @@ jobs:
             STORAGE: etcd
             ETCD_ENDPOINTS: http://localhost:2379
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * 360))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -77,3 +85,5 @@ jobs:
               with:
                   files: ./**/target/site/jacoco/jacoco.xml
                   name: codecov
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()

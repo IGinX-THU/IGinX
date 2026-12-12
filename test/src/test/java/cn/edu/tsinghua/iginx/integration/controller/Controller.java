@@ -404,6 +404,10 @@ public class Controller {
             .get(StorageEngineType.valueOf(testConfLoader.getStorageType(false).toLowerCase())),
         TEST_TASK_FILE);
     // run the test together
-    shellRunner.runShellCommand(MVN_RUN_TEST);
+    try {
+      shellRunner.runShellCommand(MVN_RUN_TEST);
+    } catch (ShellRunner.ShellCommandException failure) {
+      throw new AssertionError("Union integration test: " + failure.getMessage(), failure);
+    }
   }
 }

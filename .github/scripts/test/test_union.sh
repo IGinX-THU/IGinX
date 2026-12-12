@@ -46,7 +46,8 @@ do
    if [ $rc -ne 0 ];then
      echo " test  -- Faile  : "$rc
      echo " test  -- Faile  : "$rc >> ./test/src/test/resources/testResult.txt
-     exit 1
+     echo "IGINX_FAILED_TEST=$line"
+     exit "$rc"
    else
      echo " test  -- Success !"
      echo " test  -- Success !" >> ./test/src/test/resources/testResult.txt

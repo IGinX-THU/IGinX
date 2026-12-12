@@ -58,6 +58,9 @@ jobs:
         timeout-minutes: ${{ contains(fromJSON(inputs.long-timeout-matrix), matrix.DB-name) && 360 || 60 }}
         runs-on: ${{ matrix.os }}
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * ${{ contains(fromJSON(inputs.long-timeout-matrix), matrix.DB-name) && 360 || 60 }}))" >> "$GITHUB_ENV"
             - name: Get New Version IGinX
               uses: actions/checkout@v5
             - name: Get Old Version IGinX
@@ -228,6 +231,8 @@ jobs:
                   name: tpch-costs-${{ matrix.java }}-${{ matrix.python-version }}-${{ matrix.os }}-${{ matrix.metadata }}-${{ matrix.DB-name }}-${{ matrix.close-optimizer }}
                   path: tpch-costs-*.txt
                   if-no-files-found: error
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()
 
     TPC-H-Collect:
         needs: TPC-H-Test

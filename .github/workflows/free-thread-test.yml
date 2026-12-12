@@ -40,6 +40,9 @@ jobs:
             IGINX_CONDA_FLAG: "true"
             IGINX_CONDA_ENV: "iginxEnv"
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * 40))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
               # use free-threading python instead of stable version
             - name: Environment dependence
@@ -95,3 +98,5 @@ jobs:
               shell: bash
               run: |
                   cat iginx-*.log
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()

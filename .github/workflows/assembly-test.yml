@@ -32,6 +32,9 @@ jobs:
                 os: ${{ fromJSON(inputs.os-matrix) }}
         runs-on: ${{ matrix.os }}
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * 30))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -121,3 +124,5 @@ jobs:
             - name: Show Final Workspace Tree
               if: always()
               run: cat final-tree.txt
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()

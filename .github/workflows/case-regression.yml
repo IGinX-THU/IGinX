@@ -36,6 +36,9 @@ jobs:
                 metadata: ${{ fromJSON(inputs.metadata-matrix) }}
         runs-on: ${{ matrix.os }}
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * 15))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -79,3 +82,5 @@ jobs:
               shell: bash
               run: |
                   cat iginx-*.log
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()
