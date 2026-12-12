@@ -29,13 +29,6 @@ runs:
               python -m pip --version
               python -VV
               python -c "import os, sys, sysconfig; assert '.'.join(map(str, sys.version_info[:2])) == os.environ['FREE_THREAD_PYTHON_VERSION']; assert sysconfig.get_config_var('Py_GIL_DISABLED'); assert not sys._is_gil_enabled()"
-              if [ "$RUNNER_OS" == "Windows" ]; then
-                curl --fail --retry 5 --retry-delay 5 --retry-all-errors -L -O https://github.com/IGinX-THU/IGinX-resources/raw/refs/heads/main/resources/python/pandas-3.0.0.dev0+1654.g32a97a969a-cp313-cp313t-win_amd64.whl
-                python -m pip install numpy==2.3.2 thrift==0.22.0 -c "$GITHUB_WORKSPACE/.github/python/constraints.txt"
-                python -m pip install pandas-3.0.0.dev0+1654.g32a97a969a-cp313-cp313t-win_amd64.whl -c "$GITHUB_WORKSPACE/.github/python/constraints.txt"
-              elif [ "$RUNNER_OS" == "Linux" ]; then
-                python -m pip install --only-binary=pandas,numpy pandas==2.3.3 numpy==2.3.2 thrift==0.22.0 -c "$GITHUB_WORKSPACE/.github/python/constraints.txt"
-              else
-                python -m pip install pandas==2.2.3 numpy==2.3.2 thrift==0.22.0 -c "$GITHUB_WORKSPACE/.github/python/constraints.txt"
-              fi
+              # Pandas 2.x's parser re-enables the GIL; 3.0.3 declares free-threading support.
+              python -m pip install --only-binary=pandas,numpy pandas==3.0.3 numpy==2.3.3 thrift==0.22.0 -c "$GITHUB_WORKSPACE/.github/python/constraints.txt"
               python -c "import sys, numpy, pandas; assert not sys._is_gil_enabled(); print('NumPy', numpy.__version__, 'Pandas', pandas.__version__, 'verified with the GIL disabled')"
