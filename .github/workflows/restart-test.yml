@@ -197,15 +197,20 @@ jobs:
               shell: bash
               run: python .github/scripts/test/run_bounded.py --timeout 300 --label restart-test-6888-6889 --retry-downloads 2 -- mvn test -q -Dtest=RestartIT#testRestartIGinX6888And6889 -DfailIfNoTests=false -P-format
 
+            - name: Observe recovery after the original assertion
+              if: always()
+              shell: bash
+              run: python .github/scripts/test/run_bounded.py --timeout 180 --label restart-observe -- python -u .github/scripts/test/observe_restart.py
+
             - name: Show IGinX-6888 log
               if: always()
               shell: bash
-              run: cat iginx-6888.log
+              run: cat iginx-6888.log iginx-6888-error.log
 
             - name: Show IGinX-6889 log
               if: always()
               shell: bash
-              run: cat iginx-6889.log
+              run: cat iginx-6889.log iginx-6889-error.log
 
             - name: Upload timeout diagnostics and timing samples
               if: always()
@@ -215,5 +220,8 @@ jobs:
                   path: |
                       .ci-diagnostics/
                       IGinX/.ci-diagnostics/
+                      iginx-*.log
+                      logs/
+                      test/target/surefire-reports/
                   include-hidden-files: true
                   if-no-files-found: warn

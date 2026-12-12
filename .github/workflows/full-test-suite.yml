@@ -1,5 +1,5 @@
 name: Full Test Suite
-run-name: "PR716 diagnostic: free-threading compatibility on all platforms"
+run-name: "PR716 diagnostic: Windows etcd restart recovery"
 
 on:
     workflow_dispatch:
@@ -9,9 +9,8 @@ concurrency:
     cancel-in-progress: true
 
 jobs:
-    free-thread-compatibility:
-        uses: ./.github/workflows/free-thread-test.yml
+    restart-recovery:
+        uses: ./.github/workflows/restart-test.yml
         with:
-            os-matrix: '["ubuntu-latest", "macos-latest", "windows-latest"]'
-            metadata-matrix: '["zookeeper"]'
-            db-matrix: '["FileSystem"]'
+            os-matrix: '["windows-latest"]'
+            metadata-matrix: '["etcd"]'
