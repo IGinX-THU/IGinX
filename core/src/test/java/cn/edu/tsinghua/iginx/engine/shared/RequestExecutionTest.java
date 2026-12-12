@@ -42,6 +42,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Test;
@@ -167,7 +168,17 @@ public class RequestExecutionTest {
     exerciseJdbc(false, true);
   }
 
+  @Test(timeout = 5000)
+  public void batchedJdbcReadsRetainOwnershipAndDiscardLateFields() throws Exception {
+    exerciseJdbc(false, true, true);
+    exerciseJdbc(true, true, true);
+  }
+
   private void exerciseJdbc(boolean unsupported, boolean lazy) throws Exception {
+    exerciseJdbc(unsupported, lazy, false);
+  }
+
+  private void exerciseJdbc(boolean unsupported, boolean lazy, boolean batched) throws Exception {
     RequestExecution execution = new RequestExecution(200);
     CountDownLatch entered = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
@@ -182,11 +193,11 @@ public class RequestExecutionTest {
                 getClass().getClassLoader(),
                 new Class<?>[] {ResultSet.class},
                 (p, m, a) -> {
-                  if (m.getName().equals("next")) {
+                  if (m.getName().equals(batched ? "getObject" : "next")) {
                     entered.countDown();
                     release.await();
                     exited.set(true);
-                    return true;
+                    return batched ? "late value" : true;
                   }
                   return null;
                 });
@@ -235,7 +246,8 @@ public class RequestExecutionTest {
                 try (RequestExecution.Scope ignored = execution.enter()) {
                   Connection wrapped = RequestJdbc.wrap(connection);
                   ResultSet rows = wrapped.createStatement().executeQuery("SELECT blocked");
-                  if (lazy) rows.next();
+                  if (batched) RequestJdbc.readRow(rows, row -> row.getObject(1));
+                  else if (lazy) rows.next();
                   fail("A result after the deadline must not escape");
                 } catch (PhysicalException | SQLException expected) {
                   assertTrue(expected.getMessage(), expected.getMessage().contains("timed out"));
@@ -325,6 +337,50 @@ public class RequestExecutionTest {
         return true;
       }
     };
+  }
+
+  @Test(timeout = 5000)
+  public void nestedScopesRetainOuterAdmissionAndRestoreThePreviousRequest() throws Exception {
+    RequestExecution previous = new RequestExecution();
+    RequestExecution execution = new RequestExecution();
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try (RequestExecution.Scope prior = previous.enter()) {
+      Future<?> drained;
+      try (RequestExecution.Scope outer = execution.enter()) {
+        try (RequestExecution.Scope nested = execution.enter()) {
+          assertSame(execution, RequestExecution.current());
+        }
+        assertSame(execution, RequestExecution.current());
+        execution.finish();
+        CountDownLatch waiting = new CountDownLatch(1);
+        drained =
+            pool.submit(
+                () -> {
+                  waiting.countDown();
+                  execution.awaitDrained();
+                });
+        assertTrue(waiting.await(1, TimeUnit.SECONDS));
+        try {
+          drained.get(80, TimeUnit.MILLISECONDS);
+          fail("Closing a nested scope must not release the outer work");
+        } catch (TimeoutException expected) {
+          // The enclosing scope still owns the work.
+        }
+        execution.cancel("manual cancellation");
+        try {
+          execution.enter();
+          fail("Nested work must observe cancellation");
+        } catch (PhysicalException expected) {
+          assertTrue(expected.getMessage().contains("manual cancellation"));
+        }
+      }
+      assertSame(previous, RequestExecution.current());
+      drained.get(1, TimeUnit.SECONDS);
+    } finally {
+      previous.finish();
+      pool.shutdownNow();
+    }
+    assertNull(RequestExecution.current());
   }
 
   @Test(timeout = 5000)

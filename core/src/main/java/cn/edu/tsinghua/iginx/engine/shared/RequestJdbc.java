@@ -71,6 +71,25 @@ public final class RequestJdbc {
     void discard(Consumer<Connection> discard) throws SQLException;
   }
 
+  @FunctionalInterface
+  public interface RowReader<T> {
+    T read(ResultSet rows) throws SQLException;
+  }
+
+  private interface RowReadControl {
+    Object read(RowReader<?> reader) throws SQLException;
+  }
+
+  /** Read one row under its lease; the reader must not retain the raw ResultSet. */
+  public static <T> T readRow(ResultSet rows, RowReader<T> reader) throws SQLException {
+    if (rows instanceof RowReadControl) {
+      @SuppressWarnings("unchecked")
+      T value = (T) ((RowReadControl) rows).read(reader);
+      return value;
+    }
+    return reader.read(rows);
+  }
+
   /** Retire this lease while serializing with cancellation and return to its pool. */
   public static void discard(Connection connection, Consumer<Connection> discard)
       throws SQLException {
@@ -86,11 +105,21 @@ public final class RequestJdbc {
         RequestJdbc.class.getClassLoader(),
         type == Connection.class
             ? new Class<?>[] {type, LeaseControl.class}
-            : new Class<?>[] {type},
+            : type == ResultSet.class
+                ? new Class<?>[] {type, RowReadControl.class}
+                : new Class<?>[] {type},
         (self, method, args) -> invoke(self, target, method, args));
   }
 
   private Object invoke(Object self, Object target, Method method, Object[] args) throws Throwable {
+    if (method.getDeclaringClass() == RowReadControl.class) {
+      synchronized (operationLock) {
+        check();
+        Object value = ((RowReader<?>) args[0]).read((ResultSet) target);
+        check();
+        return value;
+      }
+    }
     if (method.getDeclaringClass() == LeaseControl.class) {
       @SuppressWarnings("unchecked")
       Consumer<Connection> discard = (Consumer<Connection>) args[0];

@@ -57,7 +57,7 @@ public final class RequestExecution {
   private final long budgetNanos;
   private final Set<Registration> resources = new HashSet<>();
   private final ScheduledFuture<?> deadline;
-  private String cancellation;
+  private volatile String cancellation;
   private int active;
   private boolean finished;
 
@@ -78,12 +78,13 @@ public final class RequestExecution {
     return CURRENT.get();
   }
 
-  public synchronized String getCancellation() {
-    if (cancellation == null
-        && !(finished && active == 0 && resources.isEmpty())
-        && budgetNanos > 0
-        && System.nanoTime() - started >= budgetNanos) {
-      cancel("SQL request timed out.");
+  public String getCancellation() {
+    if (cancellation == null && budgetNanos > 0 && System.nanoTime() - started >= budgetNanos) {
+      synchronized (this) {
+        if (!(finished && active == 0 && resources.isEmpty())) {
+          cancel("SQL request timed out.");
+        }
+      }
     }
     return cancellation;
   }
