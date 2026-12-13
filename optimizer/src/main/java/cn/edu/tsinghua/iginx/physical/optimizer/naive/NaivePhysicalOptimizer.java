@@ -21,7 +21,6 @@ package cn.edu.tsinghua.iginx.physical.optimizer.naive;
 
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.logical.utils.OperatorUtils;
-import cn.edu.tsinghua.iginx.engine.physical.memory.MemoryPhysicalTaskDispatcher;
 import cn.edu.tsinghua.iginx.engine.physical.optimizer.PhysicalOptimizer;
 import cn.edu.tsinghua.iginx.engine.physical.optimizer.ReplicaDispatcher;
 import cn.edu.tsinghua.iginx.engine.physical.task.*;
@@ -129,9 +128,9 @@ public class NaivePhysicalOptimizer implements PhysicalOptimizer {
         return task;
       case Constant:
         operators.add(operator);
-        UnaryMemoryPhysicalTask ret = new UnaryMemoryPhysicalTask(operators, null, context);
-        MemoryPhysicalTaskDispatcher.getInstance().addMemoryTask(ret);
-        return ret;
+        // A fast constant task can finish before its follower is attached.
+        // The execution owner submits all leaves once the graph is complete.
+        return new UnaryMemoryPhysicalTask(operators, null, context);
       default:
         throw new IllegalArgumentException("Unsupported operator type: " + source.getType());
     }
