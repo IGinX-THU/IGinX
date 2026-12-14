@@ -161,6 +161,9 @@ jobs:
             STORAGE: zookeeper
             ZOOKEEPER_CONNECTION_STRING: 127.0.0.1:2181
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * 35))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - uses: ./.github/actions/dependence
               with:
@@ -184,6 +187,8 @@ jobs:
               with:
                   name: security-metadata-jupiter
                   path: target/ci-artifacts/evidence.zip
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()
     existing-filesystem-jupiter:
         needs: scope
         if: needs.scope.outputs.stage >= 7

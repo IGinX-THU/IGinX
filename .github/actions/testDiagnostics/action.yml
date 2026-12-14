@@ -1,0 +1,32 @@
+name: Retain failed test diagnostics
+description: Upload only failed or incomplete bounded runs, including nested test output.
+runs:
+    using: composite
+    steps:
+        - name: Select failed test runs
+          if: always()
+          id: collect
+          shell: bash
+          env:
+              JOB_STATUS: ${{ job.status }}
+          run: |
+              set -euo pipefail
+              bundle=$(mktemp -d "$RUNNER_TEMP/diagnostics-XXXXXXXX")
+              for result in .ci-diagnostics/*/result.json IGinX/.ci-diagnostics/*/result.json; do
+                  [ -f "$result" ] || continue
+                  if grep -q '"status": "passed"' "$result"; then continue; fi
+                  cp -R "$(dirname "$result")" "$bundle/"
+              done
+              if [ -n "$(ls -A "$bundle")" ]; then
+                  echo "$JOB_STATUS" > "$bundle/job-status.txt"
+                  echo "path=$bundle" >> "$GITHUB_OUTPUT"
+                  echo "name=$GITHUB_JOB-${bundle##*/}" >> "$GITHUB_OUTPUT"
+              fi
+        - uses: actions/upload-artifact@v7
+          if: always() && steps.collect.outputs.path != ''
+          with:
+              name: ${{ steps.collect.outputs.name }}
+              path: ${{ steps.collect.outputs.path }}
+              include-hidden-files: true
+              retention-days: 7
+              if-no-files-found: error

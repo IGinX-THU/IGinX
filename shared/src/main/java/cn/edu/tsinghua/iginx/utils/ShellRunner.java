@@ -30,6 +30,25 @@ public class ShellRunner {
   // bash.exe path in action windows runners
   public static final String BASH_PATH = "C:/Program Files/Git/bin/bash.exe";
 
+  public static final class ShellCommandException extends IOException {
+    private final int exitCode;
+
+    ShellCommandException(String command, String failedTest, int exitCode) {
+      super(
+          command
+              + (failedTest == null ? "" : " [" + failedTest + "]")
+              + (exitCode == 124 ? " timed out" : " failed")
+              + " (exit code "
+              + exitCode
+              + ")");
+      this.exitCode = exitCode;
+    }
+
+    public int getExitCode() {
+      return exitCode;
+    }
+  }
+
   public void runShellCommand(String command) throws Exception {
     Process p = null;
     try {
@@ -42,15 +61,18 @@ public class ShellRunner {
       builder.redirectErrorStream(true);
       p = builder.start();
       BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
+      String failedTest = null;
+      String marker = "IGINX_FAILED_TEST=";
       String line;
       while ((line = br.readLine()) != null) {
+        if (line.startsWith(marker)) failedTest = line.substring(marker.length());
         System.out.println(line);
       }
 
       int status = p.waitFor();
       System.err.printf("runShellCommand: %s, status: %s%n, %s%n", command, p.exitValue(), status);
-      if (p.exitValue() != 0) {
-        throw new Exception("tests fail!");
+      if (status != 0) {
+        throw new ShellCommandException(command, failedTest, status);
       }
     } finally {
       if (p != null) {

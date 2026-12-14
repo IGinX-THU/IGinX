@@ -43,6 +43,7 @@ import cn.edu.tsinghua.iginx.engine.physical.task.GlobalPhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.MemoryPhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.StoragePhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.TaskExecuteResult;
+import cn.edu.tsinghua.iginx.engine.shared.SqlControl;
 import cn.edu.tsinghua.iginx.engine.shared.operator.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.metadata.DefaultMetaManager;
@@ -143,6 +144,11 @@ public class StoragePhysicalTaskExecutor {
       boolean hasInitialized = p != null;
       while (true) {
         StoragePhysicalTask task = taskQueue.getTask();
+        SqlControl control = task.getContext() == null ? null : task.getContext().getSqlControl();
+        if (control != null && control.getCancellation() != null) {
+          task.setResult(new TaskExecuteResult(new PhysicalException(control.getCancellation())));
+          continue;
+        }
         task.setStorageUnit(id);
         task.setDummyStorageUnit(isDummy);
 
@@ -241,9 +247,10 @@ public class StoragePhysicalTaskExecutor {
         }
 
         if (!task.getContext().isInternal() && isCancelled(task.getSessionId())) {
+          if (control != null) control.cancel("SQL session closed.");
           task.setResult(new TaskExecuteResult(new PhysicalException("Session has been closed")));
           executeParentTaskIfNeed(task);
-          LOGGER.warn("StoragePhysicalTask was cancelled because its session was closed.");
+          LOGGER.warn("StoragePhysicalTask[sessionId={}] is cancelled.", task.getSessionId());
           continue;
         }
 
@@ -266,7 +273,7 @@ public class StoragePhysicalTaskExecutor {
     TaskExecuteResult result = null;
     long taskId = System.nanoTime();
     long startTime = System.currentTimeMillis();
-    try {
+    try (SqlControl.Scope ignored = SqlControl.enter(task.getContext())) {
       if (!task.getContext().isInternal() && isCancelled(task.getSessionId())) {
         throw new PhysicalException("Session has been closed");
       }
@@ -331,7 +338,10 @@ public class StoragePhysicalTaskExecutor {
 
     executeParentTaskIfNeed(task);
 
-    if (task.isNeedBroadcasting()) { // 需要传播
+    if (task.isNeedBroadcasting()
+        && (task.getContext() == null
+            || task.getContext().getSqlControl() == null
+            || task.getContext().getSqlControl().getCancellation() == null)) { // 需要传播
       PhysicalException exception = result.getException();
       if (exception != null) {
         LOGGER.error(
@@ -445,9 +455,10 @@ public class StoragePhysicalTaskExecutor {
       case ShowColumns:
         long startTime = System.currentTimeMillis();
         TaskExecuteResult result = null;
-        try {
+        try (SqlControl.Scope ignored = SqlControl.enter(task.getContext())) {
           result = executeShowColumns((ShowColumns) task.getOperator());
         } catch (PhysicalException e) {
+          result = new TaskExecuteResult(e);
           LOGGER.error("unexpected exception during execute show columns", e);
         }
         long span = System.currentTimeMillis() - startTime;
