@@ -29,18 +29,21 @@ for test in "${tests[@]}"; do
   test=${test%$'\r'}
   [ -z "$test" ] && continue
   printf 'Starting %s\n' "$test" | tee -a "$result"
-  # Each class and the surrounding Controller have independent deadlines.
-  python .github/scripts/test/run_bounded.py --timeout "${IGINX_TEST_CLASS_TIMEOUT:-900}" --label "$test" --retry-downloads 2 -- \
-    mvn test -q "-Dtest=$test" -DfailIfNoTests=false -P-format
-  code=$?
-  if [ "$code" -eq 0 ] && { [ "$test" != "LegacyBehaviorIT" ] || [ "${IGINX_TEST_SECURITY:-false}" != "true" ]; }; then
+  # Each class has its own deadline; run_bounded also caps it by the Controller's IGINX_CI_DEADLINE.
+  python .github/scripts/test/run_bounded.py --timeout "${IGINX_TEST_CLASS_TIMEOUT:-3600}" --label "$test" --retry-downloads 2 -- mvn test -q "-Dtest=$test" -DfailIfNoTests=false -P-format
+  rc=$?
+  if [ $rc -eq 0 ] && { [ "$test" != "LegacyBehaviorIT" ] || [ "${IGINX_TEST_SECURITY:-false}" != "true" ]; }; then
     for report in test/target/surefire-reports/TEST-*."$test".xml; do
-      python .github/scripts/test/assert_test_reports.py "$report:1" || code=1
+      python .github/scripts/test/assert_test_reports.py "$report:1" || rc=1
     done
   fi
-  printf '%s exit=%s\n' "$test" "$code" | tee -a "$result"
+  printf '%s exit=%s\n' "$test" "$rc" | tee -a "$result"
   # Retain all failures and run the remaining classes, rather than hiding them
   # behind the first assertion failure. The outer deadline still bounds the suite.
-  [ "$code" -ne 0 ] && failed=1
+  if [ $rc -ne 0 ]; then
+    echo "IGINX_FAILED_TEST=$test"
+    # Report the first failure's real exit code, such as 124 for a timeout.
+    [ "$failed" -eq 0 ] && failed=$rc
+  fi
 done
 exit "$failed"

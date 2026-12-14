@@ -90,6 +90,17 @@ public class Task {
     return timeLimit;
   }
 
+  /**
+   * Returns the configured task timeout in milliseconds when explicitly bounded ({@code > 0} and
+   * {@code < Long.MAX_VALUE}), or {@code 0} when no limit is set.
+   */
+  public long getEffectiveTimeoutMillis() {
+    if (timeLimit > 0L && timeLimit < Long.MAX_VALUE) {
+      return timeLimit;
+    }
+    return 0L;
+  }
+
   public long getStartTime() {
     return startTime;
   }

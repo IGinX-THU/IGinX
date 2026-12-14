@@ -52,6 +52,9 @@ jobs:
                 DB-name: ${{ fromJSON(inputs.db-matrix) }}
         runs-on: ${{ matrix.os }}
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * ${{ inputs.timeout-minutes }}))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -137,3 +140,5 @@ jobs:
               with:
                   name: union-no-optimizer-${{ matrix.os }}-${{ matrix.metadata }}-${{ matrix.DB-name }}-${{ matrix.java }}-${{ matrix.python-version }}
                   path: target/ci-artifacts/evidence.zip
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()

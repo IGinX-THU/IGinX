@@ -29,12 +29,18 @@ jobs:
                 os: ${{ fromJSON(inputs.os-matrix) }}
         runs-on: ${{ matrix.os }}
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * 360))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
               with:
                   python-version: ${{ matrix.python-version }}
                   java: ${{ matrix.java }}
+
+            - name: Test CI helper scripts
+              run: python -m unittest discover -s .github/scripts/test -p "test_*.py" -v
 
             - name: Test with Maven
               run: |
@@ -55,3 +61,5 @@ jobs:
                   python -c "from pathlib import Path; [Path(p).unlink(missing_ok=True) for p in ['test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.tool.JUnitDiscoveryTest.xml', 'test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.func.udf.TransformScheduleTest.xml', 'test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.expansion.neo4j.Neo4jHistoryDataGeneratorTest.xml', 'dataSource/relational/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.relational.JdbcMetadataReaderTest.xml', 'dataSource/influxdb/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.influxdb.InfluxDBPointWriterTest.xml']]"
                   python .github/scripts/test/run_bounded.py --timeout 900 --label junit-discovery --retry-downloads 2 -- mvn -B test -DutTestEnv=true -pl test -am -Dtest=JUnitDiscoveryTest,TransformScheduleTest,Neo4jHistoryDataGeneratorTest,JdbcMetadataReaderTest,InfluxDBPointWriterTest -DfailIfNoTests=false -P-format -q
                   python .github/scripts/test/assert_test_reports.py "test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.tool.JUnitDiscoveryTest.xml:7" "test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.func.udf.TransformScheduleTest.xml:3" "test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.expansion.neo4j.Neo4jHistoryDataGeneratorTest.xml:1" "dataSource/relational/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.relational.JdbcMetadataReaderTest.xml:6" "dataSource/influxdb/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.influxdb.InfluxDBPointWriterTest.xml:4"
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()

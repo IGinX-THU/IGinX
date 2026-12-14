@@ -36,6 +36,9 @@ jobs:
                 metadata: ${{ fromJSON(inputs.metadata-matrix) }}
         runs-on: ${{ matrix.os }}
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * 15))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -71,7 +74,7 @@ jobs:
             - name: TestMixCluster
               shell: bash -el {0}
               run: |
-                  mvn test -q -Dtest=MixClusterShowColumnsRegressionTest -DfailIfNoTests=false -P-format
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label case-regression-test --retry-downloads 2 -- mvn test -q -Dtest=MixClusterShowColumnsRegressionTest -DfailIfNoTests=false -P-format
 
             - name: Show IGinX log
               if: always()
@@ -81,3 +84,5 @@ jobs:
                   for log in iginx-*.log; do
                     cat "$log"
                   done
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()

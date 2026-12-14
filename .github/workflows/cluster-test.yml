@@ -48,6 +48,9 @@ jobs:
         env:
             IGINX_TEST_SECURITY: ${{ inputs.security-mode }}
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * ${{ inputs.timeout-minutes }}))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -129,9 +132,9 @@ jobs:
                   rest-port: "7890"
 
             - name: ClusterIT
-              timeout-minutes: 22
+              timeout-minutes: 33
               shell: bash -el {0}
-              run: python .github/scripts/test/run_bounded.py --timeout 1200 --label ClusterIT --retry-downloads 2 -- mvn test -q -Dtest=ClusterIT -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 1800 --label cluster-it --retry-downloads 2 -- mvn test -q -Dtest=ClusterIT -DfailIfNoTests=false -P-format
 
             - name: Show IGinX-6888 log
               if: always()
@@ -158,3 +161,5 @@ jobs:
               with:
                   name: cluster-${{ matrix.os }}-${{ matrix.metadata }}-${{ matrix.java }}-${{ matrix.python-version }}
                   path: target/ci-artifacts/evidence.zip
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()

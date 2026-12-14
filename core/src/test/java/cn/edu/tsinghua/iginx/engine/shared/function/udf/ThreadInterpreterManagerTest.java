@@ -117,7 +117,7 @@ public class ThreadInterpreterManagerTest {
     if (interpreter != null) {
       // Keep the interpreter alive until every worker and hook has exited.
       interpreter.exec("regression.cleanup()");
-      interpreter.close();
+      ThreadInterpreterManager.cleanupInterpreter();
     }
   }
 

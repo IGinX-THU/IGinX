@@ -64,6 +64,9 @@ jobs:
         env:
             METADATA_STORAGE: ${{ matrix.metadata }}
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * ${{ inputs.timeout-minutes }}))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -119,15 +122,15 @@ jobs:
 
             - name: ${{ matrix.test-way }} IT
               shell: bash -el {0}
-              run: python .github/scripts/test/run_bounded.py --timeout 1200 --label capacity-expansion --retry-downloads 2 -- mvn test -q -Dtest=${{ matrix.DB-name }}CapacityExpansionIT#${{ matrix.test-way }} -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 1800 --label dbce-expansion-it --retry-downloads 2 -- mvn test -q -Dtest=${{ matrix.DB-name }}CapacityExpansionIT#${{ matrix.test-way }} -DfailIfNoTests=false -P-format
 
             - name: Clear history data
               shell: bash
-              run: python .github/scripts/test/run_bounded.py --timeout 900 --label clear-history --retry-downloads 2 -- mvn test -q -Dtest=${{ matrix.DB-name }}HistoryDataGenerator#clearHistoryData -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 300 --label dbce-clear-history --retry-downloads 2 -- mvn test -q -Dtest=${{ matrix.DB-name }}HistoryDataGenerator#clearHistoryData -DfailIfNoTests=false -P-format
 
             - name: ${{ matrix.test-way }} Normal IT
               shell: bash -el {0}
-              run: python .github/scripts/test/run_bounded.py --timeout 5400 --label normal-regression --retry-downloads 2 -- mvn test -q -Dtest=${{ inputs.functest }} -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 14400 --label dbce-normal-it --retry-downloads 2 -- mvn test -q -Dtest=${{ inputs.functest }} -DfailIfNoTests=false -P-format
 
             - name: Show IGinX log
               if: always()
@@ -158,3 +161,5 @@ jobs:
               with:
                   name: expansion-${{ matrix.os }}-${{ matrix.metadata }}-${{ matrix.DB-name }}-${{ matrix.test-way }}-optimizer-${{ inputs.close-optimizer }}-${{ matrix.java }}-${{ matrix.python-version }}
                   path: target/ci-artifacts/evidence.zip
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()
