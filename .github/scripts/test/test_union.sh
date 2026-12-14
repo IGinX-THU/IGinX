@@ -40,7 +40,7 @@ failed=0
 for test in "${tests[@]}"; do
   printf 'Starting %s\n' "$test" | tee -a "$result"
   # Each class has its own deadline; run_bounded also caps it by the Controller's IGINX_CI_DEADLINE.
-  python .github/scripts/test/run_bounded.py --timeout "${IGINX_TEST_CLASS_TIMEOUT:-3600}" --label "$test" --retry-downloads 2 -- mvn test -q "-Dtest=$test" -DfailIfNoTests=false -P-format
+  python .github/scripts/test/run_bounded.py --timeout "${IGINX_TEST_CLASS_TIMEOUT:-1800}" --label "$test" --retry-downloads 2 -- mvn test -q "-Dtest=$test" -DfailIfNoTests=false -P-format
   rc=$?
   if [ $rc -eq 0 ] && { [ "$test" != "LegacyBehaviorIT" ] || [ "${IGINX_TEST_SECURITY:-false}" != "true" ]; }; then
     for report in test/target/surefire-reports/TEST-*."$test".xml; do

@@ -177,7 +177,7 @@ class CiWorkflowFixesTests(unittest.TestCase):
         script = (REPO_ROOT / ".github/scripts/test/test_union.sh").read_text(encoding="utf-8")
         match = re.search(r'run_bounded\.py\s+--timeout\s+"?(?:\$\{IGINX_TEST_CLASS_TIMEOUT:-)?(\d+)', script)
         self.assertIsNotNone(match, "Expected --timeout on run_bounded.py in test_union.sh")
-        self.assertGreaterEqual(int(match.group(1)), 3600)
+        self.assertEqual(int(match.group(1)), 1800)
         self.assertIn("rc=$?", script)
         self.assertIn("if [ $rc -ne 0 ]", script)
 
