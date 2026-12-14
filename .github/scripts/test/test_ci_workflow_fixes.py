@@ -101,6 +101,23 @@ class CiWorkflowFixesTests(unittest.TestCase):
                 self.assertIn("run_bounded.py", line, f"Unwrapped mvn command in {rel}: {line}")
                 self.assertIn("--retry-downloads", line, f"Missing --retry-downloads in {rel}: {line}")
 
+    def test_union_rejects_missing_and_empty_test_plans(self):
+        shell = "C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else "bash"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "test/src/test/resources"
+            data.mkdir(parents=True)
+            script = REPO_ROOT / ".github/scripts/test/test_union.sh"
+            for contents in (None, b"", b" \r\n\t\n"):
+                with self.subTest(contents=contents):
+                    if contents is not None:
+                        (data / "testTask.txt").write_bytes(contents)
+                    result = subprocess.run([shell, str(script)], cwd=root / "test",
+                                            capture_output=True, timeout=30)
+                    self.assertEqual(1, result.returncode, result.stderr)
+                    self.assertIn(b"integration test plan", result.stderr)
+                    self.assertNotIn(b"Starting ", result.stdout)
+
     def test_union_propagates_real_shell_exit_codes_and_test_name(self):
         shell = "C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else "bash"
         with tempfile.TemporaryDirectory() as tmp:

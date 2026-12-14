@@ -20,14 +20,24 @@
 set -u
 python -VV
 cd .. || exit 1
+plan=./test/src/test/resources/testTask.txt
+if [ ! -f "$plan" ] || [ ! -r "$plan" ]; then
+  echo "Missing or unreadable integration test plan: $plan" >&2
+  exit 1
+fi
 tests=()
-while IFS= read -r line || [ -n "$line" ]; do tests+=("$line"); done < ./test/src/test/resources/testTask.txt
+while IFS= read -r line || [ -n "$line" ]; do
+  line=${line%$'\r'}
+  [[ "$line" =~ [^[:space:]] ]] && tests+=("$line")
+done < "$plan"
+if [ ${#tests[@]} -eq 0 ]; then
+  echo "Empty integration test plan: $plan" >&2
+  exit 1
+fi
 result=./test/src/test/resources/testResult.txt
-printf 'Tests: %s\n' "${tests[*]}" > "$result"
+printf 'Tests: %s\n' "${tests[*]}" > "$result" || exit 1
 failed=0
 for test in "${tests[@]}"; do
-  test=${test%$'\r'}
-  [ -z "$test" ] && continue
   printf 'Starting %s\n' "$test" | tee -a "$result"
   # Each class has its own deadline; run_bounded also caps it by the Controller's IGINX_CI_DEADLINE.
   python .github/scripts/test/run_bounded.py --timeout "${IGINX_TEST_CLASS_TIMEOUT:-3600}" --label "$test" --retry-downloads 2 -- mvn test -q "-Dtest=$test" -DfailIfNoTests=false -P-format

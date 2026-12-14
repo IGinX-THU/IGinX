@@ -21,7 +21,10 @@ package cn.edu.tsinghua.iginx.integration.controller;
 
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.session.Session;
-import java.io.*;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,19 +35,17 @@ public class TestEnvironmentController {
 
   private static Session session;
 
-  public void setTestTasks(List<String> taskList, String filePath) {
-    try {
-      File file = new File(filePath); // 文件路径
-      FileWriter fileWriter = new FileWriter(file);
-      LOGGER.info("test should run {}", taskList);
-      for (String taskName : taskList) {
-        fileWriter.write(taskName + "\n");
-      }
-      fileWriter.flush(); // 刷新数据，不刷新写入不进去
-      fileWriter.close(); // 关闭流
-    } catch (Exception e) {
-      LOGGER.error("unexpected error: ", e);
+  public void setTestTasks(List<String> taskList, String filePath) throws IOException {
+    if (taskList == null || taskList.isEmpty()) {
+      throw new IllegalArgumentException("Missing or empty integration test plan");
     }
+    for (String taskName : taskList) {
+      if (taskName == null || taskName.trim().isEmpty()) {
+        throw new IllegalArgumentException("Blank integration test class in test plan");
+      }
+    }
+    LOGGER.info("test should run {}", taskList);
+    Files.write(Paths.get(filePath), taskList, StandardCharsets.UTF_8);
   }
 
   private String toCmd(StorageEngineMeta meta) {
