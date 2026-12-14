@@ -137,6 +137,33 @@ class CiWorkflowFixesTests(unittest.TestCase):
                 # A failed class does not hide later classes; each failure is reported.
                 self.assertIn(b"IGINX_FAILED_TEST=NeverRunIT", result.stdout)
 
+    def test_union_preserves_first_exit_code_and_logs_each_class(self):
+        shell = "C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else "bash"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root / ".github/scripts/test"
+            scripts.mkdir(parents=True)
+            data = root / "test/src/test/resources"
+            data.mkdir(parents=True)
+            names = ["SQLSessionIT", "TransformIT", "UDFIT"]
+            (data / "testTask.txt").write_bytes("\r\n".join(names).encode())
+            shutil.copyfile(REPO_ROOT / ".github/scripts/test/test_union.sh", scripts / "test_union.sh")
+            (scripts / "assert_test_reports.py").write_text("raise SystemExit(0)\n")
+            for codes in ((0, 0, 0), (0, 124, 0), (1, 0, 124), (124, 0, 1)):
+                with self.subTest(codes=codes):
+                    expected = dict(zip(names, codes))
+                    (scripts / "run_bounded.py").write_text(
+                        f"import sys\ncodes = {expected!r}\n"
+                        "raise SystemExit(codes[sys.argv[sys.argv.index('--label') + 1]])\n")
+                    result = subprocess.run([shell, "../.github/scripts/test/test_union.sh"],
+                                            cwd=root / "test", capture_output=True, timeout=30)
+                    self.assertEqual(next((code for code in codes if code), 0), result.returncode)
+                    self.assertEqual([name for name, code in expected.items() if code],
+                                     re.findall(r"IGINX_FAILED_TEST=(\w+)", result.stdout.decode()))
+                    report = (data / "testResult.txt").read_text()
+                    for name, code in expected.items():
+                        self.assertIn(f"{name} exit={code}", report)
+
     def test_deadlines_cover_preparation_and_uploads_only_run_on_failure(self):
         for path in (REPO_ROOT / ".github/workflows").glob("*.yml"):
             text = path.read_text(encoding="utf-8")

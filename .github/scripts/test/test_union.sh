@@ -51,9 +51,11 @@ for test in "${tests[@]}"; do
   # Retain all failures and run the remaining classes, rather than hiding them
   # behind the first assertion failure. The outer deadline still bounds the suite.
   if [ $rc -ne 0 ]; then
+    # Keep every class/exit pair in the log. ShellRunner uses the first marker with this exit code.
+    if [ "$failed" -eq 0 ]; then
+      failed=$rc
+    fi
     echo "IGINX_FAILED_TEST=$test"
-    # Report the first failure's real exit code, such as 124 for a timeout.
-    [ "$failed" -eq 0 ] && failed=$rc
   fi
 done
 exit "$failed"

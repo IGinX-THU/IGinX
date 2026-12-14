@@ -65,7 +65,10 @@ public class ShellRunner {
       String marker = "IGINX_FAILED_TEST=";
       String line;
       while ((line = br.readLine()) != null) {
-        if (line.startsWith(marker)) failedTest = line.substring(marker.length());
+        // test_union.sh runs every class but returns the first failing class's exit code.
+        if (failedTest == null && line.startsWith(marker)) {
+          failedTest = line.substring(marker.length());
+        }
         System.out.println(line);
       }
 
