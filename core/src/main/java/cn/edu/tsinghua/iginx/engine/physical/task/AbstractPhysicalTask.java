@@ -32,6 +32,7 @@ import cn.edu.tsinghua.iginx.sql.statement.StatementType;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -89,11 +90,24 @@ public abstract class AbstractPhysicalTask implements PhysicalTask {
 
   @Override
   public TaskExecuteResult getResult() {
+    return awaitResult(
+        watchesSession()
+            ? () -> SessionManager.getInstance().isSessionClosed(context.getSessionId())
+            : null);
+  }
+
+  TaskExecuteResult awaitResult(BooleanSupplier sessionClosed) {
     SqlControl control = context == null ? null : context.getSqlControl();
     try {
-      if (watchesSession()) awaitWhileSessionOpen(control);
-      else if (control == null) resultLatch.await();
-      else control.await(resultLatch);
+      if (control != null) {
+        control.await(resultLatch, sessionClosed);
+      } else if (sessionClosed == null) {
+        resultLatch.await();
+      } else {
+        while (!resultLatch.await(100, TimeUnit.MILLISECONDS)) {
+          if (sessionClosed.getAsBoolean()) throw new PhysicalException("Session has been closed");
+        }
+      }
     } catch (PhysicalException cancelled) {
       return abortWait(cancelled);
     } catch (InterruptedException e) {
@@ -110,30 +124,6 @@ public abstract class AbstractPhysicalTask implements PhysicalTask {
         && !context.isInternal()
         && context.getStatement() != null
         && context.getStatement().getType() == StatementType.SELECT;
-  }
-
-  /**
-   * A closed session stops a public read. Acknowledged writes and internal replica work finish
-   * independently of login state, so only SELECT waits poll the session.
-   */
-  private void awaitWhileSessionOpen(SqlControl control)
-      throws PhysicalException, InterruptedException {
-    long budget = control == null ? 0 : control.remainingMillis();
-    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budget);
-    if (control != null) control.check();
-    while (!resultLatch.await(100, TimeUnit.MILLISECONDS)) {
-      if (SessionManager.getInstance().isSessionClosed(context.getSessionId())) {
-        if (control != null) control.cancel("Session has been closed");
-        throw new PhysicalException("Session has been closed");
-      }
-      if (control != null) {
-        if (budget != 0 && System.nanoTime() - deadline >= 0) {
-          control.cancel("SQL request timed out.");
-        }
-        control.check();
-      }
-    }
-    if (control != null) control.check();
   }
 
   private TaskExecuteResult abortWait(PhysicalException cause) {
