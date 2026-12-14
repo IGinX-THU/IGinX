@@ -45,7 +45,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
@@ -1837,31 +1836,31 @@ public class TransformIT {
       Files.deleteIfExists(outputFile);
       registerTask("AddOneTransformer");
       registerTask("SumTransformer");
-      // Three fixed fire times and JOB_FINISHED form a stable completion barrier.
-      // The server parses dates in GMT+8, independently of the test JVM's zone.
-      String schedule = TransformSchedule.threeExecutions(Clock.systemUTC());
       long jobId =
-          session.commitTransformJob(tasks, ExportType.FILE, outputFile.toString(), schedule);
-      boolean finished = false;
+          session.commitTransformJob(
+              tasks, ExportType.FILE, outputFile.toString(), "every 10 second");
       try {
-        waitForJobState(jobId, JobState.JOB_FINISHED, 90000L);
-        finished = true;
-        // The writer is now closed and no future trigger can append another row.
-        // Compare every row, so missing executions, duplicates and stale state fail.
-        assertEquals(
-            name + ": unexpected output after three scheduled executions",
-            Collections.nCopies(3, expectedRow),
-            readScheduledFileResults(outputFile, temporaryTable));
+        for (int execution = 1; execution <= 3; execution++) {
+          waitForScheduledFileResults(jobId, outputFile, execution, temporaryTable);
+          waitForJobState(jobId, JobState.JOB_IDLE, 30000L);
+          assertEquals(
+              name + ": unexpected output after execution " + execution,
+              Collections.nCopies(execution, expectedRow),
+              readScheduledFileResults(outputFile, temporaryTable, true));
+        }
       } finally {
-        if (!finished) {
-          JobState state = session.queryTransformJobStatus(jobId);
-          if (state != JobState.JOB_FINISHED
-              && state != JobState.JOB_FAILED
-              && state != JobState.JOB_CLOSED) {
-            cancelJob(jobId);
-          }
+        JobState state = session.queryTransformJobStatus(jobId);
+        if (state != JobState.JOB_FINISHED
+            && state != JobState.JOB_FAILED
+            && state != JobState.JOB_CLOSED) {
+          cancelJob(jobId);
         }
       }
+      // Once the trigger has stopped, also reject duplicates and an incomplete final row.
+      assertEquals(
+          name + ": unexpected output after cancellation",
+          Collections.nCopies(3, expectedRow),
+          readScheduledFileResults(outputFile, temporaryTable, true));
     } catch (SessionException | InterruptedException | IOException e) {
       LOGGER.error("Scheduled transform verification failed: {}", name, e);
       fail(e.toString());
@@ -1874,16 +1873,31 @@ public class TransformIT {
     }
   }
 
-  private List<String> readScheduledFileResults(Path outputFile, boolean temporaryTable)
-      throws IOException {
+  private void waitForScheduledFileResults(
+      long jobId, Path outputFile, int expectedCount, boolean temporaryTable)
+      throws SessionException, InterruptedException, IOException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    while (readScheduledFileResults(outputFile, temporaryTable, false).size() < expectedCount) {
+      JobState state = session.queryTransformJobStatus(jobId);
+      assertNotEquals("Scheduled transform failed", JobState.JOB_FAILED, state);
+      assertNotEquals("Scheduled transform partially failed", JobState.JOB_PARTIALLY_FAILED, state);
+      assertTrue("Timed out waiting for execution " + expectedCount, System.nanoTime() < deadline);
+      Thread.sleep(50L);
+    }
+  }
+
+  private List<String> readScheduledFileResults(
+      Path outputFile, boolean temporaryTable, boolean writerClosed) throws IOException {
     List<String> rows = new ArrayList<>();
     if (!Files.exists(outputFile)) {
       return rows;
     }
     String content = new String(Files.readAllBytes(outputFile), StandardCharsets.UTF_8);
-    // JOB_FINISHED guarantees the writer has closed; a partial last line is an error.
+    // During polling the writer may still be appending the last line.
     int lastNewline = content.lastIndexOf('\n');
-    assertEquals("Incomplete final output line", content.length() - 1, lastNewline);
+    if (writerClosed) {
+      assertEquals("Incomplete final output line", content.length() - 1, lastNewline);
+    }
     if (lastNewline < 0) {
       return rows;
     }
@@ -1910,7 +1924,7 @@ public class TransformIT {
     while (state != expectedState && System.currentTimeMillis() < deadline) {
       assertNotEquals("Scheduled transform failed", JobState.JOB_FAILED, state);
       assertNotEquals("Scheduled transform partially failed", JobState.JOB_PARTIALLY_FAILED, state);
-      Thread.sleep(200L);
+      Thread.sleep(50L);
       state = session.queryTransformJobStatus(jobId);
     }
     assertEquals(expectedState, state);

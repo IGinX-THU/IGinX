@@ -21,8 +21,10 @@ package cn.edu.tsinghua.iginx.engine.physical.task;
 
 import static org.junit.Assert.*;
 
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.EmptyRowStream;
 import cn.edu.tsinghua.iginx.engine.physical.task.visitor.TaskVisitor;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
+import cn.edu.tsinghua.iginx.engine.shared.SqlControl;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
 import java.util.Collections;
 import java.util.concurrent.*;
@@ -80,6 +82,43 @@ public class PhysicalTaskCancellationTest {
     task.setResult(new TaskExecuteResult(stream));
     assertEquals(1, closed.get());
     assertSame(observed.get(), task.getResult());
+  }
+
+  @Test(timeout = 5000)
+  public void revokedSessionAbortsBothTimedAndUntimedPublicReads() {
+    for (SqlControl control : new SqlControl[] {null, new SqlControl(60000)}) {
+      AbstractPhysicalTask task = task();
+      task.getContext().setSqlControl(control);
+      TaskExecuteResult failure = task.awaitResult(() -> true);
+      assertEquals("Session has been closed", failure.getException().getMessage());
+      if (control != null) assertEquals("Session has been closed", control.getCancellation());
+      task.setResult(new TaskExecuteResult());
+      assertEquals("Session has been closed", task.getResult().getException().getMessage());
+    }
+  }
+
+  @Test(timeout = 5000)
+  public void cancellationRacingWithRevocationPreservesFirstReasonAndClosesLateStream() {
+    AbstractPhysicalTask task = task();
+    SqlControl control = new SqlControl(60000);
+    task.getContext().setSqlControl(control);
+    TaskExecuteResult failure =
+        task.awaitResult(
+            () -> {
+              control.cancel("SQL request timed out.");
+              return true;
+            });
+    assertEquals("SQL request timed out.", failure.getException().getMessage());
+    AtomicInteger closed = new AtomicInteger();
+    task.setResult(
+        new TaskExecuteResult(
+            new EmptyRowStream() {
+              @Override
+              public void close() {
+                closed.incrementAndGet();
+              }
+            }));
+    assertEquals(1, closed.get());
   }
 
   @Test(timeout = 5000)

@@ -99,6 +99,33 @@ public class SqlControlTest {
     assertTrue(task.getResult().getException().getMessage().contains("timed out"));
   }
 
+  @Test(timeout = 3000)
+  public void cancellationSignalsTheLatchEvenWhenWatchingASession() throws Exception {
+    SqlControl control = new SqlControl(60000);
+    // Cancel at the exact point where the wait begins, without relying on thread scheduling.
+    CountDownLatch latch =
+        new CountDownLatch(1) {
+          @Override
+          public boolean await(long timeout, TimeUnit unit) {
+            control.cancel("cancelled during wait");
+            assertEquals("Cancellation must release the registered wait", 0, getCount());
+            return true;
+          }
+        };
+    PhysicalException failure =
+        assertThrows(PhysicalException.class, () -> control.await(latch, () -> false));
+    assertEquals("cancelled during wait", failure.getMessage());
+  }
+
+  @Test(timeout = 3000)
+  public void sessionChecksCannotResetTheOriginalDeadline() {
+    SqlControl control = new SqlControl(250);
+    PhysicalException failure =
+        assertThrows(
+            PhysicalException.class, () -> control.await(new CountDownLatch(1), () -> false));
+    assertTrue(failure.getMessage().contains("timed out"));
+  }
+
   @Test
   public void ordinaryRowsAreNotWrapped() {
     RowStream rows = stream(new AtomicInteger(), null, null);

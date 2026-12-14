@@ -52,4 +52,27 @@ public class ShellRunnerTest {
       }
     }
   }
+
+  @Test
+  public void reportsFirstFailureWhenLaterClassesAlsoFail() throws Exception {
+    for (int first : new int[] {124, 1}) {
+      File script = folder.newFile("multiple-" + first + ".sh");
+      Files.write(
+          script.toPath(),
+          ("#!/bin/bash\necho IGINX_FAILED_TEST=SQLSessionIT\necho IGINX_FAILED_TEST=UDFIT\nexit "
+                  + first
+                  + "\n")
+              .getBytes(StandardCharsets.UTF_8));
+      assertTrue(script.setExecutable(true));
+      try {
+        new ShellRunner().runShellCommand(script.getAbsolutePath());
+        fail("Expected command failure");
+      } catch (ShellRunner.ShellCommandException error) {
+        assertEquals(first, error.getExitCode());
+        assertTrue(error.getMessage().contains("[SQLSessionIT]"));
+        assertFalse(error.getMessage().contains("[UDFIT]"));
+        assertEquals(first == 124, error.getMessage().contains("timed out"));
+      }
+    }
+  }
 }
