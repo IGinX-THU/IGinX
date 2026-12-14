@@ -26,6 +26,9 @@ jobs:
             STORAGE: zookeeper
             ZOOKEEPER_CONNECTION_STRING: 127.0.0.1:2181
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * 360))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -36,15 +39,17 @@ jobs:
             - name: Run ZooKeeper
               uses: ./.github/actions/zookeeperRunner
             - name: Run test for meta manager
-              run: mvn test -q -Dtest=IMetaManagerTest -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 900 --label zk-meta-manager --retry-downloads 2 -- mvn test -q -Dtest=IMetaManagerTest -DfailIfNoTests=false -P-format
 
             - name: Run test for sync protocol
-              run: mvn test -q -Dtest=ZooKeeperSyncProtocolTest -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 900 --label zookeeper-sync --retry-downloads 2 -- mvn test -q -Dtest=ZooKeeperSyncProtocolTest -DfailIfNoTests=false -P-format
 
             - uses: codecov/codecov-action@v7
               with:
                   files: ./**/target/site/jacoco/jacoco.xml
                   name: codecov
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()
 
     ETCD-Test:
         strategy:
@@ -57,6 +62,9 @@ jobs:
             STORAGE: etcd
             ETCD_ENDPOINTS: http://localhost:2379
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * 360))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -68,12 +76,14 @@ jobs:
               uses: ./.github/actions/etcdRunner
 
             - name: Run test for meta manager
-              run: mvn test -q -Dtest=IMetaManagerTest -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 900 --label etcd-meta-manager --retry-downloads 2 -- mvn test -q -Dtest=IMetaManagerTest -DfailIfNoTests=false -P-format
 
             - name: Run test for sync protocol
-              run: mvn test -q -Dtest=ETCDSyncProtocolTest -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 900 --label etcd-sync --retry-downloads 2 -- mvn test -q -Dtest=ETCDSyncProtocolTest -DfailIfNoTests=false -P-format
 
             - uses: codecov/codecov-action@v7
               with:
                   files: ./**/target/site/jacoco/jacoco.xml
                   name: codecov
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()

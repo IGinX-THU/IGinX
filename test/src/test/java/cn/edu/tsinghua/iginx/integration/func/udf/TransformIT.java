@@ -31,6 +31,7 @@ import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.integration.controller.Controller;
 import cn.edu.tsinghua.iginx.integration.func.session.InsertAPIType;
 import cn.edu.tsinghua.iginx.integration.tool.ConfLoader;
+import cn.edu.tsinghua.iginx.integration.tool.PostgresQueryLock;
 import cn.edu.tsinghua.iginx.session.Session;
 import cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult;
 import cn.edu.tsinghua.iginx.thrift.*;
@@ -47,6 +48,7 @@ import java.nio.file.Paths;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.concurrent.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -1836,7 +1838,7 @@ public class TransformIT {
       registerTask("SumTransformer");
       long jobId =
           session.commitTransformJob(
-              tasks, ExportType.FILE, outputFile.toString(), "every 5 second");
+              tasks, ExportType.FILE, outputFile.toString(), "every 10 second");
       try {
         for (int execution = 1; execution <= 3; execution++) {
           waitForScheduledFileResults(jobId, outputFile, execution, temporaryTable, 30000L);
@@ -1900,7 +1902,7 @@ public class TransformIT {
           "Scheduled transform failed",
           JobState.JOB_FAILED,
           session.queryTransformJobStatus(jobId));
-      Thread.sleep(200L);
+      Thread.sleep(50L);
       rows = readScheduledFileResults(outputFile, temporaryTable);
     }
     assertTrue(
@@ -1913,7 +1915,7 @@ public class TransformIT {
     long deadline = System.currentTimeMillis() + timeoutMs;
     JobState state = session.queryTransformJobStatus(jobId);
     while (state != expectedState && System.currentTimeMillis() < deadline) {
-      Thread.sleep(200L);
+      Thread.sleep(50L);
       state = session.queryTransformJobStatus(jobId);
     }
     assertEquals(expectedState, state);
@@ -1948,6 +1950,163 @@ public class TransformIT {
     } catch (SessionException | InterruptedException e) {
       LOGGER.error("Transform:  execute fail. Caused by:", e);
       fail();
+    }
+  }
+
+  private static void assertNoExport(Path output) throws IOException {
+    assertTrue(
+        "Cancelled/timed-out execution exported data",
+        !Files.exists(output) || Files.size(output) == 0);
+  }
+
+  private Future<Void> cancelFromAnotherSession(long jobId, ExecutorService executor) {
+    return executor.submit(
+        () -> {
+          Session other = new Session("127.0.0.1", 6888, "root", "root");
+          other.openSession();
+          try {
+            other.cancelTransformJob(jobId);
+            return null;
+          } finally {
+            other.closeSession();
+          }
+        });
+  }
+
+  private static void requireStandalonePostgres() throws Exception {
+    ConfLoader config = new ConfLoader(Controller.CONFIG_FILE);
+    Assume.assumeTrue(
+        "Requires a dedicated standalone PostgreSQL test instance",
+        "PostgreSQL".equals(config.getStorageType())
+            && !config.isScaling()
+            && ("true".equals(System.getenv("GITHUB_ACTIONS"))
+                || Boolean.getBoolean("iginx.test.postgres.locks")));
+  }
+
+  @Test(timeout = 60000)
+  public void blockedSqlCancelsBeforeLockRelease() throws Exception {
+    requireStandalonePostgres();
+    Path output =
+        Paths.get("target", "transform-cancellation", "blocked-sql-" + UUID.randomUUID() + ".txt")
+            .toAbsolutePath();
+    Files.createDirectories(output.getParent());
+    ExecutorService cancellation = Executors.newSingleThreadExecutor();
+    long jobId = -1;
+    try (PostgresQueryLock lock = new PostgresQueryLock()) {
+      TaskInfo sql = sqlTransformTask(EMPTY_RESULT_THREE_ROWS_SQL);
+      sql.setTimeout(0);
+      jobId =
+          session.commitTransformJob(
+              Collections.singletonList(sql), ExportType.FILE, output.toString());
+      int backend = lock.awaitBlockedQuery(15000);
+      Future<Void> cancelled = cancelFromAnotherSession(jobId, cancellation);
+      cancelled.get(10, TimeUnit.SECONDS);
+      assertFalse(
+          "Physical query must be cancelled while the lock is still held", lock.isActive(backend));
+      assertNoExport(output);
+      assertEquals(JobState.JOB_CLOSED, session.queryTransformJobStatus(jobId));
+      assertFalse(lock.isBlocked(backend));
+      assertNoExport(output);
+      assertEquals(RpcUtils.SUCCESS.code, rawQuery("SELECT 1;", null, 10).getStatus().code);
+      lock.release();
+      assertEquals(
+          RpcUtils.SUCCESS.code, rawQuery(EMPTY_RESULT_THREE_ROWS_SQL, null, 10).getStatus().code);
+    } finally {
+      if (jobId >= 0 && session.queryTransformJobStatus(jobId) == JobState.JOB_CLOSING)
+        session.cancelTransformJob(jobId);
+      cancellation.shutdownNow();
+      assertTrue(cancellation.awaitTermination(15, TimeUnit.SECONDS));
+    }
+  }
+
+  private static ExecuteStatementResp rawQuery(String sql, Long timeout, int fetchSize)
+      throws Exception {
+    try (org.apache.thrift.transport.TSocket socket =
+        new org.apache.thrift.transport.TSocket("127.0.0.1", 6888)) {
+      socket.setTimeout(20000);
+      socket.open();
+      IService.Client client =
+          new IService.Client(new org.apache.thrift.protocol.TBinaryProtocol(socket));
+      OpenSessionResp opened =
+          client.openSession(new OpenSessionReq().setUsername("root").setPassword("root"));
+      assertEquals(RpcUtils.SUCCESS.code, opened.getStatus().code);
+      try {
+        ExecuteStatementReq request =
+            new ExecuteStatementReq(opened.getSessionId(), sql).setFetchSize(fetchSize);
+        if (timeout != null) request.setTimeout(timeout);
+        return client.executeStatement(request);
+      } finally {
+        client.closeSession(new CloseSessionReq(opened.getSessionId()));
+      }
+    }
+  }
+
+  @Test(timeout = 60000)
+  public void sqlRequestDeadlineCancelsBlockedBackendWhileLockRemainsHeld() throws Exception {
+    requireStandalonePostgres();
+    ExecutorService queries = Executors.newSingleThreadExecutor();
+    try (PostgresQueryLock lock = new PostgresQueryLock()) {
+      Future<ExecuteStatementResp> query =
+          queries.submit(() -> rawQuery(EMPTY_RESULT_THREE_ROWS_SQL, 2000L, 10));
+      int backend = lock.awaitBlockedQuery(15000);
+      ExecuteStatementResp response = query.get(8, TimeUnit.SECONDS);
+      assertNotEquals(RpcUtils.SUCCESS.code, response.getStatus().code);
+      assertTrue(
+          String.valueOf(response.getStatus()),
+          response.getStatus().getMessage().toLowerCase().contains("timed out"));
+      long stop = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+      while (lock.isActive(backend) && System.nanoTime() < stop) Thread.sleep(25);
+      assertFalse("Timeout must stop actual PostgreSQL work before unlock", lock.isActive(backend));
+      assertEquals(RpcUtils.SUCCESS.code, rawQuery("SELECT 1;", null, 10).getStatus().code);
+      lock.release();
+      assertEquals(
+          RpcUtils.SUCCESS.code, rawQuery(EMPTY_RESULT_THREE_ROWS_SQL, null, 10).getStatus().code);
+    } finally {
+      queries.shutdownNow();
+      assertTrue(queries.awaitTermination(10, TimeUnit.SECONDS));
+    }
+  }
+
+  @Test(timeout = 60000)
+  public void omittedSqlTimeoutRemainsUnlimitedUntilTheLockIsReleased() throws Exception {
+    requireStandalonePostgres();
+    ExecutorService queries = Executors.newSingleThreadExecutor();
+    try (PostgresQueryLock lock = new PostgresQueryLock()) {
+      Future<ExecuteStatementResp> query =
+          queries.submit(() -> rawQuery(EMPTY_RESULT_THREE_ROWS_SQL, null, 10));
+      int backend = lock.awaitBlockedQuery(15000);
+      Thread.sleep(2200);
+      assertFalse("No timeout was configured", query.isDone());
+      assertTrue(lock.isBlocked(backend));
+      lock.release();
+      assertEquals(RpcUtils.SUCCESS.code, query.get(8, TimeUnit.SECONDS).getStatus().code);
+    } finally {
+      queries.shutdownNow();
+      assertTrue(queries.awaitTermination(10, TimeUnit.SECONDS));
+    }
+  }
+
+  @Test(timeout = 60000)
+  public void transformSqlDeadlineStopsBlockedQueryBeforePublishingFailure() throws Exception {
+    requireStandalonePostgres();
+    Path output =
+        Paths.get("target", "transform-cancellation", "deadline-sql-" + UUID.randomUUID() + ".txt")
+            .toAbsolutePath();
+    Files.createDirectories(output.getParent());
+    long jobId = -1;
+    try (PostgresQueryLock lock = new PostgresQueryLock()) {
+      TaskInfo sql = sqlTransformTask(EMPTY_RESULT_THREE_ROWS_SQL);
+      sql.setTimeout(2000);
+      jobId =
+          session.commitTransformJob(
+              Collections.singletonList(sql), ExportType.FILE, output.toString());
+      int backend = lock.awaitBlockedQuery(15000);
+      waitForJobState(jobId, JobState.JOB_FAILED, 10000);
+      assertFalse("Terminal job state requires physical cleanup", lock.isActive(backend));
+      assertNoExport(output);
+    } finally {
+      if (jobId >= 0 && session.queryTransformJobStatus(jobId) == JobState.JOB_RUNNING)
+        session.cancelTransformJob(jobId);
     }
   }
 }

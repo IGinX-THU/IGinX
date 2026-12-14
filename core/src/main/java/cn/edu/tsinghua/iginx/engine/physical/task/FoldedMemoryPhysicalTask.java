@@ -31,6 +31,7 @@ import cn.edu.tsinghua.iginx.engine.logical.constraint.ConstraintCheckerManager;
 import cn.edu.tsinghua.iginx.engine.physical.PhysicalEngine;
 import cn.edu.tsinghua.iginx.engine.physical.PhysicalEngineImpl;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.memory.MemoryPhysicalTaskDispatcher;
 import cn.edu.tsinghua.iginx.engine.physical.optimizer.PhysicalOptimizer;
 import cn.edu.tsinghua.iginx.engine.physical.storage.execute.StoragePhysicalTaskExecutor;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
@@ -141,6 +142,8 @@ public class FoldedMemoryPhysicalTask extends MultipleMemoryPhysicalTask {
         storageTasks.add((StoragePhysicalTask) task);
       } else if (task.getType().equals(TaskType.Global)) {
         globalTasks.add((GlobalPhysicalTask) task);
+      } else if (task instanceof MemoryPhysicalTask) {
+        MemoryPhysicalTaskDispatcher.getInstance().addMemoryTask((MemoryPhysicalTask) task);
       }
     }
 

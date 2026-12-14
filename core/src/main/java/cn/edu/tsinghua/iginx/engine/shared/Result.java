@@ -51,7 +51,7 @@ public class Result {
   private List<ByteBuffer> valuesList;
   private List<ByteBuffer> bitmapList;
 
-  private SqlType sqlType;
+  private SqlType sqlType = SqlType.Unknown;
   private Long pointsNum;
   private Integer replicaNum;
 
@@ -280,7 +280,10 @@ public class Result {
       }
     } catch (PhysicalException e) {
       LOGGER.error("unexpected error when load row stream: ", e);
-      resp.setStatus(RpcUtils.FAILURE);
+      if (resultStream instanceof cn.edu.tsinghua.iginx.engine.shared.data.read.DeadlineRowStream) {
+        resultStream.getContext().getSqlControl().cancel("SQL result read failed.");
+        resp.setStatus(RpcUtils.status(StatusCode.STATEMENT_EXECUTION_ERROR, e.getMessage()));
+      } else resp.setStatus(RpcUtils.FAILURE);
     }
     return resp;
   }
@@ -334,7 +337,10 @@ public class Result {
       resp.setQueryDataSet(new QueryDataSetV2(limitedResult.valuesList, limitedResult.bitmapList));
     } catch (PhysicalException e) {
       LOGGER.error("unexpected error when load row stream: ", e);
-      resp.setStatus(RpcUtils.FAILURE);
+      if (resultStream instanceof cn.edu.tsinghua.iginx.engine.shared.data.read.DeadlineRowStream) {
+        resultStream.getContext().getSqlControl().cancel("SQL result read failed.");
+        resp.setStatus(RpcUtils.status(StatusCode.STATEMENT_EXECUTION_ERROR, e.getMessage()));
+      } else resp.setStatus(RpcUtils.FAILURE);
     }
     return resp;
   }

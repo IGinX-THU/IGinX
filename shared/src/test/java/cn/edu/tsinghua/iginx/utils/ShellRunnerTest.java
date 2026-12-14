@@ -1,0 +1,55 @@
+/*
+ * IGinX - the polystore system with high performance
+ * Copyright (C) Tsinghua University
+ * TSIGinX@gmail.com
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+ */
+
+package cn.edu.tsinghua.iginx.utils;
+
+import static org.junit.Assert.*;
+
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+public class ShellRunnerTest {
+  @Rule public TemporaryFolder folder = new TemporaryFolder();
+
+  @Test
+  public void reportsTestNameAndDistinguishesTimeoutFromFailure() throws Exception {
+    for (int code : new int[] {124, 1}) {
+      File script = folder.newFile("exit-" + code + ".sh");
+      Files.write(
+          script.toPath(),
+          ("#!/bin/bash\necho IGINX_FAILED_TEST=SQLSessionIT\nexit " + code + "\n")
+              .getBytes(StandardCharsets.UTF_8));
+      assertTrue(script.setExecutable(true));
+      try {
+        new ShellRunner().runShellCommand(script.getAbsolutePath());
+        fail("Expected command failure");
+      } catch (ShellRunner.ShellCommandException error) {
+        assertEquals(code, error.getExitCode());
+        assertTrue(error.getMessage().contains("SQLSessionIT"));
+        assertTrue(error.getMessage().contains("exit code " + code));
+        assertEquals(code == 124, error.getMessage().contains("timed out"));
+      }
+    }
+  }
+}
