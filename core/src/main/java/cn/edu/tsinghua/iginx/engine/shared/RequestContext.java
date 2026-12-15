@@ -32,6 +32,15 @@ import lombok.Data;
 @Data
 public class RequestContext {
 
+  // Null keeps ordinary SQL on the existing path, without timers or cursor wrappers.
+  private SqlControl sqlControl;
+  private boolean inheritedControl;
+
+  public void inheritControl(RequestContext parent) {
+    sqlControl = parent.getSqlControl();
+    inheritedControl = true;
+  }
+
   private long id;
 
   private long startTime;

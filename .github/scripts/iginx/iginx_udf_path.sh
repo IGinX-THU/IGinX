@@ -26,6 +26,11 @@ iginx_home_path=$PWD
 
 cd ..
 
+log_file="../../iginx-udf.log"
+# Create the log synchronously and discard any previous process's ready marker.
+# The background launcher may not open its redirected output before we poll it.
+: > "$log_file"
+
 if [ -n "$MSYSTEM" ]; then
     windows_path=$(cygpath -w "$iginx_home_path")
 
@@ -40,19 +45,29 @@ else
     sh -c "nohup iginx-core-$1/sbin/start_iginx.sh > ../../iginx-udf.log 2>&1 &"
 fi
 
-log_file="../../iginx-udf.log"
-timeout=30
+timeout=${IGINX_START_TIMEOUT:-120}
+if ! [ "$timeout" -ge 0 ] 2>/dev/null; then
+  echo "Invalid IGinX startup timeout: $timeout" >&2
+  exit 2
+fi
 interval=2
 
 elapsed_time=0
-while [ $elapsed_time -lt $timeout ]; do
-  last_lines=$(tail -n 20 "$log_file")
-  if echo "$last_lines" | grep -q "IGinX is now in service......"; then
+while true; do
+  if [ -f "$log_file" ] && grep -Fq "IGinX is now in service......" "$log_file"; then
     echo "IGinX started"
     exit 0
+  fi
+  # Check the marker once more after the final sleep, before reporting a timeout.
+  if [ $elapsed_time -ge $timeout ]; then
+    break
   fi
   sleep $interval
   echo "sleep $interval seconds,waiting iginx start complete"
   elapsed_time=$((elapsed_time + interval))
 done
 echo "IGinX not started"
+if [ -f "$log_file" ]; then
+  tail -n 100 "$log_file"
+fi
+exit 1

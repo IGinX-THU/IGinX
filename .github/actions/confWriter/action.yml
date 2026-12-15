@@ -49,6 +49,14 @@ inputs:
         description: "close all optimizer"
         required: false
         default: "false"
+    Set-Filter-Fragment-OFF:
+        description: "disable fragment pruning for remote UDF tests"
+        required: false
+        default: "false"
+    Set-AggPushDown-OFF:
+        description: "disable aggregate pushdown for the selected TPC-H backends"
+        required: false
+        default: "false"
     Support-Create-Database:
         description: "whether the database supports create database"
         required: false
@@ -81,6 +89,7 @@ runs:
               echo "${{ inputs.DB-name }}" > ${{ inputs.Root-Dir-Path }}/test/src/test/resources/DBName.txt
               echo "${{ inputs.if-CapExp }}" > ${{ inputs.Root-Dir-Path }}/test/src/test/resources/isScaling.txt
               echo "${{ inputs.Test-Way }}" > ${{ inputs.Root-Dir-Path }}/test/src/test/resources/dbce-test-way.txt
+              echo "IGINX_TEST_OPTIMIZER_DISABLED=${{ inputs.Close-Optimizer }}" >> "$GITHUB_ENV"
 
         - name: Change Zookeeper Port
           uses: ./.github/actions/edit

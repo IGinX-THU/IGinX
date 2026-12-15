@@ -33,6 +33,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Test-only server: pause a real storage task before execution, then exercise revocation. */
 public final class RestRevocationNode {
+  private static final java.util.concurrent.atomic.AtomicInteger arrivals =
+      new java.util.concurrent.atomic.AtomicInteger();
   private static final AtomicReference<Path> barrier = new AtomicReference<>();
 
   public static void main(String[] args) throws Exception {
@@ -76,6 +78,7 @@ public final class RestRevocationNode {
               if (active == null) return;
               try {
                 Files.write(active.resolve("entered"), new byte[0]);
+                Files.write(active.resolve("entered-" + arrivals.incrementAndGet()), new byte[0]);
                 long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
                 while (!Files.exists(active.resolve("release"))) {
                   if (System.nanoTime() >= until)
@@ -101,6 +104,7 @@ public final class RestRevocationNode {
       }
       Path active = home.resolve(new String(Files.readAllBytes(command), StandardCharsets.UTF_8));
       Files.delete(command);
+      arrivals.set(0);
       barrier.set(active);
       Files.write(active.resolve("armed"), new byte[0]);
       long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);

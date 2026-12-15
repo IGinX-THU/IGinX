@@ -103,9 +103,7 @@ public class IginxClient {
         return false;
       }
     } catch (ParseException e) {
-      System.out.println(
-          "Require more params input, eg. ./start-cli.sh(start-cli.bat if Windows) "
-              + "-h xxx.xxx.xxx.xxx -p xxxx -u xxx -pw xxx -fs xxx.");
+      System.out.println(PARAMS_HINT);
       System.out.println("For more information, please check the following hint.");
       hf.printHelp(SCRIPT_HINT, options, true);
       return false;
@@ -123,9 +121,7 @@ public class IginxClient {
     hf.setWidth(MAX_HELP_CONSOLE_WIDTH);
 
     if (args == null || args.length == 0) {
-      System.out.println(
-          "Require more params input, eg. ./start-cli.sh(start-cli.bat if Windows) "
-              + "-h xxx.xxx.xxx.xxx -p xxxx -u xxx -p xxx -fs xxx.");
+      System.out.println(PARAMS_HINT);
       System.out.println("For more information, please check the following hint.");
       hf.printHelp(SCRIPT_HINT, options, true);
       return;

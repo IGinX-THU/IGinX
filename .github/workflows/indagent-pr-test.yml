@@ -23,6 +23,9 @@ jobs:
             IGINX_TEST_SECURITY: "false"
             METADATA_STORAGE: ${{ matrix.metadata }}
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * 90))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - uses: ./.github/actions/dependence
               with:
@@ -58,3 +61,5 @@ jobs:
               with:
                   name: focused-${{ inputs.stage }}-${{ matrix.os }}-${{ matrix.metadata }}
                   path: target/ci-artifacts/evidence.zip
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()

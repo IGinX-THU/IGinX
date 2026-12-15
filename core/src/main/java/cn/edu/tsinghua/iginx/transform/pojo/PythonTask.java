@@ -72,4 +72,20 @@ public class PythonTask extends Task {
   public boolean isSetOutputPrefix() {
     return outputPrefix != null && !outputPrefix.isEmpty();
   }
+
+  /**
+   * Returns the task timeout in milliseconds, falling back to {@code udfTimeoutSeconds} (in
+   * seconds) when no task-level timeout is configured. Returns {@code 0} if unlimited.
+   */
+  public long getEffectiveTimeoutMillis(long udfTimeoutSeconds) {
+    long taskTimeout = getEffectiveTimeoutMillis();
+    if (taskTimeout > 0L) {
+      return taskTimeout;
+    }
+    if (udfTimeoutSeconds > 0L) {
+      long maxSeconds = (Long.MAX_VALUE - 1L) / 1000L;
+      return Math.min(udfTimeoutSeconds, maxSeconds) * 1000L;
+    }
+    return 0L;
+  }
 }

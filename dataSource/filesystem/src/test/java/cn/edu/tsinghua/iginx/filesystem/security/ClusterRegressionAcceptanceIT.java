@@ -34,7 +34,8 @@ public class ClusterRegressionAcceptanceIT {
   @Test(timeout = 150000)
   public void igt33_storageChangesRestartsAndFourthNode() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
-      ClusterTestFixture.start(env, 0, secure("creator", "required"), 3);
+      AuthenticatedClusterFixture cluster = new AuthenticatedClusterFixture(env);
+      cluster.start(0);
       SecurityTestEnvironment.Node first = env.nodes.get(0);
       StorageTestFixture storage = new StorageTestFixture(first);
       storage.ensure(true);
@@ -51,7 +52,7 @@ public class ClusterRegressionAcceptanceIT {
         node.start();
         ClusterTestFixture.roundTrip(env, value++);
       }
-      SecurityTestEnvironment.Node extra = env.node(0, secure("creator", "required"));
+      SecurityTestEnvironment.Node extra = cluster.node(0);
       extra.start();
       ClusterTestFixture.waitForCluster(first, 4, 4);
       ClusterTestFixture.roundTrip(env, value);
@@ -62,11 +63,17 @@ public class ClusterRegressionAcceptanceIT {
   }
 
   @Test(timeout = 240000)
-  public void igt33_thousandRowsCloseAndRevoke() throws Exception {
+  public void igt33_thousandRowsCloseRevokeRestAndPrimaryFailure() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
-      ClusterTestFixture.start(env, 1, secure("creator", "required"), 3);
+      AuthenticatedClusterFixture cluster = new AuthenticatedClusterFixture(env);
+      for (int i = 0; i < 3; i++) {
+        SecurityTestEnvironment.Node node = cluster.node(1);
+        node.config.setProperty("enableRestService", "true");
+        node.start();
+      }
       SecurityTestEnvironment.Node first = env.nodes.get(0);
       first.user("writer", AuthType.Read, AuthType.Write);
+      first.user("rest_writer", AuthType.Write);
       try (Connection c = first.connect("writer", "password")) {
         for (int row = 0; row < 1000; row++)
           c.execute("INSERT INTO durable_close (key,a) VALUES (" + row + "," + row + ");");
@@ -109,8 +116,25 @@ public class ClusterRegressionAcceptanceIT {
         assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
       }
       assertTrue(accepted.size() >= 250 && accepted.size() < 1000);
+      StringBuilder json = new StringBuilder("[{\"name\":\"durable_rest.a\",\"datapoints\":[");
+      for (int i = 0; i < 1000; i++) {
+        if (i > 0) json.append(',');
+        json.append('[').append(i).append(',').append(i).append(']');
+      }
+      json.append("],\"tags\":{}}]");
+      RestSecurityAcceptanceIT.Response response =
+          RestSecurityAcceptanceIT.http(
+              env.nodes.get(2),
+              "POST",
+              "/api/v1/datapoints",
+              RestSecurityAcceptanceIT.auth("rest_writer", "password"),
+              json.toString(),
+              30000);
+      assertEquals(response.body, 200, response.code);
       assertEquals(
           1000, first.admin.execute("SELECT * FROM durable_close;").queryDataSet.valuesList.size());
+      assertEquals(
+          1000, first.admin.execute("SELECT * FROM durable_rest;").queryDataSet.valuesList.size());
       ExecuteSqlResp revoked = first.admin.execute("SELECT * FROM durable_revoke;");
       Set<Integer> persisted = new HashSet<>();
       for (long key :
@@ -141,14 +165,23 @@ public class ClusterRegressionAcceptanceIT {
         Thread.sleep(100);
       } while (System.nanoTime() < until);
       assertTrue(copies >= 2);
+      SecurityTestEnvironment.Node primary = cluster.primary();
+      SecurityTestEnvironment.Node survivor =
+          env.nodes.stream().filter(n -> n != primary).findFirst().get();
+      primary.stop();
+      assertEquals(
+          before, ReplicaNumIT.readAfterFailure(survivor.admin, "SELECT * FROM *;").toString());
       Files.write(
           env.directory.resolve("igt33-accepted-rows.txt"),
           Arrays.asList(
+              "backend=" + cluster.backend,
+              "metadata-auth=required",
               "close=1000",
               "revoke-acknowledged=" + accepted.size(),
               "revoke-in-flight=" + uncertain.size(),
               "revoke-persisted=" + persisted.size(),
-              "physical-copies=" + copies),
+              "rest=1000",
+              "stopped-primary=" + primary.rpc),
           StandardCharsets.UTF_8);
     }
   }
