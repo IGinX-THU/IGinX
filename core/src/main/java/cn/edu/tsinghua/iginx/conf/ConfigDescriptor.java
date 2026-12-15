@@ -32,6 +32,7 @@ public class ConfigDescriptor {
   private final Config config;
 
   private ConfigDescriptor() {
+    cn.edu.tsinghua.iginx.security.SecurityConfig.getInstance();
     config = new Config();
     loadPropsFromFile();
     if (config.isEnableEnvParameter()) {
@@ -219,7 +220,7 @@ public class ConfigDescriptor {
           Integer.parseInt(properties.getProperty("expectedStorageUnitNum", "0")));
       config.setMinThriftWorkerThreadNum(
           Integer.parseInt(properties.getProperty("minThriftWorkerThreadNum", "20")));
-      config.setMaxThriftWrokerThreadNum(
+      config.setMaxThriftWorkerThreadNum(
           Integer.parseInt(properties.getProperty("maxThriftWorkerThreadNum", "2147483647")));
       config.setParallelFilterThreshold(
           Integer.parseInt(properties.getProperty("parallelFilterThreshold", "10000")));

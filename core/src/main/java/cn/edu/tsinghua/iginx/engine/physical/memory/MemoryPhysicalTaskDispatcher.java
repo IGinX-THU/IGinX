@@ -26,6 +26,7 @@ import cn.edu.tsinghua.iginx.engine.physical.memory.queue.MemoryPhysicalTaskQueu
 import cn.edu.tsinghua.iginx.engine.physical.memory.queue.MemoryPhysicalTaskQueueImpl;
 import cn.edu.tsinghua.iginx.engine.physical.task.MemoryPhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.TaskExecuteResult;
+import cn.edu.tsinghua.iginx.engine.shared.SqlControl;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.slf4j.Logger;
@@ -65,18 +66,23 @@ public class MemoryPhysicalTaskDispatcher {
           try {
             while (true) {
               final MemoryPhysicalTask task = taskQueue.getTask();
-              if (isCancelled(task.getSessionId())) {
-                LOGGER.warn("MemoryPhysicalTask[sessionId={}] is cancelled.", task.getSessionId());
-                continue;
-              }
               taskExecuteThreadPool.submit(
                   () -> {
                     MemoryPhysicalTask currentTask = task;
                     while (currentTask != null) {
                       TaskExecuteResult result;
                       long startTime = System.currentTimeMillis();
-                      try {
-                        result = currentTask.execute();
+                      try (SqlControl.Scope ignored = SqlControl.enter(currentTask.getContext())) {
+                        if (!currentTask.getContext().isInternal()
+                            && isCancelled(currentTask.getSessionId())) {
+                          SqlControl control = currentTask.getContext().getSqlControl();
+                          if (control != null) control.cancel("SQL session closed.");
+                          result =
+                              new TaskExecuteResult(
+                                  new PhysicalException("Session has been closed"));
+                        } else {
+                          result = currentTask.execute();
+                        }
                       } catch (Exception e) {
                         LOGGER.error("execute memory task failure: ", e);
                         result = new TaskExecuteResult(new PhysicalException(e));

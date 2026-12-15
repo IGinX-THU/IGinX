@@ -89,7 +89,7 @@ $ source ~/.bashrc
 
 ```shell
 $ mvn -v
-Apache Maven 3.6.1 (d66c9c0b3152b2e69ee9bac180bb8fcc8e6af555; 2019-04-05T03:00:29+08:00)
+Apache Maven 3.6.1 (d66c9c0b3152b2e69ee9bac180bb8fcc8e6af555; 20.10.0-SNAPSHOT4-05T03:00:29+08:00)
 ```
 
 If the words above are displayed, that means the installation was successful.
@@ -104,14 +104,14 @@ The specific installation method is as follows,
 
 ```shell
 $ cd ~
-$ wget https://dlcdn.apache.org/zookeeper/zookeeper-3.7.2/apache-zookeeper-3.7.2-bin.tar.gz
-$ tar -zxvf apache-zookeeper-3.7.2-bin.tar.gz
+$ wget https://dlcdn.apache.org/zookeeper/zookeeper-3.9.7/apache-zookeeper-3.9.7-bin.tar.gz
+$ tar -zxvf apache-zookeeper-3.9.7-bin.tar.gz
 ```
 
 2. Modify the default ZooKeeper profile
 
 ```shell
-$ cd apache-zookeeper-3.7.2-bin/
+$ cd apache-zookeeper-3.9.7-bin/
 $ mkdir data
 $ cp conf/zoo_sample.cfg conf/zoo.cfg
 ```
@@ -195,7 +195,7 @@ If you are taking a binary installation package, or if you designate Zookeeper a
 
 ```shell
 $ cd ~
-$ cd apache-zookeeper-3.7.2-bin/
+$ cd apache-zookeeper-3.9.7-bin/
 $ ./bin/zkServer.sh start
 ```
 
@@ -203,7 +203,7 @@ The following display of words means the ZooKeeper installation was successfulï¼
 
 ```shell
 ZooKeeper JMX enabled by default
-Using config: /home/root/apache-zookeeper-3.7.2-bin/bin/../conf/zoo.cfg
+Using config: /home/root/apache-zookeeper-3.9.7-bin/bin/../conf/zoo.cfg
 Starting zookeeper ... STARTED
 ```
 

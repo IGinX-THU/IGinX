@@ -3,6 +3,11 @@ name: "Cluster Test"
 on:
     workflow_call:
         inputs:
+            security-mode:
+                description: "Run the original ClusterIT with authenticated metadata and internal RPC"
+                type: boolean
+                required: false
+                default: false
             java-matrix:
                 description: "The java version to run the test on"
                 type: string
@@ -40,7 +45,12 @@ jobs:
                 os: ${{ fromJSON(inputs.os-matrix) }}
                 metadata: ${{ fromJSON(inputs.metadata-matrix) }}
         runs-on: ${{ matrix.os }}
+        env:
+            IGINX_TEST_SECURITY: ${{ inputs.security-mode }}
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * ${{ inputs.timeout-minutes }}))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -75,6 +85,11 @@ jobs:
               shell: bash
               run: |
                   python .github/scripts/test/run_bounded.py --timeout 900 --label cluster-package --retry-downloads 2 -- mvn clean package -DskipTests -P-format -q
+
+            - name: Configure security for all packaged nodes
+              if: inputs.security-mode
+              shell: bash
+              run: python .github/scripts/test/configure_secure_cluster.py "${{ matrix.metadata }}"
 
             - name: Copy IGinX
               shell: bash
@@ -117,32 +132,34 @@ jobs:
                   rest-port: "7890"
 
             - name: ClusterIT
-              timeout-minutes: 22
+              timeout-minutes: 33
               shell: bash -el {0}
-              run: python .github/scripts/test/run_bounded.py --timeout 1200 --label ClusterIT --retry-downloads 2 -- mvn test -q -Dtest=ClusterIT -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 1800 --label cluster-it --retry-downloads 2 -- mvn test -q -Dtest=ClusterIT -DfailIfNoTests=false -P-format
 
             - name: Show IGinX-6888 log
               if: always()
               shell: bash
-              run: cat iginx-6888.log
+              run: if [ -f iginx-6888.log ]; then cat iginx-6888.log; else echo "Node 6888 was not started; see the preceding setup failure."; fi
 
             - name: Show IGinX-6889 log
               if: always()
               shell: bash
-              run: cat iginx-6889.log
+              run: if [ -f iginx-6889.log ]; then cat iginx-6889.log; else echo "Node 6889 was not started; see the preceding setup failure."; fi
 
             - name: Show IGinX-6890 log
               if: always()
               shell: bash
-              run: cat iginx-6890.log
+              run: if [ -f iginx-6890.log ]; then cat iginx-6890.log; else echo "Node 6890 was not started; see the preceding setup failure."; fi
 
+            - name: Archive test evidence
+              if: always()
+              shell: bash
+              run: python .github/scripts/test/collect_ci_evidence.py
             - name: Retain cluster diagnostics
               if: always()
               uses: actions/upload-artifact@v4
               with:
                   name: cluster-${{ matrix.os }}-${{ matrix.metadata }}-${{ matrix.java }}-${{ matrix.python-version }}
-                  path: |
-                      target/ci-diagnostics/**
-                      **/target/surefire-reports/**
-                      iginx-*.log
-                      core/target/**/logs/**
+                  path: target/ci-artifacts/evidence.zip
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()

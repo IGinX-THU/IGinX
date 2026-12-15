@@ -51,7 +51,8 @@ public class Result {
   private List<ByteBuffer> valuesList;
   private List<ByteBuffer> bitmapList;
 
-  private SqlType sqlType;
+  // Rejection before parsing still needs the required type in both SQL response structs.
+  private SqlType sqlType = SqlType.Unknown;
   private Long pointsNum;
   private Integer replicaNum;
 
@@ -215,6 +216,8 @@ public class Result {
       return resp;
     }
     resp.setQueryId(queryId);
+    // Successful commands such as INSERT have no row stream, but still own a query id.
+    if (resultStream == null) return resp;
     try {
       List<String> paths = new ArrayList<>();
       List<Map<String, String>> tagsList = new ArrayList<>();
@@ -280,7 +283,10 @@ public class Result {
       }
     } catch (PhysicalException e) {
       LOGGER.error("unexpected error when load row stream: ", e);
-      resp.setStatus(RpcUtils.FAILURE);
+      if (resultStream instanceof cn.edu.tsinghua.iginx.engine.shared.data.read.DeadlineRowStream) {
+        resultStream.getContext().getSqlControl().cancel("SQL result read failed.");
+        resp.setStatus(RpcUtils.status(StatusCode.STATEMENT_EXECUTION_ERROR, e.getMessage()));
+      } else resp.setStatus(RpcUtils.FAILURE);
     }
     return resp;
   }
@@ -309,6 +315,7 @@ public class Result {
 
   public FetchResultsResp fetch(int fetchSize) {
     FetchResultsResp resp = new FetchResultsResp(status, false);
+    if (resultStream == null) return resp;
 
     if (status != RpcUtils.SUCCESS && status.code != StatusCode.PARTIAL_SUCCESS.getStatusCode()) {
       return resp;
@@ -334,7 +341,10 @@ public class Result {
       resp.setQueryDataSet(new QueryDataSetV2(limitedResult.valuesList, limitedResult.bitmapList));
     } catch (PhysicalException e) {
       LOGGER.error("unexpected error when load row stream: ", e);
-      resp.setStatus(RpcUtils.FAILURE);
+      if (resultStream instanceof cn.edu.tsinghua.iginx.engine.shared.data.read.DeadlineRowStream) {
+        resultStream.getContext().getSqlControl().cancel("SQL result read failed.");
+        resp.setStatus(RpcUtils.status(StatusCode.STATEMENT_EXECUTION_ERROR, e.getMessage()));
+      } else resp.setStatus(RpcUtils.FAILURE);
     }
     return resp;
   }

@@ -71,7 +71,8 @@
         <maven.compiler.target>8</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
-        <revision>0.9.0-SNAPSHOT</revision>
+        <revision>0.10.0-SNAPSHOT</revision>
+        <zookeeper.version>3.9.7</zookeeper.version>
     </properties>
 
     <dependencyManagement>
@@ -161,6 +162,12 @@
                 <artifactId>slf4j-api</artifactId>
                 <version>1.7.36</version>
             </dependency>
+            <!-- Keep Moquette's [3.0,4.0) dependency reproducible without live range metadata. -->
+            <dependency>
+                <groupId>com.bugsnag</groupId>
+                <artifactId>bugsnag</artifactId>
+                <version>3.8.0</version>
+            </dependency>
             <dependency>
                 <groupId>org.yaml</groupId>
                 <artifactId>snakeyaml</artifactId>
@@ -230,7 +237,7 @@
             <dependency>
                 <groupId>org.apache.zookeeper</groupId>
                 <artifactId>zookeeper</artifactId>
-                <version>3.7.2</version>
+                <version>${zookeeper.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.apache.iotdb</groupId>

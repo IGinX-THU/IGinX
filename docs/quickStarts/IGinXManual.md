@@ -88,7 +88,7 @@ $ source ~/.bashrc
 
 ```shell
 $ mvn -v
-Apache Maven 3.6.1 (d66c9c0b3152b2e69ee9bac180bb8fcc8e6af555; 2019-04-05T03:00:29+08:00)
+Apache Maven 3.6.1 (d66c9c0b3152b2e69ee9bac180bb8fcc8e6af555; 20.10.0-SNAPSHOT4-05T03:00:29+08:00)
 ```
 
 如果显示出如上的字样，则表示安装成功。
@@ -103,14 +103,14 @@ ZooKeeper 是 Apache 推出的开源的分布式应用程序协调服务。具�
 
 ```shell
 $ cd ~
-$ wget https://dlcdn.apache.org/zookeeper/zookeeper-3.7.2/apache-zookeeper-3.7.2-bin.tar.gz
-$ tar -zxvf apache-zookeeper-3.7.2-bin.tar.gz
+$ wget https://dlcdn.apache.org/zookeeper/zookeeper-3.9.7/apache-zookeeper-3.9.7-bin.tar.gz
+$ tar -zxvf apache-zookeeper-3.9.7-bin.tar.gz
 ```
 
 1. 修改 ZooKeeper 默认配置文件
 
 ```shell
-$ cd apache-zookeeper-3.7.2-bin/
+$ cd apache-zookeeper-3.9.7-bin/
 $ mkdir data
 $ cp conf/zoo_sample.cfg conf/zoo.cfg
 ```
@@ -193,7 +193,7 @@ $ ./sbin/start-server.sh
 
 ```shell
 $ cd ~
-$ cd apache-zookeeper-3.7.2-bin/
+$ cd apache-zookeeper-3.9.7-bin/
 $ ./bin/zkServer.sh start
 ```
 
@@ -201,7 +201,7 @@ $ ./bin/zkServer.sh start
 
 ```shell
 ZooKeeper JMX enabled by default
-Using config: /home/root/apache-zookeeper-3.7.2-bin/bin/../conf/zoo.cfg
+Using config: /home/root/apache-zookeeper-3.9.7-bin/bin/../conf/zoo.cfg
 Starting zookeeper ... STARTED
 ```
 

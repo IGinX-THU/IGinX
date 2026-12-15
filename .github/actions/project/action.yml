@@ -22,18 +22,30 @@ runs:
           shell: bash
           working-directory: ${{ inputs.workspace }}
           run: |
-              python - <<'PY'
-              import os, xml.etree.ElementTree as ET
-              root = ET.parse('pom.xml').getroot()
-              ns = {'m': 'http://maven.apache.org/POM/4.0.0'}
-              version = root.findtext('m:version', namespaces=ns)
-              if version == '${revision}':
-                  version = root.findtext('m:properties/m:revision', namespaces=ns)
-              if not version or '${' in version:
-                  raise SystemExit('Cannot resolve project version from pom.xml')
-              with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-                  output.write('version=' + version + '\n')
-              PY
+              if [ "$RUNNER_OS" == "Windows" ]; then
+                PY=python
+              else
+                PY=$(command -v python3 || command -v python)
+              fi
+              VERSION=$("$PY" -c '
+              import re, xml.etree.ElementTree as ET
+              root = ET.parse("pom.xml").getroot()
+              m = re.match(r"(\{[^}]+\})", root.tag)
+              ns = m.group(1) if m else ""
+              props_elem = root.find(f"{ns}properties")
+              props = {child.tag[len(ns):]: (child.text or "").strip()
+                       for child in (props_elem if props_elem is not None else ())}
+              version = (root.findtext(f"{ns}version") or "").strip()
+              for _ in range(5):
+                  resolved = re.sub(r"\$\{([^}]+)\}", lambda x: props.get(x.group(1), x.group(0)), version)
+                  if resolved == version:
+                      break
+                  version = resolved
+              if not version or "${" in version:
+                  raise SystemExit(f"Could not resolve project.version from pom.xml: {version!r}")
+              print(version)
+              ')
+              echo "version=$VERSION" >> $GITHUB_OUTPUT
 
         - name: "absolute workspace path"
           id: workspace

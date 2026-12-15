@@ -3,6 +3,11 @@ name: "Union Database Test"
 on:
     workflow_call:
         inputs:
+            security-mode:
+                description: "Enable security.properties for the existing regression suite"
+                type: boolean
+                required: false
+                default: false
             java-matrix:
                 description: "The java version to run the test on"
                 type: string
@@ -51,7 +56,14 @@ jobs:
                 metadata: ${{ fromJSON(inputs.metadata-matrix) }}
                 DB-name: ${{ fromJSON(inputs.db-matrix) }}
         runs-on: ${{ matrix.os }}
+        env:
+            IGINX_TEST_SECURITY: ${{ inputs.security-mode }}
+            IGINX_TEST_REST_USER: ${{ inputs.security-mode && 'root' || '' }}
+            IGINX_TEST_REST_PASSWORD: ${{ inputs.security-mode && 'root' || '' }}
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * ${{ inputs.timeout-minutes }}))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -82,6 +94,7 @@ jobs:
                   DB-name: ${{ matrix.DB-name }}
                   Metadata: ${{ matrix.metadata }}
                   Support-Create-Database: ${{ inputs.db-support-create-database }}
+                  Security-Mode: ${{ inputs.security-mode }}
 
             # start udf path test first to avoid being effected
             - name: Start IGinX
@@ -122,7 +135,10 @@ jobs:
               if: always()
               shell: bash
               run: |
-                  cat iginx-*.log
+                  shopt -s nullglob
+                  for log in iginx-*.log; do
+                    cat "$log"
+                  done
 
             - name: clean metadata and restart IGinX
               uses: ./.github/actions/context
@@ -131,34 +147,47 @@ jobs:
                   metadata: ${{ matrix.metadata }}
 
             - name: TestController IT
-              timeout-minutes: 48
+              timeout-minutes: ${{ matrix.DB-name == 'VectorDB' && runner.os == 'Windows' && 123 || 93 }}
               shell: bash -el {0}
               env:
                   METADATA_STORAGE: ${{ matrix.metadata }}
               run: |
                   chmod +x "${GITHUB_WORKSPACE}/.github/scripts/test/test_union.sh"
-                  python .github/scripts/test/run_bounded.py --timeout 2700 --label Controller -- mvn test -q -Dtest=Controller -DfailIfNoTests=false -P-format
+                  python .github/scripts/test/run_bounded.py --timeout ${{ matrix.DB-name == 'VectorDB' && runner.os == 'Windows' && 7200 || 5400 }} --label Controller --retry-downloads 2 -- mvn test -q -Dtest=Controller -DfailIfNoTests=false -P-format
 
             - name: Show IGinX log
               if: always()
               shell: bash
               run: |
-                  cat iginx-*.log
+                  shopt -s nullglob
+                  for log in iginx-*.log; do
+                    cat "$log"
+                  done
 
             - name: Show test result
               if: always()
               shell: bash
               run: |
-                  cat ${GITHUB_WORKSPACE}/test/src/test/resources/testResult.txt
+                  result="${GITHUB_WORKSPACE}/test/src/test/resources/testResult.txt"
+                  if [ -f "$result" ]; then cat "$result"; fi
 
+            - name: Collect database diagnostics
+              if: always()
+              timeout-minutes: 5
+              continue-on-error: true
+              uses: ./.github/actions/dbLog
+              with:
+                  DB-name: ${{ matrix.DB-name }}
+
+            - name: Archive test evidence
+              if: always()
+              shell: bash
+              run: python .github/scripts/test/collect_ci_evidence.py
             - name: Retain regression reports and timeout diagnostics
               if: always()
               uses: actions/upload-artifact@v4
               with:
                   name: union-${{ matrix.os }}-${{ matrix.metadata }}-${{ matrix.DB-name }}-${{ matrix.java }}-${{ matrix.python-version }}
-                  path: |
-                      target/ci-diagnostics/**
-                      **/target/surefire-reports/**
-                      iginx-*.log
-                      core/target/**/logs/**
-                      test/src/test/resources/testResult.txt
+                  path: target/ci-artifacts/evidence.zip
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()

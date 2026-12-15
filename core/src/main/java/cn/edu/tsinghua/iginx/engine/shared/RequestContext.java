@@ -32,6 +32,15 @@ import lombok.Data;
 @Data
 public class RequestContext {
 
+  // Null keeps ordinary SQL on the existing path, without timers or cursor wrappers.
+  private SqlControl sqlControl;
+  private boolean inheritedControl;
+
+  public void inheritControl(RequestContext parent) {
+    sqlControl = parent.getSqlControl();
+    inheritedControl = true;
+  }
+
   private long id;
 
   private long startTime;
@@ -39,6 +48,21 @@ public class RequestContext {
   private long endTime;
 
   private long sessionId;
+
+  // Server-only provenance; never populated from a wire request.
+  private boolean internal;
+
+  public RequestContext child(Statement statement, boolean stream) {
+    RequestContext child = new RequestContext(sessionId, statement, stream);
+    child.internal = internal;
+    return child;
+  }
+
+  public RequestContext replicaContext() {
+    RequestContext replica = child(statement, useStream);
+    replica.internal = true;
+    return replica;
+  }
 
   private Map<String, Object> extraParams;
 

@@ -17,14 +17,24 @@
  * along with this program; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
-package cn.edu.tsinghua.iginx.transform.data;
+package cn.edu.tsinghua.iginx.filesystem.security;
 
-import cn.edu.tsinghua.iginx.transform.utils.Mutex;
+import cn.edu.tsinghua.iginx.engine.physical.AbstractTaskThreadPoolExecutor;
+import cn.edu.tsinghua.iginx.engine.shared.function.manager.ThreadInterpreterManager;
 
-public interface Exporter {
-
-  Mutex getMutex();
-
-  // reset state for next scheduled run
-  void reset();
+/** Runs with either complete original or current server classes in a disposable JVM. */
+public final class InterpreterLifecycleProbe {
+  public static void main(String[] args) {
+    try {
+      ThreadInterpreterManager.exec("lifecycle_marker = 41");
+      // No worker exists: terminated() runs synchronously on the shutdown caller.
+      new AbstractTaskThreadPoolExecutor(1).shutdown();
+      ThreadInterpreterManager.exec("assert lifecycle_marker + 1 == 42");
+      System.out.println("caller interpreter remains usable");
+      System.exit(0);
+    } catch (Throwable failure) {
+      failure.printStackTrace();
+      System.exit(1);
+    }
+  }
 }
