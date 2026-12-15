@@ -121,8 +121,16 @@ public class ActiveMemTable {
     }
   }
 
-  public Map<Long, ArchivedMemTable> archive() throws InterruptedException {
+  /** Wait until another memtable may be archived; see {@link #archiveWithPermit}. */
+  public void acquireArchivePermit() throws InterruptedException {
     shared.getMemTablePermits().acquire();
+  }
+
+  /**
+   * Archive the active memtable, if any, with a permit taken by {@link #acquireArchivePermit},
+   * which the archived memtable releases when closed (or this method at once if there is none).
+   */
+  public Map<Long, ArchivedMemTable> archiveWithPermit() {
     flushLock.writeLock().lock();
     switchTableLock.writeLock().lock();
     try {

@@ -38,6 +38,7 @@ import java.io.IOException;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 import org.apache.arrow.vector.types.pojo.Field;
 import org.slf4j.Logger;
@@ -55,7 +56,9 @@ public class TableStorage implements AutoCloseable {
 
     Iterable<String> tableNames = readWriter.reload();
     String last =
-        StreamSupport.stream(tableNames.spliterator(), false)
+        Stream.concat(
+                StreamSupport.stream(tableNames.spliterator(), false),
+                StreamSupport.stream(readWriter.reservedNames().spliterator(), false))
             .max(Comparator.naturalOrder())
             .orElse("0-0");
     this.sqnBase = getSeq(last) + 1;
@@ -99,8 +102,10 @@ public class TableStorage implements AutoCloseable {
         readWriter.delete(table);
         return;
       }
-      if (!innerTombstone.isEmpty()) {
-        readWriter.delete(table, innerTombstone);
+      if (!innerTombstone.isEmpty() && readWriter.delete(table, innerTombstone, null)) {
+        LOGGER.debug("drop table {}: all of its data is deleted", table);
+        readWriter.delete(table);
+        return;
       }
       TableMeta meta = readWriter.readMeta(table);
       tableIndex.addTable(table, meta);
@@ -123,11 +128,39 @@ public class TableStorage implements AutoCloseable {
     return new FileTable(tableName, readWriter).getMeta();
   }
 
+  /**
+   * Read what {@link #delete} will need; may run concurrently with queries.
+   *
+   * @return what to pass to {@link #delete}
+   */
+  public Map<String, Object> prepareDelete(AreaSet<Long, String> areas) {
+    return readWriter.prepareDelete(tableIndex.find(areas), areas);
+  }
+
   public void delete(AreaSet<Long, String> areas) throws IOException {
+    delete(areas, Collections.emptyMap());
+  }
+
+  /**
+   * Delete areas from the tables.
+   *
+   * @param prepared what {@link #prepareDelete} returned
+   */
+  public void delete(AreaSet<Long, String> areas, Map<String, Object> prepared) throws IOException {
     Set<String> tables = tableIndex.find(areas);
-    tableIndex.delete(areas);
+    // Record the tombstones before narrowing the index: if a table fails, the index still leads
+    // queries to every table, whose tombstones hide what they should.
+    List<String> emptied = new ArrayList<>();
     for (String tableName : tables) {
-      readWriter.delete(tableName, areas);
+      if (readWriter.delete(tableName, areas, prepared.get(tableName))) {
+        emptied.add(tableName);
+      }
+    }
+    tableIndex.delete(areas);
+    for (String tableName : emptied) {
+      LOGGER.debug("drop table {}: all of its data is deleted", tableName);
+      tableIndex.removeTable(tableName);
+      readWriter.delete(tableName);
     }
   }
 

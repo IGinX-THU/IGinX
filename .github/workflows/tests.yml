@@ -6,6 +6,8 @@ on:
         branches:
             - main
             - "codex/indagent-pr-*"
+            # The stack's top branch (PR #707), so PRs stacked on it get the complete regression.
+            - "codex/indagent-security-acceptance-completion"
 
 concurrency:
     group: "${{ github.workflow }}-${{ github.ref }}"

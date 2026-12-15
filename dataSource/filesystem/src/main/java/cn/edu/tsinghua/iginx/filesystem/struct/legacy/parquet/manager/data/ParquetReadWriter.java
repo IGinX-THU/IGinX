@@ -38,11 +38,14 @@ import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.Shared;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.exception.StorageException;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.exception.StorageRuntimeException;
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Range;
 import com.google.common.collect.RangeSet;
 import java.io.IOException;
 import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.annotation.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,6 +57,14 @@ import shaded.iginx.org.apache.parquet.schema.Type;
 public class ParquetReadWriter implements ReadWriter {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(ParquetReadWriter.class);
+
+  private static final String KEYS_CACHE_SUFFIX = "#keys";
+
+  /**
+   * Keys of tables up to this many rows may be read for deletions, whatever the cache capacity;
+   * larger tables only if their keys take at most 1/8 of the cache.
+   */
+  private static final long MIN_INDEXED_ROWS = 4 * 1024;
 
   private final Shared shared;
 
@@ -121,6 +132,7 @@ public class ParquetReadWriter implements ReadWriter {
       LOGGER.warn("file {} already exists, will be replaced", path);
     }
     Files.move(tempPath, path, StandardCopyOption.REPLACE_EXISTING);
+    shared.getCachePool().asMap().remove(getKeysCacheName(path));
   }
 
   private static MessageType getMessageType(Map<String, DataType> schema) {
@@ -201,17 +213,262 @@ public class ParquetReadWriter implements ReadWriter {
     return new AreaFilterScanner<>(scanner, tombstone);
   }
 
+  /**
+   * Record deleted areas in the tombstone of a table. Only the part that hides data of the table is
+   * recorded (see {@link TableTombstones}); the change is appended to the tombstone file. Nothing
+   * is recorded for a table without data file, so no tombstone is left without its table.
+   *
+   * @return true if no data of the table is visible any more
+   */
   @Override
-  public void delete(String name, AreaSet<Long, String> areas) throws IOException {
-    tombstoneStorage.delete(Collections.singleton(name), oldAreas -> oldAreas.addAll(areas));
+  public boolean delete(String name, AreaSet<Long, String> areas, @Nullable Object prepared)
+      throws IOException {
+    Path path = getPath(name);
+    List<Object> identity = fileIdentity(path);
+    if (identity == null) {
+      LOGGER.warn("table {} not found in {}, nothing to delete", name, dir);
+      return false;
+    }
+    PreparedDelete preparedDelete =
+        prepared instanceof PreparedDelete ? (PreparedDelete) prepared : null;
+    if (preparedDelete == null || !preparedDelete.fileIdentity.equals(identity)) {
+      // not prepared, or the file was replaced since (e.g. the unit was cleared and refilled)
+      preparedDelete = prepare(name, areas, true);
+      if (preparedDelete == null) {
+        return false;
+      }
+    }
+    TableTombstones.Shape shape = preparedDelete.shape;
+    if (shape.keys == null && preparedDelete.keysWorthUsing) {
+      long[] keys = getCachedKeys(path);
+      if (keys == null && preparedDelete.keysDeferred) {
+        keys = getKeys(path, preparedDelete.meta);
+      }
+      if (keys != null) {
+        shape = shape.withKeys(keys);
+      }
+    }
+    TableTombstones.Shape finalShape = shape;
+    return tombstoneStorage.update(
+        name,
+        preparedDelete.pinned ? preparedDelete.state : null,
+        mutation -> TableTombstones.delete(mutation, areas, finalShape));
   }
 
+  /**
+   * Read what deleting the areas from the tables needs: their metadata, tombstones, and keys where
+   * the tombstones would grow large without them. The keys are kept in the result, so that they are
+   * not read again if they leave the cache before the deletion. At most the cache capacity of keys
+   * is kept; keys beyond that are read during the deletion.
+   */
+  @Override
+  public Map<String, Object> prepareDelete(Collection<String> names, AreaSet<Long, String> areas) {
+    Map<String, Object> result = new HashMap<>();
+    long budget = shared.getStorageProperties().getCacheCapacity();
+    for (String name : names) {
+      try {
+        PreparedDelete prepared = prepare(name, areas, budget > 0);
+        if (prepared != null) {
+          result.put(name, prepared);
+          if (prepared.shape.keys != null) {
+            budget -= (long) prepared.shape.keys.length * Long.BYTES;
+          }
+          if (budget > 0) {
+            prepared.pinned = true;
+            budget -= prepared.state.weight;
+          }
+        }
+      } catch (RuntimeException e) {
+        LOGGER.debug("failed to prepare deletion of table {}", name, e);
+      }
+    }
+    return result;
+  }
+
+  @Nullable
+  private PreparedDelete prepare(String name, AreaSet<Long, String> areas, boolean mayReadKeys) {
+    Path path = getPath(name);
+    // before anything is read from the file, so that a replaced file never matches what was read
+    List<Object> identity = fileIdentity(path);
+    if (identity == null) {
+      return null;
+    }
+    ParquetTableMeta meta = getParquetTableMeta(path.toString());
+    TombstoneStorage.State state = tombstoneStorage.getState(name);
+    Set<String> fields = meta.getSchema().keySet();
+    Range<Long> span = meta.getKeyRange();
+    if (span.isEmpty() && meta.getRowCount() > 0) {
+      span = Range.all(); // no key statistics
+    }
+    long rowCount = meta.getRowCount();
+    boolean keysWorthUsing =
+        rowCount <= maxIndexedRows() && TableTombstones.deletesKeys(areas, fields);
+    long[] keys = null;
+    boolean keysDeferred = false;
+    if (keysWorthUsing) {
+      keys = getCachedKeys(path);
+      if (keys == null
+          && TableTombstones.wantsKeys(
+              rowCount,
+              state.ranges,
+              state.keyNormalizedRanges,
+              TableTombstones.newRanges(areas, fields, span))) {
+        if (mayReadKeys) {
+          keys = getKeys(path, meta);
+        } else {
+          keysDeferred = true;
+        }
+      }
+    }
+    return new PreparedDelete(
+        identity,
+        meta,
+        state,
+        new TableTombstones.Shape(fields, span, rowCount, keys),
+        keysWorthUsing,
+        keysDeferred);
+  }
+
+  /** What {@link #prepareDelete} found out about a table. */
+  private static final class PreparedDelete {
+    /** Identifies the file the rest was read from, see {@link #fileIdentity}. */
+    final List<Object> fileIdentity;
+
+    final ParquetTableMeta meta;
+    final TombstoneStorage.State state;
+
+    /** Whether the deletion may continue from the state if the tombstone left the cache. */
+    boolean pinned = false;
+
+    final TableTombstones.Shape shape;
+    /** Whether the deletion may use the keys of the table if they are cached. */
+    final boolean keysWorthUsing;
+
+    /** Whether the deletion needs the keys, but they were not read to bound memory. */
+    final boolean keysDeferred;
+
+    PreparedDelete(
+        List<Object> fileIdentity,
+        ParquetTableMeta meta,
+        TombstoneStorage.State state,
+        TableTombstones.Shape shape,
+        boolean keysWorthUsing,
+        boolean keysDeferred) {
+      this.fileIdentity = fileIdentity;
+      this.meta = meta;
+      this.state = state;
+      this.shape = shape;
+      this.keysWorthUsing = keysWorthUsing;
+      this.keysDeferred = keysDeferred;
+    }
+  }
+
+  /**
+   * What tells a table file from a later file of the same name: file key (inode, if the platform
+   * has one), creation and modification time, and size; null if there is no such file.
+   */
+  @Nullable
+  private static List<Object> fileIdentity(Path path) {
+    try {
+      BasicFileAttributes attributes = Files.readAttributes(path, BasicFileAttributes.class);
+      return Arrays.asList(
+          attributes.fileKey(),
+          attributes.creationTime(),
+          attributes.lastModifiedTime(),
+          attributes.size());
+    } catch (NoSuchFileException e) {
+      return null;
+    } catch (IOException e) {
+      throw new StorageRuntimeException("failed to read attributes of " + path, e);
+    }
+  }
+
+  @VisibleForTesting
+  long maxIndexedRows() {
+    if (maxIndexedRowsForTest >= 0) {
+      return maxIndexedRowsForTest;
+    }
+    long capacity = shared.getStorageProperties().getCacheCapacity();
+    return Math.max(MIN_INDEXED_ROWS, capacity / 8 / Long.BYTES);
+  }
+
+  /**
+   * Test only: tables above this many rows never get their keys read, in all instances; negative
+   * for the limit derived from the cache capacity.
+   */
+  @VisibleForTesting static volatile long maxIndexedRowsForTest = -1;
+
+  @Nullable
+  private long[] getCachedKeys(Path path) {
+    CachePool.Cacheable cacheable = shared.getCachePool().asMap().get(getKeysCacheName(path));
+    return cacheable instanceof CachedKeys ? ((CachedKeys) cacheable).keys : null;
+  }
+
+  /** The sorted keys of a table, from the cache or read from the file. */
+  private long[] getKeys(Path path, ParquetTableMeta meta) {
+    CachePool.Cacheable cacheable =
+        shared
+            .getCachePool()
+            .asMap()
+            .computeIfAbsent(getKeysCacheName(path), name -> new CachedKeys(readKeys(path, meta)));
+    if (!(cacheable instanceof CachedKeys)) {
+      throw new StorageRuntimeException("invalid cacheable type: " + cacheable.getClass());
+    }
+    return ((CachedKeys) cacheable).keys;
+  }
+
+  /** Test only: how many times keys were read from a table file, by all instances. */
+  @VisibleForTesting static final AtomicLong keysReads = new AtomicLong();
+
+  private static long[] readKeys(Path path, ParquetTableMeta meta) {
+    keysReads.incrementAndGet();
+    long[] keys = new long[Math.toIntExact(meta.getRowCount())];
+    int size = 0;
+    try (IParquetReader reader =
+        IParquetReader.builder(path).project(Collections.emptySet()).build(meta.getMeta())) {
+      int keyIndex = reader.getSchema().getFieldIndex(Constants.KEY_FIELD_NAME);
+      IRecord record;
+      while ((record = reader.read()) != null) {
+        for (Map.Entry<Integer, Object> entry : record) {
+          if (entry.getKey() == keyIndex) {
+            if (size == keys.length) {
+              keys = Arrays.copyOf(keys, Math.max(16, size * 2));
+            }
+            keys[size++] = (Long) entry.getValue();
+          }
+        }
+      }
+    } catch (Exception e) {
+      throw new StorageRuntimeException("failed to read keys of " + path, e);
+    }
+    keys = Arrays.copyOf(keys, size);
+    Arrays.sort(keys);
+    int distinct = 0;
+    for (int i = 0; i < keys.length; i++) {
+      if (i == 0 || keys[i] != keys[i - 1]) {
+        keys[distinct++] = keys[i];
+      }
+    }
+    return distinct == keys.length ? keys : Arrays.copyOf(keys, distinct);
+  }
+
+  private static String getKeysCacheName(Path path) {
+    return path + KEYS_CACHE_SUFFIX;
+  }
+
+  /**
+   * Delete a table: its data file, then its tombstone. If the tombstone cannot be deleted (e.g. a
+   * crash in between), {@link #reload} deletes it later, and its name is not given to a new table
+   * before (see {@link #reservedNames}). The other order could bring deleted rows back if the data
+   * file survived its tombstone.
+   */
   @Override
   public void delete(String name) {
     Path path = getPath(name);
     try {
       Files.deleteIfExists(path);
       shared.getCachePool().asMap().remove(path.toString());
+      shared.getCachePool().asMap().remove(getKeysCacheName(path));
       tombstoneStorage.removeTable(name);
     } catch (IOException e) {
       throw new StorageRuntimeException(e);
@@ -220,11 +477,12 @@ public class ParquetReadWriter implements ReadWriter {
 
   @Override
   public Iterable<String> reload() throws IOException {
-    List<String> names = new ArrayList<>();
+    Set<String> names = new TreeSet<>();
     try (DirectoryStream<Path> stream =
         Files.newDirectoryStream(dir, "*" + Constants.SUFFIX_FILE_PARQUET)) {
       for (Path path : stream) {
         shared.getCachePool().asMap().remove(path.toString());
+        shared.getCachePool().asMap().remove(getKeysCacheName(path));
         String fileName = path.getFileName().toString();
         String tableName = getTableName(fileName);
         names.add(tableName);
@@ -233,7 +491,14 @@ public class ParquetReadWriter implements ReadWriter {
       LOGGER.debug("dir {} not existed.", dir);
     }
     tombstoneStorage.reload();
+    tombstoneStorage.removeOrphans(names);
     return names;
+  }
+
+  /** Tables names of tombstones left on disk, see {@link TombstoneStorage#tableNames}. */
+  @Override
+  public Iterable<String> reservedNames() throws IOException {
+    return tombstoneStorage.tableNames();
   }
 
   private Path getPath(String name) {
@@ -255,6 +520,7 @@ public class ParquetReadWriter implements ReadWriter {
           Files.deleteIfExists(path);
           String fileName = path.toString();
           shared.getCachePool().asMap().remove(fileName);
+          shared.getCachePool().asMap().remove(getKeysCacheName(path));
         }
       }
       try (DirectoryStream<Path> stream =
@@ -269,6 +535,19 @@ public class ParquetReadWriter implements ReadWriter {
       LOGGER.trace("Not a directory to clear: {}", dir);
     } catch (DirectoryNotEmptyException e) {
       LOGGER.warn("directory not empty to clear: {}", dir);
+    }
+  }
+
+  private static class CachedKeys implements CachePool.Cacheable {
+    private final long[] keys;
+
+    CachedKeys(long[] keys) {
+      this.keys = keys;
+    }
+
+    @Override
+    public int getWeight() {
+      return (int) Math.min(Integer.MAX_VALUE, 64L + (long) keys.length * Long.BYTES);
     }
   }
 
@@ -340,6 +619,8 @@ public class ParquetReadWriter implements ReadWriter {
     private final Map<String, Range<Long>> rangeMap;
     private final Map<String, Long> countMap;
     private final ParquetMetadata meta;
+    private final Range<Long> keyRange;
+    private final long rowCount;
 
     public static ParquetTableMeta of(ParquetMetadata meta) {
       Map<String, DataType> schemaDst = new HashMap<>();
@@ -382,6 +663,17 @@ public class ParquetReadWriter implements ReadWriter {
       this.rangeMap = rangeMap;
       this.countMap = countMap;
       this.meta = meta;
+      this.keyRange = IParquetReader.getRangeOf(meta);
+      this.rowCount = IParquetReader.getRowCountOf(meta);
+    }
+
+    /** The closed range from the smallest to the largest key, empty if unknown. */
+    public Range<Long> getKeyRange() {
+      return keyRange;
+    }
+
+    public long getRowCount() {
+      return rowCount;
     }
 
     @Override
