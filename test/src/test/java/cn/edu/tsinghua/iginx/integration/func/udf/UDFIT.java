@@ -1624,35 +1624,71 @@ public class UDFIT {
     assertTrue(tool.isUDFRegistered(name));
     taskToBeRemoved.add(name);
 
-    statement = String.format(SET_TIMEOUT_SQL, 1);
-    tool.execute(statement);
+    withTimeout(1, () -> verifyTimeoutScenarios(name));
+  }
 
-    statement = "select " + name + "(s1, 1) from us.d1 where s1 < 10;";
-    long start = System.currentTimeMillis();
-    Exception ret = tool.executeFail(statement);
-    long end = System.currentTimeMillis();
-    assertTrue(ret.getMessage().contains("encounter error")); // timeout的信息没有被session传递（？）但服务端有log
-    assertTrue(end - start < 3000); // 3秒内拿到结果，触发timeout
+  private long currentTimeout() {
+    return Long.parseLong(
+        tool.execute("SHOW CONFIG \"UDFTimeout\";").getConfigs().get("UDFTimeout"));
+  }
 
-    // test event waiting
-    statement = "select " + name + "(s1, 2) from us.d1 where s1 < 10;";
-    start = System.currentTimeMillis();
-    ret = tool.executeFail(statement);
-    end = System.currentTimeMillis();
-    assertTrue(ret.getMessage().contains("encounter error"));
-    assertTrue(end - start < 3000); // 3秒内拿到结果，触发timeout
+  private void withTimeout(long seconds, Runnable check) {
+    long original = currentTimeout();
+    try {
+      tool.execute(String.format(SET_TIMEOUT_SQL, seconds));
+      check.run();
+    } finally {
+      tool.execute(String.format(SET_TIMEOUT_SQL, original));
+      LOGGER.info("Restored UDFTimeout to {} seconds", original);
+    }
+  }
 
+  @Test
+  public void timeoutSettingIsRestoredAfterSkipAndFailure() {
+    long original = currentTimeout();
+    withTimeout(
+        7,
+        () -> {
+          assertEquals(7, currentTimeout());
+          try {
+            withTimeout(1, () -> Assume.assumeTrue("simulate a skipped timeout scenario", false));
+            fail("Expected an assumption violation");
+          } catch (org.junit.AssumptionViolatedException expected) {
+            assertEquals(7, currentTimeout());
+          }
+          AssertionError failure = new AssertionError("simulate a failed timeout scenario");
+          try {
+            withTimeout(
+                1,
+                () -> {
+                  throw failure;
+                });
+            fail("Expected an assertion failure");
+          } catch (AssertionError expected) {
+            assertSame(failure, expected);
+            assertEquals(7, currentTimeout());
+          }
+        });
+    assertEquals(original, currentTimeout());
+  }
+
+  private void verifyTimeoutScenarios(String name) {
+    checkTimeoutScenario(name, 1, "sleep", 3000);
+    checkTimeoutScenario(name, 2, "event wait", 3000);
     Assume.assumeFalse(
         "Test skipped: Python >= 3.13, transformers is not supported.", pythonNewerThan313());
-    // test importing large models
-    statement = "select " + name + "(s1, 3) from us.d1 where s1 < 10;";
-    start = System.currentTimeMillis();
-    ret = tool.executeFail(statement);
-    end = System.currentTimeMillis();
-    assertTrue(ret.getMessage().contains("encounter error"));
-    assertTrue(end - start < 10000); // 10秒内拿到结果，触发timeout
+    checkTimeoutScenario(name, 3, "model import", 10000);
+  }
 
-    statement = String.format(SET_TIMEOUT_SQL, -1);
-    tool.execute(statement);
+  private void checkTimeoutScenario(
+      String name, int scenario, String description, long limitMillis) {
+    String statement = "select " + name + "(s1, " + scenario + ") from us.d1 where s1 < 10;";
+    long started = System.nanoTime();
+    Exception failure = tool.executeFail(statement);
+    long elapsed = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+    // The session may report only a generic execution error. Correlate with the server log.
+    LOGGER.info("UDF {} returned after {} ms with {}", description, elapsed, failure.getMessage());
+    assertTrue(failure.getMessage().contains("encounter error"));
+    assertTrue(description + " returned after " + elapsed + " ms", elapsed < limitMillis);
   }
 }

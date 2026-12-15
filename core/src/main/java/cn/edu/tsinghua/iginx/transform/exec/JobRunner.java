@@ -19,6 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.transform.exec;
 
+import cn.edu.tsinghua.iginx.conf.Config;
+import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.thrift.DataFlowType;
 import cn.edu.tsinghua.iginx.thrift.JobState;
 import cn.edu.tsinghua.iginx.transform.api.Runner;
@@ -32,7 +34,9 @@ import cn.edu.tsinghua.iginx.transform.pojo.Job;
 import cn.edu.tsinghua.iginx.transform.pojo.StreamStage;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.List;
+import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -43,6 +47,8 @@ import org.slf4j.LoggerFactory;
 
 public class JobRunner implements Runner {
   private static final Logger LOGGER = LoggerFactory.getLogger(JobRunner.class);
+
+  private static volatile Scheduler defaultTransformScheduler;
 
   private final Job job;
 
@@ -57,6 +63,14 @@ public class JobRunner implements Runner {
 
   private boolean executing;
 
+  private long executionId;
+  private long stageId;
+  private StageToken activeStage;
+
+  private Thread executingThread;
+
+  private long lastExecutionEndMillis;
+
   public JobRunner(Job job) {
     this.job = job;
     this.runnerList = new ArrayList<>();
@@ -65,6 +79,35 @@ public class JobRunner implements Runner {
   JobRunner(Job job, Scheduler scheduler) {
     this(job);
     this.scheduler = scheduler;
+  }
+
+  private static Scheduler getDefaultTransformScheduler() throws SchedulerException {
+    Scheduler existing = defaultTransformScheduler;
+    if (existing != null && !existing.isShutdown()) {
+      return existing;
+    }
+    synchronized (JobRunner.class) {
+      if (defaultTransformScheduler == null || defaultTransformScheduler.isShutdown()) {
+        Config config = ConfigDescriptor.getInstance().getConfig();
+        int threadCount = Math.max(1, config.getTransformTaskThreadPoolSize());
+        Properties properties = new Properties();
+        properties.setProperty(
+            StdSchedulerFactory.PROP_SCHED_INSTANCE_NAME, "TransformJobScheduler");
+        properties.setProperty(
+            StdSchedulerFactory.PROP_THREAD_POOL_CLASS, "org.quartz.simpl.SimpleThreadPool");
+        properties.setProperty(
+            StdSchedulerFactory.PROP_THREAD_POOL_PREFIX + ".threadCount",
+            String.valueOf(threadCount));
+        properties.setProperty(
+            StdSchedulerFactory.PROP_THREAD_POOL_PREFIX + ".threadNamePrefix",
+            "TransformJobWorker-");
+        properties.setProperty(
+            StdSchedulerFactory.PROP_JOB_STORE_PREFIX + ".class", "org.quartz.simpl.RAMJobStore");
+        properties.setProperty(StdSchedulerFactory.PROP_SCHED_INSTANCE_ID, "AUTO");
+        defaultTransformScheduler = new StdSchedulerFactory(properties).getScheduler();
+      }
+      return defaultTransformScheduler;
+    }
   }
 
   @Override
@@ -84,7 +127,7 @@ public class JobRunner implements Runner {
       }
     }
     if (scheduler == null) {
-      scheduler = StdSchedulerFactory.getDefaultScheduler();
+      scheduler = getDefaultTransformScheduler();
     }
 
     JobDetail jobDetail = JobBuilder.newJob(ScheduledJob.class).build();
@@ -115,25 +158,32 @@ public class JobRunner implements Runner {
         job.setState(JobState.JOB_IDLE);
       }
     }
-    ExecutorService executor = Executors.newSingleThreadExecutor();
     try {
       scheduler.getListenerManager().addJobListener(new TransformJobListener());
       scheduler.getListenerManager().addTriggerListener(new TransformTriggerListener());
-      executor.submit(
-          () -> {
-            try {
-              LOGGER.info("Starting scheduler...");
-              scheduler.start();
-              LOGGER.info("Scheduler started");
-            } catch (Exception e) {
-              LOGGER.error("Failed to start scheduler", e);
-              synchronized (job) {
-                if (!isClosing()) {
-                  job.setState(JobState.JOB_FAILED);
+      if (scheduler.isStarted()) {
+        return;
+      }
+      ExecutorService executor = Executors.newSingleThreadExecutor();
+      try {
+        executor.submit(
+            () -> {
+              try {
+                LOGGER.info("Starting scheduler...");
+                scheduler.start();
+                LOGGER.info("Scheduler started");
+              } catch (Exception e) {
+                LOGGER.error("Failed to start scheduler", e);
+                synchronized (job) {
+                  if (!isClosing()) {
+                    job.setState(JobState.JOB_FAILED);
+                  }
                 }
               }
-            }
-          });
+            });
+      } finally {
+        executor.shutdown();
+      }
     } catch (Exception e) {
       LOGGER.error("Failed to setup job listener", e);
       synchronized (job) {
@@ -149,6 +199,11 @@ public class JobRunner implements Runner {
     synchronized (job) {
       closing = true;
       job.getActive().set(false);
+      if (activeStage != null && !activeStage.interrupted) {
+        activeStage.interrupted = true;
+        if (activeStage.runner != null) activeStage.runner.cancelActiveWork();
+        executingThread.interrupt();
+      }
     }
     try {
       if (scheduler != null && jobKey != null) {
@@ -163,7 +218,7 @@ public class JobRunner implements Runner {
     // temporary-table cleanup, must finish before the caller can report JOB_CLOSED.
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
     synchronized (job) {
-      while (executing) {
+      while (executing || isDraining()) {
         long remaining = deadline - System.nanoTime();
         if (remaining <= 0) {
           throw new TransformException(
@@ -172,7 +227,8 @@ public class JobRunner implements Runner {
                   + " is still closing after 10 seconds. Retry later.");
         }
         try {
-          TimeUnit.NANOSECONDS.timedWait(job, remaining);
+          TimeUnit.NANOSECONDS.timedWait(
+              job, executing ? remaining : Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(50)));
         } catch (InterruptedException e) {
           Thread.currentThread().interrupt();
           throw new TransformException(
@@ -182,22 +238,106 @@ public class JobRunner implements Runner {
     }
   }
 
+  @Override
+  public boolean isDraining() {
+    for (Runner runner : runnerList) if (runner.isDraining()) return true;
+    return false;
+  }
+
   boolean beginExecution() {
+    return beginExecution(null);
+  }
+
+  boolean beginExecution(Date scheduledFireTime) {
     synchronized (job) {
       // A trigger may already have been acquired when the job is deleted.
-      if (isClosing() || executing) {
+      if (isClosing() || executing || isDraining()) {
+        return false;
+      }
+      // Skip overdue recurring triggers whose scheduled fire time fell while the previous
+      // execution was still running, avoiding sequential catch-up storms after an overrun.
+      if (job.isScheduled()
+          && scheduledFireTime != null
+          && lastExecutionEndMillis > 0L
+          && scheduledFireTime.getTime() < lastExecutionEndMillis) {
+        LOGGER.warn(
+            "Skipping overdue scheduled execution of job {}: scheduledFireTime={} is earlier than previous execution end time={}.",
+            job.getJobId(),
+            scheduledFireTime.getTime(),
+            lastExecutionEndMillis);
         return false;
       }
       executing = true;
+      executionId++;
+      stageId = 0;
+      executingThread = Thread.currentThread();
       job.getActive().set(true);
       job.setState(JobState.JOB_RUNNING);
       return true;
     }
   }
 
+  static final class StageToken {
+    final Runner runner;
+    final long execution;
+    final long number;
+    private boolean interrupted;
+    private volatile boolean timedOut;
+
+    StageToken(long execution, long number, Runner runner) {
+      this.runner = runner;
+      this.execution = execution;
+      this.number = number;
+    }
+
+    boolean timedOut() {
+      return timedOut;
+    }
+  }
+
+  StageToken beginStage() {
+    return beginStage(null);
+  }
+
+  StageToken beginStage(Runner runner) {
+    synchronized (job) {
+      if (!executing || isClosing()) return null;
+      activeStage = new StageToken(executionId, ++stageId, runner);
+      return activeStage;
+    }
+  }
+
+  void timeout(StageToken expected) {
+    synchronized (job) {
+      // Cancelling a scheduled future cannot stop a callback already in flight.
+      if (activeStage != expected
+          || executionId != expected.execution
+          || stageId != expected.number
+          || expected.interrupted
+          || isClosing()) return;
+      expected.timedOut = true;
+      job.getActive().set(false);
+      expected.interrupted = true;
+      if (expected.runner != null) expected.runner.cancelActiveWork();
+      executingThread.interrupt();
+    }
+  }
+
+  void endStage(StageToken stage) {
+    synchronized (job) {
+      if (activeStage != stage) return;
+      activeStage = null;
+      // Only the owner consumes our interrupt, before it closes the runner.
+      if (stage.interrupted && executingThread == Thread.currentThread()) Thread.interrupted();
+    }
+  }
+
   void endExecution() {
     synchronized (job) {
+      activeStage = null;
+      executingThread = null;
       executing = false;
+      lastExecutionEndMillis = System.currentTimeMillis();
       job.notifyAll();
     }
   }

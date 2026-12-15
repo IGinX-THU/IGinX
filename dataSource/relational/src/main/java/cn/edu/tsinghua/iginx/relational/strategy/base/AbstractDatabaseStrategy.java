@@ -105,7 +105,7 @@ public abstract class AbstractDatabaseStrategy implements DatabaseStrategy {
       try {
         Connection conn;
         conn = dataSource.getConnection();
-        return conn;
+        return CancellableConnection.wrap(conn);
       } catch (SQLException e) {
         LOGGER.error("Cannot get connection for database {}", databaseName, e);
         dataSource.close();
@@ -140,10 +140,25 @@ public abstract class AbstractDatabaseStrategy implements DatabaseStrategy {
 
       HikariDataSource newDataSource = new HikariDataSource(config);
       connectionPoolMap.put(databaseName, newDataSource);
-      return newDataSource.getConnection();
+      return CancellableConnection.wrap(newDataSource.getConnection());
     } catch (SQLException | HikariPool.PoolInitializationException e) {
       LOGGER.error("Cannot get connection for database {}", databaseName, e);
       return null;
+    }
+  }
+
+  @Override
+  public void evictConnection(String databaseName, Connection connection) throws SQLException {
+    if (!relationalMeta.isSupportCreateDatabase()
+        && (databaseName.equals(relationalMeta.getDefaultDatabaseName())
+            || databaseName.matches("unit\\d{10}"))) {
+      databaseName = "";
+    }
+    HikariDataSource dataSource = connectionPoolMap.get(databaseName);
+    if (dataSource != null) {
+      dataSource.evictConnection(connection);
+    } else {
+      connection.close();
     }
   }
 

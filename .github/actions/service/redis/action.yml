@@ -38,7 +38,7 @@ runs:
           working-directory: ${{ github.action_path }}
           run: |
               for port in ${{ inputs.ports }}; do
-                redis-server --port $port --dir $port --daemonize yes --pidfile $port/redis.pid
+                redis-server --port $port --dir $port --daemonize yes --pidfile "$(pwd)/$port/redis.pid" --logfile "$(pwd)/$port/redis.log"
               done
 
         - if: fromJSON(inputs.start)

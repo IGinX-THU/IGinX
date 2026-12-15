@@ -74,7 +74,7 @@ def check_results(results, required, full=False):
                      if data.get("result") not in ("success", "skipped")})
     if full:
         failures.update({job: data.get("result") for job, data in results.items()
-                         if job != "focused-regression" and data.get("result") != "success"})
+                         if data.get("result") != "success"})
     if failures:
         raise ValueError("Required checks did not pass: " + json.dumps(failures, sort_keys=True))
 
