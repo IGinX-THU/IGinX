@@ -17,29 +17,26 @@
  * along with this program; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
-package cn.edu.tsinghua.iginx.transform.utils;
+package cn.edu.tsinghua.iginx.influxdb;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import com.influxdb.client.WriteApiBlocking;
+import com.influxdb.client.write.Point;
+import java.util.List;
 
-public class Mutex {
-  private static final Logger LOGGER = LoggerFactory.getLogger(Mutex.class);
+/** Bounds requests to InfluxDB without replaying a write whose outcome is uncertain. */
+final class InfluxDBPointWriter {
+  // InfluxDB recommends 5000 lines per request. A Session insert can contain hundreds of
+  // thousands of points; submitting them together can exceed the storage write timeout.
+  private static final int BATCH_SIZE = 5000;
 
-  private boolean isLocked = false;
+  private InfluxDBPointWriter() {}
 
-  public synchronized void lock() {
-    while (this.isLocked) {
-      try {
-        wait();
-      } catch (InterruptedException e) {
-        LOGGER.error("Mutex was interrupted");
-      }
+  static void write(WriteApiBlocking api, String bucket, String organization, List<Point> points) {
+    int offset = 0;
+    while (offset < points.size()) {
+      int end = offset + Math.min(BATCH_SIZE, points.size() - offset);
+      api.writePoints(bucket, organization, points.subList(offset, end));
+      offset = end;
     }
-    this.isLocked = true;
-  }
-
-  public synchronized void unlock() {
-    this.isLocked = false;
-    this.notify();
   }
 }

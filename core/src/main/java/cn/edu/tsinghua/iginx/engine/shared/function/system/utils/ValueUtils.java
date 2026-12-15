@@ -25,6 +25,7 @@ import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.exception.IginxRuntimeException;
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.utils.BinaryValueUtils;
 import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -147,7 +148,7 @@ public class ValueUtils {
       case DOUBLE:
         return Double.compare(v1.getDoubleV(), v2.getDoubleV());
       case BINARY:
-        return v1.getBinaryVAsString().compareTo(v2.getBinaryVAsString());
+        return BinaryValueUtils.compare(v1.getBinaryV(), v2.getBinaryV());
     }
     return 0;
   }
@@ -178,7 +179,7 @@ public class ValueUtils {
       case DOUBLE:
         return Double.compare((Double) o1, (Double) o2);
       case BINARY:
-        return (new String((byte[]) o1)).compareTo(new String((byte[]) o2));
+        return BinaryValueUtils.compare((byte[]) o1, (byte[]) o2);
     }
     return 0;
   }

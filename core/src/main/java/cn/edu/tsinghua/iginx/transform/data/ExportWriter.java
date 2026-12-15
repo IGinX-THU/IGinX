@@ -20,28 +20,16 @@
 package cn.edu.tsinghua.iginx.transform.data;
 
 import cn.edu.tsinghua.iginx.transform.api.Writer;
-import cn.edu.tsinghua.iginx.transform.utils.Mutex;
+import cn.edu.tsinghua.iginx.transform.exception.WriteBatchException;
 
-public abstract class ExportWriter implements Writer, Exporter {
-
-  private final Mutex mutex = new Mutex();
+public abstract class ExportWriter implements Writer {
 
   public ExportWriter() {}
 
   @Override
-  public void writeBatch(BatchData batchData) {
-    try {
-      write(batchData);
-    } finally {
-      // Release the stage even when a write is denied, including scheduled retries.
-      mutex.unlock();
-    }
+  public void writeBatch(BatchData batchData) throws WriteBatchException {
+    write(batchData);
   }
 
-  public abstract void write(BatchData batchData);
-
-  @Override
-  public Mutex getMutex() {
-    return mutex;
-  }
+  public abstract void write(BatchData batchData) throws WriteBatchException;
 }
