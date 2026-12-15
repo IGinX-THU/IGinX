@@ -25,6 +25,7 @@ import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.iterator.Dedu
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.iterator.StableMergeIterator;
 import com.google.common.collect.*;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -73,14 +74,15 @@ public class MemColumn implements AutoCloseable {
       List<ChunkSnapshotHolder> snapshotHolders,
       @Nullable BufferAllocator allocator) {
     List<ChunkSnapshotHolder> snapshots = new ArrayList<>();
+    RangeSet<Long> excluded = ranges.complement();
     for (ChunkSnapshotHolder snapshot : snapshotHolders) {
-      ChunkSnapshotHolder filtered;
-      if (allocator != null) {
-        filtered = snapshot.slice(allocator);
-      } else {
-        filtered = snapshot.slice();
+      if (!ranges.intersects(snapshot.getKeyRange())) {
+        continue;
       }
-      filtered.delete(ranges.complement());
+      ChunkSnapshotHolder filtered = snapshot.slice(allocator);
+      if (!excluded.isEmpty()) {
+        filtered.delete(excluded);
+      }
       if (filtered.isEmpty()) {
         filtered.close();
       } else {
@@ -136,9 +138,16 @@ public class MemColumn implements AutoCloseable {
 
   public synchronized void delete(RangeSet<Long> ranges) {
     active.delete(ranges);
-    for (ChunkSnapshotHolder snapshot : compactedChunkSnapshots) {
-      snapshot.delete(ranges);
-    }
+    compactedChunkSnapshots.removeIf(
+        snapshot -> {
+          snapshot.delete(ranges);
+          if (!snapshot.isEmpty()) {
+            return false;
+          }
+          active.forget(snapshot);
+          snapshot.close();
+          return true;
+        });
   }
 
   @Override
@@ -222,50 +231,73 @@ public class MemColumn implements AutoCloseable {
       implements AutoCloseable, Iterable<Map.Entry<Long, Object>> {
 
     private final Chunk.Snapshot snapshot;
-    private RangeSet<Long> mask;
+    // Null means every row is visible. Slices share this bitmap. Never mutate a published
+    // bitmap: a reader can still be scanning the old snapshot while the column is updated.
+    private BitSet visible;
 
     public ChunkSnapshotHolder(@WillCloseWhenClosed Chunk.Snapshot snapshot) {
       this(snapshot, null);
     }
 
-    private ChunkSnapshotHolder(@WillCloseWhenClosed Chunk.Snapshot snapshot, RangeSet<Long> mask) {
+    private ChunkSnapshotHolder(
+        @WillCloseWhenClosed Chunk.Snapshot snapshot, @Nullable BitSet visible) {
       Preconditions.checkArgument(snapshot.getValueCount() > 0);
       this.snapshot = snapshot;
-      if (mask != null) {
-        this.mask = TreeRangeSet.create(mask);
-      } else {
-        this.mask = null;
-      }
+      this.visible = visible;
     }
 
     public boolean isEmpty() {
-      return mask != null && mask.isEmpty();
+      return visible != null && visible.isEmpty();
     }
 
     public void delete(RangeSet<Long> ranges) {
-      if (mask == null) {
-        Range<Long> fullRange = getKeyRange(snapshot);
-        if (!ranges.intersects(fullRange)) {
-          return;
-        }
-        mask = TreeRangeSet.create();
-        mask.add(fullRange);
+      // Snapshot keys are sorted and unique. Intersect with their span so both endpoints
+      // are finite, even for open-ended filters. Gaps between scattered keys cost no space.
+      Range<Long> span = getKeyRange();
+      if (!ranges.intersects(span)) {
+        return;
       }
-      mask.removeAll(ranges);
+      BitSet updated = null;
+      for (Range<Long> range : ranges.subRangeSet(span).asRanges()) {
+        int from = bound(range.lowerEndpoint(), range.lowerBoundType() == BoundType.OPEN);
+        int to = bound(range.upperEndpoint(), range.upperBoundType() == BoundType.CLOSED);
+        if (from >= to) {
+          continue;
+        }
+        if (updated == null) {
+          if (visible == null) {
+            updated = new BitSet(snapshot.getValueCount());
+            updated.set(0, snapshot.getValueCount());
+          } else {
+            updated = (BitSet) visible.clone();
+          }
+        }
+        updated.clear(from, to);
+      }
+      if (updated != null) {
+        visible = updated;
+      }
+    }
+
+    private int bound(long key, boolean afterEqual) {
+      int low = 0;
+      int high = snapshot.getValueCount();
+      while (low < high) {
+        int mid = (low + high) >>> 1;
+        long value = snapshot.getKey(mid);
+        if (value < key || (afterEqual && value == key)) {
+          low = mid + 1;
+        } else {
+          high = mid;
+        }
+      }
+      return low;
     }
 
     public Range<Long> getKeyRange() {
-      if (mask == null) {
-        return getKeyRange(snapshot);
-      }
-      if (mask.isEmpty()) {
-        return Range.closedOpen(0L, 0L);
-      }
-      return mask.span();
-    }
-
-    private static Range<Long> getKeyRange(Chunk.Snapshot snapshot) {
-      return Range.closed(snapshot.getKey(0), snapshot.getKey(snapshot.getValueCount() - 1));
+      int first = visible == null ? 0 : visible.nextSetBit(0);
+      int last = (visible == null ? snapshot.getValueCount() : visible.length()) - 1;
+      return Range.closed(snapshot.getKey(first), snapshot.getKey(last));
     }
 
     @Override
@@ -273,22 +305,31 @@ public class MemColumn implements AutoCloseable {
       snapshot.close();
     }
 
-    public ChunkSnapshotHolder slice(BufferAllocator allocator) {
-      return new ChunkSnapshotHolder(snapshot.slice(allocator), mask);
-    }
-
-    public ChunkSnapshotHolder slice() {
-      return new ChunkSnapshotHolder(snapshot.slice(), mask);
+    public ChunkSnapshotHolder slice(@Nullable BufferAllocator allocator) {
+      return new ChunkSnapshotHolder(
+          allocator == null ? snapshot.slice() : snapshot.slice(allocator), visible);
     }
 
     @Override
     @Nonnull
     public Iterator<Map.Entry<Long, Object>> iterator() {
-      Iterator<Map.Entry<Long, Object>> iterator = snapshot.iterator();
-      if (mask == null) {
-        return iterator;
+      if (visible == null) {
+        return snapshot.iterator();
       }
-      return Iterators.filter(iterator, entry -> mask.contains(entry.getKey()));
+      BitSet rows = visible;
+      return new AbstractIterator<Map.Entry<Long, Object>>() {
+        private int next;
+
+        @Override
+        protected Map.Entry<Long, Object> computeNext() {
+          int index = rows.nextSetBit(next);
+          if (index < 0) {
+            return endOfData();
+          }
+          next = index + 1;
+          return snapshot.get(index);
+        }
+      };
     }
   }
 
@@ -297,7 +338,7 @@ public class MemColumn implements AutoCloseable {
     private final BufferAllocator allocator;
     private IndexedChunk activeChunk = null;
     private boolean isDirty = false;
-    private boolean hasOld = false;
+    private ChunkSnapshotHolder cached;
 
     ChunkHolder(IndexedChunk.Factory factory, BufferAllocator allocator) {
       this.factory = factory;
@@ -336,21 +377,32 @@ public class MemColumn implements AutoCloseable {
       }
     }
 
+    // The last snapshot may be the cached copy of the writable chunk. If it disappears,
+    // refresh must not remove its predecessor or discard writes made since the snapshot.
+    void forget(ChunkSnapshotHolder snapshot) {
+      if (cached == snapshot) {
+        cached = null;
+        if (!isDirty) {
+          reset();
+        }
+      }
+    }
+
     public void refresh(List<ChunkSnapshotHolder> compactedChunkSnapshots) {
       if (!isDirty) {
         return;
       }
       isDirty = false;
 
-      if (hasOld) {
+      if (cached != null) {
         int offset = compactedChunkSnapshots.size() - 1;
         compactedChunkSnapshots.remove(offset).close();
       }
 
       Chunk.Snapshot snapshot = activeChunk.snapshot(allocator);
       if (snapshot.getValueCount() > 0) {
-        compactedChunkSnapshots.add(new ChunkSnapshotHolder(snapshot));
-        hasOld = true;
+        cached = new ChunkSnapshotHolder(snapshot);
+        compactedChunkSnapshots.add(cached);
       } else {
         snapshot.close();
         reset();
@@ -363,7 +415,7 @@ public class MemColumn implements AutoCloseable {
         activeChunk = null;
       }
       isDirty = false;
-      hasOld = false;
+      cached = null;
     }
 
     public void close() {
