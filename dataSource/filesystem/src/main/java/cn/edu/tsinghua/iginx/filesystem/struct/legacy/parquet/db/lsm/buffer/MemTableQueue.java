@@ -99,6 +99,13 @@ public class MemTableQueue implements NoexceptAutoCloseable {
     signalAll();
   }
 
+  /** Only the timer may skip a flush. Archives are published independently by compact(). */
+  public void checkpoint() throws InterruptedException {
+    if (active.needsCheckpoint()) {
+      flush();
+    }
+  }
+
   public void flush() throws InterruptedException {
     Awaitable flush;
     List<Awaitable> waiters = new ArrayList<>();
@@ -187,6 +194,22 @@ public class MemTableQueue implements NoexceptAutoCloseable {
     }
 
     commiter.accept(AreaSet.all());
+  }
+
+  /** Failed checkpoints wake their callers. Archives still own data and must be retried. */
+  public boolean failFlush(long id, Throwable failure) {
+    queueLock.readLock().lock();
+    try {
+      ArchivedMemTable archive = archives.get(id);
+      if (archive != null) {
+        archive.fail(failure);
+        return true;
+      }
+      active.fail(id, failure);
+      return false;
+    } finally {
+      queueLock.readLock().unlock();
+    }
   }
 
   public MemoryTable snapshot(long id, BufferAllocator allocator) {

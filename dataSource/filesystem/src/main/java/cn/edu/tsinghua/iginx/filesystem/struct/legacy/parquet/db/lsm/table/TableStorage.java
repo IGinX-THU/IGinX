@@ -31,6 +31,7 @@ import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.util.iterator.S
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.Shared;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.arrow.ArrowFields;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.exception.StorageException;
+import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.exception.StorageRuntimeException;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.exception.TypeConflictedException;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import com.google.common.collect.*;
@@ -90,7 +91,7 @@ public class TableStorage implements AutoCloseable {
         table.scan(meta.getSchema().keySet(), ImmutableRangeSet.of(Range.all()))) {
       readWriter.flush(name, meta, scanner);
     } catch (IOException | StorageException e) {
-      LOGGER.error("flush table {} failed", name, e);
+      throw new StorageRuntimeException("flush table " + name + " failed", e);
     }
     return Collections.singletonList(name);
   }
