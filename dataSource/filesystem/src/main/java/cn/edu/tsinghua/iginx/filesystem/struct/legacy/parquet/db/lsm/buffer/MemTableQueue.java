@@ -78,9 +78,15 @@ public class MemTableQueue implements NoexceptAutoCloseable {
   public void compact() throws InterruptedException {
     checkSizeLock.lock();
     try {
-      Map<Long, ArchivedMemTable> temp = active.archive();
+      // Wait for a permit before taking the queue lock: permits are released by flushes, which
+      // need the queue lock to eliminate flushed memtables.
+      active.acquireArchivePermit();
+      // Move the active memtable into the archives atomically for scans: a scan between taking it
+      // out of the active slot and adding it to the archives would miss its rows.
+      Map<Long, ArchivedMemTable> temp = Collections.emptyMap();
       queueLock.writeLock().lock();
       try {
+        temp = new HashMap<>(active.archiveWithPermit());
         archives.putAll(temp);
         temp.clear();
       } finally {

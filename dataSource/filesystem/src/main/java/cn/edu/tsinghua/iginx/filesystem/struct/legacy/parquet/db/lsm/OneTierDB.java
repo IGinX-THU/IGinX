@@ -179,11 +179,19 @@ public class OneTierDB implements Database {
   @Override
   public void delete(AreaSet<Long, Field> range) throws StorageException {
     AreaSet<Long, String> innerAreas = ArrowFields.toInnerAreas(range);
+    // read table keys and tombstones before taking the exclusive lock, so queries wait less
+    Map<String, Object> prepared;
+    lock.readLock().lock();
+    try {
+      prepared = tableStorage.prepareDelete(innerAreas);
+    } finally {
+      lock.readLock().unlock();
+    }
     lock.writeLock().lock();
     try {
       LOGGER.debug("start to delete {} in {}", range, name);
       memTableQueue.delete(range);
-      tableStorage.delete(innerAreas);
+      tableStorage.delete(innerAreas, prepared);
     } catch (IOException e) {
       throw new StorageRuntimeException(e);
     } finally {

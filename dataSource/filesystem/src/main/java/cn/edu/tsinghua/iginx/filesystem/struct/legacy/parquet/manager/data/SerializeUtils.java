@@ -26,6 +26,7 @@ import java.io.StringReader;
 import java.util.Collections;
 import java.util.Map;
 import javax.json.*;
+import javax.json.spi.JsonProvider;
 
 public class SerializeUtils {
 
@@ -35,9 +36,15 @@ public class SerializeUtils {
   private static final String RANGE_BOUND_NAME = "bound";
   private static final String RANGE_INCLUSIVE_NAME = "inclusive";
 
+  // Json.createXxx() looks the provider up with a ServiceLoader on every call, which scans the
+  // class path; once per range this dominated the cost of (de)serializing a tombstone.
+  private static final JsonProvider PROVIDER = JsonProvider.provider();
+  private static final JsonBuilderFactory BUILDERS = PROVIDER.createBuilderFactory(null);
+  private static final JsonReaderFactory READERS = PROVIDER.createReaderFactory(null);
+
   public static <K extends Comparable<K>, F> String serialize(
       AreaSet<K, F> o, ObjectFormat<K> keyFormat, ObjectFormat<F> fieldFormat) {
-    JsonObjectBuilder rootBuilder = Json.createObjectBuilder();
+    JsonObjectBuilder rootBuilder = BUILDERS.createObjectBuilder();
     for (F f : o.getFields()) {
       String field = fieldFormat.format(f);
       rootBuilder.addNull(field);
@@ -61,7 +68,7 @@ public class SerializeUtils {
 
   private static <K extends Comparable<K>> JsonArrayBuilder jsonBuild(
       Iterable<Range<K>> ranges, ObjectFormat<K> format) {
-    JsonArrayBuilder builder = Json.createArrayBuilder();
+    JsonArrayBuilder builder = BUILDERS.createArrayBuilder();
     for (Range<K> range : ranges) {
       JsonObjectBuilder rangeBuilder = jsonBuild(range, format);
       builder.add(rangeBuilder);
@@ -71,7 +78,7 @@ public class SerializeUtils {
 
   private static <K extends Comparable<K>> JsonObjectBuilder jsonBuild(
       Range<K> range, ObjectFormat<K> format) {
-    JsonObjectBuilder rangeBuilder = Json.createObjectBuilder();
+    JsonObjectBuilder rangeBuilder = BUILDERS.createObjectBuilder();
     if (range.hasUpperBound()) {
       JsonObjectBuilder upperBuilder =
           jsonBuild(range.upperEndpoint(), range.upperBoundType(), format);
@@ -86,7 +93,7 @@ public class SerializeUtils {
   }
 
   private static <K> JsonObjectBuilder jsonBuild(K bound, BoundType type, ObjectFormat<K> format) {
-    JsonObjectBuilder builder = Json.createObjectBuilder();
+    JsonObjectBuilder builder = BUILDERS.createObjectBuilder();
     builder.add(RANGE_BOUND_NAME, format.format(bound));
     builder.add(RANGE_INCLUSIVE_NAME, type == BoundType.CLOSED);
     return builder;
@@ -95,7 +102,7 @@ public class SerializeUtils {
   public static <K extends Comparable<K>, F> AreaSet<K, F> deserializeRangeTombstone(
       String s, ObjectFormat<K> keyFormat, ObjectFormat<F> fieldFormat) {
     StringReader sr = new StringReader(s);
-    JsonReader reader = Json.createReader(sr);
+    JsonReader reader = READERS.createReader(sr);
     JsonObject object = reader.readObject();
     AreaSet<K, F> areas = new AreaSet<>();
 
@@ -164,7 +171,7 @@ public class SerializeUtils {
   public static <K extends Comparable<K>> RangeSet<K> deserializeRangeSet(
       String s, ObjectFormat<K> format) {
     StringReader sr = new StringReader(s);
-    JsonReader reader = Json.createReader(sr);
+    JsonReader reader = READERS.createReader(sr);
     JsonArray array = reader.readArray();
     return jsonParseRangeSet(array, format);
   }

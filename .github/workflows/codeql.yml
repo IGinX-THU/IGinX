@@ -14,7 +14,12 @@ name: "CodeQL"
 on:
     pull_request:
         types: [opened, reopened]
-        branches: ["main", "codex/indagent-pr-*"]
+        branches:
+            [
+                "main",
+                "codex/indagent-pr-*",
+                "codex/indagent-security-acceptance-completion",
+            ]
 
 jobs:
     analyze:
