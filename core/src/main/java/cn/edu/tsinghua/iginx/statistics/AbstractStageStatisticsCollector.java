@@ -28,7 +28,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public abstract class AbstractStageStatisticsCollector {
-  @SuppressWarnings("unused")
   private static final Logger LOGGER =
       LoggerFactory.getLogger(AbstractStageStatisticsCollector.class);
 
@@ -60,7 +59,12 @@ public abstract class AbstractStageStatisticsCollector {
             () -> {
               while (true) {
                 Statistics statistics = statisticsQueue.take();
-                processStatistics(statistics);
+                // One bad record must not end this thread: the queue would then grow forever.
+                try {
+                  processStatistics(statistics);
+                } catch (RuntimeException e) {
+                  LOGGER.warn("failed to process {} statistics", getStageName(), e);
+                }
               }
             });
   }

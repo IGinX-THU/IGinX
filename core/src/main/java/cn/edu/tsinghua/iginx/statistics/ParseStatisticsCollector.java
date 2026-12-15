@@ -42,9 +42,12 @@ public class ParseStatisticsCollector extends AbstractStageStatisticsCollector
   @Override
   protected void processStatistics(Statistics statistics) {
     lock.writeLock().lock();
-    count += 1;
-    span += statistics.getEndTime() - statistics.getStartTime();
-    lock.writeLock().unlock();
+    try {
+      count += 1;
+      span += statistics.getEndTime() - statistics.getStartTime();
+    } finally {
+      lock.writeLock().unlock();
+    }
   }
 
   @Override

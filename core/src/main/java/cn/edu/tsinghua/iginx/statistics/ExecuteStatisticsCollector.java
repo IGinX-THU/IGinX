@@ -52,23 +52,29 @@ public class ExecuteStatisticsCollector extends AbstractStageStatisticsCollector
   @Override
   protected void processStatistics(Statistics statistics) {
     lock.writeLock().lock();
-    count += 1;
-    span += statistics.getEndTime() - statistics.getStartTime();
+    try {
+      count += 1;
+      span += statistics.getEndTime() - statistics.getStartTime();
 
-    Statement statement = statistics.getContext().getStatement();
-    Pair<Long, Long> detailInfo =
-        detailInfos.computeIfAbsent(statement.getType(), e -> new Pair<>(0L, 0L));
-    detailInfo.k += 1;
-    detailInfo.v += statistics.getEndTime() - statistics.getStartTime();
-    if (statement.getType() == StatementType.INSERT) {
-      InsertStatement insertStatement = (InsertStatement) statement;
-      insertPoints += (long) insertStatement.getKeys().size() * insertStatement.getPaths().size();
+      Statement statement = statistics.getContext().getStatement();
+      Pair<Long, Long> detailInfo =
+          detailInfos.computeIfAbsent(statement.getType(), e -> new Pair<>(0L, 0L));
+      detailInfo.k += 1;
+      detailInfo.v += statistics.getEndTime() - statistics.getStartTime();
+      if (statement.getType() == StatementType.INSERT) {
+        InsertStatement insertStatement = (InsertStatement) statement;
+        insertPoints += (long) insertStatement.getKeys().size() * insertStatement.getPaths().size();
+      }
+      if (statement.getType() == StatementType.SELECT) {
+        Result result = statistics.getContext().getResult();
+        // A failed SELECT has no result.
+        if (result != null && result.getBitmapList() != null && result.getPaths() != null) {
+          queryPoints += (long) result.getBitmapList().size() * result.getPaths().size();
+        }
+      }
+    } finally {
+      lock.writeLock().unlock();
     }
-    if (statement.getType() == StatementType.SELECT) {
-      Result result = statistics.getContext().getResult();
-      queryPoints += (long) result.getBitmapList().size() * result.getPaths().size();
-    }
-    lock.writeLock().unlock();
   }
 
   @Override
