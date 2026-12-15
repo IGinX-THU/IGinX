@@ -51,6 +51,7 @@ public class Result {
   private List<ByteBuffer> valuesList;
   private List<ByteBuffer> bitmapList;
 
+  // Rejection before parsing still needs the required type in both SQL response structs.
   private SqlType sqlType = SqlType.Unknown;
   private Long pointsNum;
   private Integer replicaNum;
@@ -215,6 +216,8 @@ public class Result {
       return resp;
     }
     resp.setQueryId(queryId);
+    // Successful commands such as INSERT have no row stream, but still own a query id.
+    if (resultStream == null) return resp;
     try {
       List<String> paths = new ArrayList<>();
       List<Map<String, String>> tagsList = new ArrayList<>();
@@ -312,6 +315,7 @@ public class Result {
 
   public FetchResultsResp fetch(int fetchSize) {
     FetchResultsResp resp = new FetchResultsResp(status, false);
+    if (resultStream == null) return resp;
 
     if (status != RpcUtils.SUCCESS && status.code != StatusCode.PARTIAL_SUCCESS.getStatusCode()) {
       return resp;

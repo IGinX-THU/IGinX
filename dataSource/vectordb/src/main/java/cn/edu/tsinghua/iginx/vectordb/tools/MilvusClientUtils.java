@@ -978,6 +978,8 @@ public class MilvusClientUtils {
         list = iterator.next();
       }
     } finally {
+      // Empty results, exact batch multiples and exceptions must also release
+      // the SDK iterator cache; they do not pass through the short-batch branch.
       iterator.close();
     }
     return pathToMap;

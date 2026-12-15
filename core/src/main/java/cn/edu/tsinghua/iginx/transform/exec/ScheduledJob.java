@@ -225,6 +225,7 @@ public class ScheduledJob implements org.quartz.Job {
                     .collect(Collectors.joining(", "))
                 + ";");
     RequestContext context = ContextBuilder.getInstance().build(req);
+    context.setInternal(true);
     StatementExecutor.getInstance().execute(context);
     if (context.getResult().getStatus().code != RpcUtils.SUCCESS.code) {
       LOGGER.error(

@@ -162,6 +162,12 @@
                 <artifactId>slf4j-api</artifactId>
                 <version>1.7.36</version>
             </dependency>
+            <!-- Keep Moquette's [3.0,4.0) dependency reproducible without live range metadata. -->
+            <dependency>
+                <groupId>com.bugsnag</groupId>
+                <artifactId>bugsnag</artifactId>
+                <version>3.8.0</version>
+            </dependency>
             <dependency>
                 <groupId>org.yaml</groupId>
                 <artifactId>snakeyaml</artifactId>

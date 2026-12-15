@@ -62,6 +62,7 @@ public class IginXWriter extends ExportWriter {
     }
     InsertRowRecordsReq rowRecordsReq = buildInsertRowReq(batchData);
     RequestContext ctx = contextBuilder.build(rowRecordsReq);
+    ctx.setInternal(true);
     executor.execute(ctx);
     if (ctx.getResult().getStatus().code != RpcUtils.SUCCESS.code) {
       throw new WriteBatchException(

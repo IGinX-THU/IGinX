@@ -150,6 +150,8 @@ public class StreamStageRunner implements Runner {
       long remaining = sqlBudget.remainingMillis();
       if (remaining > 0) request.setTimeout(remaining);
       RequestContext context = contextBuilder.build(request);
+      // Transform jobs were authorized when registered; their stage SQL is trusted work.
+      context.setInternal(true);
       // Untimed Transform still supports explicit cancellation. Plain SQL does not opt in.
       if (context.getSqlControl() == null) context.setSqlControl(new SqlControl());
       activeSql = context.getSqlControl();

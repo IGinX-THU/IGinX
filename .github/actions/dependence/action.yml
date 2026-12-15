@@ -106,7 +106,17 @@ runs:
               echo $PYTHON_PATH
               echo "IGINX_PYTHON_PATH=$PYTHON_PATH" >> $GITHUB_ENV
 
-        - if: inputs.scope=='all'
+        - if: inputs.scope=='all' && inputs.iginx-conda-flag == 'true'
+          name: Cache Conda Python downloads
+          uses: actions/cache@v4
+          with:
+              path: |
+                  ~/.cache/pip
+                  ~/AppData/Local/pip/Cache
+                  ~/Library/Caches/pip
+              key: pip-cpu-${{ runner.os }}-${{ runner.arch }}-${{ inputs.python-version }}-${{ hashFiles('.github/python/*.txt') }}
+
+        - if: inputs.scope=='all' && runner.os != 'Windows'
           name: Install Python dependencies
           shell: bash -el {0}
           run: |
@@ -116,8 +126,40 @@ runs:
               echo $PATH
               which python
               python -m pip install --upgrade pip
+              # Hosted runners have no CUDA device. Install the matching CPU wheel
+              # first; the pinned requirements then resolve its ordinary dependencies.
+              if [ "$RUNNER_OS" = "Linux" ] || [ "$RUNNER_OS" = "Windows" ]; then
+                python -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
+              fi
               # package lists live in .github/python (see the comments there)
               pip install -r "$GITHUB_WORKSPACE/.github/python/requirements.txt" -c "$GITHUB_WORKSPACE/.github/python/constraints.txt"
+
+        # Git Bash can crash during login/Conda initialization on Windows before
+        # executing the first command. Install with the native shell and retain
+        # activation so Python extensions receive the correct DLL search paths.
+        - if: inputs.scope=='all' && runner.os == 'Windows'
+          name: Install Python dependencies on Windows
+          shell: pwsh
+          env:
+              IGINX_SETUP_CONDA_FLAG: ${{ inputs.iginx-conda-flag }}
+              IGINX_SETUP_CONDA_ENV: ${{ inputs.iginx-conda-env }}
+          run: |
+              $ErrorActionPreference = 'Stop'
+              if ($env:IGINX_SETUP_CONDA_FLAG -eq 'true') {
+                # setup-miniconda initializes the PowerShell profile.
+                conda activate $env:IGINX_SETUP_CONDA_ENV
+                if ($env:CONDA_DEFAULT_ENV -ne $env:IGINX_SETUP_CONDA_ENV) {
+                  throw 'The requested Conda environment was not activated'
+                }
+              }
+              $pythonExecutable = (Get-Command python -CommandType Application | Select-Object -First 1).Source
+              Write-Output "Installing dependencies with $pythonExecutable"
+              & $pythonExecutable -m pip install --upgrade pip
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              & $pythonExecutable -m pip install --no-deps --index-url https://download.pytorch.org/whl/cpu torch==2.7.1
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              & $pythonExecutable -m pip install -r "$env:GITHUB_WORKSPACE/.github/python/requirements.txt" -c "$env:GITHUB_WORKSPACE/.github/python/constraints.txt"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
         - if: inputs.free-thread-python-required=='true'
           name: Install free-thread python

@@ -128,8 +128,8 @@ public class NaivePhysicalOptimizer implements PhysicalOptimizer {
         return task;
       case Constant:
         operators.add(operator);
-        // A fast constant task can finish before its follower is attached.
-        // The execution owner submits all leaves once the graph is complete.
+        // Submit only after the caller has connected the complete task graph. A fast
+        // constant task can otherwise finish before its follower has been attached.
         return new UnaryMemoryPhysicalTask(operators, null, context);
       default:
         throw new IllegalArgumentException("Unsupported operator type: " + source.getType());

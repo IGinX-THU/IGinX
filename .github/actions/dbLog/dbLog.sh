@@ -27,7 +27,7 @@ case $dbName in
     dirName=apache-iotdb-0.12.6-server-bin-*
     ;;
   InfluxDB)
-    dirName=influxdb2-2.7.4-window*
+    dirName=influxdb2-*-windows-amd64*
     ;;
   MongoDB)
     dirName=mongodb-win32-x86_64-windows-6.0.12-*

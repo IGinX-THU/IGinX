@@ -1,6 +1,10 @@
 name: "conf-writer"
 description: "use conf-writer to change the target/conf after IGinX was installed"
 inputs:
+    Security-Mode:
+        description: "Write a security configuration for integration testing"
+        required: false
+        default: "false"
     if-CapExp:
         description: "if you need capacity expansion"
         required: false
@@ -45,6 +49,14 @@ inputs:
         description: "close all optimizer"
         required: false
         default: "false"
+    Set-Filter-Fragment-OFF:
+        description: "disable fragment pruning for remote UDF tests"
+        required: false
+        default: "false"
+    Set-AggPushDown-OFF:
+        description: "disable aggregate pushdown for the selected TPC-H backends"
+        required: false
+        default: "false"
     Support-Create-Database:
         description: "whether the database supports create database"
         required: false
@@ -53,6 +65,21 @@ inputs:
 runs:
     using: "composite" # Mandatory parameter
     steps:
+        - name: Write security configuration
+          if: inputs.Security-Mode == 'true'
+          shell: python
+          env:
+              PROJECT_ROOT: ${{ inputs.Root-Dir-Path }}
+          run: |
+              import os
+              from pathlib import Path
+              files = list(Path(os.environ['PROJECT_ROOT']).glob('core/target/iginx-core-*/conf/config.properties'))
+              assert files, 'Packaged IGinX configuration not found'
+              for config in files:
+                  security = config.with_name('security.properties')
+                  security.write_text('reserved.prefixes=indagent,bigfile,sys.blob\nreserved.accounts=indagent_data_*\n', encoding='utf-8')
+                  if os.name != 'nt':
+                      security.chmod(0o600)
         - id: project
           uses: ./.github/actions/project
 
@@ -62,6 +89,7 @@ runs:
               echo "${{ inputs.DB-name }}" > ${{ inputs.Root-Dir-Path }}/test/src/test/resources/DBName.txt
               echo "${{ inputs.if-CapExp }}" > ${{ inputs.Root-Dir-Path }}/test/src/test/resources/isScaling.txt
               echo "${{ inputs.Test-Way }}" > ${{ inputs.Root-Dir-Path }}/test/src/test/resources/dbce-test-way.txt
+              echo "IGINX_TEST_OPTIMIZER_DISABLED=${{ inputs.Close-Optimizer }}" >> "$GITHUB_ENV"
 
         - name: Change Zookeeper Port
           uses: ./.github/actions/edit

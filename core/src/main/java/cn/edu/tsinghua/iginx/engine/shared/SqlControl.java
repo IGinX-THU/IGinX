@@ -31,6 +31,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -154,16 +155,39 @@ public final class SqlControl {
 
   /** Wake waits on both manual cancellation and timeout, without polling the ordinary path. */
   public void await(CountDownLatch latch) throws PhysicalException, InterruptedException {
+    await(latch, null);
+  }
+
+  /** Even when checking session validity, cancellation must wake the registered latch directly. */
+  public void await(CountDownLatch latch, BooleanSupplier sessionClosed)
+      throws PhysicalException, InterruptedException {
     synchronized (this) {
       check();
       waiters.add(latch);
     }
     try {
-      if (budgetNanos == 0) {
+      if (sessionClosed == null && budgetNanos == 0) {
         latch.await();
-      } else if (!latch.await(
-          Math.max(0L, budgetNanos - (System.nanoTime() - started)), TimeUnit.NANOSECONDS)) {
-        cancel("SQL request timed out.");
+      } else {
+        while (true) {
+          long remaining =
+              budgetNanos == 0 ? Long.MAX_VALUE : budgetNanos - (System.nanoTime() - started);
+          long wait =
+              sessionClosed == null
+                  ? remaining
+                  : Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(100));
+          if (latch.await(Math.max(0L, wait), TimeUnit.NANOSECONDS)) break;
+          if (wait == remaining) {
+            cancel("SQL request timed out.");
+            break;
+          }
+          check();
+          // Session lookups run outside the control lock, and never reset the SQL deadline.
+          if (sessionClosed.getAsBoolean()) {
+            cancel("Session has been closed");
+            break;
+          }
+        }
       }
       check();
     } finally {

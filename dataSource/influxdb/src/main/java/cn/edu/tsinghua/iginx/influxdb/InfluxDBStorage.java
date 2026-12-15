@@ -1419,7 +1419,8 @@ public class InfluxDBStorage implements IStorage {
     }
     try {
       LOGGER.info("开始数据写入");
-      client.getWriteApiBlocking().writePoints(bucket.getId(), organization.getId(), points);
+      InfluxDBPointWriter.write(
+          client.getWriteApiBlocking(), bucket.getId(), organization.getId(), points);
     } catch (Exception e) {
       return new InfluxDBTaskExecuteFailureException(
           "encounter error when write points to influxdb: ", e);
@@ -1507,7 +1508,8 @@ public class InfluxDBStorage implements IStorage {
 
     try {
       LOGGER.info("开始数据写入");
-      client.getWriteApiBlocking().writePoints(bucket.getId(), organization.getId(), points);
+      InfluxDBPointWriter.write(
+          client.getWriteApiBlocking(), bucket.getId(), organization.getId(), points);
     } catch (Exception e) {
       return new InfluxDBTaskExecuteFailureException(
           "encounter error when write points to influxdb: ", e);

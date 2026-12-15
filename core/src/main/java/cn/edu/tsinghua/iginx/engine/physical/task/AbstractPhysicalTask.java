@@ -19,14 +19,20 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.task;
 
+import cn.edu.tsinghua.iginx.auth.SessionManager;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
+import cn.edu.tsinghua.iginx.engine.shared.SqlControl;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.DeadlineRowStream;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
+import cn.edu.tsinghua.iginx.security.SecurityConfig;
+import cn.edu.tsinghua.iginx.sql.statement.StatementType;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -84,18 +90,40 @@ public abstract class AbstractPhysicalTask implements PhysicalTask {
 
   @Override
   public TaskExecuteResult getResult() {
+    return awaitResult(
+        watchesSession()
+            ? () -> SessionManager.getInstance().isSessionClosed(context.getSessionId())
+            : null);
+  }
+
+  TaskExecuteResult awaitResult(BooleanSupplier sessionClosed) {
+    SqlControl control = context == null ? null : context.getSqlControl();
     try {
-      if (context == null || context.getSqlControl() == null) resultLatch.await();
-      else context.getSqlControl().await(resultLatch);
+      if (control != null) {
+        control.await(resultLatch, sessionClosed);
+      } else if (sessionClosed == null) {
+        resultLatch.await();
+      } else {
+        while (!resultLatch.await(100, TimeUnit.MILLISECONDS)) {
+          if (sessionClosed.getAsBoolean()) throw new PhysicalException("Session has been closed");
+        }
+      }
     } catch (PhysicalException cancelled) {
       return abortWait(cancelled);
     } catch (InterruptedException e) {
-      if (context != null && context.getSqlControl() != null)
-        context.getSqlControl().cancel("SQL request interrupted.");
+      if (control != null) control.cancel("SQL request interrupted.");
       Thread.currentThread().interrupt();
       return abortWait(new PhysicalException("Interrupted while waiting for a physical task.", e));
     }
     return result;
+  }
+
+  private boolean watchesSession() {
+    return SecurityConfig.getInstance().isEnabled()
+        && context != null
+        && !context.isInternal()
+        && context.getStatement() != null
+        && context.getStatement().getType() == StatementType.SELECT;
   }
 
   private TaskExecuteResult abortWait(PhysicalException cause) {

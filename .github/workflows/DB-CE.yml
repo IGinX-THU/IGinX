@@ -100,7 +100,7 @@ jobs:
             - name: Install IGinX with Maven
               shell: bash
               run: |
-                  python .github/scripts/test/run_bounded.py --timeout 900 --label dbce-package --retry-downloads 2 -- mvn clean package -DskipTests -P-format -q
+                  python .github/scripts/test/run_bounded.py --timeout 1200 --label expansion-package --retry-downloads 2 -- mvn clean package -DskipTests -P-format -q
 
             - name: Change IGinX config
               uses: ./.github/actions/confWriter
@@ -115,7 +115,7 @@ jobs:
 
             - name: Write DB history data
               shell: bash -el {0}
-              run: python .github/scripts/test/run_bounded.py --timeout 900 --label dbce-history-data --retry-downloads 2 -- mvn test -q -Dtest=${{ matrix.DB-name }}HistoryDataGenerator#${{ matrix.test-way }} -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 900 --label history-data --retry-downloads 2 -- mvn test -q -Dtest=${{ matrix.DB-name }}HistoryDataGenerator#${{ matrix.test-way }} -DfailIfNoTests=false -P-format
 
             - name: Start IGinX
               uses: ./.github/actions/iginxRunner
@@ -135,10 +135,13 @@ jobs:
             - name: Show IGinX log
               if: always()
               shell: bash
-              run: cat iginx-*.log
+              run: |
+                  for log in iginx-*.log; do [ ! -f "$log" ] || cat "$log"; done
 
             - if: always()
               name: Show DB Logs on Windows
+              timeout-minutes: 5
+              continue-on-error: true
               uses: ./.github/actions/dbLog
               with:
                   DB-name: ${{ matrix.DB-name }}
@@ -147,5 +150,16 @@ jobs:
               with:
                   files: ./**/target/site/jacoco/jacoco.xml
                   name: codecov
+
+            - name: Archive capacity expansion evidence
+              if: always()
+              shell: bash
+              run: python .github/scripts/test/collect_ci_evidence.py
+            - name: Retain capacity expansion evidence
+              if: always()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: expansion-${{ matrix.os }}-${{ matrix.metadata }}-${{ matrix.DB-name }}-${{ matrix.test-way }}-optimizer-${{ inputs.close-optimizer }}-${{ matrix.java }}-${{ matrix.python-version }}
+                  path: target/ci-artifacts/evidence.zip
             - uses: ./.github/actions/testDiagnostics
               if: failure() || cancelled()

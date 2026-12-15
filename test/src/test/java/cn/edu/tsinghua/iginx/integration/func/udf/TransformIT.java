@@ -1841,17 +1841,26 @@ public class TransformIT {
               tasks, ExportType.FILE, outputFile.toString(), "every 10 second");
       try {
         for (int execution = 1; execution <= 3; execution++) {
-          waitForScheduledFileResults(jobId, outputFile, execution, temporaryTable, 30000L);
+          waitForScheduledFileResults(jobId, outputFile, execution, temporaryTable);
           waitForJobState(jobId, JobState.JOB_IDLE, 30000L);
-          // Check all rows after the execution finishes, including unexpected extra rows.
           assertEquals(
               name + ": unexpected output after execution " + execution,
               Collections.nCopies(execution, expectedRow),
-              readScheduledFileResults(outputFile, temporaryTable));
+              readScheduledFileResults(outputFile, temporaryTable, true));
         }
       } finally {
-        cancelJob(jobId);
+        JobState state = session.queryTransformJobStatus(jobId);
+        if (state != JobState.JOB_FINISHED
+            && state != JobState.JOB_FAILED
+            && state != JobState.JOB_CLOSED) {
+          cancelJob(jobId);
+        }
       }
+      // Once the trigger has stopped, also reject duplicates and an incomplete final row.
+      assertEquals(
+          name + ": unexpected output after cancellation",
+          Collections.nCopies(3, expectedRow),
+          readScheduledFileResults(outputFile, temporaryTable, true));
     } catch (SessionException | InterruptedException | IOException e) {
       LOGGER.error("Scheduled transform verification failed: {}", name, e);
       fail(e.toString());
@@ -1864,15 +1873,31 @@ public class TransformIT {
     }
   }
 
-  private List<String> readScheduledFileResults(Path outputFile, boolean temporaryTable)
-      throws IOException {
+  private void waitForScheduledFileResults(
+      long jobId, Path outputFile, int expectedCount, boolean temporaryTable)
+      throws SessionException, InterruptedException, IOException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    while (readScheduledFileResults(outputFile, temporaryTable, false).size() < expectedCount) {
+      JobState state = session.queryTransformJobStatus(jobId);
+      assertNotEquals("Scheduled transform failed", JobState.JOB_FAILED, state);
+      assertNotEquals("Scheduled transform partially failed", JobState.JOB_PARTIALLY_FAILED, state);
+      assertTrue("Timed out waiting for execution " + expectedCount, System.nanoTime() < deadline);
+      Thread.sleep(50L);
+    }
+  }
+
+  private List<String> readScheduledFileResults(
+      Path outputFile, boolean temporaryTable, boolean writerClosed) throws IOException {
     List<String> rows = new ArrayList<>();
     if (!Files.exists(outputFile)) {
       return rows;
     }
     String content = new String(Files.readAllBytes(outputFile), StandardCharsets.UTF_8);
-    // The writer may currently be appending a row. Only inspect complete lines.
+    // During polling the writer may still be appending the last line.
     int lastNewline = content.lastIndexOf('\n');
+    if (writerClosed) {
+      assertEquals("Incomplete final output line", content.length() - 1, lastNewline);
+    }
     if (lastNewline < 0) {
       return rows;
     }
@@ -1892,29 +1917,13 @@ public class TransformIT {
     return rows;
   }
 
-  private void waitForScheduledFileResults(
-      long jobId, Path outputFile, int expectedCount, boolean temporaryTable, long timeoutMs)
-      throws SessionException, InterruptedException, IOException {
-    long deadline = System.currentTimeMillis() + timeoutMs;
-    List<String> rows = readScheduledFileResults(outputFile, temporaryTable);
-    while (rows.size() < expectedCount && System.currentTimeMillis() < deadline) {
-      assertNotEquals(
-          "Scheduled transform failed",
-          JobState.JOB_FAILED,
-          session.queryTransformJobStatus(jobId));
-      Thread.sleep(50L);
-      rows = readScheduledFileResults(outputFile, temporaryTable);
-    }
-    assertTrue(
-        "Timed out waiting for execution " + expectedCount + "; output: " + rows,
-        rows.size() >= expectedCount);
-  }
-
   private void waitForJobState(long jobId, JobState expectedState, long timeoutMs)
       throws SessionException, InterruptedException {
     long deadline = System.currentTimeMillis() + timeoutMs;
     JobState state = session.queryTransformJobStatus(jobId);
     while (state != expectedState && System.currentTimeMillis() < deadline) {
+      assertNotEquals("Scheduled transform failed", JobState.JOB_FAILED, state);
+      assertNotEquals("Scheduled transform partially failed", JobState.JOB_PARTIALLY_FAILED, state);
       Thread.sleep(50L);
       state = session.queryTransformJobStatus(jobId);
     }

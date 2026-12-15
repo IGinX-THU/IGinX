@@ -129,7 +129,7 @@ public class Neo4jHistoryDataGenerator extends BaseHistoryDataGenerator {
 
       LOGGER.info("write data to " + LOCAL_IP + ":{} success!", port);
     } catch (Exception e) {
-      LOGGER.error("unexpected error: ", e);
+      throw new IllegalStateException("Failed to seed Neo4j history data on port " + port, e);
     }
   }
 
@@ -178,7 +178,7 @@ public class Neo4jHistoryDataGenerator extends BaseHistoryDataGenerator {
     }
   }
 
-  private Driver createBoltDriver(int port) {
+  Driver createBoltDriver(int port) {
     return createBoltDriver(LOCAL_IP, port, USER, PASSWORD);
   }
 

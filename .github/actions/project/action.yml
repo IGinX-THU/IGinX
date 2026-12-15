@@ -1,5 +1,5 @@
 name: "project"
-description: "use maven to get project information in pom.xml"
+description: "read project information from pom.xml"
 inputs:
     workspace:
         description: "file paths delimited by space"
