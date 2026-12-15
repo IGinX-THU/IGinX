@@ -29,6 +29,7 @@ import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.utils.BinaryValueUtils;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.vectordb.entity.Column;
 import cn.edu.tsinghua.iginx.vectordb.support.PathSystem;
@@ -111,7 +112,8 @@ public class MilvusClientUtils {
           .forEach(
               fieldSchema -> {
                 if (!fieldSchema.getIsPrimaryKey()
-                    && !fieldSchema.getName().equals(MILVUS_VECTOR_FIELD_NAME)) {
+                    && !fieldSchema.getName().equals(MILVUS_VECTOR_FIELD_NAME)
+                    && !BinaryFieldUtils.isInternalField(fieldSchema.getName())) {
                   paths.put(
                       PathUtils.getPathEscaped(databaseName, collectionName, fieldSchema.getName()),
                       DataTransformer.fromMilvusDataType(fieldSchema.getDataType()));
@@ -335,6 +337,7 @@ public class MilvusClientUtils {
 
     CreateCollectionReq.CollectionSchema schema =
         CreateCollectionReq.CollectionSchema.builder().enableDynamicField(true).build();
+    boolean withBinaryField = fieldType == DataType.BINARY;
     schema.addField(
         AddFieldReq.builder()
             .fieldName(MILVUS_PRIMARY_FIELD_NAME)
@@ -352,6 +355,15 @@ public class MilvusClientUtils {
             .fieldName(MILVUS_DATA_FIELD_NAME)
             .dataType(DataTransformer.toMilvusDataType(fieldType))
             .build());
+    if (withBinaryField) {
+      schema.addField(
+          AddFieldReq.builder()
+              .fieldName(MILVUS_DATA_BIN_FIELD_NAME)
+              .dataType(io.milvus.v2.common.DataType.Array)
+              .elementType(io.milvus.v2.common.DataType.Int8)
+              .maxCapacity(MILVUS_BINARY_MAX_BYTES)
+              .build());
+    }
 
     List<IndexParam> indexes = new ArrayList<>();
     Map<String, Object> extraParams = new HashMap<>();
@@ -370,6 +382,9 @@ public class MilvusClientUtils {
             .primaryFieldName(MILVUS_PRIMARY_FIELD_NAME)
             .vectorFieldName(MILVUS_VECTOR_FIELD_NAME)
             .build());
+    if (withBinaryField) {
+      BinaryFieldUtils.markBinaryField(databaseName, escapedCollectionName);
+    }
 
     PathUtils.getPathSystem(client, pathSystem)
         .addPath(PathUtils.getPathUnescaped(databaseName, collectionName, ""), false, fieldType);
@@ -392,7 +407,13 @@ public class MilvusClientUtils {
       switch (dataType) {
         case BINARY:
           if (obj instanceof byte[]) {
-            row.addProperty(columnName, new String((byte[]) obj, StandardCharsets.UTF_8));
+            byte[] bytes = (byte[]) obj;
+            if (!BinaryValueUtils.isText(bytes)) {
+              throw new IllegalArgumentException(
+                  "collection created before binary support can only store text,"
+                      + " drop and recreate the column to store binary values");
+            }
+            row.addProperty(columnName, new String(bytes, StandardCharsets.UTF_8));
           } else {
             row.addProperty(columnName, (String) obj);
           }
@@ -430,6 +451,7 @@ public class MilvusClientUtils {
       client.dropCollection(DropCollectionReq.builder().collectionName(collectionName).build());
     }
     client.dropDatabase(DropDatabaseReq.builder().databaseName(databaseName).build());
+    BinaryFieldUtils.invalidateDatabase(databaseName);
   }
 
   public static boolean dropCollection(
@@ -444,6 +466,7 @@ public class MilvusClientUtils {
 
     client.dropCollection(
         DropCollectionReq.builder().collectionName(NameUtils.escape(collectionName)).build());
+    BinaryFieldUtils.invalidate(databaseName, NameUtils.escape(collectionName));
     return true;
   }
 
@@ -597,6 +620,13 @@ public class MilvusClientUtils {
         && describeCollectionResp.getEnableDynamicField()) {
       fieldsEscaped.add(MILVUS_DYNAMIC_FIELD_NAME);
     }
+    boolean withBinaryField =
+        !isDummy(databaseName)
+            && collectionName.endsWith("[[" + DataType.BINARY + "]]")
+            && BinaryFieldUtils.hasBinaryField(client, databaseName, collectionNameEscaped);
+    if (withBinaryField) {
+      fieldsEscaped.add(MILVUS_DATA_BIN_FIELD_NAME);
+    }
     List<Pair<Long, Long>> keyRanges = FilterUtils.keyRangesFrom(filter);
     String expr;
     Map<String, DataType> pathToDataType = new HashMap<>();
@@ -649,7 +679,8 @@ public class MilvusClientUtils {
               fieldsEscaped,
               deletedFields,
               queryIteratorReqBuilder,
-              pathToDataType);
+              pathToDataType,
+              withBinaryField);
     }
 
     for (String field : fields) {
@@ -865,7 +896,8 @@ public class MilvusClientUtils {
       List<String> fieldsEscaped,
       Set<String> deletedFields,
       QueryIteratorReq.QueryIteratorReqBuilder queryIteratorReqBuilder,
-      Map<String, DataType> pathToDataType)
+      Map<String, DataType> pathToDataType,
+      boolean withBinaryField)
       throws UnsupportedEncodingException {
     Map<String, Map<Long, Object>> pathToMap = new HashMap<>();
     QueryIterator iterator = client.queryIterator(queryIteratorReqBuilder.build());
@@ -885,6 +917,9 @@ public class MilvusClientUtils {
 
           for (String key : entity.keySet()) {
             if (key.equals(primaryFieldName)) {
+              continue;
+            }
+            if (withBinaryField && BinaryFieldUtils.isInternalField(key)) {
               continue;
             }
             if (deletedFields.contains(NameUtils.unescape(key))) {
@@ -930,9 +965,11 @@ public class MilvusClientUtils {
               pathToDataType.put(path, type);
             }
 
-            pathToMap
-                .computeIfAbsent(path, k -> new HashMap<>())
-                .put(keyValue, objToDeterminedType(entity.get(key), type));
+            Object value =
+                withBinaryField && key.equals(MILVUS_DATA_FIELD_NAME)
+                    ? BinaryFieldUtils.readBinaryValue(entity)
+                    : objToDeterminedType(entity.get(key), type);
+            pathToMap.computeIfAbsent(path, k -> new HashMap<>()).put(keyValue, value);
           }
         }
         if (list.size() < MILVUS_BATCH_SIZE) {

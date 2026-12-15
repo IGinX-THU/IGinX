@@ -105,7 +105,7 @@ public abstract class AbstractDatabaseStrategy implements DatabaseStrategy {
       try {
         Connection conn;
         conn = dataSource.getConnection();
-        return conn;
+        return CancellableConnection.wrap(conn);
       } catch (SQLException e) {
         LOGGER.error("Cannot get connection for database {}", databaseName, e);
         dataSource.close();
@@ -140,7 +140,7 @@ public abstract class AbstractDatabaseStrategy implements DatabaseStrategy {
 
       HikariDataSource newDataSource = new HikariDataSource(config);
       connectionPoolMap.put(databaseName, newDataSource);
-      return newDataSource.getConnection();
+      return CancellableConnection.wrap(newDataSource.getConnection());
     } catch (SQLException | HikariPool.PoolInitializationException e) {
       LOGGER.error("Cannot get connection for database {}", databaseName, e);
       return null;

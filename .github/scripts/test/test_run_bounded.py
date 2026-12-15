@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -15,6 +16,40 @@ spec.loader.exec_module(runner)
 
 
 class DeadlineTests(unittest.TestCase):
+    def test_nested_deadline_limits_and_propagates_the_parent_budget(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {
+                runner.PARENT_DEADLINE: str(time.time() + runner.CLEANUP_SECONDS + 8)}):
+            script = "import os; print(os.environ['IGINX_CI_DEADLINE'])"
+            code = runner.run([sys.executable, "-c", script], 3600, "nested", root=root)
+            self.assertEqual(0, code)
+            details = json.loads(next(Path(root).rglob("result.json")).read_text())
+            self.assertGreater(details["budget_seconds"], 0)
+            self.assertLessEqual(details["budget_seconds"], 8)
+            self.assertEqual(float(next(Path(root).rglob("attempt-1.log")).read_text()),
+                             details["deadline"])
+
+    def test_exhausted_parent_skips_launch_and_retries(self):
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {
+                runner.PARENT_DEADLINE: str(time.time() + 1)}), patch.object(runner.subprocess, "Popen") as launch:
+            code = runner.run([sys.executable, "-c", "pass"], 3600, "exhausted", retries=2, root=root)
+            launch.assert_not_called()
+            self.assertEqual(124, code)
+            details = json.loads(next(Path(root).rglob("result.json")).read_text())
+            self.assertEqual("budget_exhausted", details["status"])
+            self.assertEqual(0, details["budget_seconds"])
+
+    def test_child_cleans_up_while_parent_still_has_time(self):
+        parent = time.time() + runner.CLEANUP_SECONDS + 0.6
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {
+                runner.PARENT_DEADLINE: str(parent), "GITHUB_ACTIONS": "false"}):
+            code = runner.run([sys.executable, "-c", "import time; time.sleep(30)"], 3600, "nested", root=root)
+            self.assertEqual(124, code)
+            self.assertLess(time.time(), parent)
+            details = json.loads(next(Path(root).rglob("result.json")).read_text())
+            self.assertEqual("timed_out", details["status"])
+            self.assertEqual(124, details["exit_code"])
+            self.assertLessEqual(details["budget_seconds"], 0.61)
+
     def test_unicode_output_does_not_stop_draining_a_legacy_console(self):
         with tempfile.TemporaryDirectory() as root:
             # More than a pipe buffer: losing the copier must not hang the child
@@ -209,6 +244,22 @@ class DeadlineTests(unittest.TestCase):
         with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
             self.assertEqual(["mvn", "-U", "-s", "custom.xml", "test"],
                              runner.retry_command(["mvn", "-s", "custom.xml", "test"], error))
+
+    def test_import_pom_missing_from_central_retries_without_relaxing_the_gate(self):
+        error = ("[ERROR] Non-resolvable import POM: The following artifacts could not be resolved: "
+                 "io.grpc:grpc-bom:pom:1.57.2 (absent): Could not find artifact "
+                 "io.grpc:grpc-bom:pom:1.57.2 in central (https://repo.maven.apache.org/maven2) "
+                 "@ cn.edu.tsinghua:iginx:${revision}, pom.xml, line 273, column 25")
+        self.assertTrue(runner.download_failure(error))
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            retry = runner.retry_command(["mvn", "test", "-Dtest=EtcdClusterAuthIT"], error)
+        self.assertEqual(["mvn", "--settings"], retry[:2])
+        self.assertEqual(["-U", "test", "-Dtest=EtcdClusterAuthIT"], retry[3:])
+        self.assertFalse(runner.download_failure(error + "\nTests run: 1, Failures: 1"))
+        self.assertFalse(runner.download_failure(error.replace("in central", "in custom")))
+        self.assertFalse(runner.download_failure(error.replace("[ERROR]", "[INFO]")))
+        self.assertFalse(runner.download_failure(error.replace(
+            "https://repo.maven.apache.org/maven2", "https://repo.maven.apache.org.evil.invalid/maven2")))
 
     def test_missing_artifact_mirror_requires_its_exact_central_repository(self):
         diagnostics = [

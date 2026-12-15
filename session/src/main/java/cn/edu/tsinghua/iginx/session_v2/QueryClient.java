@@ -32,14 +32,30 @@ public interface QueryClient {
 
   <M> List<M> query(final Query query, final Class<M> measurementType) throws IginXException;
 
+  /**
+   * Not implemented yet: always throws {@link UnsupportedOperationException}. Use {@code
+   * cn.edu.tsinghua.iginx.session.Session#executeSql(String)} to run SQL for now.
+   */
   IginXTable query(final String query) throws IginXException;
 
   void query(final Query query, final Consumer<IginXRecord> onNext) throws IginXException;
 
+  /**
+   * Not implemented yet: always throws {@link UnsupportedOperationException}. Use {@code
+   * cn.edu.tsinghua.iginx.session.Session#executeSql(String)} to run SQL for now.
+   */
   void query(final String query, final Consumer<IginXRecord> onNext) throws IginXException;
 
+  /**
+   * Not implemented yet: always throws {@link UnsupportedOperationException}. Use {@code
+   * cn.edu.tsinghua.iginx.session.Session#executeSql(String)} to run SQL for now.
+   */
   <M> List<M> query(final String query, final Class<M> measurementType) throws IginXException;
 
+  /**
+   * Not implemented yet: always throws {@link UnsupportedOperationException}. Use {@code
+   * cn.edu.tsinghua.iginx.session.Session#executeSql(String)} to run SQL for now.
+   */
   <M> void query(final String query, final Class<M> measurementType, final Consumer<M> onNext)
       throws IginXException;
 

@@ -32,6 +32,9 @@ jobs:
                 os: ${{ fromJSON(inputs.os-matrix) }}
         runs-on: ${{ matrix.os }}
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * 30))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -92,7 +95,7 @@ jobs:
 
             - name: Run Tests
               shell: bash -el {0}
-              run: mvn test -Dtest=${{ env.FUNCTEST }} -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 1800 --label assembly-tests --retry-downloads 2 -- mvn test -Dtest=${{ env.FUNCTEST }} -DfailIfNoTests=false -P-format
 
             - name: Check Whether Logs Contains Error
               shell: bash
@@ -129,3 +132,5 @@ jobs:
             - name: Show Final Workspace Tree
               if: always() && hashFiles('final-tree.txt') != ''
               run: cat final-tree.txt
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()

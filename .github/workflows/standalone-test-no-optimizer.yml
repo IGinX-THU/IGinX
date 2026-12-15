@@ -52,6 +52,9 @@ jobs:
                 DB-name: ${{ fromJSON(inputs.db-matrix) }}
         runs-on: ${{ matrix.os }}
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * ${{ inputs.timeout-minutes }}))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -96,9 +99,6 @@ jobs:
               shell: bash -el {0}
               env:
                   METADATA_STORAGE: ${{ matrix.metadata }}
-                  # Milvus SQL classes contain 64 cases; WSL execution needs a larger
-                  # budget than a native backend. Keep finite deadlines and stacks.
-                  IGINX_TEST_CLASS_TIMEOUT: ${{ matrix.DB-name == 'VectorDB' && runner.os == 'Windows' && '1800' || '900' }}
               run: |
                   chmod +x "${GITHUB_WORKSPACE}/.github/scripts/test/test_union.sh"
                   python .github/scripts/test/run_bounded.py --timeout ${{ matrix.DB-name == 'VectorDB' && runner.os == 'Windows' && 7200 || 5400 }} --label Controller --retry-downloads 2 -- mvn test -q -Dtest=Controller -DfailIfNoTests=false -P-format
@@ -137,3 +137,5 @@ jobs:
               with:
                   name: union-no-optimizer-${{ matrix.os }}-${{ matrix.metadata }}-${{ matrix.DB-name }}-${{ matrix.java }}-${{ matrix.python-version }}
                   path: target/ci-artifacts/evidence.zip
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()

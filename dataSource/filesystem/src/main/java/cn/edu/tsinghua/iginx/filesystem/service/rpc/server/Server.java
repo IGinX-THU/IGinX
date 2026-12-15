@@ -50,7 +50,7 @@ public class Server implements AutoCloseable {
     ExecutorService executorService =
         new ThreadPoolExecutor(
             config.getMinThriftWorkerThreadNum(),
-            config.getMaxThriftWrokerThreadNum(),
+            config.getMaxThriftWorkerThreadNum(),
             60L,
             TimeUnit.SECONDS,
             new SynchronousQueue<>(),
