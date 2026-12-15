@@ -55,6 +55,10 @@ public class ExecutionMetaManager {
     return metaThreadLocal.get().values();
   }
 
+  public static void clear() {
+    metaThreadLocal.remove();
+  }
+
   /** replace placeholders in sql to actual temp table name */
   public static String replaceTableNameIgnoreCase(String sql) {
     if (getTempTableNames().isEmpty()) {

@@ -44,6 +44,7 @@ import cn.edu.tsinghua.iginx.engine.physical.task.PhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.visitor.TaskInfoVisitor;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import cn.edu.tsinghua.iginx.engine.shared.Result;
+import cn.edu.tsinghua.iginx.engine.shared.SqlControl;
 import cn.edu.tsinghua.iginx.engine.shared.constraint.ConstraintManager;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
@@ -244,6 +245,27 @@ public class StatementExecutor {
   }
 
   public void execute(RequestContext ctx) {
+    SqlControl control = ctx.getSqlControl();
+    if (control == null) {
+      executeRequest(ctx);
+      return;
+    }
+    try (SqlControl.Scope ignored = control.enter()) {
+      executeRequest(ctx);
+      control.check();
+    } catch (PhysicalException failure) {
+      ctx.setResult(
+          new Result(RpcUtils.status(StatusCode.STATEMENT_EXECUTION_ERROR, failure.getMessage())));
+    } finally {
+      if (ctx.getResult() == null
+          || (ctx.getResult().getStatus().code != RpcUtils.SUCCESS.code
+              && ctx.getResult().getStatus().code != StatusCode.PARTIAL_SUCCESS.getStatusCode()))
+        control.cancel("SQL execution failed.");
+      if (!ctx.isInheritedControl()) control.finish();
+    }
+  }
+
+  private void executeRequest(RequestContext ctx) {
     if (SecurityConfig.getInstance().isEnabled()
         && !ctx.isInternal()
         && !SessionManager.getInstance().isValidSession(ctx.getSessionId())) {
@@ -452,6 +474,7 @@ public class StatementExecutor {
     // step 1: select stage
     SelectStatement selectStatement = statement.getSelectStatement();
     RequestContext selectContext = ctx.child(selectStatement, true);
+    selectContext.inheritControl(ctx);
     process(selectContext);
     RowStream stream = selectContext.getResult().getResultStream();
 
@@ -692,6 +715,7 @@ public class StatementExecutor {
         // do the actual insert
         LOGGER.info("Inserting {} rows, {} rows completed", recordsSize, count);
         RequestContext subInsertContext = ctx.child(insertStatement, false);
+        subInsertContext.inheritControl(ctx);
         process(subInsertContext);
 
         if (!subInsertContext.getResult().getStatus().equals(RpcUtils.SUCCESS)) {
@@ -727,6 +751,7 @@ public class StatementExecutor {
     // step 1: select stage
     SelectStatement selectStatement = statement.getSubSelectStatement();
     RequestContext subSelectContext = ctx.child(selectStatement, true);
+    subSelectContext.inheritControl(ctx);
     process(subSelectContext);
 
     RowStream rowStream = subSelectContext.getResult().getResultStream();
@@ -736,6 +761,7 @@ public class StatementExecutor {
     parseOldTagsFromHeader(rowStream.getHeader(), insertStatement);
     parseInsertValuesSpecFromRowStream(statement.getKeyOffset(), rowStream, insertStatement);
     RequestContext subInsertContext = ctx.child(insertStatement, ctx.isUseStream());
+    subInsertContext.inheritControl(ctx);
     process(subInsertContext);
 
     ctx.setResult(subInsertContext.getResult());

@@ -47,6 +47,17 @@ public class MySQLPGDatabaseStrategy extends AbstractDatabaseStrategy {
   }
 
   @Override
+  public void configureDataSource(
+      com.zaxxer.hikari.HikariConfig config, String databaseName, StorageEngineMeta meta) {
+    if ("com.oceanbase.jdbc.Driver".equals(relationalMeta.getDriverClass())) {
+      // OceanBase 2.4.7.1 concatenates getTables patterns into SHOW ... LIKE literals by
+      // default. Its information_schema path binds the pattern with a PreparedStatement,
+      // preserving quotes, backslashes and JDBC wildcards in user-controlled names.
+      config.addDataSourceProperty("useInformationSchema", true);
+    }
+  }
+
+  @Override
   public String getQuotName(String name) {
     return super.getQuotName(name);
   }

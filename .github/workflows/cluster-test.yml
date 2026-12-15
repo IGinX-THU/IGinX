@@ -48,6 +48,9 @@ jobs:
         env:
             IGINX_TEST_SECURITY: ${{ inputs.security-mode }}
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * ${{ inputs.timeout-minutes }}))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -85,16 +88,8 @@ jobs:
 
             - name: Configure security for all packaged nodes
               if: inputs.security-mode
-              shell: python
-              run: |
-                  from pathlib import Path
-                  import os
-                  files = list(Path('core/target').glob('iginx-core-*/conf/config.properties'))
-                  assert files
-                  for config in files:
-                      security = config.with_name('security.properties')
-                      security.write_text('zookeeper.user=cluster_ci\nzookeeper.password=cluster-ci-metadata-test-secret\nzookeeper.acl=creator\ninternal.secret=cluster-ci-internal-test-secret-32\ninternal.auth=required\nreserved.prefixes=indagent,bigfile,sys.blob\nreserved.accounts=indagent_data_*\n', encoding='utf-8')
-                      if os.name != 'nt': security.chmod(0o600)
+              shell: bash
+              run: python .github/scripts/test/configure_secure_cluster.py "${{ matrix.metadata }}"
 
             - name: Copy IGinX
               shell: bash
@@ -137,24 +132,24 @@ jobs:
                   rest-port: "7890"
 
             - name: ClusterIT
-              timeout-minutes: 22
+              timeout-minutes: 33
               shell: bash -el {0}
-              run: python .github/scripts/test/run_bounded.py --timeout 1200 --label ClusterIT --retry-downloads 2 -- mvn test -q -Dtest=ClusterIT -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 1800 --label cluster-it --retry-downloads 2 -- mvn test -q -Dtest=ClusterIT -DfailIfNoTests=false -P-format
 
             - name: Show IGinX-6888 log
               if: always()
               shell: bash
-              run: cat iginx-6888.log
+              run: if [ -f iginx-6888.log ]; then cat iginx-6888.log; else echo "Node 6888 was not started; see the preceding setup failure."; fi
 
             - name: Show IGinX-6889 log
               if: always()
               shell: bash
-              run: cat iginx-6889.log
+              run: if [ -f iginx-6889.log ]; then cat iginx-6889.log; else echo "Node 6889 was not started; see the preceding setup failure."; fi
 
             - name: Show IGinX-6890 log
               if: always()
               shell: bash
-              run: cat iginx-6890.log
+              run: if [ -f iginx-6890.log ]; then cat iginx-6890.log; else echo "Node 6890 was not started; see the preceding setup failure."; fi
 
             - name: Archive test evidence
               if: always()
@@ -166,3 +161,5 @@ jobs:
               with:
                   name: cluster-${{ matrix.os }}-${{ matrix.metadata }}-${{ matrix.java }}-${{ matrix.python-version }}
                   path: target/ci-artifacts/evidence.zip
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()

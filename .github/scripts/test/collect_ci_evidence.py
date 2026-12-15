@@ -34,14 +34,26 @@ def files(path):
 def collect(root):
     root = Path(root).resolve()
     selected = [root / ".ci-diagnostics", root / "target/ci-diagnostics", root / "target/security-evidence",
-                root / "test/src/test/resources/testResult.txt"]
+                root / "test/src/test/resources/testResult.txt",
+                root / ".github/actions/service/etcd/etcd.log"]
     for project in [root, root / "target/security-baseline/original"]:
         if project.exists():
             for module in modules(project):
                 selected.extend([module / "target/surefire-reports", module / "target/security-acceptance"])
+    selected.extend((root / ".github/actions/service/redis").glob("*/redis.log"))
+    selected.extend((root / "neo4j_instances").glob("*/logs"))
+    selected.extend((root / "neo4j_instances").glob("*/conf/neo4j.conf"))
+    selected.extend(root.glob("neo4j*.log"))
+    selected.extend(root.glob("neo4j*.pid"))
+    for location in root.glob("influxdb2-*"):
+        selected.extend([location / "logs", location / "influxdb.log",
+                         location / "influxdb.pid"])
+        selected.extend(location.glob("influxdb_*.log"))
     selected.extend(root.glob("iginx-*.log"))
     selected.extend((root / "target/security-baseline").glob("*.log"))
     selected.extend((root / "target/security-baseline").glob("*.json"))
+    selected.extend((root / "target/security-baseline").glob("*.jsonl"))
+    selected.extend((root / "target/security-baseline").glob("*.xml"))
     for location in [root / "core/target", *root.glob("IGinX-*")]:
         selected.extend(location.glob("iginx-core-*/logs"))
     destination = root / "target/ci-artifacts/evidence.zip"

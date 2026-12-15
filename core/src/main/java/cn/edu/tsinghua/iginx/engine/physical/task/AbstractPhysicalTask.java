@@ -19,10 +19,20 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.task;
 
+import cn.edu.tsinghua.iginx.auth.SessionManager;
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
+import cn.edu.tsinghua.iginx.engine.shared.SqlControl;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.DeadlineRowStream;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
+import cn.edu.tsinghua.iginx.security.SecurityConfig;
+import cn.edu.tsinghua.iginx.sql.statement.StatementType;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -80,19 +90,83 @@ public abstract class AbstractPhysicalTask implements PhysicalTask {
 
   @Override
   public TaskExecuteResult getResult() {
+    return awaitResult(
+        watchesSession()
+            ? () -> SessionManager.getInstance().isSessionClosed(context.getSessionId())
+            : null);
+  }
+
+  TaskExecuteResult awaitResult(BooleanSupplier sessionClosed) {
+    SqlControl control = context == null ? null : context.getSqlControl();
     try {
-      this.resultLatch.await();
+      if (control != null) {
+        control.await(resultLatch, sessionClosed);
+      } else if (sessionClosed == null) {
+        resultLatch.await();
+      } else {
+        while (!resultLatch.await(100, TimeUnit.MILLISECONDS)) {
+          if (sessionClosed.getAsBoolean()) throw new PhysicalException("Session has been closed");
+        }
+      }
+    } catch (PhysicalException cancelled) {
+      return abortWait(cancelled);
     } catch (InterruptedException e) {
-      LOGGER.error("unexpected interrupted when get result: ", e);
+      if (control != null) control.cancel("SQL request interrupted.");
+      Thread.currentThread().interrupt();
+      return abortWait(new PhysicalException("Interrupted while waiting for a physical task.", e));
     }
     return result;
   }
 
+  private boolean watchesSession() {
+    return SecurityConfig.getInstance().isEnabled()
+        && context != null
+        && !context.isInternal()
+        && context.getStatement() != null
+        && context.getStatement().getType() == StatementType.SELECT;
+  }
+
+  private TaskExecuteResult abortWait(PhysicalException cause) {
+    TaskExecuteResult failure = new TaskExecuteResult(cause);
+    TaskExecuteResult pending;
+    synchronized (resultLatch) {
+      pending = result;
+      result = failure;
+      resultLatch.countDown();
+    }
+    if (pending != null) closeDiscarded(pending.getRowStream());
+    return failure;
+  }
+
   @Override
-  public void setResult(TaskExecuteResult result) {
-    this.result = result;
-    this.resultLatch.countDown();
-    this.affectRows = result.getAffectRows();
+  public void setResult(TaskExecuteResult value) {
+    if (value == null)
+      value = new TaskExecuteResult(new PhysicalException("Missing physical task result."));
+    if (context != null && context.getSqlControl() != null) {
+      // getRowStream transfers ownership. Read it once and restore the result.
+      RowStream stream = value.getRowStream();
+      value.setRowStream(
+          stream instanceof Table ? stream : DeadlineRowStream.wrap(stream, context));
+    }
+    synchronized (resultLatch) {
+      if (result == null) {
+        affectRows = value.getAffectRows();
+        result = value;
+        resultLatch.countDown();
+        return;
+      }
+      if (result == value) return;
+    }
+    closeDiscarded(value.getRowStream());
+  }
+
+  private static void closeDiscarded(RowStream stream) {
+    if (stream == null) return;
+    try {
+      stream.close();
+    } catch (Exception e) {
+      LOGGER.warn("Cannot close discarded physical result", e);
+    }
   }
 
   @Override
