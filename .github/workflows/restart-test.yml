@@ -41,6 +41,9 @@ jobs:
                 metadata: ${{ fromJSON(inputs.metadata-matrix) }}
         runs-on: ${{ matrix.os }}
         steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * ${{ inputs.timeout-minutes }}))" >> "$GITHUB_ENV"
             - uses: actions/checkout@v5
             - name: Environment dependence
               uses: ./.github/actions/dependence
@@ -73,7 +76,7 @@ jobs:
 
             - name: Install IGinX with Maven
               shell: bash
-              run: mvn clean package -DskipTests -P-format -q
+              run: python .github/scripts/test/run_bounded.py --timeout 900 --label restart-package --retry-downloads 2 -- mvn clean package -DskipTests -P-format -q
 
             - name: Copy IGinX
               shell: bash
@@ -115,7 +118,7 @@ jobs:
 
             - name: Prepare Data For IGinX-6888
               shell: bash
-              run: mvn test -q -Dtest=RestartIT#prepareDataForIGinX6888 -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 300 --label restart-prepare-6888 --retry-downloads 2 -- mvn test -q -Dtest=RestartIT#prepareDataForIGinX6888 -DfailIfNoTests=false -P-format
 
             - name: Stop IGinX-6888
               uses: ./.github/actions/iginxRunner
@@ -131,7 +134,7 @@ jobs:
 
             - name: Prepare Data For IGinX-6889
               shell: bash
-              run: mvn test -q -Dtest=RestartIT#prepareDataForIGinX6889 -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 300 --label restart-prepare-6889 --retry-downloads 2 -- mvn test -q -Dtest=RestartIT#prepareDataForIGinX6889 -DfailIfNoTests=false -P-format
 
             - name: Stop IGinX-6889
               uses: ./.github/actions/iginxRunner
@@ -144,7 +147,7 @@ jobs:
 
             - name: Test Restart IGinX-6888
               shell: bash
-              run: mvn test -q -Dtest=RestartIT#testRestartIGinX6888 -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 300 --label restart-test-6888 --retry-downloads 2 -- mvn test -q -Dtest=RestartIT#testRestartIGinX6888 -DfailIfNoTests=false -P-format
 
             - name: Stop IGinX-6888
               uses: ./.github/actions/iginxRunner
@@ -160,7 +163,7 @@ jobs:
 
             - name: Test Restart IGinX-6889
               shell: bash
-              run: mvn test -q -Dtest=RestartIT#testRestartIGinX6889 -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 300 --label restart-test-6889 --retry-downloads 2 -- mvn test -q -Dtest=RestartIT#testRestartIGinX6889 -DfailIfNoTests=false -P-format
 
             - name: Stop IGinX-6889
               uses: ./.github/actions/iginxRunner
@@ -180,7 +183,7 @@ jobs:
 
             - name: Test Restart IGinX-6888 And IGinX-6889
               shell: bash
-              run: mvn test -q -Dtest=RestartIT#testRestartIGinX6888And6889 -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 300 --label restart-test-6888-6889 --retry-downloads 2 -- mvn test -q -Dtest=RestartIT#testRestartIGinX6888And6889 -DfailIfNoTests=false -P-format
 
             - name: Show IGinX-6888 log
               if: always()
@@ -191,3 +194,5 @@ jobs:
               if: always()
               shell: bash
               run: cat iginx-6889.log
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()

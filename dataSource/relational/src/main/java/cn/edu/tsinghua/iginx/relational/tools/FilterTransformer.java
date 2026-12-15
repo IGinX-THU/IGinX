@@ -80,7 +80,8 @@ public class FilterTransformer {
   }
 
   private String toString(BoolFilter filter) {
-    return filter.isTrue() ? "true" : "false";
+    // Oracle（23ai 之前）与 Dameng 不支持布尔字面量作为条件
+    return filter.isTrue() ? "1=1" : "1=0";
   }
 
   private String toString(NotFilter filter) {

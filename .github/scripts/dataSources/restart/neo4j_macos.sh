@@ -17,7 +17,4 @@
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #
 
-port=$1
-pwd
-nohup env JAVA_HOME="./jdk17" ./neo4j_instances/$port/bin/neo4j console > neo4j$port.log 2>&1 &
-sleep 10
+exec bash .github/scripts/dataSources/startup/neo4j.sh "$1"

@@ -38,19 +38,8 @@ runs:
       shell: bash
       run: |
         for port in ${{ inputs.ports }}; do
-          while true; do
-            log_output=$(docker logs "${{ inputs.version }}-$port" 2>&1 | grep -i "DATABASE IS READY TO USE" || true)
-            if [ -z "$log_output" ]; then
-              echo "oracle service not started, retry in 10 seconds..."
-              docker logs --tail 10 ${{ inputs.version }}-$port
-              sleep 10
-            else
-              echo "oracle service started."
-              break
-            fi
-          done
+          bash .github/actions/service/oracle/wait_ready.sh "${{ inputs.version }}-$port"
         done
-        docker ps
 
     - if: runner.os == 'Windows'
       name: Start Oracle container
@@ -67,16 +56,5 @@ runs:
       shell: wsl-bash {0}
       run: |
         for port in ${{ inputs.ports }}; do
-          while true; do
-          log_output=$(docker logs "${{ inputs.version }}-$port" 2>&1 | grep -i "DATABASE IS READY TO USE" || true)
-          if [ -z "$log_output" ]; then
-            echo "${{ inputs.version }}-$port service not started, retry in 10 seconds..."
-            docker logs --tail 10 ${{ inputs.version }}-$port
-            sleep 10
-          else
-            echo "${{ inputs.version }}-$port service started."
-            break
-          fi
-          done
+          bash .github/actions/service/oracle/wait_ready.sh "${{ inputs.version }}-$port"
         done
-        docker ps

@@ -140,10 +140,20 @@ public class ETCDMetaStorage implements IMetaStorage {
   }
 
   public ETCDMetaStorage() {
-    client =
+    io.etcd.jetcd.ClientBuilder builder =
         Client.builder()
-            .endpoints(ConfigDescriptor.getInstance().getConfig().getEtcdEndpoints().split(","))
-            .build();
+            .endpoints(ConfigDescriptor.getInstance().getConfig().getEtcdEndpoints().split(","));
+    cn.edu.tsinghua.iginx.security.SecurityConfig security =
+        cn.edu.tsinghua.iginx.security.SecurityConfig.getInstance();
+    if (security.get("etcd.user") != null) {
+      builder
+          .user(
+              ByteSequence.from(security.get("etcd.user"), java.nio.charset.StandardCharsets.UTF_8))
+          .password(
+              ByteSequence.from(
+                  security.get("etcd.password"), java.nio.charset.StandardCharsets.UTF_8));
+    }
+    client = builder.build();
 
     // 注册 iginx 的监听
     this.iginxWatcher =
@@ -357,13 +367,17 @@ public class ETCDMetaStorage implements IMetaStorage {
                           userMeta =
                               JsonUtils.fromJson(
                                   event.getKeyValue().getValue().getBytes(), UserMeta.class);
-                          userChangeHook.onChange(userMeta.getUsername(), userMeta);
+                          userMeta.setRevision(event.getKeyValue().getModRevision());
+                          userMeta.setIncarnation(event.getKeyValue().getCreateRevision());
+                          userChangeHook.onChange(
+                              userMeta.getUsername(), userMeta, userMeta.getRevision());
                           break;
                         case DELETE:
                           userMeta =
                               JsonUtils.fromJson(
                                   event.getPrevKV().getValue().getBytes(), UserMeta.class);
-                          userChangeHook.onChange(userMeta.getUsername(), null);
+                          userChangeHook.onChange(
+                              userMeta.getUsername(), null, event.getKeyValue().getModRevision());
                           break;
                         default:
                           LOGGER.error("unexpected watchEvent: {}", event.getEventType());
@@ -1548,6 +1562,8 @@ public class ETCDMetaStorage implements IMetaStorage {
             .forEach(
                 e -> {
                   UserMeta user = JsonUtils.fromJson(e.getValue().getBytes(), UserMeta.class);
+                  user.setRevision(e.getModRevision());
+                  user.setIncarnation(e.getCreateRevision());
                   users.put(user.getUsername(), user);
                 });
         return new ArrayList<>(users.values());
@@ -1580,12 +1596,19 @@ public class ETCDMetaStorage implements IMetaStorage {
   public void updateUser(UserMeta userMeta) throws MetaStorageException {
     try {
       lockUser();
-      this.client
-          .getKVClient()
-          .put(
-              ByteSequence.from((USER_NODE_PREFIX + userMeta.getUsername()).getBytes()),
-              ByteSequence.from(JsonUtils.toJson(userMeta)))
-          .get();
+      io.etcd.jetcd.kv.PutResponse response =
+          this.client
+              .getKVClient()
+              .put(
+                  ByteSequence.from((USER_NODE_PREFIX + userMeta.getUsername()).getBytes()),
+                  ByteSequence.from(JsonUtils.toJson(userMeta)),
+                  PutOption.newBuilder().withPrevKV().build())
+              .get();
+      userMeta.setRevision(response.getHeader().getRevision());
+      userMeta.setIncarnation(
+          response.getPrevKv().getCreateRevision() == 0
+              ? userMeta.getRevision()
+              : response.getPrevKv().getCreateRevision());
     } catch (ExecutionException | InterruptedException e) {
       LOGGER.error("got error when add/update user: ", e);
       throw new MetaStorageException(e);
@@ -1595,18 +1618,21 @@ public class ETCDMetaStorage implements IMetaStorage {
       }
     }
     if (userChangeHook != null) {
-      userChangeHook.onChange(userMeta.getUsername(), userMeta);
+      userChangeHook.onChange(userMeta.getUsername(), userMeta, userMeta.getRevision());
     }
   }
 
   @Override
-  public void removeUser(String username) throws MetaStorageException {
+  public long removeUser(String username) throws MetaStorageException {
+    long revision;
     try {
       lockUser();
-      this.client
-          .getKVClient()
-          .delete(ByteSequence.from((USER_NODE_PREFIX + username).getBytes()))
-          .get();
+      io.etcd.jetcd.kv.DeleteResponse response =
+          this.client
+              .getKVClient()
+              .delete(ByteSequence.from((USER_NODE_PREFIX + username).getBytes()))
+              .get();
+      revision = response.getHeader().getRevision();
     } catch (ExecutionException | InterruptedException e) {
       LOGGER.error("got error when remove user: ", e);
       throw new MetaStorageException(e);
@@ -1616,8 +1642,9 @@ public class ETCDMetaStorage implements IMetaStorage {
       }
     }
     if (userChangeHook != null) {
-      userChangeHook.onChange(username, null);
+      userChangeHook.onChange(username, null, revision);
     }
+    return revision;
   }
 
   @Override
@@ -1788,26 +1815,19 @@ public class ETCDMetaStorage implements IMetaStorage {
   @Override
   public int getTimeseriesHeatCounter() throws MetaStorageException {
     try {
-      String[] tuples = STATISTICS_TIMESERIES_HEAT_COUNTER_PREFIX.split("/");
-      String lastTuple = tuples[tuples.length - 1];
-      StringBuilder newPrefix = new StringBuilder();
-      for (int i = 0; i < tuples.length - 1; i++) {
-        newPrefix.append(tuples[i]);
-      }
+      // etcd keys are byte strings, not a ZooKeeper parent/child listing.
       GetResponse response =
-          client.getKVClient().get(ByteSequence.from(newPrefix.toString().getBytes())).get();
-      if (!response.getKvs().isEmpty()) {
-        for (KeyValue kv : response.getKvs()) {
-          if (kv.getKey().toString().equals(lastTuple)) {
-            byte[] data = JsonUtils.fromJson(kv.getValue().getBytes(), byte[].class);
-            return JsonUtils.fromJson(data, Integer.class);
-          }
-        }
-      }
+          client
+              .getKVClient()
+              .get(
+                  ByteSequence.from(
+                      STATISTICS_TIMESERIES_HEAT_COUNTER_PREFIX.getBytes(StandardCharsets.UTF_8)))
+              .get();
+      if (response.getKvs().isEmpty()) return 0;
+      return JsonUtils.fromJson(response.getKvs().get(0).getValue().getBytes(), Integer.class);
     } catch (Exception e) {
       throw new MetaStorageException("encounter error when get timeseries heat counter: ", e);
     }
-    return 0;
   }
 
   @Override
@@ -1972,25 +1992,19 @@ public class ETCDMetaStorage implements IMetaStorage {
   @Override
   public int getFragmentRequestsCounter() throws MetaStorageException {
     try {
-      String[] tuples = STATISTICS_FRAGMENT_REQUESTS_COUNTER_PREFIX.split("/");
-      String lastTuple = tuples[tuples.length - 1];
-      StringBuilder newPrefix = new StringBuilder();
-      for (int i = 0; i < tuples.length - 1; i++) {
-        newPrefix.append(tuples[i]);
-      }
+      // etcd keys are byte strings, not a ZooKeeper parent/child listing.
       GetResponse response =
-          client.getKVClient().get(ByteSequence.from(newPrefix.toString().getBytes())).get();
-      if (!response.getKvs().isEmpty()) {
-        for (KeyValue kv : response.getKvs()) {
-          if (kv.getKey().toString().equals(lastTuple)) {
-            return JsonUtils.fromJson(kv.getValue().getBytes(), Integer.class);
-          }
-        }
-      }
+          client
+              .getKVClient()
+              .get(
+                  ByteSequence.from(
+                      STATISTICS_FRAGMENT_REQUESTS_COUNTER_PREFIX.getBytes(StandardCharsets.UTF_8)))
+              .get();
+      if (response.getKvs().isEmpty()) return 0;
+      return JsonUtils.fromJson(response.getKvs().get(0).getValue().getBytes(), Integer.class);
     } catch (Exception e) {
       throw new MetaStorageException("encounter error when get fragment requests counter: ", e);
     }
-    return 0;
   }
 
   @Override
@@ -2254,25 +2268,19 @@ public class ETCDMetaStorage implements IMetaStorage {
   @Override
   public int getFragmentHeatCounter() throws MetaStorageException {
     try {
-      String[] tuples = STATISTICS_FRAGMENT_HEAT_COUNTER_PREFIX.split("/");
-      String lastTuple = tuples[tuples.length - 1];
-      StringBuilder newPrefix = new StringBuilder();
-      for (int i = 0; i < tuples.length - 1; i++) {
-        newPrefix.append(tuples[i]);
-      }
+      // etcd keys are byte strings, not a ZooKeeper parent/child listing.
       GetResponse response =
-          client.getKVClient().get(ByteSequence.from(newPrefix.toString().getBytes())).get();
-      if (!response.getKvs().isEmpty()) {
-        for (KeyValue kv : response.getKvs()) {
-          if (kv.getKey().toString().equals(lastTuple)) {
-            return JsonUtils.fromJson(kv.getValue().getBytes(), Integer.class);
-          }
-        }
-      }
+          client
+              .getKVClient()
+              .get(
+                  ByteSequence.from(
+                      STATISTICS_FRAGMENT_HEAT_COUNTER_PREFIX.getBytes(StandardCharsets.UTF_8)))
+              .get();
+      if (response.getKvs().isEmpty()) return 0;
+      return JsonUtils.fromJson(response.getKvs().get(0).getValue().getBytes(), Integer.class);
     } catch (Exception e) {
       throw new MetaStorageException("encounter error when get fragment heat counter: ", e);
     }
-    return 0;
   }
 
   @Override
@@ -2287,25 +2295,18 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   private ReshardStatus getReshardStatus() throws MetaStorageException {
     try {
-      String[] tuples = RESHARD_STATUS_NODE_PREFIX.split("/");
-      String lastTuple = tuples[tuples.length - 1];
-      StringBuilder newPrefix = new StringBuilder();
-      for (int i = 0; i < tuples.length - 1; i++) {
-        newPrefix.append(tuples[i]);
-      }
+      // etcd keys are byte strings, not a ZooKeeper parent/child listing.
       GetResponse response =
-          client.getKVClient().get(ByteSequence.from(newPrefix.toString().getBytes())).get();
-      if (!response.getKvs().isEmpty()) {
-        for (KeyValue kv : response.getKvs()) {
-          if (kv.getKey().toString().equals(lastTuple)) {
-            return JsonUtils.fromJson(kv.getValue().getBytes(), ReshardStatus.class);
-          }
-        }
-      }
+          client
+              .getKVClient()
+              .get(ByteSequence.from(RESHARD_STATUS_NODE_PREFIX.getBytes(StandardCharsets.UTF_8)))
+              .get();
+      if (response.getKvs().isEmpty()) return null;
+      return JsonUtils.fromJson(
+          response.getKvs().get(0).getValue().getBytes(), ReshardStatus.class);
     } catch (Exception e) {
       throw new MetaStorageException("encounter error when get reshard status: ", e);
     }
-    return null;
   }
 
   @Override
@@ -2397,25 +2398,17 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   private int getReshardCounter() throws MetaStorageException {
     try {
-      String[] tuples = RESHARD_COUNTER_NODE_PREFIX.split("/");
-      String lastTuple = tuples[tuples.length - 1];
-      StringBuilder newPrefix = new StringBuilder();
-      for (int i = 0; i < tuples.length - 1; i++) {
-        newPrefix.append(tuples[i]);
-      }
+      // etcd keys are byte strings, not a ZooKeeper parent/child listing.
       GetResponse response =
-          client.getKVClient().get(ByteSequence.from(newPrefix.toString().getBytes())).get();
-      if (!response.getKvs().isEmpty()) {
-        for (KeyValue kv : response.getKvs()) {
-          if (kv.getKey().toString().equals(lastTuple)) {
-            return JsonUtils.fromJson(kv.getValue().getBytes(), Integer.class);
-          }
-        }
-      }
+          client
+              .getKVClient()
+              .get(ByteSequence.from(RESHARD_COUNTER_NODE_PREFIX.getBytes(StandardCharsets.UTF_8)))
+              .get();
+      if (response.getKvs().isEmpty()) return 0;
+      return JsonUtils.fromJson(response.getKvs().get(0).getValue().getBytes(), Integer.class);
     } catch (Exception e) {
       throw new MetaStorageException("encounter error when get reshard counter: ", e);
     }
-    return 0;
   }
 
   @Override
@@ -2706,25 +2699,19 @@ public class ETCDMetaStorage implements IMetaStorage {
   @Override
   public long getMaxActiveEndKeyStatistics() throws MetaStorageException {
     try {
-      String[] tuples = MAX_ACTIVE_END_TIME_STATISTICS_NODE.split("/");
-      String lastTuple = tuples[tuples.length - 1];
-      StringBuilder newPrefix = new StringBuilder();
-      for (int i = 0; i < tuples.length - 1; i++) {
-        newPrefix.append(tuples[i]);
-      }
+      // etcd keys are byte strings, not a ZooKeeper parent/child listing.
       GetResponse response =
-          client.getKVClient().get(ByteSequence.from(newPrefix.toString().getBytes())).get();
-      if (!response.getKvs().isEmpty()) {
-        for (KeyValue kv : response.getKvs()) {
-          if (kv.getKey().toString().equals(lastTuple)) {
-            return JsonUtils.fromJson(kv.getValue().getBytes(), Integer.class);
-          }
-        }
-      }
+          client
+              .getKVClient()
+              .get(
+                  ByteSequence.from(
+                      MAX_ACTIVE_END_TIME_STATISTICS_NODE.getBytes(StandardCharsets.UTF_8)))
+              .get();
+      if (response.getKvs().isEmpty()) return 0L;
+      return JsonUtils.fromJson(response.getKvs().get(0).getValue().getBytes(), Long.class);
     } catch (Exception e) {
       throw new MetaStorageException("encounter error when get max active end time: ", e);
     }
-    return 0;
   }
 
   @Override
