@@ -20,10 +20,14 @@
 package cn.edu.tsinghua.iginx.engine.logical.utils;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertSame;
 
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
+import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.FilterType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.KeyFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.NotFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
@@ -277,5 +281,33 @@ public class LogicalFilterUtilsTest {
         "True",
         LogicalFilterUtils.getSubFilterFromFragment(filter, new ColumnsInterval("root.h", "root.z"))
             .toString());
+  }
+
+  /** 只支持 = 的数据源：NOT(s = 'hello') 消除 NOT 后是 s != 'hello'，应改写为 true，且不修改传入的 filter。 */
+  @Test
+  public void testSuperSetPushDownIfMatchRemovesNotFirst() {
+    Filter filter = new NotFilter(new ValueFilter("t.s", Op.E, new Value("hello")));
+    Filter original = filter.copy();
+    Filter result =
+        LogicalFilterUtils.superSetPushDownIfMatch(filter, LogicalFilterUtilsTest::isNotEqual);
+    assertEquals(new BoolFilter(true), result);
+    assertEquals(original, filter);
+  }
+
+  /** 条件全部可以下推时原样返回传入的 filter。 */
+  @Test
+  public void testSuperSetPushDownIfMatchKeepsSupportedFilter() {
+    Filter filter =
+        new AndFilter(
+            Arrays.asList(
+                new ValueFilter("t.s", Op.E, new Value("hello")),
+                new NotFilter(new ValueFilter("t.s", Op.NE, new Value("world")))));
+    assertSame(
+        filter,
+        LogicalFilterUtils.superSetPushDownIfMatch(filter, LogicalFilterUtilsTest::isNotEqual));
+  }
+
+  private static boolean isNotEqual(Filter filter) {
+    return filter.getType() == FilterType.Value && ((ValueFilter) filter).getOp() != Op.E;
   }
 }

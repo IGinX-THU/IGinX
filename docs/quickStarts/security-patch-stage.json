@@ -1,19 +1,39 @@
 {
-  "stage": 2,
+  "stage": 8,
   "classes": [
     "ClusterRegressionAcceptanceIT",
     "CodeRegistrationIT",
+    "EtcdAuthIT",
+    "EtcdClusterAuthIT",
+    "FsEngineAuthIT",
+    "InternalAuthTest",
+    "InternalRequestIT",
+    "MqttLegacyIT",
+    "MqttSecurityAcceptanceIT",
+    "NaivePolicyReplicaTest",
     "PermissionMatrixIT",
+    "ReplicaNumIT",
+    "ReservedPrefixAcceptanceIT",
+    "RestSecurityAcceptanceIT",
     "RootPasswordIT",
     "SecurityConfigAcceptanceIT",
+    "SecurityPortTest",
     "SecurityConfigTest",
     "SessionManagerTest",
+    "ResultResponseTest",
     "SessionRevokeAcceptanceIT",
     "SqlSecurityAcceptanceIT",
     "StartupScriptIT",
     "StatementAuthTableTest",
     "UploadRegistryTest",
-    "UserChangeTrackerTest"
+    "ZkAclTest",
+    "ZkRollingMigrationIT",
+    "ZkSecurityAcceptanceIT",
+    "UserChangeTrackerTest",
+    "ZooKeeperMembershipTest",
+    "MemTableQueueNotificationTest",
+    "PhysicalTaskCancellationTest",
+    "InFlightRevocationAcceptanceIT"
   ],
-  "notes": "Cumulative chapter-10 PR. Deferred scenario methods are explicit in security-test-matrix.json."
+  "notes": "PR 0-8 are cumulative. Earlier PRs enumerate deferred tests in the coverage matrix; stage 8 requires all 48 IDs."
 }

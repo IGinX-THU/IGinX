@@ -22,6 +22,7 @@ package cn.edu.tsinghua.iginx.filesystem.security;
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
 import static org.junit.Assert.*;
 
+import cn.edu.tsinghua.iginx.filesystem.service.rpc.InternalAuth;
 import cn.edu.tsinghua.iginx.filesystem.thrift.*;
 import cn.edu.tsinghua.iginx.thrift.*;
 import java.util.*;
@@ -32,25 +33,6 @@ import org.apache.thrift.transport.TSocket;
 final class ClusterTestFixture {
   static void start(SecurityTestEnvironment env, int replicas, String security, int engines)
       throws Exception {
-    // Migration fixtures preserve existing replica metadata; first-start behavior is tested by PR
-    // 8.
-    if (replicas > 0) {
-      org.apache.curator.framework.CuratorFramework client =
-          org.apache.curator.framework.CuratorFrameworkFactory.newClient(
-              "127.0.0.1:" + env.factory.getLocalPort(),
-              new org.apache.curator.retry.RetryOneTime(100));
-      client.start();
-      try {
-        client.blockUntilConnected(10, TimeUnit.SECONDS);
-        client
-            .create()
-            .forPath(
-                "/replicaNum",
-                Integer.toString(replicas).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-      } finally {
-        client.close();
-      }
-    }
     for (int i = 0; i < 3; i++) {
       SecurityTestEnvironment.Node n = env.node(replicas, security);
       if (i >= engines)
@@ -137,14 +119,63 @@ final class ClusterTestFixture {
       socket.open();
       FileSystemRpc.Client client = new FileSystemRpc.Client(new TBinaryProtocol(socket));
       RawPrefix prefix = new RawPrefix().setPrefix("");
+      prefix.setCredential(InternalAuth.sign(secret, "getUnits", prefix));
       Map<DataUnit, RawDataSet> result = new HashMap<>();
       for (DataUnit unit : client.getUnits(prefix).keySet()) {
         if (unit.dummy) continue;
         RawDataTarget target = new RawDataTarget().setPatterns(Arrays.asList("*"));
         RawAggregate aggregate = new RawAggregate();
+        target.setCredential(InternalAuth.sign(secret, "query", unit, target, aggregate));
         result.put(unit, client.query(unit, target, aggregate));
       }
       return result;
+    }
+  }
+
+  static void rejectRaw(SecurityTestEnvironment.Node node) throws Exception {
+    Map<DataUnit, RawDataSet> before = physical(node, SECRET);
+    try (TSocket socket = new TSocket("127.0.0.1", node.filesystem, 5000)) {
+      socket.open();
+      FileSystemRpc.Client client = new FileSystemRpc.Client(new TBinaryProtocol(socket));
+      for (String credential : Arrays.asList(null, "incorrect-credential"))
+        for (int method = 0; method < 4; method++) {
+          DataUnit unit =
+              before.isEmpty()
+                  ? new DataUnit(false).setName("test")
+                  : before.keySet().iterator().next();
+          RawPrefix prefix = new RawPrefix().setPrefix("").setCredential(credential);
+          RawDataTarget target =
+              new RawDataTarget().setPatterns(Arrays.asList("*")).setCredential(credential);
+          RawInserted inserted =
+              new RawInserted()
+                  .setPatterns(Collections.emptyList())
+                  .setTagsList(Collections.emptyList())
+                  .setKeys(new byte[0])
+                  .setValuesList(Collections.emptyList())
+                  .setBitmapList(Collections.emptyList())
+                  .setDataTypeList(Collections.emptyList())
+                  .setRawDataType("Row")
+                  .setCredential(credential);
+          try {
+            switch (method) {
+              case 0:
+                client.getUnits(prefix);
+                break;
+              case 1:
+                client.query(unit, target, new RawAggregate());
+                break;
+              case 2:
+                client.insert(unit, inserted);
+                break;
+              default:
+                client.delete(unit, target);
+            }
+            fail("Unauthenticated FileSystem method " + method + " accepted");
+          } catch (RpcException expected) {
+            assertTrue(expected.getMessage(), expected.getMessage().contains("authentication"));
+          }
+          assertEquals(before, physical(node, SECRET));
+        }
     }
   }
 }

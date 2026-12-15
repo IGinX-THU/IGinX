@@ -1,0 +1,213 @@
+/*
+ * IGinX - the polystore system with high performance
+ * Copyright (C) Tsinghua University
+ * TSIGinX@gmail.com
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+ */
+package cn.edu.tsinghua.iginx.filesystem.security;
+
+import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
+import static org.junit.Assert.*;
+
+import cn.edu.tsinghua.iginx.thrift.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.*;
+import org.junit.Test;
+
+/** Hold real storage work until the ORIGINAL calls have returned cancellation, on every node. */
+public class InFlightRevocationAcceptanceIT {
+  static void marker(Path path) throws Exception {
+    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (!Files.exists(path) && System.nanoTime() < end) Thread.sleep(5);
+    assertTrue("Missing query barrier " + path, Files.exists(path));
+  }
+
+  @Test(timeout = 360000)
+  public void igt30_threeNodesOriginalCallsCancelBeforeStorageRelease() throws Exception {
+    try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
+      AuthenticatedClusterFixture cluster = new AuthenticatedClusterFixture(env);
+      for (int i = 0; i < 3; i++) {
+        SecurityTestEnvironment.Node node = cluster.node(0);
+        node.mainClass = RestRevocationNode.class.getName();
+        node.start();
+        marker(node.home.resolve("rest-revocation-ready"));
+        if (i == 0) node.admin.execute(ReplicaNumIT.batch("inflight", 10000));
+      }
+      ClusterTestFixture.waitForCluster(env.nodes.get(0), 3, 3);
+      SecurityTestEnvironment.Node first = env.nodes.get(0);
+      first.user("u", AuthType.Read, AuthType.Write);
+      first.user("v", AuthType.Read);
+      List<Connection> sessions = new ArrayList<>();
+      List<Connection> unaffected = new ArrayList<>();
+      for (SecurityTestEnvironment.Node node : env.nodes) {
+        for (int s = 0; s < 2; s++) sessions.add(node.raw());
+        Connection other = node.raw();
+        SessionRevokeAcceptanceIT.relogin(other, "v", "password");
+        unaffected.add(other);
+      }
+      List<String> evidence = new ArrayList<>();
+      evidence.add("backend,round,change,node,session,status,latency_ms,storage_released");
+      ExecutorService callers = Executors.newFixedThreadPool(6);
+      List<Set<String>> initialThreads = new ArrayList<>();
+      String password = "password";
+      try {
+        for (int round = -2; round < 20; round++) {
+          for (String change : Arrays.asList("GRANT", "ALTER", "DROP")) {
+            for (SecurityTestEnvironment.Node node : env.nodes) {
+              long restored = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+              while (!node.admin
+                  .client
+                  .getUser(new GetUserReq(node.admin.id).setUsernames(Arrays.asList("u")))
+                  .auths
+                  .equals(Arrays.asList(EnumSet.of(AuthType.Read, AuthType.Write)))) {
+                assertTrue("Restored permissions did not propagate", System.nanoTime() < restored);
+                Thread.sleep(20);
+              }
+            }
+            for (Connection c : sessions) SessionRevokeAcceptanceIT.relogin(c, "u", password);
+            if (round == 0 && change.equals("GRANT"))
+              for (SecurityTestEnvironment.Node node : env.nodes) {
+                initialThreads.add(node.workerThreadNames());
+                Files.write(
+                    node.home.resolve("inflight-workers-before.txt"),
+                    node.workerThreadNames(),
+                    StandardCharsets.UTF_8);
+              }
+            List<Path> barriers = new ArrayList<>();
+            List<Future<ExecuteSqlResp>> queries = new ArrayList<>();
+            try {
+              for (SecurityTestEnvironment.Node node : env.nodes) {
+                Path barrier =
+                    Files.createDirectory(node.home.resolve("inflight-" + round + "-" + change));
+                barriers.add(barrier);
+                Path next = node.home.resolve("rest-revocation-next");
+                Files.write(
+                    next, barrier.getFileName().toString().getBytes(StandardCharsets.UTF_8));
+                Files.move(
+                    next,
+                    node.home.resolve("rest-revocation-command"),
+                    StandardCopyOption.ATOMIC_MOVE);
+                marker(barrier.resolve("armed"));
+              }
+              // One physical scan per call. Wait for each new arrival before starting the next.
+              for (Connection c : sessions) {
+                queries.add(callers.submit(() -> c.sql("SELECT * FROM inflight;")));
+                long ready = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (entered(barriers) < queries.size() && System.nanoTime() < ready)
+                  Thread.sleep(5);
+                assertTrue(
+                    "The original request never entered storage",
+                    entered(barriers) >= queries.size());
+              }
+              for (Future<?> query : queries)
+                assertFalse("Query finished before revocation", query.isDone());
+              long start = System.nanoTime();
+              // Rotate the updating node; the other two must learn the change through metadata.
+              Connection admin = env.nodes.get((round + 2) % 3).admin;
+              if (change.equals("GRANT")) admin.execute("GRANT READ TO USER u;");
+              else if (change.equals("ALTER")) {
+                password = "inflight" + (round + 2);
+                admin.execute("ALTER USER u IDENTIFIED BY " + password + ";");
+              } else admin.execute("DROP USER u;");
+              for (int i = 0; i < queries.size(); i++) {
+                long remaining = TimeUnit.SECONDS.toNanos(5) - (System.nanoTime() - start);
+                assertTrue("Revocation deadline exceeded", remaining > 0);
+                ExecuteSqlResp result = queries.get(i).get(remaining, TimeUnit.NANOSECONDS);
+                assertEquals(result.status.toString(), 401, result.status.code);
+                assertTrue(
+                    result.status.toString(),
+                    result.status.message.contains("Session has been closed"));
+                long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+                assertTrue(elapsed < 5000);
+                for (Path barrier : barriers) assertFalse(Files.exists(barrier.resolve("release")));
+                if (round >= 0)
+                  evidence.add(
+                      cluster.backend
+                          + ","
+                          + round
+                          + ","
+                          + change
+                          + ","
+                          + i / 2
+                          + ","
+                          + i % 2
+                          + ",401,"
+                          + elapsed
+                          + ",false");
+              }
+            } finally {
+              for (Path barrier : barriers) Files.write(barrier.resolve("release"), new byte[0]);
+              for (Path barrier : barriers) marker(barrier.resolve("finished"));
+            }
+            for (Connection c : sessions) denied(c.sql("SELECT * FROM inflight;").status);
+            for (Connection c : unaffected)
+              assertEquals(
+                  10000, c.execute("SELECT * FROM inflight;").queryDataSet.valuesList.size());
+            if (change.equals("DROP")) {
+              first.user("u", AuthType.Read, AuthType.Write);
+              password = "password";
+            } else first.admin.execute("GRANT READ, WRITE TO USER u;");
+          }
+        }
+        assertEquals(361, evidence.size());
+        Files.write(
+            env.directory.resolve("igt30-original-calls-" + cluster.backend + ".csv"),
+            evidence,
+            StandardCharsets.UTF_8);
+      } finally {
+        callers.shutdownNow();
+        assertTrue(callers.awaitTermination(10, TimeUnit.SECONDS));
+      }
+      long retirement = System.nanoTime() + TimeUnit.SECONDS.toNanos(70);
+      for (int i = 0; i < 3; i++) {
+        Set<String> added;
+        do {
+          added = env.nodes.get(i).workerThreadNames();
+          added.removeAll(initialThreads.get(i));
+          if (added.isEmpty()) break;
+          Thread.sleep(200);
+        } while (System.nanoTime() < retirement);
+        Files.write(
+            env.directory.resolve("inflight-workers-after-" + i + ".txt"),
+            env.nodes.get(i).workerThreadNames(),
+            StandardCharsets.UTF_8);
+        assertTrue("Unreleased query workers " + added, added.isEmpty());
+      }
+      Path pointer =
+          projectRoot()
+              .resolve("target/security-evidence/igt30-inflight-" + cluster.backend + ".json");
+      Files.createDirectories(pointer.getParent());
+      Map<String, Object> proof = new TreeMap<>();
+      proof.put("backend", cluster.backend);
+      proof.put(
+          "csv",
+          env.directory.resolve("igt30-original-calls-" + cluster.backend + ".csv").toString());
+      proof.put("workers_reclaimed", true);
+      Files.write(pointer, cn.edu.tsinghua.iginx.utils.JsonUtils.toJson(proof));
+    }
+  }
+
+  private static long entered(List<Path> barriers) throws Exception {
+    long count = 0;
+    for (Path barrier : barriers)
+      try (java.util.stream.Stream<Path> paths = Files.list(barrier)) {
+        count += paths.filter(p -> p.getFileName().toString().startsWith("entered-")).count();
+      }
+    return count;
+  }
+}

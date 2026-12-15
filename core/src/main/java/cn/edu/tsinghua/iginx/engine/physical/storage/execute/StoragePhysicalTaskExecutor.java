@@ -34,6 +34,7 @@ import cn.edu.tsinghua.iginx.engine.physical.storage.IStorage;
 import cn.edu.tsinghua.iginx.engine.physical.storage.StorageManager;
 import cn.edu.tsinghua.iginx.engine.physical.storage.domain.Column;
 import cn.edu.tsinghua.iginx.engine.physical.storage.domain.DataArea;
+import cn.edu.tsinghua.iginx.engine.physical.storage.execute.pushdown.strategy.NoPushDownStrategy;
 import cn.edu.tsinghua.iginx.engine.physical.storage.execute.pushdown.strategy.PushDownStrategy;
 import cn.edu.tsinghua.iginx.engine.physical.storage.execute.pushdown.strategy.PushDownStrategyFactory;
 import cn.edu.tsinghua.iginx.engine.physical.storage.execute.stream.ShowColumnsRowStream;
@@ -42,8 +43,9 @@ import cn.edu.tsinghua.iginx.engine.physical.task.GlobalPhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.MemoryPhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.StoragePhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.TaskExecuteResult;
-import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
+import cn.edu.tsinghua.iginx.engine.shared.SqlControl;
 import cn.edu.tsinghua.iginx.engine.shared.operator.*;
+import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.metadata.DefaultMetaManager;
 import cn.edu.tsinghua.iginx.metadata.IMetaManager;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
@@ -142,6 +144,11 @@ public class StoragePhysicalTaskExecutor {
       boolean hasInitialized = p != null;
       while (true) {
         StoragePhysicalTask task = taskQueue.getTask();
+        SqlControl control = task.getContext() == null ? null : task.getContext().getSqlControl();
+        if (control != null && control.getCancellation() != null) {
+          task.setResult(new TaskExecuteResult(new PhysicalException(control.getCancellation())));
+          continue;
+        }
         task.setStorageUnit(id);
         task.setDummyStorageUnit(isDummy);
 
@@ -166,8 +173,9 @@ public class StoragePhysicalTaskExecutor {
             // 重连失败，尝试更换为副本中的数据
             if (!hasInitialized) {
               boolean foundAvailableStorage = false;
+              task.recordReadFailure(storageUnit);
               for (StorageUnitMeta replica : replicas) {
-                if (replica.getId().equals(storageUnit)) {
+                if (task.hasReadFailure(replica.getId())) {
                   continue;
                 }
                 long replicaId = replica.getStorageEngineId();
@@ -239,9 +247,10 @@ public class StoragePhysicalTaskExecutor {
         }
 
         if (!task.getContext().isInternal() && isCancelled(task.getSessionId())) {
+          if (control != null) control.cancel("SQL session closed.");
           task.setResult(new TaskExecuteResult(new PhysicalException("Session has been closed")));
           executeParentTaskIfNeed(task);
-          LOGGER.warn("StoragePhysicalTask was cancelled because its session was closed.");
+          LOGGER.warn("StoragePhysicalTask[sessionId={}] is cancelled.", task.getSessionId());
           continue;
         }
 
@@ -264,7 +273,7 @@ public class StoragePhysicalTaskExecutor {
     TaskExecuteResult result = null;
     long taskId = System.nanoTime();
     long startTime = System.currentTimeMillis();
-    try {
+    try (SqlControl.Scope ignored = SqlControl.enter(task.getContext())) {
       if (!task.getContext().isInternal() && isCancelled(task.getSessionId())) {
         throw new PhysicalException("Session has been closed");
       }
@@ -275,7 +284,15 @@ public class StoragePhysicalTaskExecutor {
         case Project:
           Project project = (Project) op;
           if (project.getPatterns().isEmpty()) {
-            result = new TaskExecuteResult(new EmptyRowStream());
+            result =
+                new NoPushDownStrategy()
+                    .execute(
+                        project,
+                        operators,
+                        dataArea,
+                        pair.k,
+                        isDummyStorageUnit,
+                        task.getContext());
             break;
           }
           PushDownStrategy strategy =
@@ -288,12 +305,21 @@ public class StoragePhysicalTaskExecutor {
           result = pair.k.executeInsert((Insert) op, dataArea);
           break;
         case Delete:
-          result = pair.k.executeDelete((Delete) op, dataArea);
+          result =
+              ((Delete) op).getPatterns().isEmpty()
+                  ? new TaskExecuteResult(new EmptyRowStream())
+                  : pair.k.executeDelete((Delete) op, dataArea);
           break;
         default:
           result = new TaskExecuteResult(new UnsupportedPhysicalTaskException());
       }
     } catch (Exception e) {
+      // A connected engine can fail after initialization. Retry read-only tasks on each
+      // remaining replica once; never replay a write or bypass an authorization failure.
+      if (op.getType() == OperatorType.Project
+          && !task.isDummyStorageUnit()
+          && isConnectionFailure(e)
+          && retryReadReplica(task, storageUnit)) return;
       LOGGER.error("execute task error: ", e);
       result = new TaskExecuteResult(new PhysicalException(e));
     }
@@ -312,7 +338,10 @@ public class StoragePhysicalTaskExecutor {
 
     executeParentTaskIfNeed(task);
 
-    if (task.isNeedBroadcasting()) { // 需要传播
+    if (task.isNeedBroadcasting()
+        && (task.getContext() == null
+            || task.getContext().getSqlControl() == null
+            || task.getContext().getSqlControl().getCancellation() == null)) { // 需要传播
       PhysicalException exception = result.getException();
       if (exception != null) {
         LOGGER.error(
@@ -377,6 +406,31 @@ public class StoragePhysicalTaskExecutor {
     return null;
   }
 
+  private boolean retryReadReplica(StoragePhysicalTask task, String failedUnit) {
+    task.recordReadFailure(failedUnit);
+    StorageUnitMeta master = task.getTargetFragment().getMasterStorageUnit();
+    List<StorageUnitMeta> replicas = new ArrayList<>(master.getReplicas());
+    replicas.add(master);
+    for (StorageUnitMeta replica : replicas) {
+      StoragePhysicalTaskQueue queue = storageTaskQueues.get(replica.getId());
+      if (queue != null && !task.hasReadFailure(replica.getId())) {
+        queue.addTask(task);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean isConnectionFailure(Throwable error) {
+    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+      if (cause instanceof org.apache.thrift.transport.TTransportException
+          || cause instanceof java.net.SocketException
+          || cause instanceof java.net.SocketTimeoutException
+          || cause instanceof UnconnectedStorageException) return true;
+    }
+    return false;
+  }
+
   private boolean isCancelled(long sessionId) {
     if (sessionId == 0) { // empty ctx
       return false;
@@ -401,9 +455,10 @@ public class StoragePhysicalTaskExecutor {
       case ShowColumns:
         long startTime = System.currentTimeMillis();
         TaskExecuteResult result = null;
-        try {
+        try (SqlControl.Scope ignored = SqlControl.enter(task.getContext())) {
           result = executeShowColumns((ShowColumns) task.getOperator());
         } catch (PhysicalException e) {
+          result = new TaskExecuteResult(e);
           LOGGER.error("unexpected exception during execute show columns", e);
         }
         long span = System.currentTimeMillis() - startTime;
@@ -424,22 +479,33 @@ public class StoragePhysicalTaskExecutor {
   }
 
   public TaskExecuteResult executeShowColumns(ShowColumns showColumns) throws PhysicalException {
+    return new TaskExecuteResult(new ShowColumnsRowStream(iterateColumns(showColumns)));
+  }
+
+  public Iterator<Column> iterateColumns(ShowColumns showColumns) throws PhysicalException {
+    if (showColumns.isEmptyResult()) {
+      return Collections.<Column>emptyList().iterator();
+    }
     List<StorageEngineMeta> storageEngineList = metaManager.getStorageEngineList();
     List<Flowable<Column>> allStreams = new ArrayList<>();
 
-    for (StorageEngineMeta meta : storageEngineList) {
-      Pair<IStorage, ThreadPoolExecutor> pair = storageManager.getStorage(meta.getId());
-      if (pair == null || pair.k == null) {
-        continue;
+    if (ConfigDescriptor.getInstance().getConfig().getReplicaNum() > 0) {
+      allStreams.add(Flowable.fromIterable(readReplicatedColumns(showColumns, storageEngineList)));
+    } else
+      for (StorageEngineMeta meta : storageEngineList) {
+        Pair<IStorage, ThreadPoolExecutor> pair = storageManager.getStorage(meta.getId());
+        if (pair == null || pair.k == null) {
+          continue;
+        }
+        IStorage storage = pair.k;
+        ThreadPoolExecutor executor = pair.v;
+
+        Flowable<Column> stream =
+            getColumnsFromStorage(showColumns, meta, storage)
+                .subscribeOn(Schedulers.from(executor));
+
+        allStreams.add(stream);
       }
-      IStorage storage = pair.k;
-      ThreadPoolExecutor executor = pair.v;
-
-      Flowable<Column> stream =
-          getColumnsFromStorage(showColumns, meta, storage).subscribeOn(Schedulers.from(executor));
-
-      allStreams.add(stream);
-    }
 
     Flowable<Column> columnStream =
         Flowable.merge(allStreams, 20).distinct(Column::getPhysicalPath);
@@ -452,8 +518,59 @@ public class StoragePhysicalTaskExecutor {
     if (limit < Integer.MAX_VALUE) {
       columnStream = columnStream.take(limit);
     }
-    RowStream stream = new ShowColumnsRowStream(columnStream.blockingIterable().iterator());
-    return new TaskExecuteResult(stream);
+    return columnStream.blockingIterable().iterator();
+  }
+
+  private List<Column> readReplicatedColumns(ShowColumns show, List<StorageEngineMeta> engines)
+      throws PhysicalException {
+    Map<StorageEngineMeta, Throwable> failures = new ConcurrentHashMap<>();
+    Set<Long> completed = ConcurrentHashMap.newKeySet();
+    List<Flowable<Column>> streams = new ArrayList<>();
+    for (StorageEngineMeta engine : engines) {
+      Pair<IStorage, ThreadPoolExecutor> storage = storageManager.getStorage(engine.getId());
+      if (storage == null || storage.k == null) {
+        failures.put(engine, new IllegalStateException("Storage is unavailable"));
+        continue;
+      }
+      streams.add(
+          Flowable.<Column>defer(() -> getColumnsFromStorage(show, engine, storage.k))
+              .doOnComplete(() -> completed.add(engine.getId()))
+              .onErrorResumeNext(
+                  error -> {
+                    if (!isConnectionFailure(error)) return Flowable.error(error);
+                    failures.put(engine, error);
+                    return Flowable.empty();
+                  })
+              .subscribeOn(Schedulers.from(storage.v)));
+    }
+    List<Column> columns;
+    try {
+      columns = Flowable.merge(streams, 20).toList().blockingGet();
+    } catch (RuntimeException error) {
+      throw new PhysicalException(error);
+    }
+    // Validate coverage before pagination. Never return a partial schema when a failed engine
+    // holds unreplicated history or when every copy of any storage unit is unavailable.
+    for (Map.Entry<StorageEngineMeta, Throwable> failure : failures.entrySet()) {
+      if (!hasReadableColumnReplica(failure.getKey(), completed))
+        throw new PhysicalException(failure.getValue());
+    }
+    return columns;
+  }
+
+  private boolean hasReadableColumnReplica(StorageEngineMeta failed, Set<Long> completed) {
+    if (failed.isHasData()) return false;
+    for (StorageUnitMeta unit : metaManager.getStorageUnits()) {
+      if (unit.getStorageEngineId() != failed.getId()) continue;
+      if (unit.isDummy()) return false;
+      StorageUnitMeta master =
+          unit.isMaster() ? unit : metaManager.getStorageUnit(unit.getMasterId());
+      if (master == null) return false;
+      if (!completed.contains(master.getStorageEngineId())
+          && master.getReplicas().stream()
+              .noneMatch(replica -> completed.contains(replica.getStorageEngineId()))) return false;
+    }
+    return true;
   }
 
   private Flowable<Column> getColumnsFromStorage(
