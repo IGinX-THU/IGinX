@@ -30,11 +30,13 @@ import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.relational.datatype.transformer.IDataTypeTransformer;
 import cn.edu.tsinghua.iginx.relational.exception.RelationalTaskExecuteFailureException;
 import cn.edu.tsinghua.iginx.relational.meta.AbstractRelationalMeta;
+import cn.edu.tsinghua.iginx.relational.tools.BinaryShadowUtils;
 import cn.edu.tsinghua.iginx.relational.tools.ColumnField;
 import cn.edu.tsinghua.iginx.relational.tools.SqlStringUtils;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.utils.StringUtils;
+import java.io.ByteArrayInputStream;
 import java.sql.*;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -182,7 +184,7 @@ public abstract class AbstractDatabaseStrategyWithoutUpsert extends AbstractData
                       columnField.getColumnType(),
                       columnField.getColumnSize(),
                       columnField.getDecimalDigits());
-              setValue(insertStmt, j + 2, vals[j + 1], dataType);
+              setColumnValue(insertStmt, j + 2, parts[j], vals[j + 1], dataType);
             }
             insertStmt.addBatch();
             if (i > 0 && i % 500 == 0) {
@@ -221,7 +223,7 @@ public abstract class AbstractDatabaseStrategyWithoutUpsert extends AbstractData
                       columnField.getColumnType(),
                       columnField.getColumnSize(),
                       columnField.getDecimalDigits());
-              setValue(updateStmt, j + 1, vals[j + 1], dataType);
+              setColumnValue(updateStmt, j + 1, parts[j], vals[j + 1], dataType);
             }
             updateStmt.setString(parts.length + 1, vals[0]); // Where Key = ?
             updateStmt.addBatch();
@@ -249,6 +251,21 @@ public abstract class AbstractDatabaseStrategyWithoutUpsert extends AbstractData
       return getQuotName(tableName);
     }
     return getQuotName(databaseName + GlobalConstant.DOT + tableName);
+  }
+
+  /** 给 PreparedStatement 的一个参数绑定写入值。普通列按 IGinX 类型绑定；影子列的值是十六进制字面量，先还原成字节再按字节流绑定。 */
+  private void setColumnValue(
+      PreparedStatement stmt, int index, String columnName, String value, DataType type)
+      throws SQLException {
+    if (!BinaryShadowUtils.isShadow(columnName)) {
+      setValue(stmt, index, value, type);
+    } else if (value.equals("null")) {
+      stmt.setNull(index, Types.BLOB);
+    } else {
+      // Oracle 批量执行时 setBytes 超过 2000 / 4000 字节会按 RAW 绑定而报错，流式绑定没有这个限制
+      byte[] bytes = BinaryShadowUtils.fromHex(value.substring(1, value.length() - 1));
+      stmt.setBinaryStream(index, new ByteArrayInputStream(bytes), bytes.length);
+    }
   }
 
   protected void setValue(PreparedStatement stmt, int index, String value, DataType type)

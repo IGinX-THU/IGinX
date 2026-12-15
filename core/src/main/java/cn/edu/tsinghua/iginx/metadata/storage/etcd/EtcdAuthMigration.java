@@ -87,16 +87,29 @@ public final class EtcdAuthMigration {
             System.err.println("etcd authentication is not enabled");
             result = 1;
           } catch (Exception e) {
-            io.grpc.Status.Code code =
-                io.grpc.Status.fromThrowable(e.getCause() == null ? e : e.getCause()).getCode();
+            io.grpc.Status status = io.grpc.Status.fromThrowable(e);
+            io.grpc.Status.Code code = status.getCode();
+            // etcd 3.5.13 reports an anonymous KV request as ErrUserEmpty, mapped to
+            // INVALID_ARGUMENT. Accept only that exact authentication rejection;
+            // other invalid arguments, connection failures and timeouts still fail check.
             if (code != io.grpc.Status.Code.PERMISSION_DENIED
-                && code != io.grpc.Status.Code.UNAUTHENTICATED) throw e;
+                && code != io.grpc.Status.Code.UNAUTHENTICATED
+                && !(code == io.grpc.Status.Code.INVALID_ARGUMENT
+                    && "etcdserver: user name is empty".equals(status.getDescription()))) throw e;
           }
         }
+        if (result == 0)
+          System.out.println("etcd metadata permissions and authentication verified");
       }
     } catch (Exception e) {
       result = 1;
-      System.err.println("etcd authentication command failed: " + e.getClass().getSimpleName());
+      // Do not print exception descriptions: authentication failures may contain credentials.
+      System.err.println(
+          "etcd authentication command failed: "
+              + e.getClass().getSimpleName()
+              + " (gRPC "
+              + io.grpc.Status.fromThrowable(e).getCode()
+              + ")");
     }
     System.exit(result);
   }

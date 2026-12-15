@@ -20,6 +20,8 @@
 
 set -e
 
+source "$(dirname "${BASH_SOURCE[0]}")/wait_influxdb.sh"
+
 if [ $# -lt 1 ]; then
   exit 0
 fi
@@ -43,20 +45,9 @@ redirect="-RedirectStandardOutput 'influxdb2-2.0.7-windows-amd64/logs/db.log' -R
 
 powershell -command "Start-Process -FilePath 'influxdb2-2.0.7-windows-amd64/influxd' $arguments -NoNewWindow $redirect"
 
-timeout=30
-interval=2
-elapsed_time=0
-while [ $elapsed_time -lt $timeout ]; do
-  if curl -s "http://127.0.0.1:8086/health" | grep -q '"status":"pass"'; then
-      echo "InfluxDB on port 8086 is up!"
-      break
-  fi
-  echo "Waiting... ($elapsed_time)"
-  sleep $interval
-  elapsed_time=$((elapsed_time + interval))
-done
+wait_for_influxdb 8086 influxdb2-2.0.7-windows-amd64
 
-sh -c "./influxdb2-2.0.7-windows-amd64/influx setup --org testOrg --bucket testBucket --username user --password 12345678 --token testToken --force"
+sh -c "./influxdb2-2.0.7-windows-amd64/influx setup --host http://127.0.0.1:8086 --org testOrg --bucket testBucket --username user --password 12345678 --token testToken --force"
 
 for port in "${@:2}"
 do
@@ -71,14 +62,6 @@ do
 
   powershell -command "Start-Process -FilePath 'influxdb2-2.0.7-windows-amd64-$port/influxd' $arguments -NoNewWindow $redirect"
 
-  elapsed_time=0
-  while [ $elapsed_time -lt $timeout ]; do
-    if curl -s "http://127.0.0.1:$port/health" | grep -q '"status":"pass"'; then
-        echo "InfluxDB on port $port is up!"
-        break
-    fi
-    echo "Waiting... ($elapsed_time)"
-    sleep $interval
-    elapsed_time=$((elapsed_time + interval))
-  done
+  wait_for_influxdb "$port" "influxdb2-2.0.7-windows-amd64-$port"
+
 done

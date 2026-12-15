@@ -20,6 +20,8 @@
 package cn.edu.tsinghua.iginx.mongodb.tools;
 
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.utils.BinaryValueUtils;
+import java.nio.charset.StandardCharsets;
 import org.bson.*;
 
 public class TypeUtils {
@@ -29,9 +31,13 @@ public class TypeUtils {
       case DOUBLE:
         return value.asDouble().getValue();
       case STRING:
-        return value.asString().getValue().getBytes();
+        return value.asString().getValue().getBytes(StandardCharsets.UTF_8);
       case BINARY:
-        return bytesToFloat(value.asBinary().getData());
+        BsonBinary binary = value.asBinary();
+        if (binary.getType() == BsonBinarySubType.USER_DEFINED.getValue()) {
+          return binary.getData();
+        }
+        return bytesToFloat(binary.getData());
       case BOOLEAN:
         return value.asBoolean().getValue();
       case INT32:
@@ -56,7 +62,11 @@ public class TypeUtils {
       case DOUBLE:
         return new BsonDouble((Double) value);
       case BINARY:
-        return new BsonString(new String((byte[]) value));
+        byte[] bytes = (byte[]) value;
+        if (BinaryValueUtils.isText(bytes)) {
+          return new BsonString(new String(bytes, StandardCharsets.UTF_8));
+        }
+        return new BsonBinary(BsonBinarySubType.USER_DEFINED, bytes);
       default:
         throw new IllegalArgumentException("unknown data type: " + type);
     }
