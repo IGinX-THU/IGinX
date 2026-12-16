@@ -47,14 +47,17 @@ public class PhysicalStatisticsCollector extends AbstractStageStatisticsCollecto
   @Override
   protected void processStatistics(Statistics statistics) {
     lock.writeLock().lock();
-    count += 1;
-    span += statistics.getEndTime() - statistics.getStartTime();
-    Pair<Long, Long> detailInfo =
-        detailInfos.computeIfAbsent(
-            statistics.getContext().getStatement().getType(), e -> new Pair<>(0L, 0L));
-    detailInfo.k += 1;
-    detailInfo.v += statistics.getEndTime() - statistics.getStartTime();
-    lock.writeLock().unlock();
+    try {
+      count += 1;
+      span += statistics.getEndTime() - statistics.getStartTime();
+      Pair<Long, Long> detailInfo =
+          detailInfos.computeIfAbsent(
+              statistics.getContext().getStatement().getType(), e -> new Pair<>(0L, 0L));
+      detailInfo.k += 1;
+      detailInfo.v += statistics.getEndTime() - statistics.getStartTime();
+    } finally {
+      lock.writeLock().unlock();
+    }
   }
 
   @Override

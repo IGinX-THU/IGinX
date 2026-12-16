@@ -406,9 +406,28 @@ public class ClientObjectMappingUtils {
         }
       }
       valueBufferList.add(ByteUtils.getRowByteBuffer(values, dataTypeList));
-      bitmapBufferList.add(ByteBuffer.wrap(bitmapView.getBitmap().getBytes()));
+      bitmapBufferList.add(ByteBuffer.wrap(toViewBitmapBytes(bitmapView)));
     }
     return new Pair<>(valueBufferList, bitmapBufferList);
+  }
+
+  /**
+   * Serializes only the bits covered by the view, re-based to start at 0.
+   *
+   * <p>A {@link BitmapView} is a window [start, end) over the bitmap of the whole write batch. The
+   * server rebuilds the bitmap as {@code new Bitmap(size, bytes)} with size = the number of paths
+   * (row data) or keys (column data) in this request, so the bytes must describe the window, not
+   * the underlying bitmap; otherwise a view that does not start at 0 is decoded with the wrong bits
+   * (BufferUnderflowException in ByteUtils, or values assigned to the wrong columns).
+   */
+  private static byte[] toViewBitmapBytes(BitmapView bitmapView) {
+    Bitmap bitmap = new Bitmap(bitmapView.getSize());
+    for (int i = 0; i < bitmapView.getSize(); i++) {
+      if (bitmapView.get(i)) {
+        bitmap.mark(i);
+      }
+    }
+    return bitmap.getBytes();
   }
 
   private static Pair<List<ByteBuffer>, List<ByteBuffer>> compressColData(DataView dataView) {
@@ -430,7 +449,7 @@ public class ClientObjectMappingUtils {
         }
       }
       valueBufferList.add(ByteUtils.getColumnByteBuffer(values, dataType));
-      bitmapBufferList.add(ByteBuffer.wrap(bitmapView.getBitmap().getBytes()));
+      bitmapBufferList.add(ByteBuffer.wrap(toViewBitmapBytes(bitmapView)));
     }
     return new Pair<>(valueBufferList, bitmapBufferList);
   }
