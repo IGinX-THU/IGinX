@@ -107,11 +107,12 @@ class FilterUtils {
         .anyMatch(v -> v)) {
       return new Pair<>(null, true);
     }
+    // children that are always false (v == false, no predicate) drop out of a disjunction
     return filter.getChildren().stream()
         .map(FilterUtils::toFilterPredicate)
         .map(Pair::getK)
         .filter(Objects::nonNull)
-        .reduce(FilterApi::and)
+        .reduce(FilterApi::or)
         .map(filterPredicate -> new Pair<FilterPredicate, Boolean>(filterPredicate, null))
         .orElseGet(() -> new Pair<>(null, false));
   }
