@@ -28,10 +28,14 @@ import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.Awaitable;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.NoexceptAutoCloseable;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.Shared;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.arrow.ArrowFields;
+import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.exception.StorageRuntimeException;
 import com.google.common.collect.RangeSet;
 import java.io.IOException;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Consumer;
@@ -52,7 +56,11 @@ public class ActiveMemTable {
   private long activeId = 0;
   private BufferAllocator activeAllocator = null;
   private MemTable activeTable = null;
-  private final NavigableMap<Long, CountDownLatch> awaiting = new TreeMap<>();
+  private final AtomicLong changes = new AtomicLong();
+  private final AtomicLong checkpointed = new AtomicLong();
+  private final NavigableMap<Long, CompletableFuture<Void>> awaiting = new TreeMap<>();
+  // A completed checkpoint stays on disk until its successor succeeds or the table is archived.
+  private CountDownLatch retained;
 
   ActiveMemTable(Shared shared, BufferAllocator allocator) {
     this.shared = Preconditions.checkNotNull(shared);
@@ -77,6 +85,9 @@ public class ActiveMemTable {
       createMemtableIfNotExist();
       resolver.append(activeTable, data);
     } finally {
+      // Publish after the writes, including any partial append. A concurrent checkpoint
+      // can only acknowledge changes that were already visible when it was requested.
+      changes.incrementAndGet();
       switchTableLock.readLock().unlock();
     }
   }
@@ -102,9 +113,14 @@ public class ActiveMemTable {
     }
   }
 
+  boolean needsCheckpoint() {
+    return changes.get() != checkpointed.get();
+  }
+
   public Awaitable flush() {
     flushLock.writeLock().lock();
     try {
+      long version = changes.get();
       switchTableLock.readLock().lock();
       try {
         if (activeTable == null) {
@@ -113,9 +129,16 @@ public class ActiveMemTable {
       } finally {
         switchTableLock.readLock().unlock();
       }
-      CountDownLatch latch = new CountDownLatch(1);
-      awaiting.put(activeId++, latch);
-      return latch::await;
+      CompletableFuture<Void> completion = new CompletableFuture<>();
+      awaiting.put(activeId++, completion);
+      return () -> {
+        try {
+          completion.get();
+          checkpointed.accumulateAndGet(version, Math::max);
+        } catch (ExecutionException e) {
+          throw new StorageRuntimeException("memtable flush failed", e.getCause());
+        }
+      };
     } finally {
       flushLock.writeLock().unlock();
     }
@@ -140,13 +163,20 @@ public class ActiveMemTable {
       }
       Map<Long, ArchivedMemTable> result = new HashMap<>();
       List<NoexceptAutoCloseable> onClose = new ArrayList<>();
-      awaiting.values().forEach(latch -> onClose.add(latch::countDown));
+      if (retained != null) {
+        onClose.add(retained::countDown);
+        retained = null;
+      }
       onClose.add(activeAllocator::close);
       onClose.add(() -> shared.getMemTablePermits().release());
-      result.put(activeId++, new ArchivedMemTable(activeTable, onClose));
+      ArchivedMemTable archive = new ArchivedMemTable(activeTable, onClose);
+      awaiting.values().forEach(archive::inherit);
+      result.put(activeId++, archive);
       awaiting.clear();
       activeTable = null;
       activeAllocator = null;
+      // The archive was independently published for flushing by compact().
+      checkpointed.set(changes.get());
       return result;
     } finally {
       switchTableLock.writeLock().unlock();
@@ -192,13 +222,12 @@ public class ActiveMemTable {
     flushLock.writeLock().lock();
     try {
       if (awaiting.containsKey(id)) {
+        if (retained != null) {
+          retained.countDown();
+        }
         latch = new CountDownLatch(1);
-      }
-      SortedMap<Long, CountDownLatch> older = awaiting.headMap(id, true);
-      older.values().forEach(CountDownLatch::countDown);
-      older.clear();
-      if (latch != null) {
-        awaiting.put(id, latch);
+        retained = latch;
+        finishRequests(id, null);
       }
     } finally {
       flushLock.writeLock().unlock();
@@ -209,11 +238,39 @@ public class ActiveMemTable {
     return latch != null;
   }
 
+  public void fail(long id, Throwable failure) {
+    flushLock.writeLock().lock();
+    try {
+      if (awaiting.containsKey(id)) {
+        finishRequests(id, failure);
+      }
+    } finally {
+      flushLock.writeLock().unlock();
+    }
+  }
+
+  // The dispatcher can coalesce several outstanding requests into the newest one.
+  private void finishRequests(long id, Throwable failure) {
+    SortedMap<Long, CompletableFuture<Void>> requests = awaiting.headMap(id, true);
+    for (CompletableFuture<Void> request : requests.values()) {
+      if (failure == null) {
+        request.complete(null);
+      } else {
+        request.completeExceptionally(failure);
+      }
+    }
+    requests.clear();
+  }
+
   public void delete(AreaSet<Long, Field> areas) {
     switchTableLock.readLock().lock();
     try {
       if (activeTable != null) {
-        activeTable.delete(areas);
+        try {
+          activeTable.delete(areas);
+        } finally {
+          changes.incrementAndGet();
+        }
       }
     } finally {
       switchTableLock.readLock().unlock();
@@ -230,10 +287,15 @@ public class ActiveMemTable {
         activeAllocator.close();
       }
       activeId = 0;
+      checkpointed.set(changes.get());
       activeTable = null;
       activeAllocator = null;
-      awaiting.values().forEach(CountDownLatch::countDown);
+      awaiting.values().forEach(future -> future.complete(null));
       awaiting.clear();
+      if (retained != null) {
+        retained.countDown();
+        retained = null;
+      }
     } finally {
       switchTableLock.writeLock().unlock();
       flushLock.writeLock().unlock();

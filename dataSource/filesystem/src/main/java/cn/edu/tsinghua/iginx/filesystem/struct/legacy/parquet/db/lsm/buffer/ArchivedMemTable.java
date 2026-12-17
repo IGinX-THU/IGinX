@@ -22,11 +22,13 @@ package cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.lsm.buffer;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.lsm.table.MemoryTable;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.util.AreaSet;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.NoexceptAutoCloseable;
+import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.exception.StorageRuntimeException;
 import com.google.common.collect.RangeSet;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import javax.annotation.WillCloseWhenClosed;
 import org.apache.arrow.memory.BufferAllocator;
 import org.apache.arrow.util.Preconditions;
@@ -36,7 +38,7 @@ public class ArchivedMemTable implements NoexceptAutoCloseable {
   private final MemTable memTable;
   private final Collection<NoexceptAutoCloseable> onClose;
   private final AreaSet<Long, Field> deleted = new AreaSet<>();
-  private final CountDownLatch latch = new CountDownLatch(1);
+  private final CompletableFuture<Void> flushed = new CompletableFuture<>();
   private boolean snapshot = false;
 
   public ArchivedMemTable(
@@ -70,13 +72,34 @@ public class ArchivedMemTable implements NoexceptAutoCloseable {
     }
   }
 
+  void inherit(CompletableFuture<Void> pending) {
+    flushed.whenComplete(
+        (ignored, failure) -> {
+          if (failure == null) {
+            pending.complete(null);
+          } else {
+            pending.completeExceptionally(failure);
+          }
+        });
+  }
+
+  void fail(Throwable failure) {
+    // Wake explicit flushes even if the disk remains unavailable. The archive and its
+    // permit stay live until the retry succeeds, and new callers see the failure meanwhile.
+    flushed.completeExceptionally(failure);
+  }
+
   public void waitUntilClosed() throws InterruptedException {
-    latch.await();
+    try {
+      flushed.get();
+    } catch (ExecutionException e) {
+      throw new StorageRuntimeException("archived memtable flush failed", e.getCause());
+    }
   }
 
   @Override
   public void close() {
-    latch.countDown();
+    flushed.complete(null);
     memTable.close();
     onClose.forEach(NoexceptAutoCloseable::close);
   }

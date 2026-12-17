@@ -22,6 +22,7 @@ package cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.lsm.compact;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.lsm.buffer.MemTableQueue;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.lsm.table.MemoryTable;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.lsm.table.TableStorage;
+import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.util.AreaSet;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.NoexceptAutoCloseable;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.Shared;
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
@@ -82,9 +83,9 @@ public class Flusher implements NoexceptAutoCloseable {
     this.scheduler = Executors.newSingleThreadScheduledExecutor(expireFactory);
     long timeout = shared.getStorageProperties().getWriteBufferTimeout().toMillis();
     if (timeout > 0) {
-      LOGGER.info("flusher {} start to force flush every {} ms", name, timeout);
+      LOGGER.info("flusher {} checks for changes every {} ms", name, timeout);
       this.scheduler.scheduleWithFixedDelay(
-          handleInterruption(memTableQueue::flush), timeout, timeout, TimeUnit.MILLISECONDS);
+          handleInterruption(memTableQueue::checkpoint), timeout, timeout, TimeUnit.MILLISECONDS);
     }
 
     ThreadFactory workerFactory =
@@ -156,6 +157,25 @@ public class Flusher implements NoexceptAutoCloseable {
 
   private void submitAndWaitFlush(@Nonnegative long memtableId, CountDownLatch onSubmit)
       throws InterruptedException, ExecutionException {
+    while (true) {
+      try {
+        flushSnapshot(memtableId, onSubmit);
+        return;
+      } catch (ExecutionException | RuntimeException failure) {
+        if (!memTableQueue.failFlush(memtableId, failure)) {
+          return;
+        }
+        LOGGER.error("Failed to flush archived memtable {}, retrying", memtableId, failure);
+      } finally {
+        // A failure while taking the snapshot must not stall the dispatcher.
+        onSubmit.countDown();
+      }
+      TimeUnit.SECONDS.sleep(1);
+    }
+  }
+
+  private void flushSnapshot(long memtableId, CountDownLatch onSubmit)
+      throws InterruptedException, ExecutionException {
     List<String> tableNames = new ArrayList<>();
 
     LOGGER.debug("start to flush memtable {}", memtableId);
@@ -183,8 +203,20 @@ public class Flusher implements NoexceptAutoCloseable {
 
       onSubmit.countDown();
 
+      ExecutionException failure = null;
       for (Future<List<String>> future : futureFlushed) {
-        tableNames.addAll(future.get());
+        try {
+          tableNames.addAll(future.get());
+        } catch (ExecutionException e) {
+          // Other workers still own slices of this snapshot. Drain them before closing it.
+          failure = e;
+        }
+      }
+      if (failure != null) {
+        for (String tableName : tableNames) {
+          tableStorage.commit(tableName, AreaSet.all());
+        }
+        throw failure;
       }
     }
 

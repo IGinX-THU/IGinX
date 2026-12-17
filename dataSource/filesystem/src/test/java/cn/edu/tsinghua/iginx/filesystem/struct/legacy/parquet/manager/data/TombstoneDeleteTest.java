@@ -78,6 +78,34 @@ public class TombstoneDeleteTest {
   }
 
   @Test
+  public void scatteredDeletesInActiveBufferSurviveCheckpointAndRestart() throws Exception {
+    List<Long> keys =
+        new Random(725).longs().distinct().limit(10_000).boxed().collect(Collectors.toList());
+    // Leave both generations in the active buffer. seal() would exercise on-disk tombstones.
+    for (int i = 0; i < 2; i++) {
+      int gen = i;
+      harness.insert(A, keys, (path, key) -> value(path, key, gen));
+    }
+    for (int from = 0; from < 5_000; from += 64) {
+      harness.deleteKeys(A_ALL, keys.subList(from, Math.min(from + 64, 5_000)));
+    }
+    SortedMap<Long, Map<String, Object>> visible = harness.query(A_ALL);
+    assertEquals(new TreeSet<>(keys.subList(5_000, keys.size())), visible.keySet());
+    for (Map.Entry<Long, Map<String, Object>> row : visible.entrySet()) {
+      for (String path : A) {
+        assertEquals(value(path, row.getKey(), 1), row.getValue().get(path));
+      }
+    }
+    harness.deleteKeys(A_ALL, keys.subList(5_000, keys.size()));
+    assertTrue(harness.query(A_ALL).isEmpty());
+    harness.insert(A, keys.subList(0, 10), (path, key) -> value(path, key, 2));
+    SortedMap<Long, Map<String, Object>> reinserted = harness.query(A_ALL);
+    assertEquals(new TreeSet<>(keys.subList(0, 10)), reinserted.keySet());
+    harness.reopen();
+    assertEquals(reinserted, harness.query(A_ALL));
+  }
+
+  @Test
   public void deletedKeysStayInvisibleAcrossTablesAndRestarts() throws Exception {
     generation(A, range(0, 100), 0);
     generation(B, range(0, 200), 0);
