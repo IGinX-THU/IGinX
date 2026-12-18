@@ -33,6 +33,7 @@ public class SessionExecuteSqlResult {
   private long[] keys;
   private List<String> paths;
   private List<List<Object>> values;
+  private boolean retainAllNullRows;
   private List<DataType> dataTypeList;
   private int replicaNum;
   private long pointsNum;
@@ -137,6 +138,7 @@ public class SessionExecuteSqlResult {
   private void constructQueryResult(ExecuteSqlResp resp) {
     this.paths = resp.getPaths();
     this.dataTypeList = resp.getDataTypeList();
+    this.retainAllNullRows = resp.isRetainAllNullRows();
 
     if (resp.keys != null) {
       this.keys = getLongArrayFromByteBuffer(resp.keys);
@@ -266,13 +268,18 @@ public class SessionExecuteSqlResult {
       }
 
       List<Object> rowData = values.get(i);
+      // JOINs can project only the unmatched side, including when USING KEY keeps a row key.
+      boolean showRow = retainAllNullRows || rowData.isEmpty();
       for (int j = 0; j < rowData.size(); j++) {
         if (j == annotationPathIndex) {
           continue;
         }
+        showRow |= rowData.get(j) != null;
         rowCache.add(FormatUtils.valueToString(rowData.get(j)));
       }
-      cache.add(rowCache);
+      if (showRow) {
+        cache.add(rowCache);
+      }
     }
 
     cache.add(0, label);

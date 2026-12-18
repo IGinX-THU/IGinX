@@ -22,9 +22,12 @@ import static org.junit.Assert.assertTrue;
 
 import cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult;
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.thrift.ExecuteSqlResp;
+import cn.edu.tsinghua.iginx.thrift.QueryDataSet;
 import cn.edu.tsinghua.iginx.thrift.SqlType;
 import cn.edu.tsinghua.iginx.utils.FormatUtils;
 import cn.edu.tsinghua.iginx.utils.TimeUtils;
+import java.nio.ByteBuffer;
 import java.text.SimpleDateFormat;
 import java.util.Arrays;
 import java.util.Collections;
@@ -35,7 +38,7 @@ import org.junit.Test;
 public class ResultFormatTest {
 
   @Test
-  public void queryPreservesNullRowsAndLiteralNullText() {
+  public void ordinaryQueryHidesOnlyNullRowsWithoutChangingRawValues() {
     SessionExecuteSqlResult result =
         new SessionExecuteSqlResult(
             SqlType.Query,
@@ -47,10 +50,42 @@ public class ResultFormatTest {
 
     List<List<String>> rows = result.getResultInList(false, "", "");
     assertEquals(3, result.getValues().size());
-    assertEquals(result.getValues().size() + 1, rows.size());
-    assertEquals(Arrays.asList("null", "null"), rows.get(2));
-    assertEquals(Arrays.asList("null", "NULL"), rows.get(3));
-    assertTrue(result.getResultInString(false, "").contains("Total line number = 3"));
+    assertEquals(3, rows.size());
+    assertEquals(Arrays.asList("null", "NULL"), rows.get(2));
+    assertTrue(result.getResultInString(false, "").contains("Total line number = 2"));
+  }
+
+  @Test
+  public void nullRowRenderingDependsOnJoinFlagNotKeyPresence() {
+    for (boolean hasKey : Arrays.asList(true, false)) {
+      for (boolean join : Arrays.asList(true, false)) {
+        ExecuteSqlResp resp = new ExecuteSqlResp();
+        resp.setType(SqlType.Query);
+        resp.setPaths(Collections.singletonList("b.y"));
+        resp.setDataTypeList(Collections.singletonList(DataType.LONG));
+        if (hasKey) {
+          resp.setKeys(ByteBuffer.allocate(Long.BYTES).putLong(0, 800L));
+        }
+        if (join) {
+          resp.setRetainAllNullRows(true);
+        }
+        resp.setQueryDataSet(
+            new QueryDataSet(
+                ByteBuffer.allocate(0),
+                Collections.singletonList(ByteBuffer.allocate(0)),
+                Collections.singletonList(ByteBuffer.allocate(1))));
+        SessionExecuteSqlResult result = new SessionExecuteSqlResult(resp);
+        assertEquals(1, result.getValues().size());
+        List<List<String>> rows = result.getResultInList(false, "", "");
+        assertEquals(join ? 2 : 1, rows.size());
+        if (join) {
+          assertEquals(
+              hasKey ? Arrays.asList("800", "null") : Collections.singletonList("null"),
+              rows.get(1));
+          assertTrue(result.getResultInString(false, "").contains("Total line number = 1"));
+        }
+      }
+    }
   }
 
   @Test

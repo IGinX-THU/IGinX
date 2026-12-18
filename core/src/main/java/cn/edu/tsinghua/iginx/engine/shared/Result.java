@@ -50,6 +50,7 @@ public class Result {
   private Long[] keys;
   private List<ByteBuffer> valuesList;
   private List<ByteBuffer> bitmapList;
+  private boolean retainAllNullRows;
 
   // Rejection before parsing still needs the required type in both SQL response structs.
   private SqlType sqlType = SqlType.Unknown;
@@ -172,6 +173,9 @@ public class Result {
 
     resp.setReplicaNum(replicaNum);
     resp.setPointsNum(pointsNum);
+    if (retainAllNullRows) {
+      resp.setRetainAllNullRows(true);
+    }
     resp.setPaths(paths);
     resp.setTagsList(tagsList);
     resp.setDataTypeList(dataTypes);

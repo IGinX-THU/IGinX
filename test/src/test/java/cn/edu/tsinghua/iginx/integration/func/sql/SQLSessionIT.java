@@ -3921,6 +3921,8 @@ public class SQLSessionIT {
         "jt_b.key,jt_b.v,jt_b.y",
         "2,10,300",
         "null,null,null");
+    assertJoinResult(
+        "SELECT jt_b.y FROM jt_a LEFT JOIN jt_b USING KEY;", "key,jt_b.y", "1,null", "2,300");
     String fullJoin = " FROM jt_a FULL JOIN jt_b USING v";
     String header = "jt_a.key,v,jt_a.x,jt_b.key,jt_b.y";
     assertJoinResult(
@@ -5310,21 +5312,18 @@ public class SQLSessionIT {
             + "Total line number = 6\n";
     executor.executeAndCompare(statement, expected);
 
-    // Keys 1 and 4 have no correlated matches. The returned rows are still present.
     statement = "SELECT a / (SELECT AVG(a) FROM test.b WHERE test.a.a < test.b.a) FROM test.a;";
     expected =
         "ResultSets:\n"
             + "+---+------------------------+\n"
             + "|key|test.a.a ÷ avg(test.b.a)|\n"
             + "+---+------------------------+\n"
-            + "|  1|                    null|\n"
             + "|  2|                     0.4|\n"
             + "|  3|      0.6666666666666666|\n"
-            + "|  4|                    null|\n"
             + "|  5|                     0.4|\n"
             + "|  6|      0.6666666666666666|\n"
             + "+---+------------------------+\n"
-            + "Total line number = 6\n";
+            + "Total line number = 4\n";
     executor.executeAndCompare(statement, expected);
 
     statement = "SELECT a / (1 + (SELECT AVG(a) FROM test.b)) FROM test.a;";
@@ -5350,14 +5349,12 @@ public class SQLSessionIT {
             + "+---+------------------------------+\n"
             + "|key|test.a.a ÷ (1 + avg(test.b.a))|\n"
             + "+---+------------------------------+\n"
-            + "|  1|                          null|\n"
             + "|  2|            0.2857142857142857|\n"
             + "|  3|                           0.5|\n"
-            + "|  4|                          null|\n"
             + "|  5|            0.2857142857142857|\n"
             + "|  6|                           0.5|\n"
             + "+---+------------------------------+\n"
-            + "Total line number = 6\n";
+            + "Total line number = 4\n";
     executor.executeAndCompare(statement, expected);
 
     statement =
