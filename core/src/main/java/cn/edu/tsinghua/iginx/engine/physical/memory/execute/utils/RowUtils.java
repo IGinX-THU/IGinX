@@ -21,7 +21,6 @@ package cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils;
 
 import static cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils.isCanUseSetQuantifierFunction;
 import static cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUtils.getHash;
-import static cn.edu.tsinghua.iginx.sql.SQLConstant.DOT;
 
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
@@ -163,21 +162,6 @@ public class RowUtils {
     return true;
   }
 
-  public static void checkJoinColumns(
-      List<String> joinColumns, Header headerA, Header headerB, String prefixA, String prefixB)
-      throws InvalidOperatorParameterException {
-    for (String joinColumn : joinColumns) {
-      if (headerA.indexOf(prefixA + DOT + joinColumn) == -1) {
-        throw new InvalidOperatorParameterException(
-            "TableA has no path: " + prefixA + DOT + joinColumn);
-      }
-      if (headerB.indexOf(prefixB + DOT + joinColumn) == -1) {
-        throw new InvalidOperatorParameterException(
-            "TableB has no path: " + prefixB + DOT + joinColumn);
-      }
-    }
-  }
-
   public static boolean checkNeedTypeCast(
       List<Row> rowsA, List<Row> rowsB, String joinPathA, String joinPathB) {
     if (!rowsA.isEmpty() && !rowsB.isEmpty()) {
@@ -206,69 +190,6 @@ public class RowUtils {
       l.add(row);
     }
     return hashMap;
-  }
-
-  /**
-   * @return <tt>-1</tt>: not sorted <tt>0</tt>: all rows equal <tt>1</tt>: ascending sorted
-   *     <tt>2</tt>: descending sorted
-   */
-  public static int checkRowsSortedByColumns(List<Row> rows, String prefix, List<String> columns)
-      throws PhysicalException {
-    int res = 0;
-    int index = 0;
-    while (index < rows.size() - 1) {
-      int mark =
-          compareRowsSortedByColumns(
-              rows.get(index), rows.get(index + 1), prefix, prefix, columns, columns);
-      if (mark == -1) {
-        if (res == 0) {
-          res = 1;
-        } else if (res == 2) {
-          return -1;
-        }
-      } else if (mark == 1) {
-        if (res == 0) {
-          res = 2;
-        } else if (res == 1) {
-          return -1;
-        }
-      }
-      index++;
-    }
-    return res;
-  }
-
-  /** @return <tt>-1</tt>: row1 < row2 <tt>0</tt>: row1 = row2 <tt>1</tt>: row1 > row2 */
-  public static int compareRowsSortedByColumns(
-      Row row1,
-      Row row2,
-      String prefix1,
-      String prefix2,
-      List<String> columns1,
-      List<String> columns2)
-      throws PhysicalException {
-    assert columns1.size() == columns2.size();
-    int size = columns1.size();
-    for (int index = 0; index < size; index++) {
-      Object value1 = row1.getValue(prefix1 + '.' + columns1.get(index));
-      Object value2 = row2.getValue(prefix2 + '.' + columns2.get(index));
-      if (value1 == null && value2 == null) {
-        return 0;
-      } else if (value1 == null) {
-        return -1;
-      } else if (value2 == null) {
-        return 1;
-      }
-      DataType dataType1 =
-          row1.getField(row1.getHeader().indexOf(prefix1 + '.' + columns1.get(index))).getType();
-      DataType dataType2 =
-          row2.getField(row2.getHeader().indexOf(prefix2 + '.' + columns2.get(index))).getType();
-      int cmp = ValueUtils.compare(value1, value2, dataType1, dataType2);
-      if (cmp != 0) {
-        return cmp;
-      }
-    }
-    return 0;
   }
 
   public static Row constructUnmatchedRow(
@@ -328,169 +249,6 @@ public class RowUtils {
         : new Row(header, valuesJoin);
   }
 
-  public static Row constructNewRow(
-      Header header, Row rowA, Row rowB, String prefixA, String prefixB) {
-    Object[] valuesA = rowA.getValues();
-    Object[] valuesB = rowB.getValues();
-
-    int size = valuesA.length + valuesB.length;
-    int rowAStartIndex = 0, rowBStartIndex = valuesA.length;
-    if (rowA.getHeader().hasKey() && prefixA != null) {
-      size++;
-      rowAStartIndex++;
-      rowBStartIndex++;
-    }
-    if (rowB.getHeader().hasKey() && prefixB != null) {
-      size++;
-      rowBStartIndex++;
-    }
-
-    Object[] valuesJoin = new Object[size];
-
-    if (rowA.getHeader().hasKey()) {
-      valuesJoin[0] = rowA.getKey();
-    }
-    if (rowB.getHeader().hasKey()) {
-      valuesJoin[rowBStartIndex - 1] = rowB.getKey();
-    }
-    System.arraycopy(valuesA, 0, valuesJoin, rowAStartIndex, valuesA.length);
-    System.arraycopy(valuesB, 0, valuesJoin, rowBStartIndex, valuesB.length);
-    return new Row(header, valuesJoin);
-  }
-
-  public static Row constructNewRow(
-      Header header,
-      Row rowA,
-      Row rowB,
-      String prefixA,
-      String prefixB,
-      boolean cutRight,
-      List<String> joinColumns,
-      List<String> extraJoinPaths) {
-    Object[] valuesA = rowA.getValues();
-    Object[] valuesB = rowB.getValues();
-
-    int size = valuesA.length + valuesB.length - joinColumns.size() - extraJoinPaths.size();
-    int rowAStartIndex = 0;
-    int rowBStartIndex =
-        cutRight ? valuesA.length : valuesA.length - joinColumns.size() - extraJoinPaths.size();
-    if (rowA.getHeader().hasKey() && prefixA != null) {
-      size++;
-      rowAStartIndex++;
-      rowBStartIndex++;
-    }
-    if (rowB.getHeader().hasKey() && prefixB != null) {
-      size++;
-      rowBStartIndex++;
-    }
-
-    Object[] valuesJoin = new Object[size];
-    List<String> joinPathB = new ArrayList<>();
-    List<String> joinPathA = new ArrayList<>();
-    joinColumns.forEach(
-        joinColumn -> {
-          joinPathA.add(prefixA + DOT + joinColumn);
-          joinPathB.add(prefixB + DOT + joinColumn);
-        });
-
-    if (rowA.getHeader().hasKey() && prefixA != null) {
-      valuesJoin[0] = rowA.getKey();
-    }
-    if (rowB.getHeader().hasKey() && prefixB != null) {
-      valuesJoin[rowBStartIndex - 1] = rowB.getKey();
-    }
-
-    if (cutRight) {
-      System.arraycopy(valuesA, 0, valuesJoin, rowAStartIndex, valuesA.length);
-      int currentIndex = rowBStartIndex;
-      for (int i = 0; i < valuesB.length; i++) {
-        String path = rowB.getHeader().getField(i).getName();
-        if (extraJoinPaths.contains(path)) {
-          continue;
-        } else if (joinPathB.contains(path)) {
-          continue;
-        }
-        valuesJoin[currentIndex] = valuesB[i];
-        currentIndex++;
-      }
-    } else {
-      int currentIndex = rowAStartIndex;
-      for (int i = 0; i < valuesA.length; i++) {
-        String path = rowA.getHeader().getField(i).getName();
-        if (extraJoinPaths.contains(path)) {
-          continue;
-        } else if (joinPathA.contains(path)) {
-          continue;
-        }
-        valuesJoin[currentIndex] = valuesA[i];
-        currentIndex++;
-      }
-      System.arraycopy(valuesB, 0, valuesJoin, rowBStartIndex, valuesB.length);
-    }
-
-    return new Row(header, valuesJoin);
-  }
-
-  public static Row constructNewRow(
-      Header header, Row rowA, Row rowB, int[] indexOfJoinColumnsInTable, boolean cutRight) {
-    Object[] valuesA = rowA.getValues();
-    Object[] valuesB = rowB.getValues();
-
-    int size = valuesA.length + valuesB.length - indexOfJoinColumnsInTable.length;
-    int rowAStartIndex = 0, rowBStartIndex;
-    if (cutRight) {
-      rowBStartIndex = valuesA.length;
-    } else {
-      rowBStartIndex = valuesA.length - indexOfJoinColumnsInTable.length;
-    }
-
-    if (rowA.getHeader().hasKey()) {
-      size++;
-      rowAStartIndex++;
-      rowBStartIndex++;
-    }
-    if (rowB.getHeader().hasKey()) {
-      size++;
-      rowBStartIndex++;
-    }
-
-    Object[] valuesJoin = new Object[size];
-
-    if (rowA.getHeader().hasKey()) {
-      valuesJoin[0] = rowA.getKey();
-    }
-    if (rowB.getHeader().hasKey()) {
-      valuesJoin[rowBStartIndex - 1] = rowB.getKey();
-    }
-    if (cutRight) {
-      System.arraycopy(valuesA, 0, valuesJoin, rowAStartIndex, valuesA.length);
-      int k = rowBStartIndex;
-      flag:
-      for (int i = 0; i < valuesB.length; i++) {
-        for (int index : indexOfJoinColumnsInTable) {
-          if (i == index) {
-            continue flag;
-          }
-        }
-        valuesJoin[k++] = valuesB[i];
-      }
-    } else {
-      System.arraycopy(valuesB, 0, valuesJoin, rowBStartIndex, valuesB.length);
-      int k = rowAStartIndex;
-      flag:
-      for (int i = 0; i < valuesA.length; i++) {
-        for (int index : indexOfJoinColumnsInTable) {
-          if (i == index) {
-            continue flag;
-          }
-        }
-        valuesJoin[k++] = valuesA[i];
-      }
-    }
-
-    return new Row(header, valuesJoin);
-  }
-
   public static Row constructNewRowWithMark(Header header, Row row, boolean markValue) {
     Object[] values = row.getValues();
     Object[] newValues = new Object[values.length + 1];
@@ -499,27 +257,6 @@ public class RowUtils {
     return row.getHeader().hasKey()
         ? new Row(header, row.getKey(), newValues)
         : new Row(header, newValues);
-  }
-
-  public static void fillNaturalJoinColumns(
-      List<String> joinColumns, Header headerA, Header headerB, String prefixA, String prefixB)
-      throws PhysicalException {
-    if (!joinColumns.isEmpty()) {
-      throw new InvalidOperatorParameterException(
-          "natural inner join operator should not have using operator");
-    }
-    for (Field fieldA : headerA.getFields()) {
-      for (Field fieldB : headerB.getFields()) {
-        String joinColumnA = fieldA.getName().replaceFirst(prefixA + '.', "");
-        String joinColumnB = fieldB.getName().replaceFirst(prefixB + '.', "");
-        if (joinColumnA.equals(joinColumnB)) {
-          joinColumns.add(joinColumnA);
-        }
-      }
-    }
-    if (joinColumns.isEmpty()) {
-      throw new PhysicalException("natural join has no matching columns");
-    }
   }
 
   public static List<String> getSamePathWithSpecificPrefix(
@@ -548,23 +285,11 @@ public class RowUtils {
     for (String path : pathList) {
       Value valueA = rowA.getAsValue(path);
       Value valueB = rowB.getAsValue(path);
-      if (ValueUtils.compare(valueA, valueB) != 0) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  public static boolean equalOnSpecificPaths(
-      Row rowA, Row rowB, String prefixA, String prefixB, List<String> joinColumns)
-      throws PhysicalException {
-    if (joinColumns == null) {
-      joinColumns = new ArrayList<>();
-    }
-    for (String joinColumn : joinColumns) {
-      Value valueA = rowA.getAsValue(prefixA + DOT + joinColumn);
-      Value valueB = rowB.getAsValue(prefixB + DOT + joinColumn);
-      if (ValueUtils.compare(valueA, valueB) != 0) {
+      if (valueA == null
+          || valueA.isNull()
+          || valueB == null
+          || valueB.isNull()
+          || ValueUtils.compare(valueA, valueB) != 0) {
         return false;
       }
     }
@@ -934,7 +659,7 @@ public class RowUtils {
     List<DataType> typeList = new ArrayList<>();
     boolean hasKey = false;
     for (String col : sortByCols) {
-      if (col.equals(Constants.KEY)) {
+      if (header.hasKey() && col.equals(Constants.KEY)) {
         hasKey = true;
         continue;
       }
@@ -961,14 +686,17 @@ public class RowUtils {
           }
           for (int i = 0; i < indexList.size(); i++) {
             boolean asc = finalHasKey ? ascendingList.get(i + 1) : ascendingList.get(i);
-            int cmp =
-                asc
-                    ? ValueUtils.compare(
-                        a.getValue(indexList.get(i)), b.getValue(indexList.get(i)), typeList.get(i))
-                    : ValueUtils.compare(
-                        b.getValue(indexList.get(i)),
-                        a.getValue(indexList.get(i)),
-                        typeList.get(i));
+            int index = indexList.get(i);
+            Object first = (asc ? a : b).getValue(index);
+            Object second = (asc ? b : a).getValue(index);
+            if (first == second) {
+              continue;
+            }
+            // NULL sorts last in ascending order and first in descending order.
+            if (first == null || second == null) {
+              return first == null ? 1 : -1;
+            }
+            int cmp = ValueUtils.compare(first, second, typeList.get(i));
             if (cmp != 0) {
               return cmp;
             }

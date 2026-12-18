@@ -26,6 +26,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.type.OuterJoinType;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 public class OuterJoin extends AbstractJoin {
 
@@ -168,35 +169,20 @@ public class OuterJoin extends AbstractJoin {
   }
 
   @Override
-  public Operator copy() {
-    return new OuterJoin(
-        getSourceA().copy(),
-        getSourceB().copy(),
-        getPrefixA(),
-        getPrefixB(),
-        outerJoinType,
-        filter.copy(),
-        new ArrayList<>(joinColumns),
-        isNaturalJoin,
-        isJoinByKey,
-        getJoinAlgType(),
-        new ArrayList<>(getExtraJoinPrefix()));
-  }
-
-  @Override
   public BinaryOperator copyWithSource(Source sourceA, Source sourceB) {
-    return new OuterJoin(
-        sourceA,
-        sourceB,
-        getPrefixA(),
-        getPrefixB(),
-        outerJoinType,
-        filter.copy(),
-        new ArrayList<>(joinColumns),
-        isNaturalJoin,
-        isJoinByKey,
-        getJoinAlgType(),
-        new ArrayList<>(getExtraJoinPrefix()));
+    return copySchemaTo(
+        new OuterJoin(
+            sourceA,
+            sourceB,
+            getPrefixA(),
+            getPrefixB(),
+            outerJoinType,
+            filter == null ? null : filter.copy(),
+            new ArrayList<>(joinColumns),
+            isNaturalJoin,
+            isJoinByKey,
+            getJoinAlgType(),
+            new ArrayList<>(getExtraJoinPrefix())));
   }
 
   @Override
@@ -237,7 +223,7 @@ public class OuterJoin extends AbstractJoin {
     }
     OuterJoin that = (OuterJoin) object;
     return outerJoinType == that.outerJoinType
-        && filter.equals(that.filter)
+        && Objects.equals(filter, that.filter)
         && joinColumns.equals(that.joinColumns)
         && isNaturalJoin == that.isNaturalJoin
         && isJoinByKey == that.isJoinByKey
