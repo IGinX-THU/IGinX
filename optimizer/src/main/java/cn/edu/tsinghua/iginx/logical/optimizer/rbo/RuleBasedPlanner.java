@@ -19,7 +19,11 @@
  */
 package cn.edu.tsinghua.iginx.logical.optimizer.rbo;
 
+import cn.edu.tsinghua.iginx.engine.logical.utils.OperatorUtils;
+import cn.edu.tsinghua.iginx.engine.shared.operator.AbstractJoin;
+import cn.edu.tsinghua.iginx.engine.shared.operator.JoinLogicalSchema;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
+import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.visitor.IndexVisitor;
 import cn.edu.tsinghua.iginx.logical.optimizer.core.Operand;
 import cn.edu.tsinghua.iginx.logical.optimizer.core.Planner;
@@ -110,8 +114,18 @@ public class RuleBasedPlanner implements Planner {
             continue;
           }
 
+          // The extension's OuterJoinEliminateRule dereferences a null parent at the root.
+          // Only DISTINCT and IN/EXISTS can make that rule applicable in the first place.
+          if ("OuterJoinEliminateRule".equals(rule.getRuleName())
+              && !hasEliminationAncestor(op, parentIndex)) {
+            continue;
+          }
           RuleCall ruleCall = new RBORuleCall(op, parentIndex, childrenIndex, this);
           if (!rule.matches(ruleCall)) {
+            continue;
+          }
+          if ("AggPushDownJoinRule".equals(rule.getClass().getSimpleName())
+              && requiresJoinOutput(op, childrenIndex.get(op).get(0))) {
             continue;
           }
 
@@ -129,6 +143,34 @@ public class RuleBasedPlanner implements Planner {
       }
     }
     return root;
+  }
+
+  // The extension builds grouping keys from ON paths and does not expand wildcards.
+  // USING/NATURAL and COUNT(*) need the result schema produced by the JOIN itself.
+  static boolean requiresJoinOutput(Operator aggregate, Operator input) {
+    if (!(input instanceof AbstractJoin)) {
+      return false;
+    }
+    JoinLogicalSchema schema = ((AbstractJoin) input).getJoinLogicalSchema();
+    return schema != null
+        && (schema.getOnPaths().isEmpty()
+            || OperatorUtils.getFunctionCallList(aggregate).stream()
+                .flatMap(call -> call.getParams().getPaths().stream())
+                .anyMatch(path -> path.contains("*")));
+  }
+
+  static boolean hasEliminationAncestor(Operator operator, Map<Operator, Operator> parentIndex) {
+    for (Operator parent = parentIndex.get(operator);
+        parent != null;
+        parent = parentIndex.get(parent)) {
+      if (parent.getType() == OperatorType.Distinct || parent.getType() == OperatorType.MarkJoin) {
+        return true;
+      }
+      if (OperatorType.isBinaryOperator(parent.getType())) {
+        break;
+      }
+    }
+    return false;
   }
 
   private boolean matchOperand(Operand expected, Operator actual) {

@@ -145,6 +145,10 @@ public class FragmentPruningByPatternRule extends Rule {
         return null;
       }
     }
+    // The last empty scan is still an input of the SQL join, not a redundant fragment.
+    if (curOp instanceof AbstractJoin && ((AbstractJoin) curOp).getJoinLogicalSchema() != null) {
+      return null;
+    }
     return new Pair<>(curOp, lastOp);
   }
 }

@@ -65,50 +65,38 @@ public class FilterPushOutJoinConditionRule extends Rule {
       return false;
     }
 
-    List<Filter> splitFilter = LogicalFilterUtils.splitFilter(getJoinFilter(join));
-
-    // 如果有Prefix,根据两侧的prefix进行下推，否则向下找到左右两侧的Project，然后根据Project的列范围进行下推。
     List<Filter> pushFilterA = new ArrayList<>(),
         pushFilterB = new ArrayList<>(),
         remainFilter = new ArrayList<>();
 
-    List<String> leftPatterns =
-        OperatorUtils.findPathList(((OperatorSource) join.getSourceA()).getOperator());
-    List<String> rightPatterns =
-        OperatorUtils.findPathList(((OperatorSource) join.getSourceB()).getOperator());
-
-    for (Filter filter : splitFilter) {
-      Filter filterA = LogicalFilterUtils.getSubFilterFromPatterns(filter.copy(), leftPatterns);
-      Filter filterB = LogicalFilterUtils.getSubFilterFromPatterns(filter.copy(), rightPatterns);
-
-      if (join.getType() == OperatorType.OuterJoin) {
-        // 如果是OuterJoin，那保留表的filter不能下推，例如Left OuterJoin, 左表的filter不能下推，右表可以
-        OuterJoin outerJoin = (OuterJoin) join;
-        if (outerJoin.getOuterJoinType() == OuterJoinType.LEFT) {
-          filterA = new BoolFilter(true);
-        } else if (outerJoin.getOuterJoinType() == OuterJoinType.RIGHT) {
-          filterB = new BoolFilter(true);
-        } else {
-          filterA = new BoolFilter(true);
-          filterB = new BoolFilter(true);
+    if (join instanceof MarkJoin || join instanceof SingleJoin) {
+      // The left side of a correlated join is preserved.
+      List<String> rightPatterns =
+          OperatorUtils.findPathList(((OperatorSource) join.getSourceB()).getOperator());
+      for (Filter filter : LogicalFilterUtils.splitFilter(getJoinFilter(join))) {
+        Filter right = LogicalFilterUtils.getSubFilterFromPatterns(filter.copy(), rightPatterns);
+        if (right.getType() != FilterType.Bool) {
+          pushFilterB.add(right);
         }
-      } else if (join.getType() == OperatorType.MarkJoin
-          || join.getType() == OperatorType.SingleJoin) {
-        // 如果是MarkJoin或者SingleJoin，左表是保留表，有关的filter不能下推
-        filterA = new BoolFilter(true);
+        if (!filter.equals(right)) {
+          remainFilter.add(filter);
+        }
       }
-
-      // 如果处理后的filter不是bool类型，那就可以下推
-      if (filterA.getType() != FilterType.Bool) {
-        pushFilterA.add(filterA);
-      }
-      if (filterB.getType() != FilterType.Bool) {
-        pushFilterB.add(filterB);
-      }
-
-      // 如果左右下推的filter都与原filter不同，那就说明原filter中有一部分是不能下推的，那就将其保留
-      if (!filter.equals(filterA) && !filter.equals(filterB)) {
-        remainFilter.add(filter);
+    } else {
+      OuterJoinType outer =
+          join instanceof OuterJoin ? ((OuterJoin) join).getOuterJoinType() : null;
+      for (Filter filter : JoinFilterUtils.conjuncts(getJoinFilter(join))) {
+        JoinFilterUtils.Target target = JoinFilterUtils.target(join, filter);
+        // An ON predicate may only move to a non-preserved input.
+        if (target == JoinFilterUtils.Target.LEFT
+            && (outer == null || outer == OuterJoinType.RIGHT)) {
+          pushFilterA.add(filter);
+        } else if (target == JoinFilterUtils.Target.RIGHT
+            && (outer == null || outer == OuterJoinType.LEFT)) {
+          pushFilterB.add(filter);
+        } else {
+          remainFilter.add(filter);
+        }
       }
     }
 
@@ -143,16 +131,17 @@ public class FilterPushOutJoinConditionRule extends Rule {
     if (remainFilter.isEmpty()
         && join.getType() == OperatorType.InnerJoin
         && !((InnerJoin) join).isNaturalJoin()
+        && ((InnerJoin) join).getJoinColumns().isEmpty()
+        && !((InnerJoin) join).isJoinByKey()
         && join.getExtraJoinPrefix().isEmpty()) {
-      // 如果InnerJoin保留的filter为空，不是NatureJoin,没有ExtraJoinPrefix,将会退化成CrossJoin，
-      // 不过一般来说只要ON条件里正常地包含有两侧列的关系，这种情况是不会出现的
       join =
-          new CrossJoin(
-              join.getSourceA(),
-              join.getSourceB(),
-              join.getPrefixA(),
-              join.getPrefixB(),
-              join.getExtraJoinPrefix());
+          join.copySchemaTo(
+              new CrossJoin(
+                  join.getSourceA(),
+                  join.getSourceB(),
+                  join.getPrefixA(),
+                  join.getPrefixB(),
+                  join.getExtraJoinPrefix()));
     } else {
       setJoinFilter(
           join, remainFilter.isEmpty() ? new BoolFilter(true) : new AndFilter(remainFilter));

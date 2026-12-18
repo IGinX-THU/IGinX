@@ -60,8 +60,6 @@ public class ColumnPruningRule extends Rule {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(ColumnPruningRule.class);
 
-  private static final FunctionManager functionManager = FunctionManager.getInstance();
-
   public ColumnPruningRule() {
     /*
      * we want to match the topology like:
@@ -160,7 +158,8 @@ public class ColumnPruningRule extends Rule {
         for (Expression groupByExpr : groupBy.getGroupByExpressions()) {
           functionCallList.add(
               new FunctionCall(
-                  functionManager.getFunction(ARITHMETIC_EXPR), new FunctionParams(groupByExpr)));
+                  FunctionManager.getInstance().getFunction(ARITHMETIC_EXPR),
+                  new FunctionParams(groupByExpr)));
         }
       } else if (operator.getType() == OperatorType.Downsample) {
         Downsample downsample = (Downsample) operator;
@@ -172,7 +171,8 @@ public class ColumnPruningRule extends Rule {
           if (!(sortByExpr instanceof KeyExpression)) {
             functionCallList.add(
                 new FunctionCall(
-                    functionManager.getFunction(ARITHMETIC_EXPR), new FunctionParams(sortByExpr)));
+                    FunctionManager.getInstance().getFunction(ARITHMETIC_EXPR),
+                    new FunctionParams(sortByExpr)));
           }
         }
       } else if (operator.getType() == OperatorType.AddSchemaPrefix) {
@@ -214,6 +214,7 @@ public class ColumnPruningRule extends Rule {
               && parent.getType() != OperatorType.Reorder) {
             Project project =
                 new Project(new OperatorSource(operator), new ArrayList<>(columns), tagFilter);
+            project.setRetainAllNullRows(JoinLogicalSchema.containsJoin(operator));
             if (OperatorType.isUnaryOperator(parent.getType())) {
               ((UnaryOperator) parent).setSource(new OperatorSource(project));
             } else if (OperatorType.isBinaryOperator(parent.getType())) {
@@ -242,6 +243,12 @@ public class ColumnPruningRule extends Rule {
       collectColumns(((OperatorSource) source).getOperator(), columns, tagFilter, visitedOperators);
 
     } else if (OperatorType.isBinaryOperator(operator.getType())) {
+      // A FROM join needs complete input headers and row sets, even when its parent selects
+      // just one side. A merged output name is not a scan pattern on either input.
+      if (operator instanceof AbstractJoin
+          && ((AbstractJoin) operator).getJoinLogicalSchema() != null) {
+        return;
+      }
       // 下面是处理BinaryOperator的情况，其中只有Join操作符需要处理
 
       Set<String> leftColumns = new HashSet<>();
