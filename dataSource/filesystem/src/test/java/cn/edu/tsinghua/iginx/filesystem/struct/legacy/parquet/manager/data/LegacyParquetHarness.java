@@ -25,6 +25,7 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.Constants;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.Shared;
@@ -165,8 +166,14 @@ final class LegacyParquetHarness implements AutoCloseable {
 
   /** key -> (path -> value) of everything visible under the patterns. */
   SortedMap<Long, Map<String, Object>> query(List<String> patterns) throws Exception {
+    return query(patterns, new BoolFilter(true));
+  }
+
+  /** key -> (path -> value) of what the unit returns under the patterns for the filter. */
+  SortedMap<Long, Map<String, Object>> query(List<String> patterns, Filter filter)
+      throws Exception {
     SortedMap<Long, Map<String, Object>> result = new TreeMap<>();
-    try (RowStream stream = manager.project(patterns, null, new BoolFilter(true))) {
+    try (RowStream stream = manager.project(patterns, null, filter)) {
       while (stream.hasNext()) {
         Row row = stream.next();
         Map<String, Object> values = new TreeMap<>();

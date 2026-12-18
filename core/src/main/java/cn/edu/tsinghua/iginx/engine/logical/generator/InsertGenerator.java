@@ -20,10 +20,8 @@
 package cn.edu.tsinghua.iginx.engine.logical.generator;
 
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
-import cn.edu.tsinghua.iginx.engine.shared.data.write.ColumnDataView;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RawData;
-import cn.edu.tsinghua.iginx.engine.shared.data.write.RowDataView;
 import cn.edu.tsinghua.iginx.engine.shared.operator.CombineNonQuery;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Insert;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
@@ -101,7 +99,7 @@ public class InsertGenerator extends AbstractGenerator {
         (k, v) ->
             v.forEach(
                 fragmentMeta -> {
-                  DataView section = getDataSection(fragmentMeta, rawData);
+                  DataView section = InsertSections.of(fragmentMeta, rawData);
                   if (section != null) {
                     insertList.add(new Insert(new FragmentSource(fragmentMeta), section));
                   }
@@ -110,51 +108,5 @@ public class InsertGenerator extends AbstractGenerator {
     List<Source> sources = new ArrayList<>();
     insertList.forEach(operator -> sources.add(new OperatorSource(operator)));
     return new CombineNonQuery(sources);
-  }
-
-  private DataView getDataSection(FragmentMeta meta, RawData rawData) {
-    KeyInterval keyInterval = meta.getKeyInterval();
-    ColumnsInterval columnsInterval = meta.getColumnsInterval();
-    List<Long> insertTimes = rawData.getKeys();
-    List<String> paths = rawData.getPaths();
-
-    // time overlap doesn't exist.
-    if (keyInterval.getStartKey() > insertTimes.get(insertTimes.size() - 1)
-        || keyInterval.getEndKey() <= insertTimes.get(0)) {
-      return null;
-    }
-
-    // path overlap doesn't exist.
-    if (columnsInterval.getStartColumn() != null
-        && columnsInterval.getStartColumn().compareTo(paths.get(paths.size() - 1)) > 0) return null;
-    if (columnsInterval.getEndColumn() != null
-        && columnsInterval.getEndColumn().compareTo(paths.get(0)) <= 0) {
-      return null;
-    }
-
-    int startKeyIndex = 0;
-    while (keyInterval.getStartKey() > insertTimes.get(startKeyIndex)) startKeyIndex++;
-    int endKeyIndex = startKeyIndex;
-    while (endKeyIndex < insertTimes.size()
-        && keyInterval.getEndKey() > insertTimes.get(endKeyIndex)) endKeyIndex++;
-
-    int startPathIndex = 0;
-    if (columnsInterval.getStartColumn() != null) {
-      while (columnsInterval.getStartColumn().compareTo(paths.get(startPathIndex)) > 0)
-        startPathIndex++;
-    }
-    int endPathIndex = startPathIndex;
-    if (columnsInterval.getEndColumn() != null) {
-      while (endPathIndex < paths.size()
-          && columnsInterval.getEndColumn().compareTo(paths.get(endPathIndex)) > 0) endPathIndex++;
-    } else {
-      endPathIndex = paths.size();
-    }
-
-    if (rawData.isRowData()) {
-      return new RowDataView(rawData, startPathIndex, endPathIndex, startKeyIndex, endKeyIndex);
-    } else {
-      return new ColumnDataView(rawData, startPathIndex, endPathIndex, startKeyIndex, endKeyIndex);
-    }
   }
 }
