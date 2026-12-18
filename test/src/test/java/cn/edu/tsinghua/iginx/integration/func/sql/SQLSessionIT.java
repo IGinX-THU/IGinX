@@ -24,6 +24,7 @@ import static cn.edu.tsinghua.iginx.integration.controller.Controller.clearAllDa
 import static org.junit.Assert.*;
 
 import cn.edu.tsinghua.iginx.exception.SessionException;
+import cn.edu.tsinghua.iginx.exception.StatusCode;
 import cn.edu.tsinghua.iginx.integration.controller.Controller;
 import cn.edu.tsinghua.iginx.integration.func.session.InsertAPIType;
 import cn.edu.tsinghua.iginx.integration.tool.*;
@@ -31,6 +32,7 @@ import cn.edu.tsinghua.iginx.integration.tool.DBConf.DBConfType;
 import cn.edu.tsinghua.iginx.pool.IginxInfo;
 import cn.edu.tsinghua.iginx.pool.SessionPool;
 import cn.edu.tsinghua.iginx.session.Session;
+import cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.*;
@@ -3263,6 +3265,47 @@ public class SQLSessionIT {
     executor.executeAndCompare(query, expected);
   }
 
+  private void insertJoinTables() {
+    executor.execute("INSERT INTO jt_a(key, v, x) VALUES (1, 10, 100), (2, 20, 200);");
+    executor.execute("INSERT INTO jt_b(key, v, y) VALUES (2, 10, 300), (3, 30, 400);");
+  }
+
+  private SessionExecuteSqlResult assertJoinResult(String sql, String header, String... rows) {
+    SessionExecuteSqlResult result = executor.getSessionExecuteSqlResult(sql);
+    if (!needCompareResult) {
+      return result;
+    }
+    List<List<String>> table = result.getResultInList(false, "", "");
+    assertEquals(sql, header, String.join(",", table.get(0)));
+    assertEquals(sql, rows.length, result.getValues().size());
+    List<String> expected = new ArrayList<>(Arrays.asList(rows));
+    List<String> actual = new ArrayList<>();
+    for (int i = 1; i < table.size(); i++) {
+      actual.add(String.join(",", table.get(i)));
+    }
+    // Without ORDER BY compare multisets, keeping both column order and duplicate rows.
+    if (!sql.toUpperCase(Locale.ROOT).contains(" ORDER BY ")) {
+      Collections.sort(expected);
+      Collections.sort(actual);
+    }
+    assertEquals(sql, expected, actual);
+    return result;
+  }
+
+  private void assertJoinError(String sql, StatusCode expected, String... details) {
+    SessionException error =
+        assertThrows(sql, SessionException.class, () -> session.executeSql(sql));
+    // SessionPool wraps the server error after its final retry.
+    if (error.getCause() instanceof SessionException) {
+      error = (SessionException) error.getCause();
+    }
+    assertEquals(sql + ": " + error.getMessage(), expected.getStatusCode(), error.getErrorCode());
+    for (String detail : details) {
+      assertNotNull(sql, error.getMessage());
+      assertTrue(sql + ": " + error.getMessage(), error.getMessage().contains(detail));
+    }
+  }
+
   @Test
   public void testJoin() {
     String insert =
@@ -3306,22 +3349,17 @@ public class SQLSessionIT {
             + "|       9|     9.1|         5|    null|    null|      null|\n"
             + "+--------+--------+----------+--------+--------+----------+\n"
             + "Total line number = 5\n";
-    executor.executeAndCompare(statement, expected);
+    executor.executeAndCompare(statement, expected, true);
 
-    statement = "select * from test.a left join test.b using a;";
-    expected =
-        "ResultSets:\n"
-            + "+--------+--------+----------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.b|test.b.key|\n"
-            + "+--------+--------+----------+--------+----------+\n"
-            + "|       3|     3.1|         2|     3.1|         2|\n"
-            + "|       5|     5.1|         3|     5.1|         4|\n"
-            + "|       1|     1.1|         1|    null|      null|\n"
-            + "|       7|     7.1|         4|    null|      null|\n"
-            + "|       9|     9.1|         5|    null|      null|\n"
-            + "+--------+--------+----------+--------+----------+\n"
-            + "Total line number = 5\n";
-    executor.executeAndCompare(statement, expected);
+    String usingHeader = "a,test.a.b,test.a.key,test.b.b,test.b.key";
+    assertJoinResult(
+        "SELECT * FROM test.a LEFT JOIN test.b USING a;",
+        usingHeader,
+        "3,3.1,2,3.1,2",
+        "5,5.1,3,5.1,4",
+        "1,1.1,1,null,null",
+        "7,7.1,4,null,null",
+        "9,9.1,5,null,null");
 
     statement = "select * from test.a right join test.b on test.a.a = test.b.a;";
     expected =
@@ -3336,22 +3374,58 @@ public class SQLSessionIT {
             + "|    null|    null|      null|       6|     6.1|         5|\n"
             + "+--------+--------+----------+--------+--------+----------+\n"
             + "Total line number = 5\n";
-    executor.executeAndCompare(statement, expected);
+    executor.executeAndCompare(statement, expected, true);
 
-    statement = "select * from test.a right join test.b using a;";
-    expected =
-        "ResultSets:\n"
-            + "+--------+----------+--------+--------+----------+\n"
-            + "|test.a.b|test.a.key|test.b.a|test.b.b|test.b.key|\n"
-            + "+--------+----------+--------+--------+----------+\n"
-            + "|     3.1|         2|       3|     3.1|         2|\n"
-            + "|     5.1|         3|       5|     5.1|         4|\n"
-            + "|    null|      null|       2|     2.1|         1|\n"
-            + "|    null|      null|       4|     4.1|         3|\n"
-            + "|    null|      null|       6|     6.1|         5|\n"
-            + "+--------+----------+--------+--------+----------+\n"
-            + "Total line number = 5\n";
-    executor.executeAndCompare(statement, expected);
+    assertJoinResult(
+        "SELECT * FROM test.a RIGHT JOIN test.b USING a;",
+        usingHeader,
+        "3,3.1,2,3.1,2",
+        "5,5.1,3,5.1,4",
+        "2,null,null,2.1,1",
+        "4,null,null,4.1,3",
+        "6,null,null,6.1,5");
+    assertJoinResult(
+        "SELECT * FROM test.a FULL JOIN test.b USING a;",
+        usingHeader,
+        "3,3.1,2,3.1,2",
+        "5,5.1,3,5.1,4",
+        "1,1.1,1,null,null",
+        "7,7.1,4,null,null",
+        "9,9.1,5,null,null",
+        "2,null,null,2.1,1",
+        "4,null,null,4.1,3",
+        "6,null,null,6.1,5");
+
+    String naturalHeader = "a,b,test.a.key,test.b.key";
+    assertJoinResult(
+        "SELECT * FROM test.a NATURAL JOIN test.b;", naturalHeader, "3,3.1,2,2", "5,5.1,3,4");
+    assertJoinResult(
+        "SELECT * FROM test.a NATURAL LEFT JOIN test.b;",
+        naturalHeader,
+        "3,3.1,2,2",
+        "5,5.1,3,4",
+        "1,1.1,1,null",
+        "7,7.1,4,null",
+        "9,9.1,5,null");
+    assertJoinResult(
+        "SELECT * FROM test.a NATURAL RIGHT JOIN test.b;",
+        naturalHeader,
+        "3,3.1,2,2",
+        "5,5.1,3,4",
+        "2,2.1,null,1",
+        "4,4.1,null,3",
+        "6,6.1,null,5");
+    assertJoinResult(
+        "SELECT * FROM test.a NATURAL FULL OUTER JOIN test.b;",
+        naturalHeader,
+        "3,3.1,2,2",
+        "5,5.1,3,4",
+        "1,1.1,1,null",
+        "7,7.1,4,null",
+        "9,9.1,5,null",
+        "2,2.1,null,1",
+        "4,4.1,null,3",
+        "6,6.1,null,5");
 
     statement = "select * from test.a full join test.b on test.a.a = test.b.a;";
     expected =
@@ -3369,7 +3443,7 @@ public class SQLSessionIT {
             + "|    null|    null|      null|       6|     6.1|         5|\n"
             + "+--------+--------+----------+--------+--------+----------+\n"
             + "Total line number = 8\n";
-    executor.executeAndCompare(statement, expected);
+    executor.executeAndCompare(statement, expected, true);
 
     statement = "select * from test.a, test.b;";
     expected =
@@ -3544,6 +3618,17 @@ public class SQLSessionIT {
             + "+---+-------+-------+-------+-------+\n"
             + "Total line number = 3\n";
     executor.executeAndCompare(statement, expected);
+
+    String keyHeader = "key,test1.a,test1.b,test2.a,test2.b";
+    assertJoinResult(
+        "SELECT * FROM test1 LEFT JOIN (SELECT * FROM test2 WHERE key > 99) USING (KEY);",
+        keyHeader,
+        "0,1,1.5,null,null",
+        "1,2,2.5,null,null",
+        "3,4,4.5,null,null",
+        "4,5,5.5,null,null");
+    assertJoinResult(
+        "SELECT * FROM test1 INNER JOIN test2 USING KEY WHERE test1.a > test2.a;", keyHeader);
   }
 
   @Test
@@ -3617,7 +3702,7 @@ public class SQLSessionIT {
             + "|    null|    null|      null|       6|     eee|         5|\n"
             + "+--------+--------+----------+--------+--------+----------+\n"
             + "Total line number = 8\n";
-    executor.executeAndCompare(statement, expected);
+    executor.executeAndCompare(statement, expected, true);
 
     statement =
         "select * from test.a full join test.b on test.a.a = test.b.a full join test.c on test.b.b = test.c.a;";
@@ -3636,7 +3721,272 @@ public class SQLSessionIT {
             + "|       9|     9.1|         5|    null|    null|      null|    null|    null|      null|\n"
             + "+--------+--------+----------+--------+--------+----------+--------+--------+----------+\n"
             + "Total line number = 8\n";
-    executor.executeAndCompare(statement, expected);
+    executor.executeAndCompare(statement, expected, true);
+
+    insertJoinTables();
+    executor.execute("INSERT INTO jt_g(key, v, z) VALUES (1, 10, 500), (2, 30, 600);");
+    String header = "jt_a.key,v,jt_a.x,jt_b.key,jt_b.y,jt_g.key,jt_g.z";
+    String matched = "1,10,100,2,300,1,500";
+    assertJoinResult("SELECT * FROM jt_a JOIN jt_b USING v JOIN jt_g USING v;", header, matched);
+    assertJoinResult("SELECT * FROM jt_a NATURAL JOIN jt_b NATURAL JOIN jt_g;", header, matched);
+    assertJoinResult(
+        "SELECT * FROM jt_a FULL JOIN jt_b USING v JOIN jt_g USING v;",
+        header,
+        matched,
+        "null,30,null,3,400,2,600");
+    assertJoinResult(
+        "SELECT * FROM jt_a LEFT JOIN jt_b USING KEY JOIN jt_g ON jt_a.v = jt_g.v;",
+        "jt_a.v,jt_a.x,jt_b.v,jt_b.y,jt_g.key,jt_g.v,jt_g.z,`key`",
+        "10,100,null,null,1,10,500,1");
+  }
+
+  @Test
+  public void testJoinNullMissingAndTypes() {
+    insertJoinTables();
+    // A missing path has only a key; a filtered table still has all its columns.
+    assertJoinResult(
+        "SELECT * FROM jt_c NATURAL RIGHT JOIN jt_b;",
+        "jt_b.key,jt_b.v,jt_b.y,jt_c.key",
+        "2,10,300,null",
+        "3,30,400,null");
+    assertJoinResult(
+        "SELECT * FROM jt_c FULL JOIN jt_b USING v;",
+        "jt_b.key,v,jt_b.y,jt_c.key",
+        "2,10,300,null",
+        "3,30,400,null");
+    assertJoinError(
+        "SELECT * FROM jt_a FULL JOIN jt_c USING z;",
+        StatusCode.STATEMENT_EXECUTION_ERROR,
+        "jt_a.z");
+    assertJoinError(
+        "SELECT * FROM jt_c FULL JOIN jt_a USING (v, z);",
+        StatusCode.STATEMENT_EXECUTION_ERROR,
+        "jt_a.z");
+    assertJoinResult(
+        "SELECT * FROM jt_a LEFT JOIN (SELECT * FROM jt_b WHERE key > 99) USING v;",
+        "jt_a.key,v,jt_a.x,jt_b.key,jt_b.y",
+        "1,10,100,null,null",
+        "2,20,200,null,null");
+    assertJoinResult(
+        "SELECT * FROM jt_a LEFT JOIN jt_b ON jt_a.v = jt_b.v AND jt_a.x > 150;",
+        "jt_a.key,jt_a.v,jt_a.x,jt_b.key,jt_b.v,jt_b.y",
+        "1,10,100,null,null,null",
+        "2,20,200,null,null,null");
+
+    executor.execute(
+        "INSERT INTO jt_db(key, v, x, y) VALUES (2, 10, 100, 300), (3, 20, 201, 400);");
+    executor.execute("INSERT INTO jt_dx(key, v, x) VALUES (2, 10, 101), (3, 30, 200);");
+    assertJoinResult(
+        "SELECT * FROM jt_a JOIN jt_db USING (v, x);",
+        "jt_a.key,v,x,jt_db.key,jt_db.y",
+        "1,10,100,2,300");
+    assertJoinResult("SELECT * FROM jt_a JOIN jt_dx USING v, x;", "jt_a.key,v,x,jt_dx.key");
+
+    executor.execute("INSERT INTO jt_nda(key, v, x) VALUES (1, 10, 100);");
+    executor.execute("INSERT INTO jt_nda(key, v) VALUES (2, 20);");
+    executor.execute("INSERT INTO jt_nda(key, x) VALUES (3, 300);");
+    executor.execute("INSERT INTO jt_ndb(key, v, x, y) VALUES (1, 10, 100, 500);");
+    executor.execute("INSERT INTO jt_ndb(key, v, y) VALUES (2, 20, 600);");
+    executor.execute("INSERT INTO jt_ndb(key, x, y) VALUES (3, 300, 700);");
+    assertJoinResult(
+        "SELECT * FROM jt_nda FULL JOIN jt_ndb USING v, x;",
+        "jt_nda.key,v,x,jt_ndb.key,jt_ndb.y",
+        "1,10,100,1,500",
+        "2,20,null,null,null",
+        "3,null,300,null,null",
+        "null,20,null,2,600",
+        "null,null,300,3,700");
+
+    executor.execute("INSERT INTO jt_ta(key, v) VALUES (1, 10), (2, 20);");
+    executor.execute("INSERT INTO jt_tb(key, v) VALUES (1, 10.0), (2, 30.5);");
+    executor.execute("INSERT INTO jt_ts(key, v) VALUES (1, \"10\"), (2, \"20\");");
+    SessionExecuteSqlResult promoted =
+        assertJoinResult(
+            "SELECT * FROM jt_ta FULL JOIN jt_tb USING v;",
+            "jt_ta.key,v,jt_tb.key",
+            "1,10.0,1",
+            "2,20.0,null",
+            "null,30.5,2");
+    if (needCompareResult) {
+      assertEquals(
+          Arrays.asList(DataType.LONG, DataType.DOUBLE, DataType.LONG), promoted.getDataTypeList());
+    }
+    assertJoinError(
+        "SELECT * FROM jt_ta JOIN jt_ts ON jt_ta.v = jt_ts.v;",
+        StatusCode.STATEMENT_EXECUTION_ERROR,
+        "Incomparable");
+    assertJoinError(
+        "SELECT * FROM jt_ta JOIN jt_ts USING v;",
+        StatusCode.STATEMENT_EXECUTION_ERROR,
+        "Incomparable");
+
+    executor.execute("INSERT INTO jt_e(key, w) VALUES (1, 10), (2, 20);");
+    assertJoinResult(
+        "SELECT * FROM jt_a NATURAL JOIN jt_e;",
+        "jt_a.key,jt_a.v,jt_a.x,jt_e.key,jt_e.w",
+        "1,10,100,1,10",
+        "1,10,100,2,20",
+        "2,20,200,1,10",
+        "2,20,200,2,20");
+    executor.execute("INSERT INTO jt_ka(KEY, `key`, v) VALUES (1, 10, 100), (2, 20, 200);");
+    executor.execute("INSERT INTO jt_kb(KEY, `key`, w) VALUES (2, 10, 300), (3, 30, 400);");
+    assertJoinResult(
+        "SELECT * FROM jt_ka JOIN jt_kb USING `key`;",
+        "jt_ka.key,`key`,jt_ka.v,jt_kb.key,jt_kb.w",
+        "1,10,100,2,300");
+    assertJoinResult(
+        "SELECT jt_ka.`key`, `key`, jt_kb.`key` FROM jt_ka JOIN jt_kb USING `key`;",
+        "jt_ka.key,`key`,jt_kb.key",
+        "1,10,2");
+    assertJoinResult(
+        "SELECT jt_ka.* FROM jt_ka JOIN jt_kb USING `key`;", "jt_ka.key,jt_ka.v", "1,100");
+  }
+
+  @Test
+  public void testJoinSyntaxAndConditions() {
+    insertJoinTables();
+    String header = "jt_a.key,v,jt_a.x,jt_b.key,jt_b.y";
+    assertJoinResult(
+        "SELECT * FROM jt_a NATURAL FULL JOIN jt_b;",
+        header,
+        "1,10,100,2,300",
+        "2,20,200,null,null",
+        "null,30,null,3,400");
+    assertJoinResult("SELECT * FROM jt_a JOIN jt_b USING (v);", header, "1,10,100,2,300");
+    assertJoinError(
+        "SELECT * FROM jt_a NATURAL JOIN jt_b ON jt_a.v = jt_b.v;",
+        StatusCode.STATEMENT_PARSE_ERROR);
+    assertJoinError("SELECT * FROM jt_a JOIN jt_b USING v, v;", StatusCode.STATEMENT_PARSE_ERROR);
+    assertJoinError("SELECT * FROM jt_a JOIN jt_a;", StatusCode.STATEMENT_PARSE_ERROR);
+
+    String onHeader = "jt_a.key,jt_a.v,jt_a.x,jt_b.key,jt_b.v,jt_b.y";
+    assertJoinResult(
+        "SELECT * FROM jt_a JOIN jt_b ON jt_a.v + 10 = jt_b.v;", onHeader, "2,20,200,3,30,400");
+    assertJoinResult(
+        "SELECT * FROM jt_a JOIN jt_b ON NOT (jt_a.v = jt_b.v);",
+        onHeader,
+        "1,10,100,3,30,400",
+        "2,20,200,2,10,300",
+        "2,20,200,3,30,400");
+    assertJoinError(
+        "SELECT * FROM jt_a JOIN jt_b ON jt_a.v = jt_b.z;",
+        StatusCode.STATEMENT_EXECUTION_ERROR,
+        "jt_b.z");
+    assertJoinError(
+        "SELECT * FROM jt_a JOIN jt_b ON jt_a.v > jt_b.z;",
+        StatusCode.STATEMENT_EXECUTION_ERROR,
+        "jt_b.z");
+    assertJoinResult(
+        "SELECT jt_a.x FROM jt_a CROSS JOIN jt_b;", "jt_a.x", "100", "100", "200", "200");
+    executor.execute("INSERT INTO jt_g(key, v) VALUES (1, 10);");
+    for (String nextJoin : Arrays.asList(" JOIN jt_g USING v", " NATURAL JOIN jt_g")) {
+      assertJoinError(
+          "SELECT * FROM jt_a JOIN jt_b ON jt_a.v = jt_b.v" + nextJoin + ";",
+          StatusCode.STATEMENT_EXECUTION_ERROR,
+          "Ambiguous join column: v");
+    }
+  }
+
+  @Test
+  public void testJoinSubqueryCteAndClauses() {
+    insertJoinTables();
+    String aliasHeader = "t1.key,v,t1.x,t2.key,t2.y";
+    String[] fullRows = {"1,10,100,2,300", "2,20,200,null,null", "null,30,null,3,400"};
+    assertJoinResult(
+        "SELECT * FROM jt_a AS t1 FULL JOIN jt_b AS t2 USING v;", aliasHeader, fullRows);
+    assertJoinResult(
+        "SELECT * FROM (SELECT * FROM jt_a) AS s1 JOIN (SELECT * FROM jt_b) AS s2 "
+            + "ON s1.jt_a.v = s2.jt_b.v;",
+        "s1.jt_a.v,s1.jt_a.x,s1.key,s2.jt_b.v,s2.jt_b.y,s2.key",
+        "10,100,1,10,300,2");
+    assertJoinError(
+        "SELECT * FROM (SELECT * FROM jt_a) AS s1 FULL JOIN (SELECT * FROM jt_b) AS s2 USING v;",
+        StatusCode.STATEMENT_EXECUTION_ERROR,
+        "s1.v");
+    String grouped = "(SELECT v AS v, COUNT(x) AS cnt FROM jt_a GROUP BY v)";
+    assertJoinResult(
+        "SELECT * FROM " + grouped + " AS s1 JOIN jt_b ON s1.v = jt_b.v;",
+        "jt_b.key,jt_b.v,jt_b.y,s1.cnt,s1.v",
+        "2,10,300,1,10");
+    assertJoinResult(
+        "SELECT * FROM " + grouped + " JOIN jt_b USING v;", "cnt,jt_b.key,jt_b.y,v", "1,2,300,10");
+    assertJoinResult(
+        "WITH t1(v, x) AS (SELECT v, x FROM jt_a), t2(v, y) AS (SELECT v, y FROM jt_b) "
+            + "SELECT * FROM t1 FULL JOIN t2 USING v;",
+        aliasHeader,
+        fullRows);
+
+    assertJoinResult(
+        "SELECT jt_b.* FROM jt_a LEFT JOIN jt_b ON jt_a.v = jt_b.v;",
+        "jt_b.key,jt_b.v,jt_b.y",
+        "2,10,300",
+        "null,null,null");
+    String fullJoin = " FROM jt_a FULL JOIN jt_b USING v";
+    String header = "jt_a.key,v,jt_a.x,jt_b.key,jt_b.y";
+    assertJoinResult(
+        "SELECT v, jt_a.x, jt_b.y" + fullJoin + " ORDER BY v DESC;",
+        "v,jt_a.x,jt_b.y",
+        "30,null,400",
+        "20,200,null",
+        "10,100,300");
+    assertJoinResult(
+        "SELECT jt_a.v, jt_b.v, jt_a.x, jt_b.y" + fullJoin + ";",
+        "jt_a.v,jt_b.v,jt_a.x,jt_b.y",
+        "10,10,100,300",
+        "20,null,200,null",
+        "null,30,null,400");
+    assertJoinResult(
+        "SELECT jt_a.*, jt_b.*" + fullJoin + ";",
+        "jt_a.key,jt_a.v,jt_a.x,jt_b.key,jt_b.v,jt_b.y",
+        "1,10,100,2,10,300",
+        "2,20,200,null,null,null",
+        "null,null,null,3,30,400");
+    assertJoinResult("SELECT *" + fullJoin + " WHERE v = 30;", header, "null,30,null,3,400");
+    assertJoinResult("SELECT *" + fullJoin + " WHERE jt_a.v = 30;", header);
+    assertJoinResult("SELECT *" + fullJoin + " ORDER BY jt_a.v;", header, fullRows);
+    executor.execute("INSERT INTO jt_g(key, v) VALUES (1, 10);");
+    assertJoinResult(
+        "SELECT `key` FROM (SELECT * FROM jt_a JOIN jt_b USING KEY) "
+            + "JOIN jt_g ON jt_b.v = jt_g.v WHERE `key` = 2;",
+        "`key`",
+        "2");
+  }
+
+  @Test
+  public void testJoinOriginalsAndOutputAliases() {
+    insertJoinTables();
+    executor.execute("INSERT INTO jt_a(key, v, x) VALUES (3, 40, 400), (4, 50, 500);");
+    executor.execute("INSERT INTO jt_b(key, v, y) VALUES (4, 20, 300);");
+    assertJoinResult(
+        "SELECT DISTINCT jt_b.y FROM jt_a LEFT JOIN jt_b USING v WHERE jt_a.v > 0;",
+        "jt_b.y",
+        "300",
+        "null");
+    assertJoinResult(
+        "SELECT COUNT(*) FROM jt_a FULL JOIN jt_b USING v WHERE jt_a.v = 10;",
+        "count(jt_a.key),count(jt_a.x),count(jt_b.key),count(jt_b.y),count(v)",
+        "1,1,1,1,1");
+    assertJoinResult(
+        "SELECT COUNT(jt_a.v), COUNT(jt_b.v) FROM jt_a FULL JOIN jt_b USING v;",
+        "count(jt_a.v),count(jt_b.v)",
+        "4,3");
+    assertJoinResult(
+        "SELECT jt_a.v AS my_alias FROM jt_a NATURAL JOIN jt_b ORDER BY my_alias DESC;",
+        "my_alias",
+        "20",
+        "10");
+    assertJoinResult(
+        "SELECT COUNT(jt_a.v) AS total FROM jt_a NATURAL JOIN jt_b GROUP BY v HAVING total > 0;",
+        "total",
+        "1",
+        "1");
+    assertJoinResult(
+        "SELECT COUNT(jt_a.v) AS total FROM jt_a NATURAL JOIN jt_b GROUP BY v HAVING total > 1;",
+        "total");
+    assertJoinError(
+        "SELECT jt_a.v AS my_alias FROM jt_a NATURAL JOIN jt_b WHERE my_alias > 0;",
+        StatusCode.STATEMENT_EXECUTION_ERROR,
+        "Unknown NATURAL JOIN column: my_alias");
   }
 
   @Test
@@ -4954,18 +5304,21 @@ public class SQLSessionIT {
             + "Total line number = 6\n";
     executor.executeAndCompare(statement, expected);
 
+    // Keys 1 and 4 have no correlated matches. The returned rows are still present.
     statement = "SELECT a / (SELECT AVG(a) FROM test.b WHERE test.a.a < test.b.a) FROM test.a;";
     expected =
         "ResultSets:\n"
             + "+---+------------------------+\n"
             + "|key|test.a.a ÷ avg(test.b.a)|\n"
             + "+---+------------------------+\n"
+            + "|  1|                    null|\n"
             + "|  2|                     0.4|\n"
             + "|  3|      0.6666666666666666|\n"
+            + "|  4|                    null|\n"
             + "|  5|                     0.4|\n"
             + "|  6|      0.6666666666666666|\n"
             + "+---+------------------------+\n"
-            + "Total line number = 4\n";
+            + "Total line number = 6\n";
     executor.executeAndCompare(statement, expected);
 
     statement = "SELECT a / (1 + (SELECT AVG(a) FROM test.b)) FROM test.a;";
@@ -4991,12 +5344,14 @@ public class SQLSessionIT {
             + "+---+------------------------------+\n"
             + "|key|test.a.a ÷ (1 + avg(test.b.a))|\n"
             + "+---+------------------------------+\n"
+            + "|  1|                          null|\n"
             + "|  2|            0.2857142857142857|\n"
             + "|  3|                           0.5|\n"
+            + "|  4|                          null|\n"
             + "|  5|            0.2857142857142857|\n"
             + "|  6|                           0.5|\n"
             + "+---+------------------------------+\n"
-            + "Total line number = 4\n";
+            + "Total line number = 6\n";
     executor.executeAndCompare(statement, expected);
 
     statement =
