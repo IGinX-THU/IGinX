@@ -60,6 +60,43 @@ public class JoinLogicalSchemaTest {
   }
 
   @Test
+  public void scansUseStorageNamesAndIncludeLaterPredicates() {
+    UnarySelectStatement query =
+        parse(
+            "SELECT t.x, g.y FROM a t JOIN b ON t.v = b.v JOIN g ON t.id = g.id "
+                + "WHERE b.z > 0 ORDER BY t.p;");
+    JoinLogicalSchema first = query.getJoinLogicalSchema(1);
+    assertEquals(Arrays.asList("a.id", "a.p", "a.v", "a.x"), first.getInputScan(true).paths);
+    assertEquals(Arrays.asList("b.v", "b.z"), first.getInputScan(false).paths);
+    assertEquals(
+        Arrays.asList("g.id", "g.y"), query.getJoinLogicalSchema(2).getInputScan(false).paths);
+  }
+
+  @Test
+  public void onlyMandatoryEqualitiesPermitPruningNonPreservedInputs() {
+    String sql = "SELECT a.x FROM a %s JOIN b ON b.v = a.v";
+    for (String type : Arrays.asList("INNER", "LEFT", "RIGHT", "FULL")) {
+      JoinLogicalSchema schema = parse(String.format(sql, type) + ";").getJoinLogicalSchema(1);
+      assertEquals(
+          type, type.equals("INNER") || type.equals("RIGHT"), schema.getInputScan(true).isNarrow());
+      assertEquals(
+          type, type.equals("INNER") || type.equals("LEFT"), schema.getInputScan(false).isNarrow());
+    }
+    for (String query :
+        Arrays.asList(
+            String.format(sql, "INNER") + " OR a.x = 1;",
+            String.format(sql, "INNER") + " NATURAL JOIN g;",
+            String.format(sql, "INNER") + " JOIN g USING v;",
+            "SELECT a.x FROM a JOIN b ON a.v = a.x;",
+            "SELECT COUNT(*) FROM a JOIN b ON a.v = b.v;",
+            "SELECT * FROM a JOIN b ON a.v = b.v;")) {
+      JoinLogicalSchema schema = parse(query).getJoinLogicalSchema(1);
+      assertFalse(query, schema.getInputScan(true).isNarrow());
+      assertFalse(query, schema.getInputScan(false).isNarrow());
+    }
+  }
+
+  @Test
   public void mergedAndDeferredNamesAreScopedToTheirJoin() {
     UnarySelectStatement statement = parse("SELECT * FROM a JOIN b USING v WHERE v = 30;");
     statement.initFreeVariables();

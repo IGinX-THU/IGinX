@@ -3741,6 +3741,30 @@ public class SQLSessionIT {
   }
 
   @Test
+  public void testJoinScanDependencies() {
+    insertJoinTables();
+    assertJoinError(
+        "SELECT jt_a.x FROM jt_a JOIN jt_b AS t ON jt_a.v = t.z;",
+        StatusCode.STATEMENT_EXECUTION_ERROR,
+        "t.z");
+    assertJoinResult(
+        "SELECT jt_a.x FROM jt_a LEFT JOIN jt_c AS t ON jt_a.v = t.z;", "jt_a.x", "100", "200");
+    executor.execute("INSERT INTO jt_a(key, extra) VALUES (3, 900);");
+    assertJoinResult(
+        "SELECT jt_a.x FROM jt_a LEFT JOIN jt_b ON jt_a.v = jt_b.v;",
+        "jt_a.x",
+        "100",
+        "200",
+        "null");
+    assertJoinResult("SELECT jt_a.x FROM jt_a JOIN jt_b ON jt_a.v = jt_b.v;", "jt_a.x", "100");
+    // The projected OR predicates admit (100, 300); the original predicate rejects it.
+    assertJoinResult(
+        "SELECT jt_a.x FROM jt_a JOIN jt_b ON jt_a.v = jt_b.v WHERE "
+            + "(jt_a.x = 100 AND jt_b.y IN (400, 500)) OR (jt_a.x = 200 AND jt_b.y = 300);",
+        "jt_a.x");
+  }
+
+  @Test
   public void testJoinNullMissingAndTypes() {
     insertJoinTables();
     // A missing path has only a key; a filtered table still has all its columns.

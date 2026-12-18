@@ -77,6 +77,28 @@ public class JoinOptimizerRuleTest {
     return new ValueFilter(path, Op.G, new Value(350L));
   }
 
+  private static InnerJoin inner(Filter on) {
+    InnerJoin join = new InnerJoin(scan("a.*"), scan("b.*"), "a", "b", on, emptyList());
+    PathFromPart right = new PathFromPart("b");
+    right.setJoinCondition(new JoinCondition(JoinType.InnerJoin, on, emptyList(), false));
+    join.setJoinLogicalSchema(
+        new JoinLogicalSchema(Arrays.asList(new PathFromPart("a"), right), 1, emptySet()));
+    return join;
+  }
+
+  private static AndFilter and(Filter... filters) {
+    return new AndFilter(Arrays.asList(filters));
+  }
+
+  private static OrFilter or(Filter... filters) {
+    return new OrFilter(Arrays.asList(filters));
+  }
+
+  private static InFilter in(String path, String first, String second) {
+    return new InFilter(
+        path, InFilter.InOp.IN_OR, Arrays.asList(new Value(first), new Value(second)));
+  }
+
   /** Apply a single rule without changing the global SPI rule registry. */
   private static Operator apply(Rule rule, Operator operator, boolean expectedMatch) {
     Reorder parent = new Reorder(new OperatorSource(operator), singletonList("*"));
@@ -154,6 +176,137 @@ public class JoinOptimizerRuleTest {
     assertSame(join, apply(new FilterPushIntoJoinConditionRule(), select, true));
     assertEquals(cross, join.getFilter());
     apply(new FilterPushOutJoinConditionRule(), join, false);
+  }
+
+  @Test
+  public void decorrelatedInnerJoinOnlyPushesUnambiguousProjectedPaths() {
+    Filter key = new PathFilter("a.id", Op.E, "b.id");
+    Filter dates = new PathFilter("b.commit", Op.L, "b.receipt");
+    OperatorSource right =
+        new OperatorSource(
+            new Project(
+                new ConstantSource(emptyList()),
+                Arrays.asList("b.id", "b.commit", "b.receipt"),
+                null));
+    InnerJoin join = new InnerJoin(scan("a.id"), right, null, null, and(key, dates), emptyList());
+    assertSame(join, apply(new FilterPushOutJoinConditionRule(), join, true));
+    assertEquals(and(key), join.getFilter());
+    assertEquals(and(dates), ((Select) child(join.getSourceB())).getFilter());
+    for (String pattern : Arrays.asList("b.*", "b.commit", "*")) {
+      InnerJoin ambiguous =
+          new InnerJoin(scan(pattern), right, null, null, and(key, dates), emptyList());
+      apply(new FilterPushOutJoinConditionRule(), ambiguous, false);
+    }
+  }
+
+  @Test
+  public void q19aPushesWholeSingleInputDisjunctionsAndIn() {
+    Filter key = new PathFilter("a.partkey", Op.E, "b.partkey");
+    InnerJoin join = inner(key);
+    Filter mode =
+        or(
+            new ValueFilter("a.shipmode", Op.E, new Value("AIR")),
+            new ValueFilter("a.shipmode", Op.E, new Value("AIR REG")));
+    Filter container = or(gt("b.small"), gt("b.medium"));
+    Filter brand = in("b.brand", "Brand#12", "Brand#23");
+    Select where = new Select(new OperatorSource(join), and(mode, container, brand), null);
+
+    assertSame(join, apply(new FilterPushIntoJoinConditionRule(), where, true));
+    assertSame(join, apply(new FilterPushOutJoinConditionRule(), join, true));
+    assertEquals(and(mode), ((Select) child(join.getSourceA())).getFilter());
+    assertEquals(and(container, brand), ((Select) child(join.getSourceB())).getFilter());
+    assertEquals(and(key), join.getFilter());
+    assertEquals(HashJoin, join.getJoinAlgType());
+    apply(new FilterPushOutJoinConditionRule(), join, false);
+  }
+
+  @Test
+  public void q24PrefiltersBothInputsOnceAndKeepsCrossInputWhere() {
+    Filter key = new PathFilter("a.partkey", Op.E, "b.partkey");
+    InnerJoin join = inner(key);
+    Filter mode = in("a.shipmode", "AIR", "AIR REG");
+    Filter small = in("b.container", "SM CASE", "SM BOX");
+    Filter medium = in("b.container", "MED BAG", "MED BOX");
+    Filter large = in("b.container", "LG PACK", "LG BOX");
+    Filter low = new ValueFilter("a.quantity", Op.GE, new Value(1L));
+    Filter mid = new ValueFilter("a.quantity", Op.GE, new Value(10L));
+    Filter high = new ValueFilter("a.quantity", Op.GE, new Value(20L));
+    Filter original = or(and(small, low, mode), and(medium, mid, mode), and(large, high, mode));
+    Select where = new Select(new OperatorSource(join), original, null);
+
+    assertSame(where, apply(new FilterPushIntoJoinConditionRule(), where, true));
+    assertSame(original, ((AndFilter) where.getFilter()).getChildren().get(0));
+    apply(new FilterPushIntoJoinConditionRule(), where, false);
+    assertSame(join, apply(new FilterPushOutJoinConditionRule(), join, true));
+    assertEquals(and(key), join.getFilter());
+    assertEquals(
+        and(or(and(low, mode), and(mid, mode), and(high, mode))),
+        ((Select) child(join.getSourceA())).getFilter());
+    AndFilter right = (AndFilter) ((Select) child(join.getSourceB())).getFilter();
+    assertEquals(and(or(small, medium, large)), right);
+    assertNotSame(small, ((OrFilter) right.getChildren().get(0)).getChildren().get(0));
+    apply(new FilterPushOutJoinConditionRule(), join, false);
+    apply(new FilterPushIntoJoinConditionRule(), where, false);
+  }
+
+  @Test
+  public void crossInputOnRequiresEveryBranchToConstrainTheInput() {
+    Filter key = new PathFilter("a.id", Op.E, "b.id");
+    Filter mixed = or(and(gt("a.x"), gt("b.y")), gt("a.z"));
+    InnerJoin join = inner(and(key, mixed));
+    assertSame(join, apply(new FilterPushOutJoinConditionRule(), join, true));
+    assertEquals(and(or(gt("a.x"), gt("a.z"))), ((Select) child(join.getSourceA())).getFilter());
+    assertTrue(child(join.getSourceB()) instanceof Project);
+    assertEquals(Arrays.asList(key, mixed), ((AndFilter) join.getFilter()).getChildren());
+    apply(new FilterPushOutJoinConditionRule(), join, false);
+    Operator moved =
+        apply(new FilterPushDownProjectReorderSortRule(), child(join.getSourceA()), true);
+    join.setSourceA(new OperatorSource(moved));
+    join.setFilter(join.getFilter().copy());
+    apply(new FilterPushOutJoinConditionRule(), join, false);
+
+    Filter uncovered = or(gt("a.x"), gt("b.y"));
+    apply(new FilterPushOutJoinConditionRule(), inner(uncovered), false);
+    apply(
+        new FilterPushIntoJoinConditionRule(),
+        new Select(new OperatorSource(inner(key)), uncovered, null),
+        false);
+  }
+
+  @Test
+  public void disjunctionsAndInRespectJoinAndPredicateBoundaries() {
+    Filter key = new PathFilter("a.id", Op.E, "b.id");
+    Filter right = or(gt("b.x"), gt("b.y"));
+    Filter kind = in("b.kind", "x", "y");
+    for (Filter filter :
+        Arrays.asList(
+            new NotFilter(right),
+            or(gt("b.y"), new NotFilter(gt("b.x"))),
+            or(gt("a.x"), gt("a.key")),
+            or(gt("a.x"), gt("a.*")),
+            or(gt("a.x"), gt("missing.x")),
+            in("b.key", "x", "y"),
+            new InFilter("b.x", InFilter.InOp.NOT_IN_OR, singleton(new Value(1L))),
+            new InFilter("b.x", InFilter.InOp.IN_OR, singleton(new Value((Object) null))))) {
+      apply(
+          new FilterPushIntoJoinConditionRule(),
+          new Select(new OperatorSource(inner(key)), filter, null),
+          false);
+      apply(new FilterPushOutJoinConditionRule(), inner(and(key, filter)), false);
+    }
+    OuterJoin outer = outer(LEFT, false);
+    outer.setFilter(and(key, right, kind));
+    apply(new FilterPushOutJoinConditionRule(), outer, false);
+    pushWhere(outer, and(right, kind), false);
+    for (int i = 0; i < 3; i++) {
+      List<String> columns = i == 0 ? singletonList("v") : emptyList();
+      InnerJoin join =
+          new InnerJoin(scan("a.*"), scan("b.*"), "a", "b", key, columns, i == 1, i == 2, HashJoin);
+      join.setJoinLogicalSchema(schema(i == 1, columns, i == 2));
+      Select where =
+          new Select(new OperatorSource(join), and(right, kind, or(gt("v"), gt("b.y"))), null);
+      apply(new FilterPushIntoJoinConditionRule(), where, false);
+    }
   }
 
   @Test

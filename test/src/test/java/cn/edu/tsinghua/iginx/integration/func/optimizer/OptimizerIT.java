@@ -610,11 +610,11 @@ public class OptimizerIT {
                     + "|        +--Select         |       Select|                                                        Filter: (us.d1.s1 < 10)|\n"
                     + "|          +--Project      |      Project|                                  Patterns: us.d1.s1, Target DU: unit0000000000|\n"
                     + "|        +--Project        |      Project|                                                    Patterns: us.d1.s1,us.d2.s1|\n"
-                    + "|          +--Select       |       Select|                                                        Filter: (us.d1.s1 < 10)|\n"
-                    + "|            +--InnerJoin  |    InnerJoin|    PrefixA: null, PrefixB: null, IsNatural: false, Filter: us.d1.s1 > us.d2.s1|\n"
-                    + "|              +--Project  |      Project|                                                             Patterns: us.d1.s1|\n"
+                    + "|          +--InnerJoin    |    InnerJoin|  PrefixA: null, PrefixB: null, IsNatural: false, Filter: (us.d1.s1 > us.d2.s1)|\n"
+                    + "|            +--Project    |      Project|                                                             Patterns: us.d1.s1|\n"
+                    + "|              +--Select   |       Select|                                                        Filter: (us.d1.s1 < 10)|\n"
                     + "|                +--Project|      Project|                                  Patterns: us.d1.s1, Target DU: unit0000000000|\n"
-                    + "|              +--Project  |      Project|                                  Patterns: us.d2.s1, Target DU: unit0000000001|\n"
+                    + "|            +--Project    |      Project|                                  Patterns: us.d2.s1, Target DU: unit0000000001|\n"
                     + "+--------------------------+-------------+-------------------------------------------------------------------------------+\n"
                     + "Total line number = 12\n"),
             new Pair<>(
@@ -973,23 +973,19 @@ public class OptimizerIT {
             + "Total line number = 9\n";
     executor.executeAndCompare(sql1, expect1);
 
-    // Both settings must preserve complete input schemas for JOIN validation.
+    // The mandatory equality allows narrow scans even with column pruning disabled.
     String expect2 =
         "ResultSets:\n"
-            + "+--------------------+-------------+-------------------------------------------------------------------------------+\n"
-            + "|        Logical Tree|Operator Type|                                                                  Operator Info|\n"
-            + "+--------------------+-------------+-------------------------------------------------------------------------------+\n"
-            + "|Reorder             |      Reorder|                                                                Order: test.a.a|\n"
-            + "|  +--Project        |      Project|                                                             Patterns: test.a.a|\n"
-            + "|    +--InnerJoin    |    InnerJoin|PrefixA: test.a, PrefixB: us.d1, IsNatural: false, Filter: test.a.b == us.d1.s1|\n"
-            + "|      +--Project    |      Project|                                  Patterns: test.a.*, Target DU: unit0000000002|\n"
-            + "|      +--Join       |         Join|                                                                    JoinBy: key|\n"
-            + "|        +--Join     |         Join|                                                                    JoinBy: key|\n"
-            + "|          +--Project|      Project|                                   Patterns: us.d1.*, Target DU: unit0000000000|\n"
-            + "|          +--Project|      Project|                                   Patterns: us.d1.*, Target DU: unit0000000001|\n"
-            + "|        +--Project  |      Project|                                   Patterns: us.d1.*, Target DU: unit0000000002|\n"
-            + "+--------------------+-------------+-------------------------------------------------------------------------------+\n"
-            + "Total line number = 9\n";
+            + "+----------------+-------------+-------------------------------------------------------------------------------+\n"
+            + "|    Logical Tree|Operator Type|                                                                  Operator Info|\n"
+            + "+----------------+-------------+-------------------------------------------------------------------------------+\n"
+            + "|Reorder         |      Reorder|                                                                Order: test.a.a|\n"
+            + "|  +--Project    |      Project|                                                             Patterns: test.a.a|\n"
+            + "|    +--InnerJoin|    InnerJoin|PrefixA: test.a, PrefixB: us.d1, IsNatural: false, Filter: test.a.b == us.d1.s1|\n"
+            + "|      +--Project|      Project|                         Patterns: test.a.a,test.a.b, Target DU: unit0000000002|\n"
+            + "|      +--Project|      Project|                                  Patterns: us.d1.s1, Target DU: unit0000000000|\n"
+            + "+----------------+-------------+-------------------------------------------------------------------------------+\n"
+            + "Total line number = 5\n";
     executor.executeAndCompare(sql2, expect2);
 
     String expect3 =
@@ -1790,8 +1786,8 @@ public class OptimizerIT {
             + "|      +--InnerJoin    |    InnerJoin|                         PrefixA: test.a, PrefixB: test.b, IsNatural: false, Filter: test.a.a == test.b.a|\n"
             + "|        +--Rename     |       Rename|                                                                 AliasList: (sum(test.a.b), sum_test_a_b)|\n"
             + "|          +--GroupBy  |      GroupBy|GroupByCols: test.a.a, FuncList(Name, FuncType): (sum, System), MappingType: SetMapping isDistinct: false|\n"
-            + "|            +--Project|      Project|                                                            Patterns: test.a.*, Target DU: unit0000000002|\n"
-            + "|        +--Project    |      Project|                                                            Patterns: test.b.*, Target DU: unit0000000002|\n"
+            + "|            +--Project|      Project|                                                   Patterns: test.a.a,test.a.b, Target DU: unit0000000002|\n"
+            + "|        +--Project    |      Project|                                                            Patterns: test.b.a, Target DU: unit0000000002|\n"
             + "+----------------------+-------------+---------------------------------------------------------------------------------------------------------+\n"
             + "Total line number = 8\n";
 
@@ -1806,8 +1802,8 @@ public class OptimizerIT {
             + "|Reorder         |      Reorder|                                                                                     Order: sum(test.a.b)|\n"
             + "|  +--GroupBy    |      GroupBy|GroupByCols: test.a.a, FuncList(Name, FuncType): (sum, System), MappingType: SetMapping isDistinct: false|\n"
             + "|    +--InnerJoin|    InnerJoin|                         PrefixA: test.a, PrefixB: test.b, IsNatural: false, Filter: test.a.a == test.b.a|\n"
-            + "|      +--Project|      Project|                                                            Patterns: test.a.*, Target DU: unit0000000002|\n"
-            + "|      +--Project|      Project|                                                            Patterns: test.b.*, Target DU: unit0000000002|\n"
+            + "|      +--Project|      Project|                                                   Patterns: test.a.a,test.a.b, Target DU: unit0000000002|\n"
+            + "|      +--Project|      Project|                                                            Patterns: test.b.a, Target DU: unit0000000002|\n"
             + "+----------------+-------------+---------------------------------------------------------------------------------------------------------+\n"
             + "Total line number = 5\n";
     executor.execute(closeRule);

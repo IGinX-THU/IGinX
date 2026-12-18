@@ -69,9 +69,19 @@ final class ResolvedJoinCondition {
   final Set<String> filterPaths;
   private final JoinInputSchema left;
   private final JoinInputSchema right;
-  private int indexA = -1;
-  private int indexB = -1;
-  private boolean cast;
+  private final List<EquiKey> keys = new ArrayList<>();
+
+  private static final class EquiKey {
+    final int left;
+    final int right;
+    final boolean cast;
+
+    EquiKey(int left, int right, boolean cast) {
+      this.left = left;
+      this.right = right;
+      this.cast = cast;
+    }
+  }
 
   ResolvedJoinCondition(AbstractJoin join, JoinInputSchema left, JoinInputSchema right)
       throws PhysicalException {
@@ -136,10 +146,21 @@ final class ResolvedJoinCondition {
       }
     }
     validateTypes(filter);
+    // Merged columns already supply the index. Residual names refer to the output.
+    if (byKey || !merged.isEmpty()) {
+      return;
+    }
     // Only equalities at the root or under AND can restrict the candidate set.
     for (Pair<String, String> pair : FilterUtils.getJoinColumnsFromFilter(filter)) {
-      chooseIndex(left.header.indexOf(pair.k), right.header.indexOf(pair.v));
-      chooseIndex(left.header.indexOf(pair.v), right.header.indexOf(pair.k));
+      int a = left.header.indexOf(pair.k);
+      int b = right.header.indexOf(pair.v);
+      int reversedA = left.header.indexOf(pair.v);
+      int reversedB = right.header.indexOf(pair.k);
+      if (reversedA < 0 && reversedB < 0) {
+        addKey(a, b);
+      } else if (a < 0 && b < 0) {
+        addKey(reversedA, reversedB);
+      }
     }
   }
 
@@ -147,14 +168,16 @@ final class ResolvedJoinCondition {
     Field first = a < 0 ? null : left.header.getField(a);
     Field second = b < 0 ? null : right.header.getField(b);
     merged.add(new Column(name, a, b, commonType(first, second)));
-    chooseIndex(a, b);
+    if (keys.isEmpty()) {
+      addKey(a, b);
+    }
   }
 
-  private void chooseIndex(int a, int b) {
-    if (indexA < 0 && a >= 0 && b >= 0) {
-      indexA = a;
-      indexB = b;
-      cast = left.header.getField(a).getType() != right.header.getField(b).getType();
+  private void addKey(int a, int b) {
+    if (a >= 0 && b >= 0) {
+      keys.add(
+          new EquiKey(
+              a, b, left.header.getField(a).getType() != right.header.getField(b).getType()));
     }
   }
 
@@ -198,12 +221,22 @@ final class ResolvedJoinCondition {
   }
 
   boolean hasIndex() {
-    return byKey || indexA >= 0;
+    return byKey || !keys.isEmpty();
   }
 
   Integer hash(Row row, boolean isLeft) {
-    int index = isLeft ? indexA : indexB;
-    return row.getValue(index) == null ? null : ValueUtils.getHash(row.getAsValue(index), cast);
+    // Hash all required equalities before constructing candidate rows. The full
+    // predicate still decides matches, including in case of a hash collision.
+    int hash = 0;
+    for (int i = 0; i < keys.size(); i++) {
+      EquiKey key = keys.get(i);
+      int index = isLeft ? key.left : key.right;
+      if (row.getValue(index) == null) {
+        return null;
+      }
+      hash = 31 * hash + ValueUtils.getHash(row.getAsValue(index), key.cast);
+    }
+    return hash;
   }
 
   // Stream inputs are ascending by contract. Materialized inputs may also be descending.
@@ -211,7 +244,8 @@ final class ResolvedJoinCondition {
     if (!(input instanceof Table)) {
       return 1;
     }
-    int index = isLeft ? indexA : indexB;
+    // Merge join only requires ordering on the first key.
+    int index = isLeft ? keys.get(0).left : keys.get(0).right;
     int direction = 0;
     Row previous = null;
     for (Row row : ((Table) input).getRows()) {
@@ -233,7 +267,8 @@ final class ResolvedJoinCondition {
     if (byKey) {
       return Long.compare(a.getKey(), b.getKey());
     }
-    return compare(a, indexA, b, indexB);
+    EquiKey first = keys.get(0);
+    return compare(a, first.left, b, first.right);
   }
 
   private int compare(Row a, int i, Row b, int j) throws PhysicalException {

@@ -21,11 +21,20 @@ package cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.storage.domain.Column;
+import cn.edu.tsinghua.iginx.engine.physical.storage.execute.StoragePhysicalTaskExecutor;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.JoinLogicalSchema;
+import cn.edu.tsinghua.iginx.engine.shared.operator.JoinLogicalSchema.InputScan;
+import cn.edu.tsinghua.iginx.engine.shared.operator.ShowColumns;
+import cn.edu.tsinghua.iginx.engine.shared.source.GlobalSource;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /** The visible names of one JOIN input, before either system key is demoted. */
@@ -37,11 +46,16 @@ final class JoinInputSchema {
 
   JoinInputSchema(RowStream input, String prefix, JoinLogicalSchema schema, boolean left)
       throws PhysicalException {
-    header = input.getHeader();
+    Header actual = input.getHeader();
     this.prefix = prefix == null || prefix.isEmpty() ? "" : prefix + ".";
-    boolean path =
-        schema == null ? prefix != null : (left ? schema.isLeftPath() : schema.isRightPath());
-    missing = path && header.hasKey() && header.getFields().isEmpty() && !input.hasNext();
+    InputScan scan = schema == null ? null : schema.getInputScan(left);
+    boolean path = schema == null ? prefix != null : scan != null;
+    boolean empty = path && actual.hasKey() && actual.getFields().isEmpty() && !input.hasNext();
+    if (empty && scan != null && scan.isNarrow()) {
+      actual = resolveEmptyScan(scan, this.prefix);
+    }
+    header = actual;
+    missing = empty && header.getFields().isEmpty();
     for (int i = 0; i < header.getFieldSize(); i++) {
       Field field = header.getField(i);
       if (field.isHidden()) {
@@ -57,6 +71,28 @@ final class JoinInputSchema {
       // or NATURAL actually tries to bind that path.
       columns.merge(name, i, (a, b) -> -1);
     }
+  }
+
+  // A zero-column narrow scan cannot distinguish a missing table from a misspelled ON
+  // column. Only in this case consult the original, unfiltered schema, before aliasing.
+  private static Header resolveEmptyScan(InputScan scan, String alias) throws PhysicalException {
+    String prefix = scan.prefix + ".";
+    ShowColumns show =
+        new ShowColumns(
+            new GlobalSource(), Collections.singleton(prefix + "*"), null, Integer.MAX_VALUE, 0);
+    Iterator<Column> columns = StoragePhysicalTaskExecutor.getInstance().iterateColumns(show);
+    List<Field> fields = new ArrayList<>();
+    while (columns.hasNext()) {
+      Column column = columns.next();
+      if (column.getPath().startsWith(prefix)) {
+        fields.add(
+            new Field(
+                alias + column.getPath().substring(prefix.length()),
+                column.getDataType(),
+                column.getTags()));
+      }
+    }
+    return new Header(Field.KEY, fields);
   }
 
   int resolve(String name) throws InvalidOperatorParameterException {

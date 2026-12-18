@@ -26,6 +26,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.FilterType;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.OrFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OuterJoinType;
@@ -61,13 +62,15 @@ public class FilterPushOutJoinConditionRule extends Rule {
   public boolean matches(RuleCall call) {
     AbstractJoin join = (AbstractJoin) call.getMatchedRoot();
 
-    if (!validOps.contains(join.getType())) {
+    if (!validOps.contains(join.getType())
+        || getJoinFilter(join) instanceof JoinFilterUtils.Prefiltered) {
       return false;
     }
 
     List<Filter> pushFilterA = new ArrayList<>(),
         pushFilterB = new ArrayList<>(),
         remainFilter = new ArrayList<>();
+    boolean prefiltered = false;
 
     if (join instanceof MarkJoin || join instanceof SingleJoin) {
       // The left side of a correlated join is preserved.
@@ -95,6 +98,9 @@ public class FilterPushOutJoinConditionRule extends Rule {
             && (outer == null || outer == OuterJoinType.LEFT)) {
           pushFilterB.add(filter);
         } else {
+          if (target == JoinFilterUtils.Target.CROSS_INPUT && filter instanceof OrFilter) {
+            prefiltered |= JoinFilterUtils.addPrefilters(join, filter, pushFilterA, pushFilterB);
+          }
           remainFilter.add(filter);
         }
       }
@@ -104,7 +110,8 @@ public class FilterPushOutJoinConditionRule extends Rule {
       return false;
     }
 
-    call.setContext(new Object[] {pushFilterA, pushFilterB, remainFilter});
+    Filter residual = JoinFilterUtils.residual(remainFilter, prefiltered);
+    call.setContext(new Object[] {pushFilterA, pushFilterB, residual});
 
     return true;
   }
@@ -113,7 +120,7 @@ public class FilterPushOutJoinConditionRule extends Rule {
   public void onMatch(RuleCall call) {
     List<Filter> pushFilterA = (List<Filter>) ((Object[]) call.getContext())[0];
     List<Filter> pushFilterB = (List<Filter>) ((Object[]) call.getContext())[1];
-    List<Filter> remainFilter = (List<Filter>) ((Object[]) call.getContext())[2];
+    Filter remainFilter = (Filter) ((Object[]) call.getContext())[2];
 
     AbstractJoin join = (AbstractJoin) call.getMatchedRoot();
 
@@ -128,12 +135,7 @@ public class FilterPushOutJoinConditionRule extends Rule {
               new Select(join.getSourceB(), new AndFilter(pushFilterB), getJoinTagFilter(join))));
     }
 
-    if (remainFilter.isEmpty()
-        && join.getType() == OperatorType.InnerJoin
-        && !((InnerJoin) join).isNaturalJoin()
-        && ((InnerJoin) join).getJoinColumns().isEmpty()
-        && !((InnerJoin) join).isJoinByKey()
-        && join.getExtraJoinPrefix().isEmpty()) {
+    if (remainFilter == null && JoinFilterUtils.isPlainInnerJoin(join)) {
       join =
           join.copySchemaTo(
               new CrossJoin(
@@ -143,8 +145,7 @@ public class FilterPushOutJoinConditionRule extends Rule {
                   join.getPrefixB(),
                   join.getExtraJoinPrefix()));
     } else {
-      setJoinFilter(
-          join, remainFilter.isEmpty() ? new BoolFilter(true) : new AndFilter(remainFilter));
+      setJoinFilter(join, remainFilter == null ? new BoolFilter(true) : remainFilter);
     }
     reChooseJoinAlg(join);
     call.transformTo(join);

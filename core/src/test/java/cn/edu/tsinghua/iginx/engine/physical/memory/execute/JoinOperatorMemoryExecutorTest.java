@@ -54,6 +54,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.AbstractJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.BinaryOperator;
 import cn.edu.tsinghua.iginx.engine.shared.operator.CrossJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.InnerJoin;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Join;
 import cn.edu.tsinghua.iginx.engine.shared.operator.JoinLogicalSchema;
 import cn.edu.tsinghua.iginx.engine.shared.operator.OuterJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Project;
@@ -175,6 +176,18 @@ public class JoinOperatorMemoryExecutorTest {
   private static void assertRows(RowStream result, List<Field> fields, Object[]... rows)
       throws PhysicalException {
     assertJoinRows(result, new Header(fields), rows);
+  }
+
+  @Test
+  public void disjointFragmentScansPreserveBufferedKeys() throws PhysicalException {
+    Table left = table(fields("a.v"), row(10L));
+    Header right = new Header(Field.KEY, fields("a.x"));
+    Table later = new Table(right, singletonList(new Row(right, 2L, row(200L))));
+    assertJoinRows(
+        execute(new Join(EMPTY_SOURCE, EMPTY_SOURCE), left, later),
+        new Header(Field.KEY, A),
+        row(1L, 10L, null),
+        row(2L, null, 200L));
   }
 
   @Test
@@ -402,6 +415,28 @@ public class JoinOperatorMemoryExecutorTest {
         execute(on(FULL, NestedLoopJoin, new PathFilter("a.v", Op.NE, "b.v")), left, right), BOTH,
         row(1L, 10L, 100L, null, null, null), row(2L, null, 200L, null, null, null),
         row(null, null, null, 1L, 10L, 150L), row(null, null, null, 2L, null, 250L));
+  }
+
+  @Test
+  public void compositeHashChecksReversedKeysAndCollisions() throws PhysicalException {
+    Filter both = new AndFilter(asList(equal, new PathFilter("b.y", Op.E, "a.x")));
+    Table left = table(A, row(1L, 32L));
+    // (2, 1) and (1, 32) collide under 31 * first + second.
+    Table right = table(B, row(2L, 1L), row(1L, 32L), row(1L, 33L));
+    assertRows(
+        execute(on(INNER, HashJoin, both), left, right), BOTH, row(1L, 1L, 32L, 2L, 1L, 32L));
+    Table mixed =
+        table(asList(new Field("b.v", LONG), new Field("b.y", DataType.DOUBLE)), row(1L, 32.0));
+    assertRows(
+        execute(on(INNER, HashJoin, both), left, mixed),
+        asList(
+            BOTH.get(0),
+            BOTH.get(1),
+            BOTH.get(2),
+            BOTH.get(3),
+            BOTH.get(4),
+            new Field("b.y", DataType.DOUBLE)),
+        row(1L, 1L, 32L, 1L, 1L, 32.0));
   }
 
   @Test

@@ -243,8 +243,8 @@ public class ColumnPruningRule extends Rule {
       collectColumns(((OperatorSource) source).getOperator(), columns, tagFilter, visitedOperators);
 
     } else if (OperatorType.isBinaryOperator(operator.getType())) {
-      // A FROM join needs complete input headers and row sets, even when its parent selects
-      // just one side. A merged output name is not a scan pattern on either input.
+      // QueryGenerator already pruned each FROM input against its ON and upper dependencies.
+      // Further pruning by output names here could discard sparse rows or a required ON column.
       if (operator instanceof AbstractJoin
           && ((AbstractJoin) operator).getJoinLogicalSchema() != null) {
         return;

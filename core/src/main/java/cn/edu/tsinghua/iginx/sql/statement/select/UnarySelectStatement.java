@@ -342,9 +342,17 @@ public class UnarySelectStatement extends SelectStatement {
           addReferences(references, subQuery.getJoinCondition().getFilter());
         }
       }
+      // A later NATURAL or USING must see the original inputs, including duplicate
+      // relative names. Tag selection also requires the original storage schema.
+      boolean allowPruning =
+          getTagFilter() == null
+              && getFromParts().stream()
+                  .skip(1)
+                  .map(FromPart::getJoinCondition)
+                  .allMatch(condition -> condition.getFilter() != null);
       // At each join only later ON predicates depend on its output.
       for (int i = getFromParts().size() - 1; i > 0; i--) {
-        joinSchemas.add(new JoinLogicalSchema(getFromParts(), i, references));
+        joinSchemas.add(new JoinLogicalSchema(getFromParts(), i, references, allowPruning));
         addReferences(references, getFromPart(i).getJoinCondition().getFilter());
         references.addAll(getFromPart(i).getFreeVariables());
       }

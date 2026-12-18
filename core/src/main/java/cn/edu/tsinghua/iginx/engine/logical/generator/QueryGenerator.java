@@ -56,7 +56,6 @@ import cn.edu.tsinghua.iginx.policy.PolicyManager;
 import cn.edu.tsinghua.iginx.sql.statement.Statement;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.CteFromPart;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.FromPart;
-import cn.edu.tsinghua.iginx.sql.statement.frompart.PathFromPart;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.ShowColumnsFromPart;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.SubQueryFromPart;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.join.JoinCondition;
@@ -426,7 +425,7 @@ public class QueryGenerator extends AbstractGenerator {
       return null;
     }
     List<Operator> joinList = new ArrayList<>();
-    // 1. get all data of single prefix like a.* or b.*
+    // Bind each physical source at the first JOIN that consumes it, before Rename.
     selectStatement
         .getFromParts()
         .forEach(
@@ -434,11 +433,12 @@ public class QueryGenerator extends AbstractGenerator {
               Operator root;
               switch (fromPart.getType()) {
                 case Path:
-                  PathFromPart pathFromPart = (PathFromPart) fromPart;
+                  int index = joinList.size();
+                  JoinLogicalSchema schema =
+                      selectStatement.getJoinLogicalSchema(Math.max(1, index));
                   root =
                       filterAndMergeFragments(
-                          selectStatement,
-                          Collections.singletonList(JoinLogicalSchema.scanPattern(pathFromPart)));
+                          selectStatement, new ArrayList<>(schema.getInputScan(index == 0).paths));
                   break;
                 case SubQuery:
                   SubQueryFromPart subQueryFromPart = (SubQueryFromPart) fromPart;
