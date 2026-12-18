@@ -114,6 +114,11 @@ public class JoinOptimizerRuleTest {
     assertFalse(requiresJoinOutput(join, "a.x"));
     assertTrue(requiresJoinOutput(join, "*"));
     assertTrue(requiresJoinOutput(join, "a.*"));
+    join.setPrefixA(null);
+    assertTrue(requiresJoinOutput(join, "b.y"));
+    join.setPrefixA("a");
+    join.setPrefixB(null);
+    assertTrue(requiresJoinOutput(join, "a.x"));
   }
 
   private static boolean requiresJoinOutput(AbstractJoin join, String path) {

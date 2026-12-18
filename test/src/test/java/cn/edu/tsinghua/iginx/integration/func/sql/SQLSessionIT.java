@@ -3945,6 +3945,12 @@ public class SQLSessionIT {
     assertJoinResult("SELECT *" + fullJoin + " WHERE jt_a.v = 30;", header);
     assertJoinResult("SELECT *" + fullJoin + " ORDER BY jt_a.v;", header, fullRows);
     executor.execute("INSERT INTO jt_g(key, v) VALUES (1, 10);");
+    // TPC-H Q2: the left input of the last join has no single table prefix.
+    assertJoinResult(
+        "SELECT MIN(jt_a.x) FROM jt_a JOIN jt_b ON jt_a.v = jt_b.v "
+            + "JOIN jt_g ON jt_b.v = jt_g.v GROUP BY jt_g.v;",
+        "min(jt_a.x)",
+        "100");
     assertJoinResult(
         "SELECT `key` FROM (SELECT * FROM jt_a JOIN jt_b USING KEY) "
             + "JOIN jt_g ON jt_b.v = jt_g.v WHERE `key` = 2;",

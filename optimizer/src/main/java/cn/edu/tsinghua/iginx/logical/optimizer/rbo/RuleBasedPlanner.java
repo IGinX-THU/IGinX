@@ -120,12 +120,17 @@ public class RuleBasedPlanner implements Planner {
               && !hasEliminationAncestor(op, parentIndex)) {
             continue;
           }
+          // The extension already calls startsWith(prefix) in matches(), before onMatch().
+          if ("AggPushDownJoinRule".equals(rule.getClass().getSimpleName())) {
+            List<Operator> children = childrenIndex.get(op);
+            if (children != null
+                && children.size() == 1
+                && requiresJoinOutput(op, children.get(0))) {
+              continue;
+            }
+          }
           RuleCall ruleCall = new RBORuleCall(op, parentIndex, childrenIndex, this);
           if (!rule.matches(ruleCall)) {
-            continue;
-          }
-          if ("AggPushDownJoinRule".equals(rule.getClass().getSimpleName())
-              && requiresJoinOutput(op, childrenIndex.get(op).get(0))) {
             continue;
           }
 
@@ -151,7 +156,12 @@ public class RuleBasedPlanner implements Planner {
     if (!(input instanceof AbstractJoin)) {
       return false;
     }
-    JoinLogicalSchema schema = ((AbstractJoin) input).getJoinLogicalSchema();
+    AbstractJoin join = (AbstractJoin) input;
+    if (join.getPrefixA() == null || join.getPrefixB() == null) {
+      // A multi-table intermediate or anonymous subquery has no single source prefix.
+      return true;
+    }
+    JoinLogicalSchema schema = join.getJoinLogicalSchema();
     return schema != null
         && (schema.getOnPaths().isEmpty()
             || OperatorUtils.getFunctionCallList(aggregate).stream()
