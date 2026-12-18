@@ -144,6 +144,59 @@ public abstract class AbstractOperatorMemoryExecutorTest {
     }
   }
 
+  // JOIN has no implicit ORDER BY. Compare a multiset, keeping duplicates and column order.
+  // For USING KEY the first expected value is the shared system key, not an ordinary field.
+  static void assertJoinRows(RowStream result, Header expected, Object[]... rows)
+      throws PhysicalException {
+    try (RowStream stream = result) {
+      Header header = stream.getHeader();
+      assertEquals(expected.hasKey(), header.hasKey());
+      assertEquals(expected.getFieldSize(), header.getFieldSize());
+      for (int i = 0; i < expected.getFieldSize(); i++) {
+        assertEquals(expected.getField(i).getFullName(), header.getField(i).getFullName());
+        assertEquals(expected.getField(i).getType(), header.getField(i).getType());
+      }
+      List<List<Object>> remaining = new ArrayList<>();
+      for (Object[] row : rows) {
+        remaining.add(Arrays.asList(row));
+      }
+      while (stream.hasNext()) {
+        Row row = stream.next();
+        List<Object> actual = new ArrayList<>(Arrays.asList(row.getValues()));
+        if (header.hasKey()) {
+          actual.add(0, row.getKey());
+        }
+        assertTrue(
+            "Unexpected row " + actual + ", remaining " + remaining, remaining.remove(actual));
+      }
+      assertTrue("Missing rows " + remaining, remaining.isEmpty());
+      assertFalse(stream.hasNext());
+    }
+  }
+
+  private void assertOuterJoins(
+      Table left, Table right, OuterJoinType type, Filter on, boolean natural, Table expected)
+      throws PhysicalException {
+    Object[][] rows = expected.getRows().stream().map(Row::getValues).toArray(Object[][]::new);
+    for (JoinAlgType algorithm : JoinAlgType.values()) {
+      left.reset();
+      right.reset();
+      OuterJoin join =
+          new OuterJoin(
+              EmptySource.EMPTY_SOURCE,
+              EmptySource.EMPTY_SOURCE,
+              "a",
+              "b",
+              type,
+              on,
+              Collections.emptyList(),
+              natural,
+              algorithm);
+      assertJoinRows(
+          getExecutor().executeBinaryOperator(join, left, right, null), expected.getHeader(), rows);
+    }
+  }
+
   @Test
   public void testCrossJoin() throws PhysicalException {
     Table tableA =
@@ -251,7 +304,7 @@ public abstract class AbstractOperatorMemoryExecutorTest {
             Arrays.asList(
                 new Field("a.key", DataType.LONG),
                 new Field("a.a", DataType.INTEGER),
-                new Field("a.b", DataType.DOUBLE),
+                new Field("b", DataType.DOUBLE),
                 new Field("a.c", DataType.BOOLEAN),
                 new Field("b.key", DataType.LONG),
                 new Field("b.k", DataType.INTEGER),
@@ -496,203 +549,10 @@ public abstract class AbstractOperatorMemoryExecutorTest {
                 Arrays.asList(null, null, null, null, 7L, 17, 17.1, true),
                 Arrays.asList(null, null, null, null, 8L, 18, 18.1, false)));
 
-    {
-      // left & NestedLoopJoin
-      tableA.reset();
-      tableB.reset();
-      leftTarget.reset();
-
-      OuterJoin outerJoin =
-          new OuterJoin(
-              EmptySource.EMPTY_SOURCE,
-              EmptySource.EMPTY_SOURCE,
-              "a",
-              "b",
-              OuterJoinType.LEFT,
-              new PathFilter("a.a", Op.E, "b.a"),
-              Collections.emptyList(),
-              false,
-              JoinAlgType.NestedLoopJoin);
-
-      RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, leftTarget);
-    }
-
-    {
-      // left & HashJoin
-      tableA.reset();
-      tableB.reset();
-      leftTarget.reset();
-
-      OuterJoin outerJoin =
-          new OuterJoin(
-              EmptySource.EMPTY_SOURCE,
-              EmptySource.EMPTY_SOURCE,
-              "a",
-              "b",
-              OuterJoinType.LEFT,
-              new PathFilter("a.a", Op.E, "b.a"),
-              Collections.emptyList(),
-              false,
-              JoinAlgType.HashJoin);
-
-      RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, leftTarget);
-    }
-
-    {
-      // left & SortedMergeJoin
-      tableA.reset();
-      tableB.reset();
-      leftTarget.reset();
-
-      OuterJoin outerJoin =
-          new OuterJoin(
-              EmptySource.EMPTY_SOURCE,
-              EmptySource.EMPTY_SOURCE,
-              "a",
-              "b",
-              OuterJoinType.LEFT,
-              new PathFilter("a.a", Op.E, "b.a"),
-              Collections.emptyList(),
-              false,
-              JoinAlgType.SortedMergeJoin);
-
-      RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, leftTarget);
-    }
-
-    {
-      // right & NestedLoopJoin
-      tableA.reset();
-      tableB.reset();
-      rightTarget.reset();
-
-      OuterJoin outerJoin =
-          new OuterJoin(
-              EmptySource.EMPTY_SOURCE,
-              EmptySource.EMPTY_SOURCE,
-              "a",
-              "b",
-              OuterJoinType.RIGHT,
-              new PathFilter("a.a", Op.E, "b.a"),
-              Collections.emptyList(),
-              false,
-              JoinAlgType.NestedLoopJoin);
-
-      RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, rightTarget);
-    }
-
-    {
-      // right & HashJoin
-      tableA.reset();
-      tableB.reset();
-      rightTarget.reset();
-
-      OuterJoin outerJoin =
-          new OuterJoin(
-              EmptySource.EMPTY_SOURCE,
-              EmptySource.EMPTY_SOURCE,
-              "a",
-              "b",
-              OuterJoinType.RIGHT,
-              new PathFilter("a.a", Op.E, "b.a"),
-              Collections.emptyList(),
-              false,
-              JoinAlgType.HashJoin);
-
-      RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, rightTarget);
-    }
-
-    {
-      // right & SortedMergeJoin
-      tableA.reset();
-      tableB.reset();
-      rightTarget.reset();
-
-      OuterJoin outerJoin =
-          new OuterJoin(
-              EmptySource.EMPTY_SOURCE,
-              EmptySource.EMPTY_SOURCE,
-              "a",
-              "b",
-              OuterJoinType.RIGHT,
-              new PathFilter("a.a", Op.E, "b.a"),
-              Collections.emptyList(),
-              false,
-              JoinAlgType.SortedMergeJoin);
-
-      RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, rightTarget);
-    }
-
-    {
-      // full & NestedLoopJoin
-      tableA.reset();
-      tableB.reset();
-      fullTarget.reset();
-
-      OuterJoin outerJoin =
-          new OuterJoin(
-              EmptySource.EMPTY_SOURCE,
-              EmptySource.EMPTY_SOURCE,
-              "a",
-              "b",
-              OuterJoinType.FULL,
-              new PathFilter("a.a", Op.E, "b.a"),
-              Collections.emptyList(),
-              false,
-              JoinAlgType.NestedLoopJoin);
-
-      RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, fullTarget);
-    }
-
-    {
-      // full & HashJoin
-      tableA.reset();
-      tableB.reset();
-      fullTarget.reset();
-
-      OuterJoin outerJoin =
-          new OuterJoin(
-              EmptySource.EMPTY_SOURCE,
-              EmptySource.EMPTY_SOURCE,
-              "a",
-              "b",
-              OuterJoinType.FULL,
-              new PathFilter("a.a", Op.E, "b.a"),
-              Collections.emptyList(),
-              false,
-              JoinAlgType.HashJoin);
-
-      RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, fullTarget);
-    }
-
-    {
-      // full & SortedMergeJoin
-      tableA.reset();
-      tableB.reset();
-      fullTarget.reset();
-
-      OuterJoin outerJoin =
-          new OuterJoin(
-              EmptySource.EMPTY_SOURCE,
-              EmptySource.EMPTY_SOURCE,
-              "a",
-              "b",
-              OuterJoinType.FULL,
-              new PathFilter("a.a", Op.E, "b.a"),
-              Collections.emptyList(),
-              false,
-              JoinAlgType.SortedMergeJoin);
-
-      RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, fullTarget);
-    }
+    Filter equal = new PathFilter("a.a", Op.E, "b.a");
+    assertOuterJoins(tableA, tableB, OuterJoinType.LEFT, equal, false, leftTarget);
+    assertOuterJoins(tableA, tableB, OuterJoinType.RIGHT, equal, false, rightTarget);
+    assertOuterJoins(tableA, tableB, OuterJoinType.FULL, equal, false, fullTarget);
   }
 
   @Test
@@ -730,7 +590,7 @@ public abstract class AbstractOperatorMemoryExecutorTest {
             false,
             Arrays.asList(
                 new Field("a.key", DataType.LONG),
-                new Field("a.a", DataType.INTEGER),
+                new Field("a", DataType.INTEGER),
                 new Field("a.b", DataType.DOUBLE),
                 new Field("a.c", DataType.BOOLEAN),
                 new Field("b.key", DataType.LONG),
@@ -745,7 +605,7 @@ public abstract class AbstractOperatorMemoryExecutorTest {
             false,
             Arrays.asList(
                 new Field("a.key", DataType.LONG),
-                new Field("a.a", DataType.INTEGER),
+                new Field("a", DataType.INTEGER),
                 new Field("a.b", DataType.DOUBLE),
                 new Field("a.c", DataType.BOOLEAN),
                 new Field("b.key", DataType.LONG),
@@ -763,18 +623,18 @@ public abstract class AbstractOperatorMemoryExecutorTest {
             false,
             Arrays.asList(
                 new Field("a.key", DataType.LONG),
+                new Field("a", DataType.INTEGER),
                 new Field("a.b", DataType.DOUBLE),
                 new Field("a.c", DataType.BOOLEAN),
                 new Field("b.key", DataType.LONG),
-                new Field("b.a", DataType.INTEGER),
                 new Field("b.d", DataType.DOUBLE),
                 new Field("b.e", DataType.BOOLEAN)),
             Arrays.asList(
-                Arrays.asList(2L, 3.1, false, 2L, 3, 3.1, false),
-                Arrays.asList(4L, 5.1, false, 3L, 5, 5.1, true),
-                Arrays.asList(null, null, null, 1L, 1, 1.1, true),
-                Arrays.asList(null, null, null, 4L, 7, 7.1, false),
-                Arrays.asList(null, null, null, 5L, 9, 9.1, true)));
+                Arrays.asList(2L, 3, 3.1, false, 2L, 3.1, false),
+                Arrays.asList(4L, 5, 5.1, false, 3L, 5.1, true),
+                Arrays.asList(null, 1, null, null, 1L, 1.1, true),
+                Arrays.asList(null, 7, null, null, 4L, 7.1, false),
+                Arrays.asList(null, 9, null, null, 5L, 9.1, true)));
 
     {
       // inner & NestedLoopJoin
@@ -839,137 +699,8 @@ public abstract class AbstractOperatorMemoryExecutorTest {
       assertStreamEqual(stream, target);
     }
 
-    {
-      // left & NestedLoopJoin
-      tableA.reset();
-      tableB.reset();
-      leftTarget.reset();
-
-      OuterJoin outerJoin =
-          new OuterJoin(
-              EmptySource.EMPTY_SOURCE,
-              EmptySource.EMPTY_SOURCE,
-              "a",
-              "b",
-              OuterJoinType.LEFT,
-              null,
-              Collections.emptyList(),
-              true,
-              JoinAlgType.NestedLoopJoin);
-
-      RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, leftTarget);
-    }
-
-    {
-      // left & HashJoin
-      tableA.reset();
-      tableB.reset();
-      leftTarget.reset();
-
-      OuterJoin outerJoin =
-          new OuterJoin(
-              EmptySource.EMPTY_SOURCE,
-              EmptySource.EMPTY_SOURCE,
-              "a",
-              "b",
-              OuterJoinType.LEFT,
-              null,
-              Collections.emptyList(),
-              true,
-              JoinAlgType.HashJoin);
-
-      RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, leftTarget);
-    }
-
-    {
-      // left & SortedMergeJoin
-      tableA.reset();
-      tableB.reset();
-      leftTarget.reset();
-
-      OuterJoin outerJoin =
-          new OuterJoin(
-              EmptySource.EMPTY_SOURCE,
-              EmptySource.EMPTY_SOURCE,
-              "a",
-              "b",
-              OuterJoinType.LEFT,
-              null,
-              Collections.emptyList(),
-              true,
-              JoinAlgType.SortedMergeJoin);
-
-      RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, leftTarget);
-    }
-
-    {
-      // right & NestedLoopJoin
-      tableA.reset();
-      tableB.reset();
-      rightTarget.reset();
-
-      OuterJoin outerJoin =
-          new OuterJoin(
-              EmptySource.EMPTY_SOURCE,
-              EmptySource.EMPTY_SOURCE,
-              "a",
-              "b",
-              OuterJoinType.RIGHT,
-              null,
-              Collections.emptyList(),
-              true,
-              JoinAlgType.NestedLoopJoin);
-
-      RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, rightTarget);
-    }
-
-    {
-      // right & HashJoin
-      tableA.reset();
-      tableB.reset();
-      rightTarget.reset();
-
-      OuterJoin outerJoin =
-          new OuterJoin(
-              EmptySource.EMPTY_SOURCE,
-              EmptySource.EMPTY_SOURCE,
-              "a",
-              "b",
-              OuterJoinType.RIGHT,
-              null,
-              Collections.emptyList(),
-              true,
-              JoinAlgType.HashJoin);
-
-      RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, rightTarget);
-    }
-
-    {
-      // right & SortedMergeJoin
-      tableA.reset();
-      tableB.reset();
-      rightTarget.reset();
-
-      OuterJoin outerJoin =
-          new OuterJoin(
-              EmptySource.EMPTY_SOURCE,
-              EmptySource.EMPTY_SOURCE,
-              "a",
-              "b",
-              OuterJoinType.RIGHT,
-              null,
-              Collections.emptyList(),
-              true,
-              JoinAlgType.SortedMergeJoin);
-
-      RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, rightTarget);
-    }
+    assertOuterJoins(tableA, tableB, OuterJoinType.LEFT, null, true, leftTarget);
+    assertOuterJoins(tableA, tableB, OuterJoinType.RIGHT, null, true, rightTarget);
   }
 
   @Test
@@ -1024,7 +755,7 @@ public abstract class AbstractOperatorMemoryExecutorTest {
             Arrays.asList(
                 new Field("a.key", DataType.LONG),
                 new Field("a.a", DataType.INTEGER),
-                new Field("a.b", DataType.DOUBLE),
+                new Field("b", DataType.DOUBLE),
                 new Field("a.c", DataType.BOOLEAN),
                 new Field("b.key", DataType.LONG),
                 new Field("b.d", DataType.DOUBLE),

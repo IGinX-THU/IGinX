@@ -24,6 +24,7 @@ import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.logical.optimizer.LogicalOptimizerManager;
 import cn.edu.tsinghua.iginx.engine.logical.utils.MetaUtils;
 import cn.edu.tsinghua.iginx.engine.logical.utils.OperatorUtils;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.ExprUtils;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.FromValueExpression;
@@ -117,10 +118,10 @@ public class QueryGenerator extends AbstractGenerator {
     // 计算语句的操作符树
     Operator root = generateRoot(selectStatement);
 
-    // 去除最终结果的空列
-    root = new RemoveNullColumn(new OperatorSource(root));
-
-    return root;
+    // NULL-extended columns are part of a JOIN result, even if every row is unmatched.
+    return JoinLogicalSchema.containsJoin(root)
+        ? root
+        : new RemoveNullColumn(new OperatorSource(root));
   }
 
   private Operator generateRoot(SelectStatement selectStatement) {
@@ -424,8 +425,6 @@ public class QueryGenerator extends AbstractGenerator {
     if (!selectStatement.hasJoinParts()) {
       return null;
     }
-    TagFilter tagFilter = selectStatement.getTagFilter();
-
     List<Operator> joinList = new ArrayList<>();
     // 1. get all data of single prefix like a.* or b.*
     selectStatement
@@ -436,17 +435,10 @@ public class QueryGenerator extends AbstractGenerator {
               switch (fromPart.getType()) {
                 case Path:
                   PathFromPart pathFromPart = (PathFromPart) fromPart;
-                  List<String> pathList;
-                  List<String> pathSet = new ArrayList<>(selectStatement.getPathSet());
-                  if (pathSet.stream().anyMatch(path -> path.endsWith("*"))) {
-                    pathList = Collections.singletonList(pathFromPart.getOriginPrefix() + ".*");
-                  } else {
-                    pathList =
-                        pathSet.stream()
-                            .filter(path -> path.startsWith(pathFromPart.getOriginPrefix() + "."))
-                            .collect(Collectors.toList());
-                  }
-                  root = filterAndMergeFragments(selectStatement, pathList);
+                  root =
+                      filterAndMergeFragments(
+                          selectStatement,
+                          Collections.singletonList(JoinLogicalSchema.scanPattern(pathFromPart)));
                   break;
                 case SubQuery:
                   SubQueryFromPart subQueryFromPart = (SubQueryFromPart) fromPart;
@@ -472,24 +464,18 @@ public class QueryGenerator extends AbstractGenerator {
             });
     // 2. merge by declare
     Operator left = joinList.get(0);
-    String prefixA = selectStatement.getFromPart(0).getPrefix();
     for (int i = 1; i < joinList.size(); i++) {
       JoinCondition joinCondition = selectStatement.getFromPart(i).getJoinCondition();
       Operator right = joinList.get(i);
 
+      // A previous JOIN has no removable source prefix, even when it has a shared KEY.
+      String prefixA = i == 1 ? selectStatement.getFromPart(0).getPrefix() : null;
       String prefixB = selectStatement.getFromPart(i).getPrefix();
 
       Filter filter = joinCondition.getFilter();
       List<String> joinColumns = joinCondition.getJoinColumns();
       boolean isNaturalJoin = JoinType.isNaturalJoin(joinCondition.getJoinType());
       boolean isJoinByKey = joinCondition.isJoinByKey();
-
-      if (!joinColumns.isEmpty() || isNaturalJoin) {
-        if (prefixA == null || prefixB == null) {
-          throw new RuntimeException(
-              "A natural join or a join with USING should have two public prefix");
-        }
-      }
 
       JoinAlgType joinAlgType = JoinAlgType.chooseJoinAlg(filter, isNaturalJoin, joinColumns);
       OuterJoinType outerJoinType = null;
@@ -519,6 +505,7 @@ public class QueryGenerator extends AbstractGenerator {
         case RightNaturalJoin:
           outerJoinType = outerJoinType == null ? OuterJoinType.RIGHT : outerJoinType;
         case FullOuterJoin:
+        case FullNaturalJoin:
           outerJoinType = outerJoinType == null ? OuterJoinType.FULL : outerJoinType;
           left =
               new OuterJoin(
@@ -534,14 +521,14 @@ public class QueryGenerator extends AbstractGenerator {
                   joinAlgType);
           break;
         default:
-          break;
+          throw new IllegalArgumentException("Unsupported JOIN: " + joinCondition.getJoinType());
       }
 
       left =
           detectAndTranslateCorrelatedVariables(
               selectStatement.getFromPart(i).getFreeVariables(), selectStatement, i, left);
-
-      prefixA = prefixB;
+      // translateApply can replace a CROSS with a new INNER; bind the final FROM node.
+      ((AbstractJoin) left).setJoinLogicalSchema(selectStatement.getJoinLogicalSchema(i));
     }
     return left;
   }
@@ -623,11 +610,19 @@ public class QueryGenerator extends AbstractGenerator {
         .getBaseExpressionList()
         .forEach(expression -> selectedPath.add(expression.getPathName()));
 
-    return new Project(
-        new OperatorSource(root),
-        new ArrayList<>(selectedPath),
-        selectStatement.getTagFilter(),
-        selectStatement.hasValueToSelectedPath());
+    boolean joinResult = JoinLogicalSchema.containsJoin(root);
+    if (joinResult) {
+      // Sort precedes the final Reorder. Keep even non-selected original columns until then.
+      selectedPath.addAll(ExprUtils.getPathFromExprList(selectStatement.getOrderByExpressions()));
+    }
+    Project project =
+        new Project(
+            new OperatorSource(root),
+            new ArrayList<>(selectedPath),
+            selectStatement.getTagFilter(),
+            selectStatement.hasValueToSelectedPath());
+    project.setRetainAllNullRows(joinResult);
+    return project;
   }
 
   /**

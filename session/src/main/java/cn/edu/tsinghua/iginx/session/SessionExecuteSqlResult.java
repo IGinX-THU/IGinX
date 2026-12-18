@@ -243,7 +243,8 @@ public class SessionExecuteSqlResult {
     for (int i = 0; i < paths.size(); i++) {
       String path = paths.get(i);
       if (!path.equals("title.description")) { // TODO 不展示系统级时间序列
-        label.add(path);
+        // System keys are separate from paths; only quote an exact ordinary column name.
+        label.add(GlobalConstant.KEY_NAME.equals(path) ? "`key`" : path);
       } else {
         annotationPathIndex = i;
       }
@@ -265,20 +266,13 @@ public class SessionExecuteSqlResult {
       }
 
       List<Object> rowData = values.get(i);
-      boolean isNull = !rowData.isEmpty();
       for (int j = 0; j < rowData.size(); j++) {
         if (j == annotationPathIndex) {
           continue;
         }
-        String rowValue = FormatUtils.valueToString(rowData.get(j));
-        rowCache.add(rowValue);
-        if (!rowValue.equalsIgnoreCase("null")) {
-          isNull = false;
-        }
+        rowCache.add(FormatUtils.valueToString(rowData.get(j)));
       }
-      if (!isNull) {
-        cache.add(rowCache);
-      }
+      cache.add(rowCache);
     }
 
     cache.add(0, label);

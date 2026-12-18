@@ -231,12 +231,13 @@ public class Result {
         tagsList.add(new HashMap<>());
       }
 
-      resultStream
-          .getHeader()
+      header
           .getFields()
           .forEach(
               field -> {
-                paths.add(field.getFullName());
+                // Unlike executeSql, this response shares one column list with the system key.
+                String name = field.getFullName();
+                paths.add(Field.KEY.getFullName().equals(name) ? "`key`" : name);
                 types.add(field.getType());
                 if (field.getTags() == null) {
                   tagsList.add(new HashMap<>());

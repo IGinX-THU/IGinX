@@ -18,6 +18,7 @@
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 import cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult;
 import cn.edu.tsinghua.iginx.thrift.DataType;
@@ -26,11 +27,51 @@ import cn.edu.tsinghua.iginx.utils.FormatUtils;
 import cn.edu.tsinghua.iginx.utils.TimeUtils;
 import java.text.SimpleDateFormat;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.TimeZone;
 import org.junit.Test;
 
 public class ResultFormatTest {
+
+  @Test
+  public void queryPreservesNullRowsAndLiteralNullText() {
+    SessionExecuteSqlResult result =
+        new SessionExecuteSqlResult(
+            SqlType.Query,
+            null,
+            Arrays.asList("b.key", "b.y"),
+            Arrays.asList(
+                Arrays.asList(1L, "ok"), Arrays.asList(null, null), Arrays.asList(null, "NULL")),
+            Arrays.asList(DataType.LONG, DataType.BINARY));
+
+    List<List<String>> rows = result.getResultInList(false, "", "");
+    assertEquals(3, result.getValues().size());
+    assertEquals(result.getValues().size() + 1, rows.size());
+    assertEquals(Arrays.asList("null", "null"), rows.get(2));
+    assertEquals(Arrays.asList("null", "NULL"), rows.get(3));
+    assertTrue(result.getResultInString(false, "").contains("Total line number = 3"));
+  }
+
+  @Test
+  public void onlyExactLowercaseOrdinaryKeyIsQuoted() {
+    List<String> paths = Arrays.asList("a.key", "key", "Key", "KEY", "key{tag=value}");
+    SessionExecuteSqlResult result =
+        new SessionExecuteSqlResult(
+            SqlType.Query,
+            new long[0],
+            paths,
+            Collections.emptyList(),
+            Collections.nCopies(paths.size(), DataType.LONG));
+    List<String> labels = Arrays.asList("a.key", "`key`", "Key", "KEY", "key{tag=value}");
+    List<String> header = result.getResultInList(false, "", "").get(0);
+    assertEquals("key", header.get(0));
+    assertEquals(labels, header.subList(1, header.size()));
+    assertEquals("key", result.getPaths().get(1));
+
+    result.setKeys(null);
+    assertEquals(labels, result.getResultInList(false, "", "").get(0));
+  }
 
   @Test
   public void SessionExecuteSqlResultFormatTest() {
