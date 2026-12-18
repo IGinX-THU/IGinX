@@ -44,6 +44,7 @@ import cn.edu.tsinghua.iginx.sql.statement.frompart.PathFromPart;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.join.JoinCondition;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.join.JoinType;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import org.junit.Test;
 
@@ -400,6 +401,104 @@ public class JoinOptimizerRuleTest {
     apply(new ColumnPruningRule(), project, true);
     assertEquals(singletonList("a.*"), ((Project) child(join.getSourceA())).getPatterns());
     assertEquals(singletonList("b.*"), ((Project) child(join.getSourceB())).getPatterns());
+  }
+
+  @Test
+  public void q21PrunesOnlyTheCopiedJoinBelowTheCorrelationProjection() {
+    PathFromPart line = new PathFromPart("lineitem", "l1");
+    PathFromPart supplier = new PathFromPart("s");
+    PathFromPart orders = new PathFromPart("o");
+    Filter bySupplier = new PathFilter("l1.supp", Op.E, "s.id");
+    Filter byOrder = new PathFilter("l1.order", Op.E, "o.id");
+    supplier.setJoinCondition(
+        new JoinCondition(JoinType.InnerJoin, bySupplier, emptyList(), false));
+    orders.setJoinCondition(new JoinCondition(JoinType.InnerJoin, byOrder, emptyList(), false));
+    JoinLogicalSchema first =
+        new JoinLogicalSchema(
+            Arrays.asList(line, supplier),
+            1,
+            new HashSet<>(Arrays.asList("l1.order", "l1.date", "l1.region", "l1.id")),
+            true);
+    Project original =
+        new Project(
+            new FragmentSource(new FragmentMeta("a", "z", 0, 1)),
+            first.getInputScan(true).paths,
+            null);
+    InnerJoin inner =
+        new InnerJoin(
+            new OperatorSource(new Rename(new OperatorSource(original), line.getAliasList())),
+            scan("s.id"),
+            "l1",
+            "s",
+            bySupplier,
+            emptyList());
+    inner.setJoinLogicalSchema(first);
+    InnerJoin outer =
+        new InnerJoin(new OperatorSource(inner), scan("o.id"), null, "o", byOrder, emptyList());
+    outer.setJoinLogicalSchema(
+        new JoinLogicalSchema(Arrays.asList(line, supplier, orders), 2, emptySet(), true));
+    InnerJoin copy = (InnerJoin) outer.copy();
+    MarkJoin mark =
+        new MarkJoin(
+            new OperatorSource(copy),
+            scan("x.id"),
+            new BoolFilter(true),
+            "&mark1",
+            false,
+            HashJoin,
+            singletonList("l1.region"));
+    Project keys = new Project(new OperatorSource(mark), singletonList("l1.id"), null, false, true);
+    apply(new ColumnPruningRule(), keys, true);
+    InnerJoin copiedInner = (InnerJoin) child(copy.getSourceA());
+    Project copiedScan = (Project) child(((Rename) child(copiedInner.getSourceA())).getSource());
+    assertEquals(
+        Arrays.asList("lineitem.id", "lineitem.order", "lineitem.region", "lineitem.supp"),
+        copiedScan.getPatterns());
+    assertEquals(first.getInputScan(true).paths, original.getPatterns());
+    assertTrue(original.getPatterns().contains("lineitem.date"));
+  }
+
+  @Test
+  public void correlationPruningKeepsOriginalOnAndCurrentFilterDependencies() {
+    Filter key = new PathFilter("a.id", Op.E, "b.id");
+    PathFromPart b = new PathFromPart("b");
+    b.setJoinCondition(
+        new JoinCondition(JoinType.InnerJoin, and(key, gt("b.on")), emptyList(), false));
+    JoinLogicalSchema schema =
+        new JoinLogicalSchema(
+            Arrays.asList(new PathFromPart("a"), b),
+            1,
+            new HashSet<>(Arrays.asList("b.outer", "b.filter")),
+            true);
+    Project right =
+        new Project(
+            new FragmentSource(new FragmentMeta("a", "z", 0, 1)),
+            schema.getInputScan(false).paths,
+            null);
+    InnerJoin join =
+        new InnerJoin(
+            scan("a.id"),
+            new OperatorSource(right),
+            "a",
+            "b",
+            and(key, gt("b.filter")),
+            emptyList());
+    join.setJoinLogicalSchema(schema);
+    apply(
+        new ColumnPruningRule(),
+        new Project(new OperatorSource(join), singletonList("a.id"), null),
+        true);
+    assertEquals(schema.getInputScan(false).paths, right.getPatterns());
+    apply(
+        new ColumnPruningRule(),
+        new Project(new OperatorSource(join), singletonList("*"), null, false, true),
+        true);
+    assertEquals(schema.getInputScan(false).paths, right.getPatterns());
+    apply(
+        new ColumnPruningRule(),
+        new Project(new OperatorSource(join), singletonList("a.id"), null, false, true),
+        true);
+    assertEquals(Arrays.asList("b.filter", "b.id", "b.on"), right.getPatterns());
   }
 
   @Test
