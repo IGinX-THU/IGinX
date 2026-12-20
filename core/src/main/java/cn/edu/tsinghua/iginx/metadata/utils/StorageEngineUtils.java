@@ -71,14 +71,14 @@ public class StorageEngineUtils {
           return false;
         }
         String dummyDirPath = dummyDirPair.v;
-        if (!readOnly) {
-          // 如果hasData为true，且readOnly为false，则参数中必须配置dir，且不能与dummy_dir相同
-          Pair<Boolean, String> dirPair = getCanonicalPathWithCreate(extraParams.get("dir"));
-          if (!dirPair.k || !isDirValid(dirPair.v)) {
+        if (!readOnly || extraParams.containsKey("dir")) {
+          // 如果hasData为true，且readOnly为false，则参数中必须配置dir，且不能与dummy_dir互相包含
+          Pair<Boolean, String> dirPair = getCanonicalPath(extraParams.get("dir"));
+          if (!dirPair.k) {
             return false;
           }
-          String dirPath = dirPair.v;
-          if (dummyDirPath.equals(dirPath)) {
+          if (overlappingDirectories(new File(dummyDirPath), new File(dirPair.v))
+              || (!readOnly && !getCanonicalPathWithCreate(dirPair.v).k)) {
             return false;
           }
         }
@@ -95,6 +95,20 @@ public class StorageEngineUtils {
       }
     }
     return true;
+  }
+
+  static boolean overlappingDirectories(File dummy, File data) {
+    try {
+      java.nio.file.Path read = dummy.toPath().toRealPath();
+      java.nio.file.Path write = data.toPath().toAbsolutePath().normalize();
+      java.nio.file.Path parent = write;
+      while (parent != null && !java.nio.file.Files.exists(parent)) parent = parent.getParent();
+      if (parent == null) return true;
+      write = parent.toRealPath().resolve(parent.relativize(write));
+      return read.startsWith(write) || write.startsWith(read);
+    } catch (IOException e) {
+      return true;
+    }
   }
 
   public static boolean isLocal(StorageEngineMeta meta) {

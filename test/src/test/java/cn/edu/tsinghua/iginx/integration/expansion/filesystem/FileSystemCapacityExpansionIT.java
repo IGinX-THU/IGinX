@@ -25,8 +25,7 @@ import static org.junit.Assert.fail;
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.filesystem.format.csv.CsvFormat;
 import cn.edu.tsinghua.iginx.filesystem.format.raw.RawFormat;
-import cn.edu.tsinghua.iginx.filesystem.service.FileSystemConfig;
-import cn.edu.tsinghua.iginx.filesystem.struct.tree.FileTree;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.external.FileTree;
 import cn.edu.tsinghua.iginx.integration.expansion.BaseCapacityExpansionIT;
 import cn.edu.tsinghua.iginx.integration.expansion.utils.SQLTestTools;
 import cn.edu.tsinghua.iginx.integration.tool.TempDummyDataSource;
@@ -54,7 +53,7 @@ public class FileSystemCapacityExpansionIT extends BaseCapacityExpansionIT {
 
   private static Map<String, String> getAddStorageParams() {
     Map<String, String> params = new LinkedHashMap<>();
-    params.put("dummy.struct", FileSystemConfig.DEFAULT_DATA_STRUCT);
+    params.put("dummy.struct", FileSystemHistoryDataGenerator.layout().structure());
     return params;
   }
 
@@ -92,8 +91,8 @@ public class FileSystemCapacityExpansionIT extends BaseCapacityExpansionIT {
     // show dummy columns
     try (TempDummyDataSource ignoredFileTree =
             new TempDummyDataSource(
-                session, 16667, filesystem, getLegacyFileSystemDummyParams("test/test/a"));
-        TempDummyDataSource ignoredLegacyFileSystem =
+                session, 16667, filesystem, getDefaultExternalParams("test/test/a"));
+        TempDummyDataSource ignoredDefaultExternal =
             new TempDummyDataSource(
                 session, 16668, filesystem, getFileTreeDummyParams("test/test/a"))) {
       testShowDummyColumns();
@@ -110,17 +109,16 @@ public class FileSystemCapacityExpansionIT extends BaseCapacityExpansionIT {
 
   @Override
   protected void testQuerySpecialHistoryData() {
-    testQueryLegacyFileSystem();
+    testQueryDefaultExternal();
     testQueryFileTree();
     testEscape();
-    testQueryLegacyFileSystemSpecialPath();
+    testQueryDefaultExternalSpecialPath();
     testQueryFileTreeSpecialPath();
   }
 
-  private void testQueryLegacyFileSystem() {
+  private void testQueryDefaultExternal() {
     try (TempDummyDataSource ignored =
-        new TempDummyDataSource(
-            session, filesystem, getLegacyFileSystemDummyParams("test/test/a"))) {
+        new TempDummyDataSource(session, filesystem, getDefaultExternalParams("test/test/a"))) {
       testQueryRawChunks();
     } catch (SessionException e) {
       LOGGER.error("add or remove read only storage engine failed ", e);
@@ -165,11 +163,9 @@ public class FileSystemCapacityExpansionIT extends BaseCapacityExpansionIT {
     }
   }
 
-  private static @NotNull Map<String, String> getLegacyFileSystemDummyParams(String dummyDir) {
-    Map<String, String> params = new LinkedHashMap<>();
-    params.put("dummy_dir", dummyDir);
-    params.put("iginx_port", "6888");
-    params.put("chunk_size_in_bytes", "1048576");
+  private static @NotNull Map<String, String> getDefaultExternalParams(String dummyDir) {
+    Map<String, String> params = getFileTreeDummyParams(dummyDir);
+    params.remove("dummy.struct");
     return params;
   }
 
@@ -210,14 +206,9 @@ public class FileSystemCapacityExpansionIT extends BaseCapacityExpansionIT {
             + "+---------------------------------------+--------+\n"
             + "|                                   Path|DataType|\n"
             + "+---------------------------------------+--------+\n"
-            + "|                   a.floatTest\\.parquet|  BINARY|\n"
-            + "|                        a.lineitem\\.tsv|  BINARY|\n"
-            + "|                        a.Iris\\.parquet|  BINARY|\n"
             + "|                             a.e.2\\.txt|  BINARY|\n"
             + "|                         a.b.c.d.1\\.txt|  BINARY|\n"
             + "|                           a.f.g.3\\.txt|  BINARY|\n"
-            + "|               a.other.MT cars\\.parquet|  BINARY|\n"
-            + "|                 a.other.price\\.parquet|  BINARY|\n"
             + "|        a.floatTest\\.parquet.floatValue|   FLOAT|\n"
             + "|           a.other.MT cars\\.parquet.cyl| INTEGER|\n"
             + "|         a.other.MT cars\\.parquet.model|  BINARY|\n"
@@ -266,7 +257,7 @@ public class FileSystemCapacityExpansionIT extends BaseCapacityExpansionIT {
             + "|           a.Iris\\.parquet.petal.length|  DOUBLE|\n"
             + "|                a.Iris\\.parquet.variety|  BINARY|\n"
             + "+---------------------------------------+--------+\n"
-            + "Total line number = 55\n";
+            + "Total line number = 50\n";
     SQLTestTools.executeAndCompare(session, statement, expected, true);
   }
 
@@ -479,13 +470,13 @@ public class FileSystemCapacityExpansionIT extends BaseCapacityExpansionIT {
   }
 
   @Test
-  public void testQueryLegacyFileSystemSpecialPath() {
+  public void testQueryDefaultExternalSpecialPath() {
     try (TempDummyDataSource ignored =
         new TempDummyDataSource(
             session,
             16669,
             filesystem,
-            getLegacyFileSystemDummyParams("test/test/txt/dir!@#$%^&()[]{};',.=+~ -目录"))) {
+            getDefaultExternalParams("test/test/txt/dir!@#$%^&()[]{};',.=+~ -目录"))) {
       String statement = "SHOW COLUMNS `dir!@#$%^&()[]{};',\\.=+~ -目录`.*;";
       String expected =
           "Columns:\n"
@@ -519,7 +510,7 @@ public class FileSystemCapacityExpansionIT extends BaseCapacityExpansionIT {
               session,
               16669,
               filesystem,
-              getLegacyFileSystemDummyParams("test/test/txt/dir\\Ndir\\Ddir"))) {
+              getDefaultExternalParams("test/test/txt/dir\\Ndir\\Ddir"))) {
         String statement = "SHOW COLUMNS `dir\\Ndir\\Ddir`.*;";
         String expected =
             "Columns:\n"
@@ -556,27 +547,27 @@ public class FileSystemCapacityExpansionIT extends BaseCapacityExpansionIT {
             16670,
             filesystem,
             getFileTreeDummyParams("test/test/txt/dir!@#$%^&()[]{};',.=+~ -目录"))) {
-      String statement = "SHOW COLUMNS `dir!@#$%^&()[]{};',.=+~ -目录`.*;";
+      String statement = "SHOW COLUMNS `dir!@#$%^&()[]{};',\\.=+~ -目录`.*;";
       String expected =
           "Columns:\n"
-              + "+-----------------------------------------------------------------+--------+\n"
-              + "|                                                             Path|DataType|\n"
-              + "+-----------------------------------------------------------------+--------+\n"
-              + "|dir!@#$%^&()[]{};',.=+~ -目录.example!@#$%^&()[]{};',\\.=+~ -\\.txt|  BINARY|\n"
-              + "|   dir!@#$%^&()[]{};',.=+~ -目录.示例!@#$%^&()[]{};',\\.=+~ -\\.TXT|  BINARY|\n"
-              + "+-----------------------------------------------------------------+--------+\n"
+              + "+------------------------------------------------------------------+--------+\n"
+              + "|                                                              Path|DataType|\n"
+              + "+------------------------------------------------------------------+--------+\n"
+              + "|dir!@#$%^&()[]{};',\\.=+~ -目录.example!@#$%^&()[]{};',\\.=+~ -\\.txt|  BINARY|\n"
+              + "|   dir!@#$%^&()[]{};',\\.=+~ -目录.示例!@#$%^&()[]{};',\\.=+~ -\\.TXT|  BINARY|\n"
+              + "+------------------------------------------------------------------+--------+\n"
               + "Total line number = 2\n";
       SQLTestTools.executeAndCompare(session, statement, expected, true);
 
       statement =
-          "select `example!@#$%^&()[]{};',\\.=+~ -\\.txt`, `示例!@#$%^&()[]{};',\\.=+~ -\\.TXT` from `dir!@#$%^&()[]{};',.=+~ -目录`;";
+          "select `example!@#$%^&()[]{};',\\.=+~ -\\.txt`, `示例!@#$%^&()[]{};',\\.=+~ -\\.TXT` from `dir!@#$%^&()[]{};',\\.=+~ -目录`;";
       expected =
           "ResultSets:\n"
-              + "+---+-----------------------------------------------------------------+--------------------------------------------------------------+\n"
-              + "|key|dir!@#$%^&()[]{};',.=+~ -目录.example!@#$%^&()[]{};',\\.=+~ -\\.txt|dir!@#$%^&()[]{};',.=+~ -目录.示例!@#$%^&()[]{};',\\.=+~ -\\.TXT|\n"
-              + "+---+-----------------------------------------------------------------+--------------------------------------------------------------+\n"
-              + "|  0|                                                     example line|                                                  example line|\n"
-              + "+---+-----------------------------------------------------------------+--------------------------------------------------------------+\n"
+              + "+---+------------------------------------------------------------------+---------------------------------------------------------------+\n"
+              + "|key|dir!@#$%^&()[]{};',\\.=+~ -目录.example!@#$%^&()[]{};',\\.=+~ -\\.txt|dir!@#$%^&()[]{};',\\.=+~ -目录.示例!@#$%^&()[]{};',\\.=+~ -\\.TXT|\n"
+              + "+---+------------------------------------------------------------------+---------------------------------------------------------------+\n"
+              + "|  0|                                                      example line|                                                   example line|\n"
+              + "+---+------------------------------------------------------------------+---------------------------------------------------------------+\n"
               + "Total line number = 1\n";
       SQLTestTools.executeAndCompare(session, statement, expected);
     } catch (SessionException e) {
@@ -589,7 +580,7 @@ public class FileSystemCapacityExpansionIT extends BaseCapacityExpansionIT {
               session,
               16669,
               filesystem,
-              getLegacyFileSystemDummyParams("test/test/txt/dir\\Ndir\\Ddir"))) {
+              getFileTreeDummyParams("test/test/txt/dir\\Ndir\\Ddir"))) {
         String statement = "SHOW COLUMNS `dir\\Ndir\\Ddir`.*;";
         String expected =
             "Columns:\n"

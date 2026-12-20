@@ -1,0 +1,49 @@
+# 使用 FileLsm 读写和挂载文件
+
+## 新建可写库
+
+在 `conf/config.properties` 中为新库指定一个独立的空目录。当前版本省略 `data.struct` 时仍使用 LegacyParquet。下面的配置显式选择 FileLsm，并在每次写入时同步提交。
+
+```properties
+storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=false#is_read_only=false#dir=data-lsm#data.struct=FileLsm#data.config.db.storage.fileFormat=PARQUET#data.config.db.memtable.capacity=100MiB#data.config.db.memtable.timeout=0s
+```
+
+- `fileFormat` 默认为 `PARQUET`，也可以在建库时选择 `ARROW`。现有单元的格式写在清单中，不能就地更换。
+- `capacity` 默认为 100 MiB。将 `timeout` 设为正值（例如 `1s`）会启用内存缓冲，达到容量或定时检查点时刷盘。此时已应答的数据在提交前仍可能因进程崩溃而丢失。关闭写端会等待刷盘，失败时应处理错误并重试。
+- 旧的 `data.config.write.buffer.size` 和 `data.config.write.buffer.timeout` 只适用于旧写入器。切换示例时请整行替换，避免混用。
+- 每个 `iginx_*` 单元只允许一个写入器。提交通过原子替换 `MANIFEST` 完成，请使用支持原子重命名的本地文件系统。保留 `LAYOUT`、当前及上一个清单和对应的数据与删除记录。不要手工改名单元或复制单个数据文件来恢复库。
+
+## 只读挂载已有库
+
+先关闭源库写入器，或先做一致的目录快照。挂载根目录应直接包含一个或多个 `iginx_*` 单元。
+
+```properties
+storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=true#is_read_only=true#dummy_dir=archive#dummy.struct=FileLsm
+```
+
+`dummy.struct=FileLsm` 按单元校验清单和文件，支持同一根目录下的 Parquet、Arrow 混合单元。查询和边界使用挂载时的已提交版本，保留原始 Key 和标签。任一单元损坏时整库挂载失败。更新归档后需卸载并重新挂载。旧库仍需指定 `dummy.struct=LegacyParquet`，本版本不自动迁移。
+
+## 读取外部目录
+
+```properties
+storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=true#is_read_only=true#dummy_dir=reports#dummy.struct=FileTree#dummy.config.formats.CSV.inferSchema=true#dummy.config.formats.RawChunk.pageSize=1048576
+```
+
+省略 `dummy.struct` 与显式选择 `FileTree` 的读取方式相同。原来的 `LegacyFilesystem` 配置请删除该项或改为 `FileTree`。如同时指定写入目录 `dir`，两个目录不能相同或互相包含。
+
+| 文件 | 列和 Key | 常用选项 |
+| --- | --- | --- |
+| CSV、TSV | 行号从 0 开始。未声明表头类型且未启用推断时，列为 BINARY | `dummy.config.formats.CSV.charset=GBK` 可读 GBK。默认 UTF-8 并去除 BOM。表头可写 `id:long`、`price:double`。使用 `parseTypeFromHeader=false` 可关闭表头类型解析 |
+| Parquet | 以文件行号作为 Key，名为 `key` 的普通列也可查询。INT96 转为纳秒，DATE 和 TIMESTAMP 保留物理值 | DECIMAL 精度不超过 15 时为 DOUBLE，更高精度保留十进制文本字节。定长字节原样返回 |
+| Arrow、IPC、Feather V2 | 支持文件与流，默认使用跨批次连续行号 | `dummy.config.formats.Arrow.keyColumn=id` 可以指定有序整数键。支持未压缩、LZ4 帧和 ZSTD |
+| 其他文件 | BINARY 列按字节偏移分块，缺省每块 1 MiB | `dummy.config.formats.RawChunk.pageSize=8` 时，查询 `key >= 8 AND key < 24` 最多返回偏移 8 和 16 的两块 |
+
+默认跳过嵌套列并记录告警，可用 `dummy.config.formats.Parquet.nested=FAIL` 或 `dummy.config.formats.Arrow.nested=FAIL` 严格检查。默认遇到不可读文件时查询失败。允许部分结果时可设置 `dummy.config.unreadable=SKIP`，并查看日志了解跳过了哪些文件。
+
+根目录名和文件名中的点默认转义为 `\.`，可用 `dummy.config.dot=_` 更换。隐藏文件和越出根目录的链接不会列出。空目录可在列清单中看到，放入文件后改为显示文件列。`dummy.config.boundary_level=0` 使用整个前缀，设为 1 时按注册时子项的范围确定边界，之后超出范围的新增子项需重新挂载。
+
+外部目录中遇到完整的 FileLsm 单元时，读取器按清单展示逻辑列。识别失败会告警并继续按普通文件发现物理文件。只需要已提交数据时应使用上面的只读库挂载方式。
+
+## 验证历史数据
+
+扩容测试可将 `IGINX_FS_HISTORY_FORMAT` 设为 `DEFAULT`、`PARQUET`、`ARROW` 或 `MIXED`。数据生成和节点启动要使用同一个值。单元测试 `FileSystemHistoryLayoutTest` 会分别检查各场景实际生成的文件类型和两次挂载的查询结果。外部格式样本及生成脚本位于 `dataSource/filesystem/src/test/resources/filelsm`。

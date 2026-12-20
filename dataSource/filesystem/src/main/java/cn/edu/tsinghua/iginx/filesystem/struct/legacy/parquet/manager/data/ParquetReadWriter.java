@@ -24,6 +24,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.filesystem.format.parquet.IParquetReader;
 import cn.edu.tsinghua.iginx.filesystem.format.parquet.IParquetWriter;
 import cn.edu.tsinghua.iginx.filesystem.format.parquet.IRecord;
+import cn.edu.tsinghua.iginx.filesystem.format.parquet.ProjectUtils;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.lsm.api.ReadWriter;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.lsm.api.TableMeta;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.lsm.table.DeletedTableMeta;
@@ -31,7 +32,6 @@ import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.util.AreaSet;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.util.iterator.AreaFilterScanner;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.util.iterator.IteratorScanner;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.util.iterator.Scanner;
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.manager.dummy.Storer;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.CachePool;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.Constants;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.Shared;
@@ -117,7 +117,13 @@ public class ParquetReadWriter implements ReadWriter {
 
     try (IParquetWriter writer = builder.build()) {
       while (scanner.iterate()) {
-        IRecord record = IParquetWriter.getRecord(parquetSchema, scanner.key(), scanner.value());
+        IRecord record = new IRecord();
+        record.add(parquetSchema.getFieldIndex(Constants.KEY_FIELD_NAME), scanner.key());
+        Scanner<String, Object> values = scanner.value();
+        while (values.iterate()) {
+          record.add(parquetSchema.getFieldIndex(values.key()), values.value());
+        }
+        record.sort();
         writer.write(record);
       }
       ParquetMetadata parquetMeta = writer.flush();
@@ -138,11 +144,12 @@ public class ParquetReadWriter implements ReadWriter {
   private static MessageType getMessageType(Map<String, DataType> schema) {
     List<Type> fields = new ArrayList<>();
     fields.add(
-        Storer.getParquetType(Constants.KEY_FIELD_NAME, DataType.LONG, Type.Repetition.REQUIRED));
+        ProjectUtils.getParquetType(
+            Constants.KEY_FIELD_NAME, DataType.LONG, Type.Repetition.REQUIRED));
     for (Map.Entry<String, DataType> entry : schema.entrySet()) {
       String name = entry.getKey();
       DataType type = entry.getValue();
-      fields.add(Storer.getParquetType(name, type, Type.Repetition.OPTIONAL));
+      fields.add(ProjectUtils.getParquetType(name, type, Type.Repetition.OPTIONAL));
     }
     MessageType parquetSchema = new MessageType(Constants.RECORD_FIELD_NAME, fields);
     return parquetSchema;

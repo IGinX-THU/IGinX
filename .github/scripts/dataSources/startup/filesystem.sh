@@ -36,9 +36,11 @@ sed -i"" -e "s/#has_data=[^#]*/#has_data=$5/g" $7
 
 sed -i"" -e "s/#is_read_only=[^#]*/#is_read_only=$6/g" $7
 
-sed -i"" -e "s/#dummy.struct=[^#]*/#dummy.struct=LegacyParquet/g" $7
-
-sed -i"" -e "s/#chunk_size_in_bytes=[0-9]*/#chunk_size_in_bytes=8/g" $7
+case "$IGINX_FS_HISTORY_FORMAT" in
+  PARQUET|ARROW|MIXED) history_structure=FileLsm ;;
+  *) history_structure=LegacyParquet ;;
+esac
+sed -i"" -e "s/#dummy.struct=[^#]*/#dummy.struct=$history_structure/g" "$7"
 
 sed -i"" -e "s/#write.buffer.size=[0-9]*/#write.buffer.size=1048576/g" $7
 

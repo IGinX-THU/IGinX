@@ -137,6 +137,11 @@ public class LegacyParquet implements FileStructure {
   }
 
   @Override
+  public boolean supportsCount() {
+    return true;
+  }
+
+  @Override
   public boolean supportWrite() {
     return true;
   }

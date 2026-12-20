@@ -19,11 +19,11 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.format.parquet;
 
+import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.KeyFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.OrFilter;
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.Constants;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.Objects;
 import shaded.iginx.org.apache.parquet.filter2.predicate.FilterApi;
@@ -79,7 +79,7 @@ class FilterUtils {
   }
 
   private static Operators.LongColumn getKeyColumn() {
-    return FilterApi.longColumn(Constants.KEY_FIELD_NAME);
+    return FilterApi.longColumn(Constants.KEY);
   }
 
   private static Pair<FilterPredicate, Boolean> toFilterPredicate(AndFilter filter) {

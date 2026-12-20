@@ -27,12 +27,16 @@ import cn.edu.tsinghua.iginx.filesystem.common.FileSystemException;
 import cn.edu.tsinghua.iginx.filesystem.service.FileSystemConfig;
 import cn.edu.tsinghua.iginx.filesystem.service.storage.StorageConfig;
 import cn.edu.tsinghua.iginx.filesystem.service.storage.StorageService;
+import cn.edu.tsinghua.iginx.filesystem.struct.FileManager;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsm;
 import cn.edu.tsinghua.iginx.filesystem.thrift.DataUnit;
 import cn.edu.tsinghua.iginx.integration.expansion.BaseHistoryDataGenerator;
 import cn.edu.tsinghua.iginx.integration.expansion.utils.DataViewGenerator;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import com.google.common.io.MoreFiles;
 import com.google.common.io.RecursiveDeleteOption;
+import com.typesafe.config.ConfigFactory;
+import java.io.Closeable;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -54,6 +58,21 @@ public class FileSystemHistoryDataGenerator extends BaseHistoryDataGenerator {
 
   protected static final boolean isOnWin =
       System.getProperty("os.name").toLowerCase().contains("win");
+
+  enum Layout {
+    DEFAULT,
+    PARQUET,
+    ARROW,
+    MIXED;
+
+    String structure() {
+      return this == DEFAULT ? FileSystemConfig.DEFAULT_DATA_STRUCT : FileLsm.NAME;
+    }
+  }
+
+  static Layout layout() {
+    return Layout.valueOf(System.getenv().getOrDefault("IGINX_FS_HISTORY_FORMAT", "DEFAULT"));
+  }
 
   public FileSystemHistoryDataGenerator() {}
 
@@ -82,26 +101,8 @@ public class FileSystemHistoryDataGenerator extends BaseHistoryDataGenerator {
           keyList.get(keyList.size() - 1));
     }
 
-    StorageConfig config = new StorageConfig();
-    config.setRoot(PORT_TO_ROOT.get(port));
-    config.setStruct(FileSystemConfig.DEFAULT_DATA_STRUCT);
-
-    LOGGER.debug("config root {}", Paths.get(config.getRoot()).toFile().getAbsolutePath());
-
-    DataUnit dataUnit = new DataUnit();
-    dataUnit.setDummy(false);
-    dataUnit.setName("test0001");
-
-    DataView dataView =
-        DataViewGenerator.genRowDataView(pathList, dataTypeList, keyList, valuesList);
-
-    try (StorageService storageService = new StorageService(config, null)) {
-      storageService.insert(dataUnit, dataView);
-    } catch (FileSystemException e) {
-      LOGGER.error("create storage service failure", e);
-    }
-
     Path rootPath = Paths.get(PORT_TO_ROOT.get(port));
+    write(rootPath, layout(), pathList, dataTypeList, keyList, valuesList);
     LOGGER.debug("walk start from {}", rootPath.toFile().getAbsolutePath());
     try (Stream<Path> pathStream = Files.walk(rootPath)) {
       pathStream.forEach(path -> LOGGER.debug(path.toFile().getAbsolutePath()));
@@ -109,6 +110,53 @@ public class FileSystemHistoryDataGenerator extends BaseHistoryDataGenerator {
       LOGGER.error("walk path {} failure", rootPath, e);
     }
     LOGGER.debug("walk end");
+  }
+
+  static void write(
+      Path root,
+      Layout layout,
+      List<String> paths,
+      List<DataType> types,
+      List<Long> keys,
+      List<List<Object>> values) {
+    LOGGER.info("Writing {} filesystem history in {}", layout, root);
+    if (layout == Layout.MIXED) {
+      // Use separate writer configurations for adjacent column ranges in the same directory.
+      int split = (paths.size() + 1) / 2;
+      for (int i = 0; i < 2; i++) {
+        int start = i == 0 ? 0 : split, end = i == 0 ? split : paths.size();
+        if (start == end) continue;
+        List<List<Object>> subset = new ArrayList<>();
+        for (List<Object> row : values) subset.add(row.subList(start, end));
+        FileLsm structure = new FileLsm();
+        try (Closeable shared =
+                structure.newShared(
+                    ConfigFactory.parseString(
+                        "db.storage.fileFormat=" + (i == 0 ? "PARQUET" : "ARROW")));
+            FileManager writer =
+                structure.newWriter(root.resolve("iginx_test000" + (i + 1)), shared)) {
+          writer.insert(
+              DataViewGenerator.genRowDataView(
+                  paths.subList(start, end), types.subList(start, end), keys, subset));
+        } catch (IOException e) {
+          throw new AssertionError("Failed to write mixed filesystem history", e);
+        }
+      }
+      return;
+    }
+    StorageConfig config = new StorageConfig();
+    config.setRoot(root.toString());
+    config.setStruct(layout.structure());
+    if (layout != Layout.DEFAULT)
+      config.setConfig(ConfigFactory.parseString("db.storage.fileFormat=" + layout));
+    DataUnit dataUnit = new DataUnit(false);
+    dataUnit.setName("test0001");
+    DataView dataView = DataViewGenerator.genRowDataView(paths, types, keys, values);
+    try (StorageService service = new StorageService(config, null)) {
+      service.insert(dataUnit, dataView);
+    } catch (FileSystemException e) {
+      throw new AssertionError("Failed to write " + layout + " filesystem history", e);
+    }
   }
 
   @Override

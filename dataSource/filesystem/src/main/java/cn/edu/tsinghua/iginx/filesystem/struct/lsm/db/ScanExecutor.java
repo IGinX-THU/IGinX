@@ -1,0 +1,193 @@
+/*
+ * IGinX - the polystore system with high performance
+ * Copyright (C) Tsinghua University
+ * TSIGinX@gmail.com
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+ */
+package cn.edu.tsinghua.iginx.filesystem.struct.lsm.db;
+
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
+import cn.edu.tsinghua.iginx.filesystem.common.Filters;
+import cn.edu.tsinghua.iginx.filesystem.common.RowStreams;
+import java.io.IOException;
+import java.util.*;
+
+/**
+ * Only overlapping sources need a live cursor. Source order breaks key ties, and a newer non-null
+ * cell supersedes the older value for that tagged field.
+ */
+public final class ScanExecutor implements RowStream {
+  public interface Opener {
+    RowStream open() throws IOException;
+  }
+
+  private static final class Source {
+    long first;
+    int order;
+    Opener opener;
+    RowStream rows;
+    Row current;
+    int[] projection;
+
+    long key() {
+      return current == null ? first : current.getKey();
+    }
+  }
+
+  private final PriorityQueue<Source> heap =
+      new PriorityQueue<>(Comparator.comparingLong(Source::key).thenComparingInt(s -> s.order));
+  private final Map<Field, Integer> indexes = new LinkedHashMap<>();
+  private final Set<RowStream> active = new HashSet<>();
+  private final Filter filter;
+  private final Header all, projected;
+  private final Runnable release;
+  private final boolean dropEmpty;
+  private Row next;
+  private int sequence;
+  private boolean closed;
+
+  public ScanExecutor(
+      List<Field> fields, List<Field> output, Filter filter, boolean dropEmpty, Runnable release) {
+    all = new Header(Field.KEY, fields);
+    projected = new Header(Field.KEY, output);
+    this.filter = filter;
+    this.dropEmpty = dropEmpty;
+    this.release = release;
+    for (int i = 0; i < fields.size(); i++) indexes.put(fields.get(i), i);
+  }
+
+  public void add(long first, Opener opener) {
+    Source s = new Source();
+    s.first = first;
+    s.order = sequence++;
+    s.opener = opener;
+    heap.add(s);
+  }
+
+  private void advance(Source s) throws PhysicalException {
+    if (s.rows.hasNext()) {
+      s.current = s.rows.next();
+      heap.add(s);
+    } else {
+      s.rows.close();
+      active.remove(s.rows);
+    }
+  }
+
+  private void openPending() throws PhysicalException, IOException {
+    while (!heap.isEmpty() && heap.peek().current == null) {
+      Source s = heap.remove();
+      s.rows = s.opener.open();
+      active.add(s.rows);
+      List<Field> fields = s.rows.getHeader().getFields();
+      s.projection = new int[fields.size()];
+      for (int i = 0; i < fields.size(); i++)
+        s.projection[i] = indexes.getOrDefault(fields.get(i), -1);
+      advance(s);
+    }
+  }
+
+  @Override
+  public Header getHeader() {
+    return projected;
+  }
+
+  private Row fetch() throws IOException, PhysicalException {
+    while (!heap.isEmpty()) {
+      if (Thread.currentThread().isInterrupted()) throw new IOException("FileLsm scan interrupted");
+      openPending();
+      if (heap.isEmpty()) break;
+      long key = heap.peek().key();
+      Object[] values = new Object[all.getFieldSize()];
+      while (!heap.isEmpty() && heap.peek().key() == key) {
+        if (heap.peek().current == null) {
+          openPending();
+          continue;
+        }
+        Source s = heap.remove();
+        Object[] cells = s.current.getValues();
+        for (int i = 0; i < cells.length; i++)
+          if (cells[i] != null && s.projection[i] >= 0) values[s.projection[i]] = cells[i];
+        advance(s);
+      }
+      if (!Filters.isTrue(filter) && !FilterUtils.validate(filter, new Row(all, key, values)))
+        continue;
+      Object[] result = new Object[projected.getFieldSize()];
+      boolean any = false;
+      for (int i = 0; i < result.length; i++) {
+        result[i] = values[indexes.get(projected.getField(i))];
+        any |= result[i] != null;
+      }
+      if (any || !dropEmpty) return new Row(projected, key, result);
+    }
+    return null;
+  }
+
+  @Override
+  public boolean hasNext() throws PhysicalException {
+    if (closed) return false;
+    try {
+      if (next == null) next = fetch();
+      if (next == null) close();
+      return next != null;
+    } catch (Exception e) {
+      try {
+        close();
+      } catch (PhysicalException failure) {
+        e.addSuppressed(failure);
+      }
+      if (e instanceof PhysicalException) throw (PhysicalException) e;
+      throw new PhysicalException(e);
+    }
+  }
+
+  @Override
+  public Row next() throws PhysicalException {
+    if (!hasNext()) throw new NoSuchElementException();
+    Row row = next;
+    next = null;
+    return row;
+  }
+
+  @Override
+  public void close() throws PhysicalException {
+    if (closed) return;
+    closed = true;
+    heap.clear();
+    next = null;
+    try {
+      RowStreams.close(active);
+    } finally {
+      active.clear();
+      release.run();
+    }
+  }
+
+  public static RowStream union(List<RowStream> inputs) throws PhysicalException {
+    Set<Field> fields = new LinkedHashSet<>();
+    for (RowStream stream : inputs) fields.addAll(stream.getHeader().getFields());
+    List<Field> names = new ArrayList<>(fields);
+    ScanExecutor scan = new ScanExecutor(names, names, null, false, () -> {});
+    for (RowStream stream : inputs) {
+      scan.add(Long.MIN_VALUE, () -> stream);
+      scan.active.add(stream);
+    }
+    return scan;
+  }
+}

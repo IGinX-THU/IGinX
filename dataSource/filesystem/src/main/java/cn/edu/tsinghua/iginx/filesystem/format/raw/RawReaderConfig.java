@@ -34,10 +34,14 @@ import lombok.experimental.FieldNameConstants;
 @FieldNameConstants
 public class RawReaderConfig extends AbstractConfig {
 
-  @Optional ConfigMemorySize pageSize = ConfigMemorySize.ofBytes(4096);
+  @Optional ConfigMemorySize pageSize = ConfigMemorySize.ofBytes(1024 * 1024);
 
   @Override
   public List<ValidationProblem> validate() {
+    if (pageSize.toBytes() < 1 || pageSize.toBytes() > Integer.MAX_VALUE) {
+      return Collections.singletonList(
+          new ValidationProblem("pageSize", "must be a positive integer byte count"));
+    }
     return Collections.emptyList();
   }
 

@@ -86,7 +86,19 @@ public class Constants {
   public static final Set<String> ALTER_ENGINE_IMMUTABLE_PARAMS =
       Collections.unmodifiableSet(
           new HashSet<>(
-              Arrays.asList(IP, PORT, DATA_PREFIX, SCHEMA_PREFIX, HAS_DATA, IS_READ_ONLY, ENGINE)));
+              Arrays.asList(
+                  IP,
+                  PORT,
+                  DATA_PREFIX,
+                  SCHEMA_PREFIX,
+                  HAS_DATA,
+                  IS_READ_ONLY,
+                  ENGINE,
+                  "data.struct",
+                  "dummy.struct",
+                  "data.config.db.storage.fileformat",
+                  "dummy.config.formats.rawchunk.pagesize",
+                  "dummy.config.dot")));
 
   public static final String DUMMY = "dummy";
 

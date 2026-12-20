@@ -51,8 +51,7 @@ import cn.edu.tsinghua.iginx.filesystem.service.storage.StorageConfig;
 import cn.edu.tsinghua.iginx.filesystem.struct.DataTarget;
 import cn.edu.tsinghua.iginx.filesystem.struct.FileStructure;
 import cn.edu.tsinghua.iginx.filesystem.struct.FileStructureManager;
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.LegacyParquet;
-import cn.edu.tsinghua.iginx.filesystem.struct.tree.FileTreeConfig;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.external.FileTreeConfig;
 import cn.edu.tsinghua.iginx.filesystem.thrift.DataBoundary;
 import cn.edu.tsinghua.iginx.filesystem.thrift.DataUnit;
 import cn.edu.tsinghua.iginx.metadata.entity.ColumnsInterval;
@@ -88,7 +87,7 @@ public class FileSystemStorage implements IStorage {
 
   private final ExecutorService executor = Executors.newCachedThreadPool();
 
-  private final boolean isLegacyParquet;
+  private final boolean supportsCount;
 
   static {
     Collection<FileStructure> structures = FileStructureManager.getInstance().getAll();
@@ -102,9 +101,12 @@ public class FileSystemStorage implements IStorage {
 
     String dataStructPath =
         String.join(".", FileSystemConfig.Fields.data, StorageConfig.Fields.struct);
-    isLegacyParquet =
-        LegacyParquet.NAME.equals(
-            meta.getExtraParams().getOrDefault(dataStructPath, LegacyParquet.NAME));
+    FileStructure structure =
+        FileStructureManager.getInstance()
+            .getByName(
+                meta.getExtraParams()
+                    .getOrDefault(dataStructPath, FileSystemConfig.DEFAULT_DATA_STRUCT));
+    supportsCount = structure != null && structure.supportsCount();
 
     InetSocketAddress address = new InetSocketAddress(meta.getIp(), meta.getPort());
     this.fileSystemConfig = toFileSystemConfig(meta);
@@ -150,7 +152,7 @@ public class FileSystemStorage implements IStorage {
         meta.getExtraParams().get("dummy_dir"),
         FileSystemConfig.Fields.dummy,
         StorageConfig.Fields.root);
-    Configs.put(
+    Configs.putIfAbsent(
         reshaped,
         meta.getExtraParams().get("embedded_prefix"),
         FileSystemConfig.Fields.dummy,
@@ -167,6 +169,10 @@ public class FileSystemStorage implements IStorage {
         FileSystemConfig.Fields.dummy,
         StorageConfig.Fields.struct);
 
+    if (meta.isHasData() && "LegacyFilesystem".equals(reshaped.get("dummy.struct"))) {
+      throw new StorageInitializationException(
+          "Remove dummy.struct=LegacyFilesystem to read external files, or specify dummy.struct=FileTree");
+    }
     Config config = ConfigFactory.parseMap(reshaped, "storage engine initialization parameters");
 
     if (!meta.isHasData()) {
@@ -253,7 +259,7 @@ public class FileSystemStorage implements IStorage {
 
   @Override
   public boolean isSupportProjectWithAgg(Operator agg, DataArea dataArea, boolean isDummy) {
-    if (!isLegacyParquet) {
+    if (!supportsCount) {
       return false;
     }
 

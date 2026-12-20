@@ -298,8 +298,7 @@ runs:
                   s|dir=[^#]*|dir=${{ steps.project.outputs.workspace }}/test/iginx_mn|g
                   s|dummy_dir=[^#]*|dummy_dir=${{ steps.project.outputs.workspace }}/test/mn|g
                   s/data.config.write.buffer.size=[0-9]*/data.config.write.buffer.size=1048576/g
-                  s/dummy.struct=[^#]*/dummy.struct=LegacyParquet/g
-                  s/chunk_size_in_bytes=[0-9]*/chunk_size_in_bytes=8/g
+                  s/dummy.struct=[^#]*/dummy.struct=${{ env.IGINX_FS_HISTORY_FORMAT && env.IGINX_FS_HISTORY_FORMAT != 'DEFAULT' && 'FileLsm' || 'LegacyParquet' }}/g
                   s/write.buffer.size=[0-9]*/write.buffer.size=1048576/g
                   s/data.config.write.buffer.timeout=[0-9]*s/data.config.write.buffer.timeout=0/g
                   s/client.connectPool.maxTotal=[0-9]*/client.connectPool.maxTotal=2/g

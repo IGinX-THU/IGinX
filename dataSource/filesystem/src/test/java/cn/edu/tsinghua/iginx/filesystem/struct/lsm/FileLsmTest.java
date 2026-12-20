@@ -1,0 +1,331 @@
+/*
+ * IGinX - the polystore system with high performance
+ * Copyright (C) Tsinghua University
+ * TSIGinX@gmail.com
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+ */
+package cn.edu.tsinghua.iginx.filesystem.struct.lsm;
+
+import static org.junit.Assert.*;
+
+import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
+import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
+import cn.edu.tsinghua.iginx.filesystem.struct.DataTarget;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.OneTierDB;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.ManifestStore;
+import cn.edu.tsinghua.iginx.filesystem.test.DataViewGenerator;
+import cn.edu.tsinghua.iginx.thrift.*;
+import com.typesafe.config.ConfigFactory;
+import java.io.*;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.junit.*;
+import org.junit.rules.TemporaryFolder;
+import org.junit.runner.RunWith;
+import org.junit.runners.Parameterized;
+
+@RunWith(Parameterized.class)
+public class FileLsmTest {
+  @Parameterized.Parameters(name = "{0}")
+  public static Object[] formats() {
+    return FileLsmConfig.Format.values();
+  }
+
+  @Rule public TemporaryFolder dir = new TemporaryFolder();
+  private final FileLsmConfig config;
+  private Path unit;
+  private static final DataTarget ALL = new DataTarget(null, null, null);
+
+  public FileLsmTest(FileLsmConfig.Format format) throws IOException {
+    config = new FileLsmConfig(ConfigFactory.parseString("db.storage.fileFormat=" + format));
+  }
+
+  @Before
+  public void setup() {
+    unit = dir.getRoot().toPath().resolve("iginx_a");
+  }
+
+  private OneTierDB open() throws IOException {
+    return new OneTierDB(unit, config, s -> {});
+  }
+
+  private static DataView data(Long... keys) {
+    List<Object[]> rows = new ArrayList<>();
+    for (long key : keys)
+      rows.add(new Object[] {key, key == 10 ? new byte[0] : new byte[] {(byte) 255, 0}});
+    Map<String, String> tags = Collections.singletonMap("owner", "a");
+    return DataViewGenerator.genRowDataView(
+        Arrays.asList("a.x", "a.y"),
+        Arrays.asList(tags, tags),
+        Arrays.asList(DataType.LONG, DataType.BINARY),
+        Arrays.asList(keys),
+        rows);
+  }
+
+  private static DataTarget at(long key) {
+    return new DataTarget(new KeyFilter(Op.E, key), null, null);
+  }
+
+  private static List<Long> keys(RowStream rows) throws Exception {
+    List<Long> result = new ArrayList<>();
+    try (RowStream stream = rows) {
+      while (stream.hasNext()) result.add(stream.next().getKey());
+    }
+    return result;
+  }
+
+  @Test
+  public void deleteAfterEvictionReopenAndRemount() throws Exception {
+    try (OneTierDB db = open()) {
+      db.insert(data(10L, 20L, 30L, 40L));
+      db.delete(at(20));
+      assertEquals(Arrays.asList(10L, 30L, 40L), keys(db.query(ALL, null)));
+      db.clearCache();
+      db.delete(at(30));
+    }
+    try (OneTierDB db = open()) {
+      assertEquals(Arrays.asList(10L, 40L), keys(db.query(ALL, null)));
+      db.insert(data(30L));
+      db.delete(at(10));
+      db.delete(at(40));
+    }
+    try (FileLsmReadOnlyManager db = new FileLsmReadOnlyManager(unit)) {
+      assertEquals(Collections.singletonList(30L), keys(db.query(ALL, null)));
+      assertEquals(30, db.getBoundary("a").getStartKey());
+      assertEquals(31, db.getBoundary(null).getEndKey());
+      assertThrows(IOException.class, () -> db.delete(ALL));
+    }
+  }
+
+  @Test
+  public void sparseOverwriteCountProjectionAndSnapshot() throws Exception {
+    try (OneTierDB db = open()) {
+      db.insert(data(1L, 2L, 3L));
+      RowStream pinned = db.query(ALL, null);
+      db.insert(
+          DataViewGenerator.genRowDataView(
+              Collections.singletonList("a.x"),
+              Collections.singletonList(Collections.singletonMap("owner", "a")),
+              Collections.singletonList(DataType.LONG),
+              Collections.singletonList(3L),
+              new ArrayList<>(Collections.singletonList(new Object[] {99L}))));
+      db.delete(at(2));
+      db.clearCache();
+      try (RowStream result = db.query(at(3), null)) {
+        assertTrue(result.hasNext());
+        Row row = result.next();
+        assertEquals(99L, row.getValues()[0]);
+        assertArrayEquals(new byte[] {(byte) 255, 0}, (byte[]) row.getValues()[1]);
+      }
+      try (RowStream result = db.query(ALL, AggregateType.COUNT)) {
+        assertArrayEquals(new Object[] {2L, 2L}, result.next().getValues());
+      }
+      assertEquals(
+          Arrays.asList(1L, 3L),
+          keys(
+              db.query(
+                  new DataTarget(
+                      new OrFilter(Arrays.asList(new KeyFilter(Op.E, 1L), new KeyFilter(Op.E, 3L))),
+                      null,
+                      null),
+                  null)));
+      db.delete(ALL);
+      db.insert(data(8L));
+      assertEquals(Arrays.asList(1L, 2L, 3L), keys(pinned));
+      assertEquals(Collections.singletonList(8L), keys(db.query(ALL, null)));
+    }
+  }
+
+  @Test
+  public void failuresDoNotAcknowledgeOrDiscardWrites() throws Exception {
+    for (ManifestStore.Stage point : ManifestStore.Stage.values()) {
+      unit = dir.getRoot().toPath().resolve("iginx_" + point);
+      AtomicBoolean fail = new AtomicBoolean(true);
+      OneTierDB db =
+          new OneTierDB(
+              unit,
+              config,
+              s -> {
+                if (s == point && fail.get()) throw new IOException("injected");
+              });
+      assertThrows(IOException.class, () -> db.insert(data(10L, 20L, 30L, 40L)));
+      assertThrows(IOException.class, () -> db.delete(at(30)));
+      assertThrows(IOException.class, db::flush);
+      assertThrows(IOException.class, db::close);
+      try (FileLsmReadOnlyManager reader = new FileLsmReadOnlyManager(unit)) {
+        assertTrue(keys(reader.query(ALL, null)).isEmpty());
+      }
+      fail.set(false);
+      db.close();
+      try (OneTierDB recovered = open()) {
+        assertEquals(Arrays.asList(10L, 20L, 30L, 40L), keys(recovered.query(ALL, null)));
+      }
+    }
+  }
+
+  @Test
+  public void idleCheckpointAndMemoryDelete() throws Exception {
+    FileLsmConfig async =
+        new FileLsmConfig(
+            ConfigFactory.parseString(
+                "db.storage.fileFormat=" + config.format + "\ndb.memtable.timeout=1h"));
+    try (OneTierDB db = new OneTierDB(unit, async, s -> {})) {
+      db.insert(data(10L, 20L, 30L));
+      RowStream pinned = db.query(ALL, null);
+      db.delete(at(20));
+      assertEquals(Arrays.asList(10L, 20L, 30L), keys(pinned));
+      assertEquals(Arrays.asList(10L, 30L), keys(db.query(ALL, null)));
+      db.flush();
+      byte[] manifest = Files.readAllBytes(unit.resolve("MANIFEST"));
+      db.flush();
+      assertArrayEquals(manifest, Files.readAllBytes(unit.resolve("MANIFEST")));
+    }
+    try (OneTierDB db = open()) {
+      assertEquals(Arrays.asList(10L, 30L), keys(db.query(ALL, null)));
+    }
+  }
+
+  @Test
+  public void corruptAndLegacyUnitsAreRejected() throws Exception {
+    Files.createDirectories(unit.resolve("tables"));
+    assertThrows(IOException.class, this::open);
+    assertFalse(Files.exists(unit.resolve("LAYOUT")));
+    unit = dir.getRoot().toPath().resolve("iginx_b");
+    try (OneTierDB db = open()) {
+      db.insert(data(1L));
+    }
+    Files.write(unit.resolve("MANIFEST"), new byte[] {1, 2, 3});
+    assertThrows(IOException.class, this::open);
+    assertThrows(IOException.class, () -> new FileLsmReadOnlyManager(unit));
+  }
+
+  @Test
+  public void compactionKeepsPinnedSegmentsAndWriterOwnership() throws Exception {
+    try (OneTierDB db = open()) {
+      assertThrows(IOException.class, this::open);
+      db.insert(data(1L, 30L));
+      try (RowStream original = db.query(ALL, null)) {
+        for (long k = 2; k <= 18; k++) db.insert(data(k, 30L));
+        db.delete(at(2));
+        assertEquals(Arrays.asList(1L, 30L), keys(original));
+      }
+      try (RowStream cancelled = db.query(ALL, null)) {
+        assertEquals(1, cancelled.next().getKey());
+        Thread.currentThread().interrupt();
+        try {
+          assertThrows(
+              cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException.class,
+              cancelled::hasNext);
+        } finally {
+          Thread.interrupted();
+        }
+        assertFalse(cancelled.hasNext());
+      }
+    }
+    try (OneTierDB db = open()) {
+      List<Long> expected = new ArrayList<>();
+      for (long k = 1; k <= 18; k++) if (k != 2) expected.add(k);
+      expected.add(30L);
+      assertEquals(expected, keys(db.query(ALL, null)));
+    }
+  }
+
+  @Test(timeout = 30000)
+  public void flushAndCloseWithConcurrentSnapshot() throws Exception {
+    FileLsmConfig buffered =
+        new FileLsmConfig(
+            ConfigFactory.parseString(
+                "db.storage.fileFormat=" + config.format + "\ndb.memtable.timeout=1h"));
+    CountDownLatch publishing = new CountDownLatch(1), resume = new CountDownLatch(1);
+    ExecutorService pool = Executors.newFixedThreadPool(3);
+    try (OneTierDB db =
+        new OneTierDB(
+            unit,
+            buffered,
+            stage -> {
+              if (stage == ManifestStore.Stage.PUBLISH) {
+                publishing.countDown();
+                try {
+                  if (!resume.await(10, TimeUnit.SECONDS))
+                    throw new IOException("publication timeout");
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  throw new IOException(e);
+                }
+              }
+            })) {
+      db.insert(data(1L, 2L));
+      Future<?> first =
+          pool.submit(
+              () -> {
+                db.flush();
+                return null;
+              });
+      assertTrue(publishing.await(10, TimeUnit.SECONDS));
+      try (RowStream snapshot = db.query(ALL, null)) {
+        Future<?> second =
+            pool.submit(
+                () -> {
+                  db.flush();
+                  return null;
+                });
+        Future<?> close =
+            pool.submit(
+                () -> {
+                  db.close();
+                  return null;
+                });
+        resume.countDown();
+        first.get();
+        second.get();
+        close.get();
+        assertEquals(Arrays.asList(1L, 2L), keys(snapshot));
+      }
+    } finally {
+      resume.countDown();
+      pool.shutdownNow();
+    }
+    try (OneTierDB db = open()) {
+      assertEquals(Arrays.asList(1L, 2L), keys(db.query(ALL, null)));
+    }
+  }
+
+  @Test
+  public void failedDeleteLeavesPriorGenerationReadable() throws Exception {
+    AtomicBoolean fault = new AtomicBoolean(false);
+    try (OneTierDB db =
+        new OneTierDB(
+            unit,
+            config,
+            stage -> {
+              if (fault.get() && stage == ManifestStore.Stage.PUBLISH)
+                throw new IOException("publish fault");
+            })) {
+      db.insert(data(10L, 20L, 30L));
+      fault.set(true);
+      assertThrows(IOException.class, () -> db.delete(at(20)));
+      assertEquals(Arrays.asList(10L, 20L, 30L), keys(db.query(ALL, null)));
+      fault.set(false);
+      db.delete(at(20));
+    }
+    try (OneTierDB db = open()) {
+      assertEquals(Arrays.asList(10L, 30L), keys(db.query(ALL, null)));
+    }
+  }
+}

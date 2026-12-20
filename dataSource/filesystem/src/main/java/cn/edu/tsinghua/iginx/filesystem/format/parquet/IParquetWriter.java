@@ -20,9 +20,6 @@
 package cn.edu.tsinghua.iginx.filesystem.format.parquet;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.util.iterator.Scanner;
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.Constants;
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.exception.StorageException;
 import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Path;
@@ -96,6 +93,11 @@ public class IParquetWriter implements Closeable {
       return new IParquetWriter(recordWriter, fileWriter);
     }
 
+    public Builder withMaxPaddingSize(int size) {
+      optionsBuilder.withMaxPaddingSize(size);
+      return this;
+    }
+
     public Builder withRowGroupSize(long rowGroupSize) {
       optionsBuilder.withRowGroupSize(rowGroupSize);
       return this;
@@ -111,16 +113,5 @@ public class IParquetWriter implements Closeable {
       optionsBuilder.withCompressor(new CodecFactory().getCompressor(codecName));
       return this;
     }
-  }
-
-  public static IRecord getRecord(MessageType schema, Long key, Scanner<String, Object> value)
-      throws StorageException {
-    IRecord record = new IRecord();
-    record.add(schema.getFieldIndex(Constants.KEY_FIELD_NAME), key);
-    while (value.iterate()) {
-      record.add(schema.getFieldIndex(value.key()), value.value());
-    }
-    record.sort();
-    return record;
   }
 }

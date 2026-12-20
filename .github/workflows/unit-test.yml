@@ -54,6 +54,25 @@ jobs:
               run: |
                   python .github/scripts/test/run_bounded.py --timeout 270 --label constant-scheduling --retry-downloads 2 -- mvn test -DutTestEnv=true -pl optimizer -am -Dtest=ConstantTaskSchedulingTest -DfailIfNoTests=false -P-format -q
 
+            - name: Check FileLsm durability, formats and history mounts
+              shell: bash
+              timeout-minutes: 15
+              run: |
+                  python .github/scripts/test/run_bounded.py --timeout 840 --label file-lsm --retry-downloads 2 -- mvn -B test -DutTestEnv=true -pl test -am -Dtest=FileSystemLayoutTest,FileLsmTest,FileLsmMountTest,FileLsmRemoteTest,ExternalFixturesTest,ArrowFormatTest,RawOffsetTest,FileSystemHistoryLayoutTest -DfailIfNoTests=false -Dmaven.test.failure.ignore=false -P-format -q
+                  fs=dataSource/filesystem/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.filesystem
+                  python .github/scripts/test/assert_test_reports.py "$fs.struct.lsm.FileLsmTest.xml:16" "$fs.struct.lsm.FileLsmMountTest.xml:7" "$fs.service.rpc.FileLsmRemoteTest.xml:1" "$fs.format.ExternalFixturesTest.xml:3" "$fs.format.arrow.ArrowFormatTest.xml:1" "$fs.format.raw.RawOffsetTest.xml:2" "core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.metadata.utils.FileSystemLayoutTest.xml:2"
+                  report=test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.expansion.filesystem.FileSystemHistoryLayoutTest.xml
+                  python .github/scripts/test/assert_test_reports.py "$report:4"
+                  python - "$report" <<'PY'
+                  import sys, xml.etree.ElementTree as ET
+                  cases = ET.parse(sys.argv[1]).getroot().findall("testcase")
+                  for layout in ("DEFAULT", "PARQUET", "ARROW", "MIXED"):
+                      count = sum(c.get("name", "").endswith("[" + layout + "]") and c.find("skipped") is None for c in cases)
+                      print(f"{layout} history mounts: {count} executed")
+                      if count != 1:
+                          raise SystemExit("Missing or duplicate filesystem history layout")
+                  PY
+
             - name: Verify regression discovery and CI fixes
               timeout-minutes: 16
               shell: bash

@@ -28,6 +28,8 @@ import cn.edu.tsinghua.iginx.filesystem.struct.DataTarget;
 import cn.edu.tsinghua.iginx.filesystem.struct.FileManager;
 import cn.edu.tsinghua.iginx.filesystem.struct.FileStructure;
 import cn.edu.tsinghua.iginx.filesystem.struct.FileStructureManager;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsm;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.external.FileTree;
 import cn.edu.tsinghua.iginx.filesystem.struct.units.UnitsMerger;
 import cn.edu.tsinghua.iginx.filesystem.thrift.DataBoundary;
 import cn.edu.tsinghua.iginx.filesystem.thrift.DataUnit;
@@ -81,9 +83,13 @@ public class StorageService implements Service {
 
     try {
       initManager();
-    } catch (IOException e) {
-      close();
-      throw new FileSystemException("failed to initialize storage service", e);
+    } catch (IOException | RuntimeException e) {
+      try {
+        close();
+      } catch (FileSystemException failure) {
+        e.addSuppressed(failure);
+      }
+      throw new FileSystemException("failed to initialize storage service: " + e.getMessage(), e);
     }
   }
 
@@ -117,14 +123,25 @@ public class StorageService implements Service {
 
   private void initManager() throws IOException {
     if (dataConfig != null) {
-      for (String unitName : getUnitsIn(Paths.get(dataConfig.getRoot()))) {
+      if (!dataStructure.supportWrite())
+        throw new IOException("Read-only data.struct " + dataConfig.getStruct());
+      for (String unitName : getUnitsIn(Paths.get(dataConfig.getRoot()), true)) {
         getOrCreateManager(DataUnits.of(false, unitName));
       }
     }
 
     if (dummyConfig != null) {
-      if (dummyStructure.supportWrite()) {
-        FileManager mergedDummyManager = new UnitsMerger(this::getNamedDummyUnits);
+      if (!FileTree.NAME.equals(dummyConfig.getStruct())) {
+        FileManager mergedDummyManager;
+        if (FileLsm.NAME.equals(dummyConfig.getStruct())) {
+          Path root = Paths.get(dummyConfig.getRoot());
+          if (!Files.isDirectory(root)) throw new IOException("Missing FileLsm library " + root);
+          Map<DataUnit, FileManager> snapshot = getNamedDummyUnits();
+          if (snapshot.isEmpty()) throw new IOException("No FileLsm units in " + root);
+          mergedDummyManager = new UnitsMerger(() -> snapshot);
+        } else {
+          mergedDummyManager = new UnitsMerger(this::getNamedDummyUnits);
+        }
         managers.put(DataUnits.of(true, null), mergedDummyManager);
       } else {
         getOrCreateManager(DataUnits.of(true, null));
@@ -133,7 +150,7 @@ public class StorageService implements Service {
   }
 
   private TreeMap<DataUnit, FileManager> getNamedDummyUnits() throws IOException {
-    for (String unitName : getUnitsIn(Paths.get(dummyConfig.getRoot()))) {
+    for (String unitName : getUnitsIn(Paths.get(dummyConfig.getRoot()), false)) {
       getOrCreateManager(DataUnits.of(true, unitName));
     }
     TreeMap<DataUnit, FileManager> dummyManagers =
@@ -147,7 +164,7 @@ public class StorageService implements Service {
     return dummyManagers;
   }
 
-  private static List<String> getUnitsIn(Path root) throws IOException {
+  private static List<String> getUnitsIn(Path root, boolean create) throws IOException {
     List<String> units = new ArrayList<>();
     try (DirectoryStream<Path> stream =
         Files.newDirectoryStream(
@@ -158,24 +175,21 @@ public class StorageService implements Service {
         units.add(unitName);
       }
     } catch (NoSuchFileException e) {
+      if (!create) throw e;
       LOGGER.info("creating directory {} because it does not exist", root);
       Files.createDirectories(root);
     }
     return units;
   }
 
-  private FileManager getOrCreateManager(DataUnit unit) throws IOException {
-    if (closed) {
-      throw new IllegalStateException("storage service is closed");
+  private synchronized FileManager getOrCreateManager(DataUnit unit) throws IOException {
+    if (closed) throw new IOException("Storage service is closed");
+    FileManager manager = managers.get(unit);
+    if (manager == null) {
+      manager = createManager(unit);
+      managers.put(unit, manager);
     }
-    if (!managers.containsKey(unit))
-      synchronized (this) {
-        if (!managers.containsKey(unit)) {
-          FileManager manager = createManager(unit);
-          managers.put(unit, manager);
-        }
-      }
-    return managers.get(unit);
+    return manager;
   }
 
   private FileManager createManager(DataUnit unit) throws IOException {
@@ -200,6 +214,10 @@ public class StorageService implements Service {
       Path dataUnitRoot = getPathOf(dataRoot, unit.getName());
 
       LOGGER.info("creating {} writer for {} in {}", dataStructure, unit, dataUnitRoot);
+      if (!FileLsm.NAME.equals(dataConfig.getStruct())
+          && Files.exists(dataUnitRoot.resolve("LAYOUT"))) {
+        throw new IOException("FileLsm unit " + dataUnitRoot + " requires data.struct=FileLsm");
+      }
       return dataStructure.newWriter(dataUnitRoot, dataShared);
     }
   }
@@ -314,22 +332,21 @@ public class StorageService implements Service {
     }
   }
 
-  // TODO: use rwlock to make sure close is exclusive with other operations
   @Override
   public synchronized void close() throws FileSystemException {
-    if (closed) {
-      return;
-    }
+    if (closed && managers.isEmpty()) return;
     closed = true;
     FileSystemException exception = new FileSystemException("Failed to close storage service");
-    for (FileManager manager : managers.values()) {
+    for (Map.Entry<DataUnit, FileManager> entry : managers.entrySet()) {
       try {
-        manager.close();
+        entry.getValue().close();
+        managers.remove(entry.getKey(), entry.getValue());
       } catch (IOException e) {
         exception.addSuppressed(e);
       }
     }
-    managers.clear();
+    // A failed checkpoint owns a frozen table and the writer lock. Let close retry it.
+    if (!managers.isEmpty()) throw exception;
     if (dataShared != null) {
       try {
         dataShared.close();

@@ -1,0 +1,221 @@
+/*
+ * IGinX - the polystore system with high performance
+ * Copyright (C) Tsinghua University
+ * TSIGinX@gmail.com
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+ */
+package cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage;
+
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.shared.Constants;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
+import cn.edu.tsinghua.iginx.filesystem.common.*;
+import cn.edu.tsinghua.iginx.filesystem.format.arrow.ArrowFormatRowStream;
+import cn.edu.tsinghua.iginx.filesystem.format.parquet.*;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsmConfig.Format;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.buffer.ArrowFields;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.Manifest.*;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.ManifestStore;
+import java.io.*;
+import java.nio.channels.FileChannel;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.*;
+import org.apache.arrow.memory.RootAllocator;
+import org.apache.arrow.vector.*;
+import org.apache.arrow.vector.ipc.ArrowFileWriter;
+import org.apache.arrow.vector.types.pojo.Schema;
+import shaded.iginx.org.apache.parquet.schema.MessageType;
+
+public final class SegmentIO {
+  private final ManifestStore store;
+  private final Format format;
+
+  public SegmentIO(ManifestStore store, Format format) {
+    this.store = store;
+    this.format = format;
+  }
+
+  public Segment write(long sequence, RowStream rows) throws IOException {
+    Segment segment = new Segment();
+    try (RowStream input = rows) {
+      List<Field> physical = new ArrayList<>();
+      for (Field field : input.getHeader().getFields()) {
+        segment.columns.add(new Column(field));
+        physical.add(new Field("c" + physical.size(), field.getType()));
+      }
+      segment.data =
+          store.stage(
+              sequence,
+              format == Format.ARROW ? "arrow" : "parquet",
+              file -> {
+                try {
+                  if (format == Format.ARROW) writeArrow(file, physical, input, segment);
+                  else writeParquet(file, physical, input, segment);
+                } catch (PhysicalException e) {
+                  throw new IOException(e);
+                }
+              });
+      return segment;
+    } catch (PhysicalException e) {
+      throw new IOException(e);
+    }
+  }
+
+  private static Row record(RowStream input, Segment segment)
+      throws PhysicalException, IOException {
+    Row row = input.next();
+    if (segment.rows > 0 && row.getKey() <= segment.last)
+      throw new IOException("Unordered FileLsm segment");
+    segment.rows++;
+    segment.first = Math.min(segment.first, row.getKey());
+    segment.last = row.getKey();
+    for (int i = 0; i < row.getValues().length; i++)
+      if (row.getValues()[i] != null) segment.columns.get(i).count++;
+    return row;
+  }
+
+  private static void writeParquet(Path path, List<Field> fields, RowStream input, Segment segment)
+      throws IOException, PhysicalException {
+    MessageType schema = ProjectUtils.toMessageType(new Header(Field.KEY, fields));
+    try (IParquetWriter writer =
+        IParquetWriter.builder(path, schema)
+            .withCompressionCodec("UNCOMPRESSED")
+            .withRowGroupSize(512 * 1024)
+            .withMaxPaddingSize(0)
+            .build()) {
+      while (input.hasNext()) writer.write(ProjectUtils.toRecord(record(input, segment)));
+    }
+  }
+
+  private static void writeArrow(Path path, List<Field> fields, RowStream input, Segment segment)
+      throws IOException, PhysicalException {
+    List<org.apache.arrow.vector.types.pojo.Field> schema = new ArrayList<>();
+    schema.add(ArrowFields.KEY);
+    schema.addAll(ArrowFields.of(fields));
+    try (RootAllocator allocator = new RootAllocator(256L << 20);
+        VectorSchemaRoot root = VectorSchemaRoot.create(new Schema(schema), allocator);
+        FileChannel channel = FileChannel.open(path, StandardOpenOption.WRITE);
+        ArrowFileWriter writer = new ArrowFileWriter(root, null, channel)) {
+      writer.start();
+      while (input.hasNext()) {
+        root.allocateNew();
+        int n = 0;
+        long first = 0, bytes = 0;
+        while (n < 4096 && bytes < (8L << 20) && input.hasNext()) {
+          Row row = record(input, segment);
+          if (n == 0) first = row.getKey();
+          ((BigIntVector) root.getVector(0)).setSafe(n, row.getKey());
+          for (int i = 0; i < fields.size(); i++) {
+            Object value = row.getValues()[i];
+            FieldVector vector = root.getVector(i + 1);
+            if (value == null) continue;
+            bytes += value instanceof byte[] ? ((byte[]) value).length : 8;
+            switch (fields.get(i).getType()) {
+              case BOOLEAN:
+                ((BitVector) vector).setSafe(n, (Boolean) value ? 1 : 0);
+                break;
+              case LONG:
+                ((BigIntVector) vector).setSafe(n, (Long) value);
+                break;
+              case INTEGER:
+                ((IntVector) vector).setSafe(n, (Integer) value);
+                break;
+              case FLOAT:
+                ((Float4Vector) vector).setSafe(n, (Float) value);
+                break;
+              case DOUBLE:
+                ((Float8Vector) vector).setSafe(n, (Double) value);
+                break;
+              case BINARY:
+                ((VarBinaryVector) vector).setSafe(n, (byte[]) value);
+                break;
+              default:
+                throw new IOException("Unsupported Arrow value " + fields.get(i));
+            }
+          }
+          n++;
+        }
+        root.setRowCount(n);
+        writer.writeBatch();
+        segment.batches.add(new long[] {first, segment.last});
+        root.clear();
+      }
+      writer.end();
+    }
+  }
+
+  public RowStream read(Segment s, List<Field> fields, Filter keyFilter) throws IOException {
+    Path file = store.path(s.data);
+    List<String> names = new ArrayList<>();
+    Map<Field, String> ids = new HashMap<>();
+    for (int i = 0; i < s.columns.size(); i++) ids.put(s.columns.get(i).field(), "c" + i);
+    for (Field field : fields) names.add(ids.get(field));
+    Header header = new Header(Field.KEY, fields);
+    if (format == Format.ARROW)
+      return new ArrowFormatRowStream(
+          file, header, names, Constants.KEY, Filters.toRangeSet(keyFilter), s.batches);
+    IParquetReader.Builder builder = IParquetReader.builder(file).project(new HashSet<>(names));
+    if (!Filters.isTrue(keyFilter)) builder.filter(keyFilter);
+    IParquetReader reader = builder.build();
+    MessageType schema = reader.getSchema();
+    int[] mapping = new int[schema.getFieldCount()];
+    for (int i = 0; i < mapping.length; i++) mapping[i] = names.indexOf(schema.getFieldName(i));
+    return new FileSystemRowStream() {
+      IRecord pending;
+
+      @Override
+      public Header getHeader() {
+        return header;
+      }
+
+      @Override
+      public boolean hasNext() throws FileSystemException {
+        try {
+          if (pending == null) pending = reader.read();
+          return pending != null;
+        } catch (IOException e) {
+          throw new FileSystemException(e);
+        }
+      }
+
+      @Override
+      public Row next() throws FileSystemException {
+        if (!hasNext()) throw new NoSuchElementException();
+        Object[] cells = new Object[fields.size()];
+        Long key = null;
+        for (Map.Entry<Integer, Object> e : pending) {
+          int output = mapping[e.getKey()];
+          if (output < 0) key = (Long) e.getValue();
+          else cells[output] = e.getValue();
+        }
+        pending = null;
+        if (key == null) throw new FileSystemException("Missing Key in " + file);
+        return new Row(header, key, cells);
+      }
+
+      @Override
+      public void close() throws FileSystemException {
+        try {
+          reader.close();
+        } catch (IOException e) {
+          throw new FileSystemException(e);
+        }
+      }
+    };
+  }
+}

@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import cn.edu.tsinghua.iginx.filesystem.common.AbstractConfig;
 import cn.edu.tsinghua.iginx.filesystem.format.raw.RawFormat;
 import cn.edu.tsinghua.iginx.filesystem.format.raw.RawReaderConfig;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.external.FileTreeConfig;
 import com.typesafe.config.Config;
 import com.typesafe.config.ConfigFactory;
 import java.util.Collections;

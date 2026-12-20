@@ -664,6 +664,18 @@ public class IginxWorker implements IService.Iface {
               + ". Removing and adding a new engine is recommended.");
       return status;
     }
+    if (isEmbeddedStorageEngine(targetMeta.getStorageEngine())) {
+      Map<String, String> candidate = new HashMap<>(targetMeta.getExtraParams());
+      candidate.putAll(newParams);
+      candidate.put(Constants.HAS_DATA, "true");
+      candidate.put(Constants.IS_READ_ONLY, "true");
+      if (!checkEmbeddedStorageExtraParams(targetMeta.getStorageEngine(), candidate)) {
+        status.setCode(RpcUtils.FAILURE.code);
+        status.setMessage(
+            "Invalid filesystem directories. dir and dummy_dir must exist separately and cannot contain each other.");
+        return status;
+      }
+    }
     targetMeta.updateExtraParams(newParams);
 
     // remove, then add

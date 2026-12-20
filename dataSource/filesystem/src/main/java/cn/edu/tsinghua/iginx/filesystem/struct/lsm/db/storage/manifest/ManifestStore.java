@@ -1,0 +1,335 @@
+/*
+ * IGinX - the polystore system with high performance
+ * Copyright (C) Tsinghua University
+ * TSIGinX@gmail.com
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+ */
+package cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest;
+
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsmConfig.Format;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.Manifest.*;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.*;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import java.util.zip.CRC32;
+import org.slf4j.LoggerFactory;
+
+/**
+ * A single atomic rename of MANIFEST is the commit point. Unique immutable files make retries and
+ * uncommitted files left by a crash harmless.
+ */
+public final class ManifestStore {
+  public static final ObjectMapper JSON = new ObjectMapper();
+  public static final String CURRENT = "MANIFEST";
+  private static final String PREVIOUS = "MANIFEST.previous", LAYOUT = "LAYOUT";
+  private static final String FILE = "table[0-9]{19}/[a-f0-9-]+\\.(parquet|arrow|tombstone)";
+  private static final byte[] MAGIC = "IGinX FileLsm 1\n".getBytes(StandardCharsets.US_ASCII);
+  private final Path root;
+  private cn.edu.tsinghua.iginx.auth.FilePermissionManager.Checker readAccess;
+
+  private void checkRead(Path file) throws IOException {
+    if (readAccess != null && !readAccess.normalize(file.toRealPath().toString()).isPresent())
+      throw new IOException("No filesystem READ permission for " + file);
+  }
+
+  private final Faults faults;
+  private final Set<String> garbage = new HashSet<>();
+  private int readers;
+  private FileChannel writer;
+  private final Set<String> staged = new HashSet<>();
+  private boolean publishing;
+
+  public void lockWriter() throws IOException {
+    if (Files.isSymbolicLink(root)) throw new IOException("Linked storage unit " + root);
+    Files.createDirectories(root);
+    if (!Files.exists(root.resolve(LAYOUT))) {
+      try (DirectoryStream<Path> entries = Files.newDirectoryStream(root)) {
+        for (Path entry : entries)
+          if (!entry.getFileName().toString().equals("LOCK"))
+            throw new IOException("Refusing to initialize a non-empty FileLsm unit " + root);
+      }
+    }
+    Path lock = root.resolve("LOCK");
+    writer =
+        FileChannel.open(
+            lock, StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+    try {
+      if (writer.tryLock() == null) throw new IOException("FileLsm unit already open: " + root);
+    } catch (IOException | RuntimeException e) {
+      writer.close();
+      throw new IOException("Cannot acquire FileLsm writer lock on " + root, e);
+    }
+  }
+
+  public void closeWriter() throws IOException {
+    if (writer != null) writer.close();
+  }
+
+  public synchronized void abort() {
+    // An I/O failure after the commit rename is ambiguous. Leave those files for
+    // recovery instead of deleting a potentially published generation.
+    if (!publishing) garbage.addAll(staged);
+    staged.clear();
+    publishing = false;
+    collect();
+  }
+
+  private Manifest previous;
+
+  public enum Stage {
+    WRITE,
+    SYNC,
+    RENAME,
+    PUBLISH
+  }
+
+  public interface Faults {
+    void check(Stage stage) throws IOException;
+  }
+
+  public interface Writer {
+    void write(Path file) throws IOException;
+  }
+
+  public ManifestStore(Path path, Faults faults) {
+    root = path.toAbsolutePath().normalize();
+    this.faults = faults;
+  }
+
+  public Path path(FileRef ref) throws IOException {
+    if (ref == null || ref.name == null || !ref.name.matches(FILE))
+      throw new IOException("Invalid segment path in " + root);
+    Path path = root.resolve(ref.name);
+    if (Files.isSymbolicLink(path.getParent())
+        || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
+        || !path.toRealPath().startsWith(root.toRealPath())
+        || Files.size(path) != ref.size)
+      throw new IOException("Missing or incomplete FileLsm segment " + path);
+    checkRead(path);
+    return path;
+  }
+
+  public Manifest open(Format expected) throws IOException {
+    if (expected == null) {
+      readAccess =
+          cn.edu.tsinghua.iginx.auth.FilePermissionManager.getInstance()
+              .getChecker(
+                  null,
+                  cn.edu.tsinghua.iginx.auth.utils.FilePermissionRuleNameFilters
+                      .filesystemRulesWithDefault(),
+                  cn.edu.tsinghua.iginx.auth.entity.FileAccessType.READ);
+      checkRead(root);
+    }
+    if (Files.isSymbolicLink(root)) throw new IOException("Linked storage unit " + root);
+    if (Files.exists(root.resolve("tables")))
+      throw new IOException("LegacyParquet unit " + root + " requires LegacyParquet");
+    if (expected != null && !Files.exists(root.resolve(LAYOUT))) {
+      Files.createDirectories(root);
+      try (DirectoryStream<Path> files = Files.newDirectoryStream(root)) {
+        for (Path file : files)
+          if (!file.getFileName().toString().equals("LOCK"))
+            throw new IOException("Refusing to initialize a non-empty FileLsm unit " + root);
+      }
+      writeAtomic(LAYOUT, MAGIC, false);
+      Manifest empty = new Manifest(root.getFileName().toString(), expected, 0);
+      writeAtomic(CURRENT, encode(empty), false);
+      return empty;
+    }
+    if (!Arrays.equals(readMetadata(LAYOUT), MAGIC))
+      throw new IOException("Unsupported FileLsm layout at " + root);
+    try {
+      Manifest manifest = decode(readMetadata(CURRENT));
+      if (manifest.layout != 1
+          || !root.getFileName().toString().equals(manifest.unit)
+          || manifest.sequence < 0
+          || manifest.format == null
+          || !"UNCOMPRESSED".equals(manifest.encoding))
+        throw new IOException("Unsupported layout, encoding or unit identity in " + root);
+      if (expected != null && expected != manifest.format)
+        throw new IOException(
+            "Cannot change fileFormat from " + manifest.format + " to " + expected + " in " + root);
+      for (Segment segment : manifest.segments) {
+        if (segment.rows <= 0
+            || segment.first > segment.last
+            || segment.columns.isEmpty()
+            || !segment.data.name.endsWith(manifest.format == Format.ARROW ? ".arrow" : ".parquet"))
+          throw new IOException("Malformed FileLsm segment in " + root);
+        verify(segment.data);
+        for (Column c : segment.columns) {
+          if (c.count < 0 || c.count > segment.rows || c.tags == null)
+            throw new IOException("Invalid column metadata in " + root);
+          c.field();
+        }
+        for (FileRef ref : segment.tombstones) verify(ref);
+      }
+      if (expected != null && Files.exists(root.resolve(PREVIOUS)))
+        previous = decode(readMetadata(PREVIOUS));
+      return manifest;
+    } catch (IOException | RuntimeException e) {
+      throw new IOException("Cannot open FileLsm unit " + root + ": " + e.getMessage(), e);
+    }
+  }
+
+  private byte[] readMetadata(String name) throws IOException {
+    Path file = root.resolve(name);
+    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > (64L << 20))
+      throw new IOException("Missing or invalid " + file);
+    checkRead(file);
+    return Files.readAllBytes(file);
+  }
+
+  private static byte[] encode(Manifest manifest) throws IOException {
+    byte[] data = JSON.writeValueAsBytes(manifest);
+    CRC32 crc = new CRC32();
+    crc.update(data);
+    return ByteBuffer.allocate(data.length + 8).putLong(crc.getValue()).put(data).array();
+  }
+
+  private static Manifest decode(byte[] bytes) throws IOException {
+    if (bytes.length < 8) throw new IOException("Truncated manifest");
+    CRC32 crc = new CRC32();
+    crc.update(bytes, 8, bytes.length - 8);
+    if (ByteBuffer.wrap(bytes).getLong() != crc.getValue())
+      throw new IOException("Invalid manifest checksum");
+    return JSON.readValue(bytes, 8, bytes.length - 8, Manifest.class);
+  }
+
+  private static long checksum(Path file) throws IOException {
+    CRC32 crc = new CRC32();
+    byte[] buffer = new byte[65536];
+    try (InputStream in = Files.newInputStream(file)) {
+      int n;
+      while ((n = in.read(buffer)) != -1) {
+        if (Thread.currentThread().isInterrupted())
+          throw new InterruptedIOException("Interrupted while checking " + file);
+        crc.update(buffer, 0, n);
+      }
+    }
+    return crc.getValue();
+  }
+
+  public Path verify(FileRef ref) throws IOException {
+    Path file = path(ref);
+    if (checksum(file) != ref.checksum) throw new IOException("FileLsm checksum mismatch: " + file);
+    return file;
+  }
+
+  public FileRef stage(long sequence, String suffix, Writer writer) throws IOException {
+    String table = String.format(Locale.ROOT, "table%019d", sequence);
+    Path dir = root.resolve(table);
+    if (Files.isSymbolicLink(dir)) throw new IOException("Refusing linked table " + dir);
+    Files.createDirectories(dir);
+    String name = table + "/" + UUID.randomUUID() + "." + suffix;
+    Path temp = Files.createTempFile(dir, "segment-", ".tmp");
+    try {
+      faults.check(Stage.WRITE);
+      writer.write(temp);
+      faults.check(Stage.SYNC);
+      force(temp);
+      FileRef ref = new FileRef(name, Files.size(temp), checksum(temp));
+      if (ref.size == 0) throw new IOException("Empty segment " + name);
+      faults.check(Stage.RENAME);
+      Files.move(temp, root.resolve(name), StandardCopyOption.ATOMIC_MOVE);
+      staged.add(name);
+      forceDirectory(dir);
+      return ref;
+    } finally {
+      Files.deleteIfExists(temp);
+    }
+  }
+
+  private static void force(Path file) throws IOException {
+    try (FileChannel c = FileChannel.open(file, StandardOpenOption.WRITE)) {
+      c.force(true);
+    }
+  }
+
+  private static void forceDirectory(Path dir) throws IOException {
+    // Windows cannot open directory handles with FileChannel.
+    if (File.separatorChar == '\\') return;
+    try (FileChannel c = FileChannel.open(dir, StandardOpenOption.READ)) {
+      c.force(true);
+    }
+  }
+
+  private void writeAtomic(String name, byte[] data, boolean commit) throws IOException {
+    Path temp = Files.createTempFile(root, "manifest-", ".tmp");
+    try {
+      Files.write(temp, data);
+      force(temp);
+      if (commit) {
+        faults.check(Stage.PUBLISH);
+        publishing = true;
+      }
+      Files.move(
+          temp,
+          root.resolve(name),
+          StandardCopyOption.ATOMIC_MOVE,
+          StandardCopyOption.REPLACE_EXISTING);
+      forceDirectory(root);
+    } finally {
+      Files.deleteIfExists(temp);
+    }
+  }
+
+  public void publish(Manifest old, Manifest next) throws IOException {
+    writeAtomic(PREVIOUS, encode(old), false);
+    writeAtomic(CURRENT, encode(next), true);
+    synchronized (this) {
+      publishing = false;
+      staged.clear();
+      if (previous != null) garbage.addAll(previous.files());
+      garbage.removeAll(old.files());
+      garbage.removeAll(next.files());
+      previous = old;
+      collect();
+    }
+  }
+
+  public synchronized void pin() {
+    readers++;
+  }
+
+  public synchronized void release() {
+    readers--;
+    collect();
+  }
+
+  private void collect() {
+    if (readers != 0) return;
+    garbage.removeIf(
+        name -> {
+          try {
+            if (!name.matches(FILE)) return false;
+            Path file = root.resolve(name);
+            if (Files.isSymbolicLink(file.getParent())) return false;
+            Files.deleteIfExists(file);
+            try {
+              Files.deleteIfExists(file.getParent());
+            } catch (DirectoryNotEmptyException ignored) {
+            }
+            return true;
+          } catch (IOException e) {
+            LoggerFactory.getLogger(ManifestStore.class).warn("Cannot collect {}", name, e);
+            return false;
+          }
+        });
+  }
+}

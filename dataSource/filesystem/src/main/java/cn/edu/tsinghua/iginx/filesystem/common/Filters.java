@@ -40,9 +40,8 @@ public class Filters {
     List<Filter> rangeFilters = new ArrayList<>();
     for (KeyRange range : keyRanges) {
       Filter rangeFilter = toFilter(range);
-      if (!isTrue(rangeFilter)) {
-        rangeFilters.add(rangeFilter);
-      }
+      if (isTrue(rangeFilter)) return rangeFilter;
+      rangeFilters.add(rangeFilter);
     }
     return new OrFilter(rangeFilters);
   }
@@ -274,9 +273,9 @@ public class Filters {
           List<Filter> children = new ArrayList<>();
           for (Filter child : orFilter.getChildren()) {
             Filter superSet = superSet(child, transform);
-            if (!isTrue(superSet)) {
-              children.add(superSet);
-            }
+            // Dropping a disjunct would make the pushed predicate more restrictive.
+            if (isTrue(superSet)) return null;
+            children.add(superSet);
           }
           if (children.isEmpty()) {
             return null;

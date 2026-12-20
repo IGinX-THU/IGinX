@@ -1,0 +1,252 @@
+/*
+ * IGinX - the polystore system with high performance
+ * Copyright (C) Tsinghua University
+ * TSIGinX@gmail.com
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+ */
+package cn.edu.tsinghua.iginx.filesystem.struct.lsm;
+
+import static org.junit.Assert.*;
+
+import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
+import cn.edu.tsinghua.iginx.filesystem.common.FileSystemException;
+import cn.edu.tsinghua.iginx.filesystem.service.storage.*;
+import cn.edu.tsinghua.iginx.filesystem.struct.DataTarget;
+import cn.edu.tsinghua.iginx.filesystem.test.DataViewGenerator;
+import cn.edu.tsinghua.iginx.filesystem.thrift.*;
+import cn.edu.tsinghua.iginx.thrift.DataType;
+import com.typesafe.config.*;
+import java.io.IOException;
+import java.nio.charset.*;
+import java.nio.file.*;
+import java.util.*;
+import java.util.stream.*;
+import org.junit.*;
+import org.junit.rules.TemporaryFolder;
+
+public class FileLsmMountTest {
+  @Rule public TemporaryFolder temp = new TemporaryFolder();
+  private Path root;
+  private static final DataUnit DUMMY = new DataUnit(true);
+  private static final DataTarget ALL = new DataTarget(null, null, null);
+
+  @Before
+  public void setup() throws Exception {
+    root = temp.newFolder("dir.v1").toPath();
+  }
+
+  private StorageService mount(String structure, String config) throws Exception {
+    return new StorageService(
+        null, new StorageConfig(root.toString(), structure, ConfigFactory.parseString(config)));
+  }
+
+  private List<String> columns(StorageService fs) throws Exception {
+    try (RowStream rows = fs.query(DUMMY, ALL.withFilter(new BoolFilter(false)), null)) {
+      return rows.getHeader().getFields().stream()
+          .map(Field::getName)
+          .sorted()
+          .collect(Collectors.toList());
+    }
+  }
+
+  private void create(String unit, String format, long base) throws Exception {
+    FileLsmConfig config =
+        new FileLsmConfig(ConfigFactory.parseString("db.storage.fileFormat=" + format));
+    try (FileLsmManager manager = new FileLsmManager(root.resolve("iginx_" + unit), config)) {
+      List<Object[]> data = new ArrayList<>();
+      for (long k : new long[] {10, 20, 30, 40}) data.add(new Object[] {base + k});
+      manager.insert(
+          DataViewGenerator.genRowDataView(
+              Collections.singletonList("a.x"),
+              Collections.singletonList(Collections.singletonMap("site", unit)),
+              Collections.singletonList(DataType.LONG),
+              Arrays.asList(10L, 20L, 30L, 40L),
+              data));
+      manager.delete(ALL.withFilter(new KeyFilter(Op.E, 20L)));
+    }
+  }
+
+  private Map<Path, Integer> snapshot() throws IOException {
+    Map<Path, Integer> files = new TreeMap<>();
+    try (Stream<Path> paths = Files.walk(root)) {
+      for (Path path : (Iterable<Path>) paths::iterator)
+        files.put(path, Files.isDirectory(path) ? 0 : Arrays.hashCode(Files.readAllBytes(path)));
+    }
+    return files;
+  }
+
+  @Test
+  public void mixedFormatsKeepTagsKeysAndContents() throws Exception {
+    create("one", "PARQUET", 0);
+    create("two", "ARROW", 100);
+    Files.write(root.resolve("iginx_one/table.tmp"), new byte[] {1});
+    Map<Path, Integer> before = snapshot();
+    for (String structure : Arrays.asList("FileLsm", "FileTree", "FileLsm")) {
+      try (StorageService fs = mount(structure, "");
+          RowStream rows = fs.query(DUMMY, ALL, null)) {
+        Header header = rows.getHeader();
+        assertEquals(2, header.getFieldSize());
+        assertEquals(
+            structure.equals("FileTree") ? "dir\\.v1.a.x" : "a.x", header.getField(0).getName());
+        assertNotEquals(header.getField(0).getTags(), header.getField(1).getTags());
+        for (long key : new long[] {10, 30, 40}) {
+          Row row = rows.next();
+          assertEquals(key, row.getKey());
+          for (int i = 0; i < 2; i++)
+            assertEquals(
+                key + ("two".equals(header.getField(i).getTags().get("site")) ? 100 : 0),
+                row.getValues()[i]);
+        }
+        assertFalse(rows.hasNext());
+        if (structure.equals("FileLsm")) {
+          DataBoundary b = fs.getUnits(null).get(DUMMY);
+          assertEquals(10, b.getStartKey());
+          assertEquals(41, b.getEndKey());
+          assertEquals("a.x", b.getStartColumn());
+        }
+      }
+    }
+    assertEquals(before, snapshot());
+    Files.delete(root.resolve("iginx_two/MANIFEST"));
+    assertThrows(FileSystemException.class, () -> mount("FileLsm", ""));
+    try (StorageService fs = mount("FileTree", "")) {
+      assertTrue(columns(fs).contains("dir\\.v1.iginx_two.LAYOUT"));
+      assertTrue(columns(fs).contains("dir\\.v1.a.x"));
+    }
+  }
+
+  @Test
+  public void emptyHiddenAndCaseInsensitiveExternalFiles() throws Exception {
+    Files.createDirectory(root.resolve("empty"));
+    Files.write(root.resolve(".hidden"), new byte[] {7});
+    Files.write(root.resolve("abc.iginx"), new byte[] {8});
+    Files.write(
+        root.resolve("input.CSV"), "\ufeffalpha,beta\nA,B\n".getBytes(StandardCharsets.UTF_8));
+    try (StorageService fs = mount("FileTree", "dot=\"_\"")) {
+      assertEquals(
+          Arrays.asList(
+              "dir_v1.abc_iginx",
+              "dir_v1.empty",
+              "dir_v1.input_CSV.alpha",
+              "dir_v1.input_CSV.beta"),
+          columns(fs));
+      Files.write(root.resolve("empty/x"), new byte[] {9});
+      assertTrue(columns(fs).contains("dir_v1.empty.x"));
+      assertFalse(columns(fs).contains("dir_v1.empty"));
+    }
+    assertThrows(FileSystemException.class, () -> mount("FileLsm", ""));
+  }
+
+  @Test
+  public void skipBadFileAndReadGbk() throws Exception {
+    Files.write(root.resolve("bad.ipc"), new byte[] {1, 2, 3});
+    Files.write(root.resolve("input.TSV"), "编号\t名称\n1\t测试\n".getBytes(Charset.forName("GBK")));
+    try (StorageService fs = mount("FileTree", "formats.CSV.charset=GBK")) {
+      assertThrows(FileSystemException.class, () -> columns(fs));
+    }
+    try (StorageService fs =
+        mount("FileTree", "prefix=\"custom.root\"\nunreadable=SKIP\nformats.CSV.charset=GBK")) {
+      assertEquals(
+          Arrays.asList("custom.root.input\\.TSV.名称", "custom.root.input\\.TSV.编号"), columns(fs));
+      try (RowStream rows = fs.query(DUMMY, ALL, null)) {
+        assertTrue(rows.hasNext());
+      }
+    }
+  }
+
+  @Test
+  public void immutableFormatAndLegacyBufferDiagnostics() throws Exception {
+    create("old", "ARROW", 0);
+    assertThrows(
+        IOException.class,
+        () ->
+            new FileLsmManager(
+                root.resolve("iginx_old"), new FileLsmConfig(ConfigFactory.empty())));
+    IOException e =
+        assertThrows(
+            IOException.class,
+            () -> new FileLsmConfig(ConfigFactory.parseString("write.buffer.size=1")));
+    assertTrue(e.getMessage().contains("data.config.db.memtable.capacity"));
+    assertTrue(e.getMessage().contains("data.config.db.memtable.timeout"));
+  }
+
+  @Test
+  public void sharedCodeIsIndependentOfLegacyParquet() throws Exception {
+    Path source = Paths.get("src/main/java/cn/edu/tsinghua/iginx/filesystem");
+    try (Stream<Path> files = Files.walk(source)) {
+      for (Path path :
+          (Iterable<Path>) files.filter(p -> p.toString().endsWith(".java"))::iterator) {
+        if (path.startsWith(source.resolve("struct/legacy/parquet"))) continue;
+        String body = new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
+        assertFalse(path.toString(), body.contains("filesystem.struct.legacy.parquet."));
+      }
+    }
+  }
+
+  @Test
+  public void mixedLibraryInsideExternalDirectoryAndPartialUnit() throws Exception {
+    Path parent = root;
+    root = Files.createDirectory(parent.resolve("lib"));
+    create("old", "ARROW", 0);
+    Path unit = root.resolve("iginx_old");
+    Files.write(parent.resolve("note"), new byte[] {1});
+    root = parent;
+    try (StorageService fs = mount("FileTree", "")) {
+      assertEquals(Arrays.asList("dir\\.v1.lib.a.x", "dir\\.v1.note"), columns(fs));
+    }
+    try (Stream<Path> paths = Files.walk(unit)) {
+      Path segment = paths.filter(f -> f.toString().endsWith(".arrow")).findFirst().get();
+      root = segment.getParent();
+      try (StorageService fs = mount("FileTree", "")) {
+        assertFalse(columns(fs).stream().anyMatch(name -> name.endsWith(".a.x")));
+      }
+      byte[] bytes = Files.readAllBytes(segment);
+      bytes[bytes.length / 2] ^= 1;
+      Files.write(segment, bytes);
+    }
+    root = unit.getParent();
+    assertThrows(FileSystemException.class, () -> mount("FileLsm", ""));
+    try (StorageService fs = mount("FileTree", "unreadable=SKIP")) {
+      assertTrue(columns(fs).contains("lib.iginx_old.MANIFEST"));
+      assertFalse(columns(fs).contains("lib.a.x"));
+    }
+  }
+
+  @Test
+  public void retiredEntryHasActionableError() throws Exception {
+    Map<String, String> params = new HashMap<>();
+    params.put("dummy.struct", "LegacyFilesystem");
+    params.put("dummy_dir", root.toString());
+    params.put("iginx_port", "6888");
+    cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta meta =
+        new cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta(
+            1,
+            "127.0.0.1",
+            6668,
+            true,
+            null,
+            true,
+            params,
+            cn.edu.tsinghua.iginx.thrift.StorageEngineType.filesystem,
+            0);
+    Exception error =
+        assertThrows(
+            cn.edu.tsinghua.iginx.engine.physical.exception.StorageInitializationException.class,
+            () -> new cn.edu.tsinghua.iginx.filesystem.FileSystemStorage(meta));
+    assertTrue(error.getMessage(), error.getMessage().contains("FileTree"));
+  }
+}

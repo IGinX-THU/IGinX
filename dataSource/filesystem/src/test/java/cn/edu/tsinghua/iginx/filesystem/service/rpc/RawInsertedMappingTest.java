@@ -70,7 +70,7 @@ public class RawInsertedMappingTest {
     return tags;
   }
 
-  private static RawData rowData() {
+  static RawData rowData() {
     Object[] values = new Object[KEYS.size()];
     List<Bitmap> bitmaps = new ArrayList<>();
     for (int i = 0; i < KEYS.size(); i++) {
@@ -88,7 +88,7 @@ public class RawInsertedMappingTest {
     return new RawData(PATHS, noTags(), KEYS, values, TYPES, bitmaps, RawDataType.Row);
   }
 
-  private static RawData columnData() {
+  static RawData columnData() {
     Object[] values = new Object[PATHS.size()];
     List<Bitmap> bitmaps = new ArrayList<>();
     for (int j = 0; j < PATHS.size(); j++) {
