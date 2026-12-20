@@ -31,12 +31,12 @@ storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=true#is_rea
 
 省略 `dummy.struct` 与显式选择 `FileTree` 的读取方式相同。原来的 `LegacyFilesystem` 配置请删除该项或改为 `FileTree`。如同时指定写入目录 `dir`，两个目录不能相同或互相包含。
 
-| 文件 | 列和 Key | 常用选项 |
-| --- | --- | --- |
-| CSV、TSV | 行号从 0 开始。未声明表头类型且未启用推断时，列为 BINARY | `dummy.config.formats.CSV.charset=GBK` 可读 GBK。默认 UTF-8 并去除 BOM。表头可写 `id:long`、`price:double`。使用 `parseTypeFromHeader=false` 可关闭表头类型解析 |
-| Parquet | 以文件行号作为 Key，名为 `key` 的普通列也可查询。INT96 转为纳秒，DATE 和 TIMESTAMP 保留物理值 | DECIMAL 精度不超过 15 时为 DOUBLE，更高精度保留十进制文本字节。定长字节原样返回 |
-| Arrow、IPC、Feather V2 | 支持文件与流，默认使用跨批次连续行号 | `dummy.config.formats.Arrow.keyColumn=id` 可以指定有序整数键。支持未压缩、LZ4 帧和 ZSTD |
-| 其他文件 | BINARY 列按字节偏移分块，缺省每块 1 MiB | `dummy.config.formats.RawChunk.pageSize=8` 时，查询 `key >= 8 AND key < 24` 最多返回偏移 8 和 16 的两块 |
+|          文件          |                             列和 Key                              |                                                                 常用选项                                                                  |
+|----------------------|-----------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------|
+| CSV、TSV              | 行号从 0 开始。未声明表头类型且未启用推断时，列为 BINARY                               | `dummy.config.formats.CSV.charset=GBK` 可读 GBK。默认 UTF-8 并去除 BOM。表头可写 `id:long`、`price:double`。使用 `parseTypeFromHeader=false` 可关闭表头类型解析 |
+| Parquet              | 以文件行号作为 Key，名为 `key` 的普通列也可查询。INT96 转为纳秒，DATE 和 TIMESTAMP 保留物理值 | DECIMAL 精度不超过 15 时为 DOUBLE，更高精度保留十进制文本字节。定长字节原样返回                                                                                     |
+| Arrow、IPC、Feather V2 | 支持文件与流，默认使用跨批次连续行号                                              | `dummy.config.formats.Arrow.keyColumn=id` 可以指定有序整数键。支持未压缩、LZ4 帧和 ZSTD                                                                 |
+| 其他文件                 | BINARY 列按字节偏移分块，缺省每块 1 MiB                                      | `dummy.config.formats.RawChunk.pageSize=8` 时，查询 `key >= 8 AND key < 24` 最多返回偏移 8 和 16 的两块                                             |
 
 默认跳过嵌套列并记录告警，可用 `dummy.config.formats.Parquet.nested=FAIL` 或 `dummy.config.formats.Arrow.nested=FAIL` 严格检查。默认遇到不可读文件时查询失败。允许部分结果时可设置 `dummy.config.unreadable=SKIP`，并查看日志了解跳过了哪些文件。
 
