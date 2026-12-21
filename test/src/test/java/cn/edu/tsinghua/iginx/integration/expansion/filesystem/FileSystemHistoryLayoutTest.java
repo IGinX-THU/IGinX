@@ -72,7 +72,8 @@ public class FileSystemHistoryLayoutTest {
       assertEquals(
           layout == Layout.ARROW || layout == Layout.MIXED,
           names.stream().anyMatch(n -> n.endsWith(".arrow")));
-      assertEquals("FileLsm".equals(layout.structure()), names.contains("MANIFEST"));
+      assertEquals("FileLsm", layout.structure());
+      assertTrue(names.contains("MANIFEST"));
     }
     StorageConfig config =
         new StorageConfig(root.toString(), layout.structure(), ConfigFactory.empty());
@@ -89,29 +90,27 @@ public class FileSystemHistoryLayoutTest {
         assertFalse(rows.hasNext());
       }
     }
-    if ("FileLsm".equals(layout.structure())) {
-      try (StorageService liveView = new StorageService(null, config)) {
-        FileSystemHistoryDataGenerator.clearManagedHistory(root, layout);
-        try (RowStream empty =
-            liveView.query(new DataUnit(true), new DataTarget(null, null, null), null)) {
-          assertFalse(empty.hasNext());
+    try (StorageService liveView = new StorageService(null, config)) {
+      FileSystemHistoryDataGenerator.clearManagedHistory(root, layout);
+      try (RowStream empty =
+          liveView.query(new DataUnit(true), new DataTarget(null, null, null), null)) {
+        assertFalse(empty.hasNext());
+      }
+      FileSystemHistoryDataGenerator.write(
+          root,
+          layout,
+          Arrays.asList("x.a", "x.b"),
+          Arrays.asList(DataType.LONG, DataType.LONG),
+          keys,
+          values);
+      try (RowStream updated =
+          liveView.query(new DataUnit(true), new DataTarget(null, null, null), null)) {
+        for (long k : keys) {
+          Row row = updated.next();
+          assertEquals(k, row.getKey());
+          assertEquals(100L + k, row.getValue("x.b"));
         }
-        FileSystemHistoryDataGenerator.write(
-            root,
-            layout,
-            Arrays.asList("x.a", "x.b"),
-            Arrays.asList(DataType.LONG, DataType.LONG),
-            keys,
-            values);
-        try (RowStream updated =
-            liveView.query(new DataUnit(true), new DataTarget(null, null, null), null)) {
-          for (long k : keys) {
-            Row row = updated.next();
-            assertEquals(k, row.getKey());
-            assertEquals(100L + k, row.getValue("x.b"));
-          }
-          assertFalse(updated.hasNext());
-        }
+        assertFalse(updated.hasNext());
       }
     }
     FileSystemHistoryDataGenerator.clearHistoryDirectory(root);

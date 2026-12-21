@@ -163,7 +163,7 @@ public class FileSystemHistoryDataGenerator extends BaseHistoryDataGenerator {
     // The writable iginx_* sibling belongs to a running server. In particular its LOCK
     // and MANIFEST must survive the transition from expansion tests to the normal suite.
     Path history = Paths.get(PORT_TO_ROOT.get(port));
-    if (FileLsm.NAME.equals(layout().structure()) && Files.exists(history)) {
+    if (Files.exists(history)) {
       // Between normal ITs, publish a valid empty generation for the still-mounted archive.
       // No SQL session may see a missing MANIFEST or a half-removed snapshot.
       clearManagedHistory(history, layout());

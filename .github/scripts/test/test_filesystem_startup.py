@@ -56,14 +56,20 @@ class FileSystemStartupTest(unittest.TestCase):
                     self.assertEqual(["6669", "filesystem", "iginx_port=6889"], parts[1:4])
                     self.assertIn("dummy_dir=test/nt", parts)
                     self.assertIn("dir=test/iginx_nt", parts)
-                    expected = "LegacyParquet" if layout == "DEFAULT" else "FileLsm"
-                    self.assertIn("dummy.struct=" + expected, parts)
-                    if layout != "DEFAULT":
+                    self.assertIn("dummy.struct=FileLsm", parts)
+                    if layout == "DEFAULT":
+                        self.assertFalse(any(p.startswith("data.struct=") for p in parts))
+                    else:
                         self.assertIn("data.struct=FileLsm", parts)
-                        self.assertIn("data.config.db.storage.fileFormat=" +
-                                      ("ARROW" if layout == "ARROW" else "PARQUET"), parts)
-                        self.assertIn("data.config.db.memtable.timeout=0s", parts)
-                        self.assertNotIn("data.config.write.buffer.size=104857600", parts)
+                    self.assertIn("data.config.db.memtable.timeout=0s", parts)
+                    self.assertIn("data.config.db.memtable.capacity=1048576", parts)
+                    self.assertFalse(any(p.startswith("data.config.write.buffer.") for p in parts))
+                    formats = [p for p in parts if p.startswith("data.config.db.storage.fileFormat=")]
+                    if layout == "DEFAULT":
+                        self.assertEqual([], formats)
+                    else:
+                        self.assertEqual(["data.config.db.storage.fileFormat=" +
+                                          ("ARROW" if layout == "ARROW" else "PARQUET")], formats)
 
 
 if __name__ == "__main__":

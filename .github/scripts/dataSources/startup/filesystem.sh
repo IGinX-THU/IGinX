@@ -49,18 +49,20 @@ sed -i"" -e "s/#has_data=[^#]*/#has_data=$5/g" "$config"
 
 sed -i"" -e "s/#is_read_only=[^#]*/#is_read_only=$6/g" "$config"
 
+sed -i"" -e "s/#data.config.db.memtable.capacity=[0-9]*/#data.config.db.memtable.capacity=1048576/g" "$config"
+sed -i"" -e "s/#data.config.db.memtable.timeout=[0-9]*s/#data.config.db.memtable.timeout=0s/g" "$config"
+sed -i"" -e "s/#dummy.struct=[^#]*/#dummy.struct=FileLsm/g" "$config"
+
 case "$IGINX_FS_HISTORY_FORMAT" in
+  DEFAULT)
+    sed -i"" -e "s/#data.struct=FileLsm//g" "$config"
+    ;;
   PARQUET|ARROW|MIXED)
-    history_structure=FileLsm
     write_format=$IGINX_FS_HISTORY_FORMAT
     if [[ "$write_format" == MIXED ]]; then write_format=PARQUET; fi
-    sed -i"" -e "s/#data.config.write.buffer.size=[0-9]*#data.config.write.buffer.timeout=[0-9]*s*/#data.struct=FileLsm#data.config.db.storage.fileFormat=$write_format#data.config.db.memtable.timeout=0s/g" "$config"
+    sed -i"" -e "s/#data.struct=FileLsm/#data.struct=FileLsm#data.config.db.storage.fileFormat=$write_format/g" "$config"
     ;;
-  *) history_structure=LegacyParquet ;;
 esac
-sed -i"" -e "s/#dummy.struct=[^#]*/#dummy.struct=$history_structure/g" "$config"
-
-sed -i"" -e "s/#write.buffer.size=[0-9]*/#write.buffer.size=1048576/g" "$config"
 
 sed -i"" -e "s/#client.connectPool.maxTotal=[0-9]*/#client.connectPool.maxTotal=2/g" "$config"
 

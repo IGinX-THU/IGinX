@@ -2,7 +2,7 @@
 
 ## 新建可写库
 
-在 `conf/config.properties` 中为新库指定一个独立的空目录。当前版本省略 `data.struct` 时仍使用 LegacyParquet。下面的配置显式选择 FileLsm，并在每次写入时同步提交。
+在 `conf/config.properties` 中为新库指定一个独立的空目录。省略 `data.struct` 时，新库默认使用 FileLsm 和 Parquet。发行模板显式选择 FileLsm，并将内存表超时设为 1 秒。下面的配置在每次写入时同步提交。
 
 ```properties
 storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=false#is_read_only=false#dir=data-lsm#data.struct=FileLsm#data.config.db.storage.fileFormat=PARQUET#data.config.db.memtable.capacity=100MiB#data.config.db.memtable.timeout=0s
@@ -10,7 +10,7 @@ storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=false#is_re
 
 - `fileFormat` 默认为 `PARQUET`，也可以在建库时选择 `ARROW`。现有单元的格式写在清单中，不能就地更换。
 - `capacity` 默认为 100 MiB。将 `timeout` 设为正值（例如 `1s`）会启用内存缓冲，达到容量或定时检查点时刷盘。此时已应答的数据在提交前仍可能因进程崩溃而丢失。关闭写端会等待刷盘，失败时应处理错误并重试。
-- 旧的 `data.config.write.buffer.size` 和 `data.config.write.buffer.timeout` 只适用于旧写入器。切换示例时请整行替换，避免混用。
+- 已有旧库需显式指定 `data.struct=LegacyParquet`。旧的 `data.config.write.buffer.size` 和 `data.config.write.buffer.timeout` 只适用于旧写入器。切换示例时请整行替换，避免混用。
 - 每个 `iginx_*` 单元只允许一个写入器。提交通过原子替换 `MANIFEST` 完成，请使用支持原子重命名的本地文件系统。保留 `LAYOUT`、当前及上一个清单和对应的数据与删除记录。不要手工改名单元或复制单个数据文件来恢复库。
 
 ## 只读挂载已有库
@@ -21,7 +21,7 @@ storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=false#is_re
 storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=true#is_read_only=true#dummy_dir=archive#dummy.struct=FileLsm
 ```
 
-`dummy.struct=FileLsm` 按单元校验清单和文件，支持同一根目录下的 Parquet、Arrow 混合单元。查询和边界使用挂载时的已提交版本，保留原始 Key 和标签。任一单元损坏时整库挂载失败。更新归档后需卸载并重新挂载。旧库仍需指定 `dummy.struct=LegacyParquet`，本版本不自动迁移。
+`dummy.struct=FileLsm` 按单元校验清单和文件，支持同一根目录下的 Parquet、Arrow 混合单元。每次查询开始时检查已提交版本，已开始的查询保留原快照。任一单元损坏时整库挂载失败。跨进程复制请使用静态快照，避免源端合并回收仍在读取的段。旧库仍需指定 `dummy.struct=LegacyParquet`，本版本不自动迁移。
 
 ## 读取外部目录
 

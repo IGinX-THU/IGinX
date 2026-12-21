@@ -19,8 +19,6 @@ jobs:
     history:
         runs-on: ubuntu-24.04
         timeout-minutes: 30
-        env:
-            IGINX_TEST_FILESYSTEM_STRUCTURE: FileLsm
         steps:
             - name: Record job deadline
               shell: bash
@@ -69,5 +67,6 @@ jobs:
     security:
         uses: ./.github/workflows/security-test.yml
         with:
-            filesystem-structure: FileLsm
+            # The full suite uses the new default. Keep an explicit legacy control here.
+            filesystem-structure: LegacyParquet
             full-regression: true

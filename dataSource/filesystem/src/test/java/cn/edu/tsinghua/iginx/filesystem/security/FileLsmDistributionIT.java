@@ -61,8 +61,9 @@ public class FileLsmDistributionIT {
                   + node.rpc
                   + "#dir="
                   + node.home.resolve("data").toString().replace('\\', '/')
-                  + "#data.struct=FileLsm#data.config.db.storage.fileFormat="
-                  + format
+                  + (allDrivers
+                      ? "#data.struct=FileLsm#data.config.db.storage.fileFormat=ARROW"
+                      : "")
                   + "#data.config.db.memtable.timeout=0s");
           node.start();
           node.admin.execute("INSERT INTO release_probe (key,x) VALUES (10,41),(20,42);");
@@ -86,6 +87,9 @@ public class FileLsmDistributionIT {
           try (Stream<Path> files = Files.walk(node.home.resolve("data"))) {
             assertTrue(
                 files.anyMatch(p -> p.toString().endsWith(allDrivers ? ".arrow" : ".parquet")));
+          }
+          try (Stream<Path> files = Files.walk(node.home.resolve("data"))) {
+            assertTrue(files.anyMatch(p -> p.getFileName().toString().equals("MANIFEST")));
           }
           System.out.println(
               "Packaged server verified with allDrivers=" + allDrivers + " format=" + format);
