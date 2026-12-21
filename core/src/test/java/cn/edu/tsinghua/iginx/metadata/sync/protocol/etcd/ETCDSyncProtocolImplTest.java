@@ -27,6 +27,7 @@ import cn.edu.tsinghua.iginx.metadata.sync.proposal.SyncVote;
 import cn.edu.tsinghua.iginx.metadata.sync.proposal.VoteListener;
 import cn.edu.tsinghua.iginx.metadata.sync.protocol.SyncProtocol;
 import cn.edu.tsinghua.iginx.utils.JsonUtils;
+import com.google.common.util.concurrent.MoreExecutors;
 import com.google.protobuf.ByteString;
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
@@ -60,6 +61,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -323,7 +325,6 @@ public class ETCDSyncProtocolImplTest {
 
     PutResponse put(String key, String value) {
       EventRecord record;
-      List<RegisteredWatch> targets;
       synchronized (this) {
         KeyValue prev = store.get(key);
         long rev = ++revision;
@@ -344,10 +345,11 @@ public class ETCDSyncProtocolImplTest {
         }
         record = new EventRecord(key, rev, eventBuilder.build());
         history.add(record);
-        targets = new ArrayList<>(watches);
-      }
-      for (RegisteredWatch watch : targets) {
-        watch.deliverIfMatches(record);
+        // Enqueue under the revision lock. If a newer put overtakes this one, a watch
+        // can discard a valid vote as a duplicate. Callbacks still run asynchronously.
+        for (RegisteredWatch watch : watches) {
+          watch.deliverIfMatches(record);
+        }
       }
       return new PutResponse(
           io.etcd.jetcd.api.PutResponse.newBuilder()
@@ -392,7 +394,6 @@ public class ETCDSyncProtocolImplTest {
 
       Runnable activate =
           () -> {
-            List<EventRecord> replay = new ArrayList<>();
             synchronized (FakeEtcdCluster.this) {
               if (closed.get()) {
                 return;
@@ -400,13 +401,11 @@ public class ETCDSyncProtocolImplTest {
               long effectiveStart = startRev > 0 ? startRev : revision + 1;
               for (EventRecord rec : history) {
                 if (rec.revision >= effectiveStart) {
-                  replay.add(rec);
+                  registered.deliverIfMatches(rec);
                 }
               }
+              // Queue all historical revisions before accepting live events.
               watches.add(registered);
-            }
-            for (EventRecord rec : replay) {
-              registered.deliverIfMatches(rec);
             }
           };
 
@@ -579,7 +578,7 @@ public class ETCDSyncProtocolImplTest {
     private final long startRevision;
     private final Watch.Listener listener;
     private final AtomicBoolean closed;
-    private final ExecutorService executor;
+    private final Executor executor;
     private long lastDeliveredRevision = 0L;
 
     RegisteredWatch(
@@ -594,7 +593,8 @@ public class ETCDSyncProtocolImplTest {
       this.startRevision = startRevision;
       this.listener = listener;
       this.closed = closed;
-      this.executor = executor;
+      // Each watch has its own ordered stream. Different participants can vote concurrently.
+      this.executor = MoreExecutors.newSequentialExecutor(executor);
     }
 
     void deliverIfMatches(EventRecord record) {
@@ -607,19 +607,16 @@ public class ETCDSyncProtocolImplTest {
       if (startRevision > 0 && record.revision < startRevision) {
         return;
       }
-      synchronized (this) {
-        if (record.revision <= lastDeliveredRevision) {
-          return;
-        }
-        lastDeliveredRevision = record.revision;
-      }
+      // Both replay and live delivery hold the cluster monitor.
+      assertTrue("Watch revisions must increase", record.revision > lastDeliveredRevision);
+      lastDeliveredRevision = record.revision;
       WatchResponse response =
           new WatchResponse(
               io.etcd.jetcd.api.WatchResponse.newBuilder()
                   .setHeader(ResponseHeader.newBuilder().setRevision(record.revision).build())
                   .addAllEvents(Collections.singletonList(record.event))
                   .build());
-      executor.submit(
+      executor.execute(
           () -> {
             if (!closed.get()) {
               listener.onNext(response);
