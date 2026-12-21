@@ -30,6 +30,7 @@ import cn.edu.tsinghua.iginx.filesystem.struct.FileStructure;
 import cn.edu.tsinghua.iginx.filesystem.struct.FileStructureManager;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsm;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsmLibrary;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.ManifestStore;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.external.FileTree;
 import cn.edu.tsinghua.iginx.filesystem.struct.units.UnitsMerger;
 import cn.edu.tsinghua.iginx.filesystem.thrift.DataBoundary;
@@ -126,7 +127,27 @@ public class StorageService implements Service {
     if (dataConfig != null) {
       if (!dataStructure.supportWrite())
         throw new IOException("Read-only data.struct " + dataConfig.getStruct());
-      for (String unitName : getUnitsIn(Paths.get(dataConfig.getRoot()), true)) {
+      Path root = Paths.get(dataConfig.getRoot());
+      List<String> units = getUnitsIn(root, true);
+      // Reject incompatible roots before opening the first writer or doing any orphan cleanup.
+      if (FileLsm.NAME.equals(dataConfig.getStruct())) {
+        if (Files.isSymbolicLink(root)) throw new IOException("Linked storage root " + root);
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(root)) {
+          for (Path path : entries) {
+            if (!path.getFileName().toString().startsWith(IGINX_DATA_PREFIX))
+              throw new IOException(
+                  "Expected an empty directory or a FileLsm library at "
+                      + root
+                      + ". Use data.struct=LegacyParquet for an existing legacy database");
+            ManifestStore.checkWriterLayout(path);
+          }
+        }
+      } else {
+        for (String unitName : units)
+          if (Files.exists(getPathOf(root, unitName).resolve("LAYOUT"), LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("FileLsm library " + root + " requires data.struct=FileLsm");
+      }
+      for (String unitName : units) {
         getOrCreateManager(DataUnits.of(false, unitName));
       }
     }

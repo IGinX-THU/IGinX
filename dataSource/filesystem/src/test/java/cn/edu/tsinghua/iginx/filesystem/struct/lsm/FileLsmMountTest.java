@@ -169,6 +169,29 @@ public class FileLsmMountTest {
   }
 
   @Test
+  public void incompatibleLibraryIsRejectedBeforeInitializingAnyUnit() throws Exception {
+    Path empty = Files.createDirectory(root.resolve("iginx_new"));
+    Path unit = root.resolve("iginx_existing");
+    Path tables = Files.createDirectories(unit.resolve("tables"));
+    Path bytes = Files.write(tables.resolve("old"), new byte[] {4, 9});
+    StorageConfig config = new StorageConfig(root.toString(), FileLsm.NAME, ConfigFactory.empty());
+    FileSystemException error =
+        assertThrows(FileSystemException.class, () -> new StorageService(config, null));
+    assertTrue(error.getMessage().contains("data.struct=LegacyParquet"));
+    assertArrayEquals(new byte[] {4, 9}, Files.readAllBytes(bytes));
+    try (Stream<Path> paths = Files.walk(root)) {
+      assertEquals(
+          new HashSet<>(Arrays.asList(root, empty, unit, tables, bytes)),
+          paths.collect(Collectors.toSet()));
+    }
+    Path other = temp.newFolder("unrelated").toPath();
+    Files.createFile(other.resolve("notes.txt"));
+    StorageConfig unknown =
+        new StorageConfig(other.toString(), FileLsm.NAME, ConfigFactory.empty());
+    assertThrows(FileSystemException.class, () -> new StorageService(unknown, null));
+  }
+
+  @Test
   public void immutableFormatAndLegacyBufferDiagnostics() throws Exception {
     create("old", "ARROW", 0);
     assertThrows(

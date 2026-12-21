@@ -59,16 +59,23 @@ public final class ManifestStore {
   private final Set<String> staged = new HashSet<>();
   private boolean publishing;
 
-  public void lockWriter() throws IOException {
+  // Must also run before creating LOCK, so a rejected directory stays byte-for-byte unchanged.
+  public static void checkWriterLayout(Path root) throws IOException {
     if (Files.isSymbolicLink(root)) throw new IOException("Linked storage unit " + root);
-    Files.createDirectories(root);
-    if (!Files.exists(root.resolve(LAYOUT))) {
+    if (Files.exists(root.resolve("tables"), LinkOption.NOFOLLOW_LINKS))
+      throw new IOException("LegacyParquet unit " + root + " requires data.struct=LegacyParquet");
+    if (!Files.exists(root.resolve(LAYOUT), LinkOption.NOFOLLOW_LINKS)) {
       try (DirectoryStream<Path> entries = Files.newDirectoryStream(root)) {
         for (Path entry : entries)
           if (!entry.getFileName().toString().equals("LOCK"))
             throw new IOException("Refusing to initialize a non-empty FileLsm unit " + root);
       }
     }
+  }
+
+  public void lockWriter() throws IOException {
+    Files.createDirectories(root);
+    checkWriterLayout(root);
     Path lock = root.resolve("LOCK");
     writer =
         FileChannel.open(
@@ -153,12 +160,7 @@ public final class ManifestStore {
     if (Files.exists(root.resolve("tables")))
       throw new IOException("LegacyParquet unit " + root + " requires LegacyParquet");
     if (expected != null && !Files.exists(root.resolve(LAYOUT))) {
-      Files.createDirectories(root);
-      try (DirectoryStream<Path> files = Files.newDirectoryStream(root)) {
-        for (Path file : files)
-          if (!file.getFileName().toString().equals("LOCK"))
-            throw new IOException("Refusing to initialize a non-empty FileLsm unit " + root);
-      }
+      checkWriterLayout(root);
       writeAtomic(LAYOUT, MAGIC, false);
       Manifest empty = new Manifest(root.getFileName().toString(), expected, 0);
       writeAtomic(CURRENT, encode(empty), false);
@@ -255,8 +257,7 @@ public final class ManifestStore {
     boolean created = false;
     try {
       FileRef ref;
-      try (FileChannel channel =
-          FileChannel.open(temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+      try (FileChannel channel = openStaged(temp)) {
         created = true;
         faults.check(Stage.WRITE);
         CRC32 crc = new CRC32();
@@ -271,9 +272,9 @@ public final class ManifestStore {
               }
             };
         writer.write(output);
-        output.flush();
         faults.check(Stage.SYNC);
-        channel.force(true);
+        output.flush();
+        finishWrites(channel);
         ref = new FileRef(name, channel.position(), crc.getValue());
       }
       if (ref.size == 0) throw new IOException("Empty segment " + name);
@@ -288,6 +289,23 @@ public final class ManifestStore {
     }
   }
 
+  // SYNC requests synchronous content AND metadata updates. On Windows write-through
+  // avoids an extra volume flush per small file. Keep one final fsync on POSIX, where
+  // synchronous writes of each individual buffer would penalize large segments.
+  private static final boolean WRITE_THROUGH = File.separatorChar == '\\';
+
+  private static FileChannel openStaged(Path temp) throws IOException {
+    if (WRITE_THROUGH) {
+      return FileChannel.open(
+          temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, StandardOpenOption.SYNC);
+    }
+    return FileChannel.open(temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+  }
+
+  private static void finishWrites(FileChannel out) throws IOException {
+    if (!WRITE_THROUGH) out.force(true);
+  }
+
   private static void forceDirectory(Path dir) throws IOException {
     // Windows cannot open directory handles with FileChannel.
     if (File.separatorChar == '\\') return;
@@ -300,12 +318,11 @@ public final class ManifestStore {
     Path temp = root.resolve("manifest-" + UUID.randomUUID() + ".tmp");
     boolean created = false;
     try {
-      try (FileChannel out =
-          FileChannel.open(temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+      try (FileChannel out = openStaged(temp)) {
         created = true;
         ByteBuffer buffer = ByteBuffer.wrap(data);
         while (buffer.hasRemaining()) out.write(buffer);
-        out.force(true);
+        finishWrites(out);
       }
       if (commit) {
         faults.check(Stage.PUBLISH);

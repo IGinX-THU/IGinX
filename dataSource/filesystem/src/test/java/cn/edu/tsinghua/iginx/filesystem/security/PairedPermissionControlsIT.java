@@ -79,7 +79,7 @@ public class PairedPermissionControlsIT {
       java.io.BufferedWriter report, String phase, boolean storageControls) throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       PermissionMatrixIT.node = env.node(0, secure("creator", "required"));
-      // Match conf/config.properties in both phases. These controls verify authorization
+      // Keep both phases on the original storage engine. These controls verify authorization
       // and immediate readback, not crash durability. The original synchronous-flush
       // notification race must not hang fixture seeding after repeated CLEAR DATA calls;
       // default synchronous mode remains covered by PermissionMatrixIT and the dedicated
@@ -87,7 +87,7 @@ public class PairedPermissionControlsIT {
       PermissionMatrixIT.node.config.setProperty(
           "storageEngineList",
           PermissionMatrixIT.node.config.getProperty("storageEngineList")
-              + "#data.config.write.buffer.timeout=1s");
+              + "#data.struct=LegacyParquet#data.config.write.buffer.timeout=1s");
       PermissionMatrixIT.node.start();
       for (Map.Entry<String, Set<AuthType>> role : PermissionMatrixIT.ROLES.entrySet())
         PermissionMatrixIT.node.user(role.getKey(), role.getValue().toArray(new AuthType[0]));
