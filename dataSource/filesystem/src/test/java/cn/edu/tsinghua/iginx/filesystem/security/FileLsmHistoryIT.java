@@ -134,7 +134,7 @@ public class FileLsmHistoryIT {
             "data.config.db.storage.fileFormat 'ARROW'",
             "dummy.config.dot '_'",
             "dummy.config.formats.RawChunk.pageSize '8'",
-            "dummy.config.chunk_size_in_bytes '2'")) {
+            "dummy.config.unreadable 'SKIP'")) {
       ExecuteSqlResp change =
           owner.admin.sql("ALTER STORAGEENGINE " + mounted.id + " OPTIONS (" + setting + ");");
       assertNotEquals(setting, 200, change.status.code);

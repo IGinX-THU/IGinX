@@ -33,9 +33,9 @@ jobs:
                   cache: maven
             - name: Verify crash recovery and SQL remounts in separate JVMs
               run: |
-                  python .github/scripts/test/run_bounded.py --timeout 1400 --label filesystem-remount --retry-downloads 2 -- mvn -B -P-format -pl dependency,dataSource/filesystem -am test -Dtest=FileLsmHistoryIT,FileLsmLinksIT,FileLsmReliabilityTest,ExternalFixturesTest -DfailIfNoTests=false -Dmaven.test.failure.ignore=false -Duser.timezone=Asia/Shanghai
+                  python .github/scripts/test/run_bounded.py --timeout 1400 --label filesystem-remount --retry-downloads 2 -- mvn -B -P-format -pl dependency,dataSource/filesystem -am test -Dtest=FileLsmHistoryIT,FsEngineAuthIT,FileLsmLinksIT,FileLsmReliabilityTest,ExternalFixturesTest -DfailIfNoTests=false -Dmaven.test.failure.ignore=false -Duser.timezone=Asia/Shanghai
                   fs=dataSource/filesystem/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.filesystem
-                  python .github/scripts/test/assert_test_reports.py "$fs.security.FileLsmHistoryIT.xml:1" "$fs.struct.lsm.FileLsmLinksIT.xml:1" "$fs.struct.lsm.FileLsmReliabilityTest.xml:12" "$fs.format.ExternalFixturesTest.xml:4"
+                  python .github/scripts/test/assert_test_reports.py "$fs.security.FileLsmHistoryIT.xml:1" "$fs.security.FsEngineAuthIT.xml:2" "$fs.struct.lsm.FileLsmLinksIT.xml:1" "$fs.struct.lsm.FileLsmReliabilityTest.xml:12" "$fs.format.ExternalFixturesTest.xml:4"
             - uses: ./.github/actions/testDiagnostics
               if: failure() || cancelled()
     expansion:
