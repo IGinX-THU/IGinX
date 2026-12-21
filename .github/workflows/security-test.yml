@@ -3,6 +3,9 @@ name: Security Test
 on:
     workflow_call:
         inputs:
+            filesystem-structure:
+                type: string
+                default: ""
             full-regression:
                 description: "Include complete existing suites in security mode"
                 type: boolean
@@ -13,6 +16,9 @@ on:
 concurrency:
     group: security-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
     cancel-in-progress: true
+
+env:
+    IGINX_TEST_FILESYSTEM_STRUCTURE: ${{ inputs.filesystem-structure }}
 
 jobs:
     scope:

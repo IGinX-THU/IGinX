@@ -27,6 +27,12 @@ on:
                 type: string
                 required: false
                 default: '["IoTDB12", "InfluxDB", "FileSystem", "PostgreSQL", "Redis", "MongoDB", "MySQL", "Neo4j"]'
+            test-way-matrix:
+                type: string
+                default: '["oriHasDataExpHasData", "oriNoDataExpNoData", "oriHasDataExpNoData", "oriNoDataExpHasData", "testReadOnly"]'
+            filesystem-history:
+                type: string
+                default: "DEFAULT"
             timeout-minutes:
                 description: "The timeout minutes for the job"
                 type: number
@@ -54,14 +60,10 @@ jobs:
                 os: ${{ fromJSON(inputs.os-matrix) }}
                 metadata: ${{ fromJSON(inputs.metadata-matrix) }}
                 DB-name: ${{ fromJSON(inputs.db-matrix) }}
-                test-way:
-                    - "oriHasDataExpHasData"
-                    - "oriNoDataExpNoData"
-                    - "oriHasDataExpNoData"
-                    - "oriNoDataExpHasData"
-                    - "testReadOnly"
+                test-way: ${{ fromJSON(inputs.test-way-matrix) }}
         runs-on: ${{ matrix.os }}
         env:
+            IGINX_FS_HISTORY_FORMAT: ${{ inputs.filesystem-history }}
             METADATA_STORAGE: ${{ matrix.metadata }}
         steps:
             - name: Record job deadline
@@ -124,6 +126,11 @@ jobs:
               shell: bash -el {0}
               run: python .github/scripts/test/run_bounded.py --timeout 1800 --label dbce-expansion-it --retry-downloads 2 -- mvn test -q -Dtest=${{ matrix.DB-name }}CapacityExpansionIT#${{ matrix.test-way }} -DfailIfNoTests=false -P-format
 
+            - name: Verify filesystem expansion actually ran
+              if: matrix.DB-name == 'FileSystem'
+              shell: bash
+              run: python .github/scripts/test/check_filesystem_expansion.py "${{ matrix.test-way }}"
+
             - name: Clear history data
               shell: bash
               run: python .github/scripts/test/run_bounded.py --timeout 300 --label dbce-clear-history --retry-downloads 2 -- mvn test -q -Dtest=${{ matrix.DB-name }}HistoryDataGenerator#clearHistoryData -DfailIfNoTests=false -P-format
@@ -159,7 +166,7 @@ jobs:
               if: always()
               uses: actions/upload-artifact@v4
               with:
-                  name: expansion-${{ matrix.os }}-${{ matrix.metadata }}-${{ matrix.DB-name }}-${{ matrix.test-way }}-optimizer-${{ inputs.close-optimizer }}-${{ matrix.java }}-${{ matrix.python-version }}
+                  name: expansion-${{ inputs.filesystem-history }}-${{ matrix.os }}-${{ matrix.metadata }}-${{ matrix.DB-name }}-${{ matrix.test-way }}-optimizer-${{ inputs.close-optimizer }}-${{ matrix.java }}-${{ matrix.python-version }}
                   path: target/ci-artifacts/evidence.zip
             - uses: ./.github/actions/testDiagnostics
               if: failure() || cancelled()

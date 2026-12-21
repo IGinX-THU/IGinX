@@ -16,40 +16,58 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #
- 
+
 
 set -e
 
-sed -i"" -e "s/^storageEngineList/#storageEngineList/" $7
+# Java passes a literal version wildcard. Expand it once, without splitting spaces,
+# and reject ambiguous distributions before modifying any of them.
+shopt -s nullglob
+saved_ifs=$IFS
+IFS=''
+configs=($7)
+IFS=$saved_ifs
+if [[ ${#configs[@]} != 1 || ! -f "${configs[0]}" ]]; then
+  echo "Expected one IGinX configuration matching $7" >&2
+  exit 1
+fi
+config=${configs[0]}
 
-sed -i"" -e "s/^#storageEngineList=127.0.0.1#[0-9]*#filesystem/storageEngineList=127.0.0.1#$1#filesystem/g" $7
+sed -i"" -e "s/^storageEngineList/#storageEngineList/" "$config"
 
-sed -i"" -e "s/#iginx_port=[0-9]*/#iginx_port=$2/g" $7
+sed -i"" -e "s/^#storageEngineList=127.0.0.1#[0-9]*#filesystem/storageEngineList=127.0.0.1#$1#filesystem/g" "$config"
 
-sed -i"" -e "s/enablePushDown=[^#]*/enablePushDown=false/g" $7
+sed -i"" -e "s/#iginx_port=[0-9]*/#iginx_port=$2/g" "$config"
 
-sed -i"" -e "s|#dummy_dir=[^#]*|#dummy_dir=$3|g" $7
+sed -i"" -e "s/enablePushDown=[^#]*/enablePushDown=false/g" "$config"
 
-sed -i"" -e "s|#dir=[^#]*|#dir=$4|g" $7
+sed -i"" -e "s|#dummy_dir=[^#]*|#dummy_dir=$3|g" "$config"
 
-sed -i"" -e "s/#has_data=[^#]*/#has_data=$5/g" $7
+sed -i"" -e "s|#dir=[^#]*|#dir=$4|g" "$config"
 
-sed -i"" -e "s/#is_read_only=[^#]*/#is_read_only=$6/g" $7
+sed -i"" -e "s/#has_data=[^#]*/#has_data=$5/g" "$config"
+
+sed -i"" -e "s/#is_read_only=[^#]*/#is_read_only=$6/g" "$config"
 
 case "$IGINX_FS_HISTORY_FORMAT" in
-  PARQUET|ARROW|MIXED) history_structure=FileLsm ;;
+  PARQUET|ARROW|MIXED)
+    history_structure=FileLsm
+    write_format=$IGINX_FS_HISTORY_FORMAT
+    if [[ "$write_format" == MIXED ]]; then write_format=PARQUET; fi
+    sed -i"" -e "s/#data.config.write.buffer.size=[0-9]*#data.config.write.buffer.timeout=[0-9]*s*/#data.struct=FileLsm#data.config.db.storage.fileFormat=$write_format#data.config.db.memtable.timeout=0s/g" "$config"
+    ;;
   *) history_structure=LegacyParquet ;;
 esac
-sed -i"" -e "s/#dummy.struct=[^#]*/#dummy.struct=$history_structure/g" "$7"
+sed -i"" -e "s/#dummy.struct=[^#]*/#dummy.struct=$history_structure/g" "$config"
 
-sed -i"" -e "s/#write.buffer.size=[0-9]*/#write.buffer.size=1048576/g" $7
+sed -i"" -e "s/#write.buffer.size=[0-9]*/#write.buffer.size=1048576/g" "$config"
 
-sed -i"" -e "s/#client.connectPool.maxTotal=[0-9]*/#client.connectPool.maxTotal=2/g" $7
+sed -i"" -e "s/#client.connectPool.maxTotal=[0-9]*/#client.connectPool.maxTotal=2/g" "$config"
 
-sed -i"" -e "s|pythonCMD=python3|pythonCMD=$8|g" $7
+sed -i"" -e "s|pythonCMD=python3|pythonCMD=$8|g" "$config"
 
 if [ "$9" = "etcd" ]; then
-  sed -i"" -e 's/^metaStorage=.*$/metaStorage=etcd/g' $7
-  sed -i"" -e 's/^zookeeperConnectionString=/#zookeeperConnectionString=/g' $7
-  sed -i"" -e 's/^#etcdEndpoints=/etcdEndpoints=/g' $7
+  sed -i"" -e 's/^metaStorage=.*$/metaStorage=etcd/g' "$config"
+  sed -i"" -e 's/^zookeeperConnectionString=/#zookeeperConnectionString=/g' "$config"
+  sed -i"" -e 's/^#etcdEndpoints=/etcdEndpoints=/g' "$config"
 fi

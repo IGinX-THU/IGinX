@@ -303,6 +303,14 @@ runs:
                   s/data.config.write.buffer.timeout=[0-9]*s/data.config.write.buffer.timeout=0/g
                   s/client.connectPool.maxTotal=[0-9]*/client.connectPool.maxTotal=2/g
 
+        - if: inputs.DB-name == 'FileSystem' && env.IGINX_FS_HISTORY_FORMAT && env.IGINX_FS_HISTORY_FORMAT != 'DEFAULT'
+          name: Write with the requested FileLsm format
+          uses: ./.github/actions/edit
+          with:
+              paths: ${{ inputs.Root-Dir-Path }}/core/target/iginx-core-*/conf/config.properties
+              statements: |
+                  s/#data.config.write.buffer.size=[0-9]*#data.config.write.buffer.timeout=[0-9]*s*/#data.struct=FileLsm#data.config.db.storage.fileFormat=${{ env.IGINX_FS_HISTORY_FORMAT == 'ARROW' && 'ARROW' || 'PARQUET' }}#data.config.db.memtable.timeout=0s/g
+
         - name: Set Read-Only
           uses: ./.github/actions/edit
           with:

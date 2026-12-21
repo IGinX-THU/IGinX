@@ -196,7 +196,9 @@ final class SecurityTestEnvironment implements AutoCloseable {
               + rpc
               + "#dir="
               + home.resolve("data").toString().replace('\\', '/')
-              + System.getProperty("iginx.test.filesystem.options", ""));
+              + System.getProperty("iginx.test.filesystem.options",
+                  "FileLsm".equals(System.getenv("IGINX_TEST_FILESYSTEM_STRUCTURE"))
+                      ? "#data.struct=FileLsm#data.config.db.storage.fileFormat=PARQUET" : ""));
       config.setProperty("replicaNum", "" + replicas);
       config.setProperty("queryOptimizer", "rbo");
       config.setProperty("useStreamExecutor", "false");
