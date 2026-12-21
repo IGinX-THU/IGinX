@@ -70,6 +70,7 @@ public class DefaultMetaManager implements IMetaManager {
   private final IMetaStorage storage;
   private final List<StorageEngineChangeHook> storageEngineChangeHooks;
   private final List<StorageUnitHook> storageUnitHooks;
+  private final RemoteMetaChanges remoteChanges;
   private long id;
 
   // 当前活跃的最大的结束时间
@@ -117,6 +118,8 @@ public class DefaultMetaManager implements IMetaManager {
 
     storageEngineChangeHooks = Collections.synchronizedList(new ArrayList<>());
     storageUnitHooks = Collections.synchronizedList(new ArrayList<>());
+    remoteChanges =
+        new RemoteMetaChanges(cache, () -> id, storageUnitHooks, storage::loadStorageUnit);
 
     try {
       initIginx();
@@ -293,89 +296,11 @@ public class DefaultMetaManager implements IMetaManager {
   }
 
   private void initStorageUnit() throws MetaStorageException {
-    storage.registerStorageUnitChangeHook(
-        (id, storageUnit) -> {
-          if (storageUnit == null) {
-            return;
-          }
-          if (storageUnit.getCreatedBy() == DefaultMetaManager.this.id) { // 本地创建的
-            return;
-          }
-          if (storageUnit.isInitialStorageUnit()) { // 初始分片不通过异步事件更新
-            return;
-          }
-          if (!cache.hasStorageUnit()) {
-            return;
-          }
-          StorageUnitMeta originStorageUnitMeta = cache.getStorageUnit(id);
-          if (originStorageUnitMeta == null) {
-            if (!storageUnit.isMaster()) { // 需要加入到主节点的子节点列表中
-              StorageUnitMeta masterStorageUnitMeta =
-                  cache.getStorageUnit(storageUnit.getMasterId());
-              if (masterStorageUnitMeta == null) { // 子节点先于主节点加入系统中，不应该发生，报错
-                LOGGER.error(
-                    "unexpected storage unit "
-                        + storageUnit.toString()
-                        + ", because it does not has a master storage unit");
-              } else {
-                masterStorageUnitMeta.addReplica(storageUnit);
-              }
-            }
-          } else {
-            if (storageUnit.isMaster()) {
-              storageUnit.setReplicas(originStorageUnitMeta.getReplicas());
-            } else {
-              StorageUnitMeta masterStorageUnitMeta =
-                  cache.getStorageUnit(storageUnit.getMasterId());
-              if (masterStorageUnitMeta == null) { // 子节点先于主节点加入系统中，不应该发生，报错
-                LOGGER.error(
-                    "unexpected storage unit "
-                        + storageUnit.toString()
-                        + ", because it does not has a master storage unit");
-              } else {
-                masterStorageUnitMeta.removeReplica(originStorageUnitMeta);
-                masterStorageUnitMeta.addReplica(storageUnit);
-              }
-            }
-          }
-          if (originStorageUnitMeta != null) {
-            cache.updateStorageUnit(storageUnit);
-            cache
-                .getStorageEngine(storageUnit.getStorageEngineId())
-                .removeStorageUnit(originStorageUnitMeta.getId());
-          } else {
-            cache.addStorageUnit(storageUnit);
-          }
-          cache.getStorageEngine(storageUnit.getStorageEngineId()).addStorageUnit(storageUnit);
-          for (StorageUnitHook storageUnitHook : storageUnitHooks) {
-            storageUnitHook.onChange(originStorageUnitMeta, storageUnit);
-          }
-        });
+    storage.registerStorageUnitChangeHook(remoteChanges::onStorageUnit);
   }
 
   private void initFragment() throws MetaStorageException {
-    storage.registerFragmentChangeHook(
-        (create, fragment) -> {
-          if (fragment == null) return;
-          if (create && fragment.getCreatedBy() == DefaultMetaManager.this.id) {
-            return;
-          }
-          if (!create && fragment.getUpdatedBy() == DefaultMetaManager.this.id) {
-            return;
-          }
-          if (fragment.isInitialFragment()) { // 初始分片不通过异步事件更新
-            return;
-          }
-          if (!cache.hasFragment()) {
-            return;
-          }
-          fragment.setMasterStorageUnit(cache.getStorageUnit(fragment.getMasterStorageUnitId()));
-          if (create) {
-            cache.addFragment(fragment);
-          } else {
-            cache.updateFragment(fragment);
-          }
-        });
+    storage.registerFragmentChangeHook(remoteChanges::onFragment);
   }
 
   private void initPolicy() {
@@ -808,7 +733,8 @@ public class DefaultMetaManager implements IMetaManager {
         String fakeName = masterStorageUnit.getId();
         String actualName = storage.addStorageUnit();
         StorageUnitMeta actualMasterStorageUnit =
-            masterStorageUnit.renameStorageUnitMeta(actualName, actualName);
+            RemoteMetaChanges.createdByResharding(
+                masterStorageUnit.renameStorageUnitMeta(actualName, actualName));
         cache.updateStorageUnit(actualMasterStorageUnit);
         for (StorageUnitHook hook : storageUnitHooks) {
           hook.onChange(null, actualMasterStorageUnit);
@@ -820,7 +746,8 @@ public class DefaultMetaManager implements IMetaManager {
           String slaveFakeName = slaveStorageUnit.getId();
           String slaveActualName = storage.addStorageUnit();
           StorageUnitMeta actualSlaveStorageUnit =
-              slaveStorageUnit.renameStorageUnitMeta(slaveActualName, actualName);
+              RemoteMetaChanges.createdByResharding(
+                  slaveStorageUnit.renameStorageUnitMeta(slaveActualName, actualName));
           actualMasterStorageUnit.addReplica(actualSlaveStorageUnit);
           for (StorageUnitHook hook : storageUnitHooks) {
             hook.onChange(null, actualSlaveStorageUnit);
@@ -879,7 +806,8 @@ public class DefaultMetaManager implements IMetaManager {
       toAddStorageUnit.setCreatedBy(id);
       String actualName = storage.addStorageUnit();
       StorageUnitMeta actualMasterStorageUnit =
-          toAddStorageUnit.renameStorageUnitMeta(actualName, actualName);
+          RemoteMetaChanges.createdByResharding(
+              toAddStorageUnit.renameStorageUnitMeta(actualName, actualName));
       cache.updateStorageUnit(actualMasterStorageUnit);
       for (StorageUnitHook hook : storageUnitHooks) {
         hook.onChange(null, actualMasterStorageUnit);
@@ -889,7 +817,8 @@ public class DefaultMetaManager implements IMetaManager {
         slaveStorageUnit.setCreatedBy(id);
         String slaveActualName = storage.addStorageUnit();
         StorageUnitMeta actualSlaveStorageUnit =
-            slaveStorageUnit.renameStorageUnitMeta(slaveActualName, actualName);
+            RemoteMetaChanges.createdByResharding(
+                slaveStorageUnit.renameStorageUnitMeta(slaveActualName, actualName));
         actualMasterStorageUnit.addReplica(actualSlaveStorageUnit);
         for (StorageUnitHook hook : storageUnitHooks) {
           hook.onChange(null, actualSlaveStorageUnit);
