@@ -85,6 +85,24 @@ public class ExternalFixturesTest {
   }
 
   @Test
+  public void sparkInt96AndDecimal() throws Exception {
+    Path path = ROOT.resolve("spark.parquet");
+    FileFormat format = new ParquetFormat();
+    try (FileFormat.Reader reader = format.newReader("p", path, ConfigFactory.empty())) {
+      List<String> fields = new ArrayList<>(reader.find(Collections.singletonList("*")).keySet());
+      assertEquals(
+          new HashSet<>(Arrays.asList("p.id", "p.stamp", "p.price")), new HashSet<>(fields));
+      try (RowStream rows = reader.read(fields, null)) {
+        Row row = rows.next();
+        assertEquals(10L, row.getValue("p.id"));
+        assertEquals(1000001000L, row.getValue("p.stamp"));
+        assertEquals(12.30, row.getValue("p.price"));
+        assertFalse(rows.hasNext());
+      }
+    }
+  }
+
+  @Test
   public void timestampPhysicalValue() throws Exception {
     for (String name : Arrays.asList("duckdb.parquet", "polars.parquet", "polars.feather")) {
       FileFormat format = name.endsWith(".parquet") ? new ParquetFormat() : new ArrowFormat();

@@ -31,8 +31,6 @@ def arrow_files(root):
     duckdb.sql("SELECT 10::BIGINT AS id, TIMESTAMP '1970-01-01 00:00:01' AS stamp").write_parquet(
         str(root / "duckdb.parquet"), compression="snappy"
     )
-    for name, encoding in (("gbk", "gbk"), ("bom", "utf-8-sig")):
-        (root / f"{name}.csv").write_bytes("编号,名称\r\n1,测试\r\n".encode(encoding))
 
 
 def polars_files(root):

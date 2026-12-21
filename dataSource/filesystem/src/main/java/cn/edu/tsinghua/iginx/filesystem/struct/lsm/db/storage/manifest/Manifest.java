@@ -84,6 +84,27 @@ public final class Manifest {
     public long first = Long.MAX_VALUE, last = Long.MIN_VALUE, rows;
     public List<long[]> batches = new ArrayList<>();
 
+    // Data, batch bounds and existing deltas are immutable once a manifest is published.
+    // Copy only the counters and the delta list when a delete touches this segment.
+    public Segment forDelete() {
+      Segment next = new Segment();
+      next.data = data;
+      next.first = first;
+      next.last = last;
+      next.rows = rows;
+      next.batches = batches;
+      next.tombstones.addAll(tombstones);
+      for (Column c : columns) {
+        Column copy = new Column();
+        copy.name = c.name;
+        copy.type = c.type;
+        copy.tags = c.tags;
+        copy.count = c.count;
+        next.columns.add(copy);
+      }
+      return next;
+    }
+
     public List<Field> liveFields() {
       List<Field> result = new ArrayList<>();
       for (Column c : columns) if (c.count > 0) result.add(c.field());

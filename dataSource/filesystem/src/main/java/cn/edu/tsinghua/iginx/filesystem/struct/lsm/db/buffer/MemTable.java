@@ -44,16 +44,19 @@ public final class MemTable {
 
   private final NavigableMap<Long, Entry> rows;
   private final Map<Field, BitSet> hidden;
+  private final Map<Field, Integer> counts;
   private int positions;
   private long bytes;
 
   public MemTable() {
     rows = new TreeMap<>();
     hidden = new LinkedHashMap<>();
+    counts = new HashMap<>();
   }
 
-  private MemTable(MemTable old) {
-    rows = new TreeMap<>(old.rows);
+  private MemTable(MemTable old, boolean copyRows) {
+    rows = copyRows ? new TreeMap<>(old.rows) : old.rows;
+    counts = new HashMap<>(old.counts);
     hidden = new LinkedHashMap<>(old.hidden);
     positions = old.positions;
     bytes = old.bytes;
@@ -68,11 +71,11 @@ public final class MemTable {
   }
 
   public Set<Field> fields() {
-    return hidden.keySet();
+    return counts.keySet();
   }
 
   public MemTable insert(DataView data, Map<String, Field> schema) throws IOException {
-    MemTable result = new MemTable(this);
+    MemTable result = new MemTable(this, true);
     List<Field> fields = new ArrayList<>();
     for (int i = 0; i < data.getPathNum(); i++) {
       Map<String, String> tags = data.getTags(i);
@@ -108,6 +111,9 @@ public final class MemTable {
     updates.forEach(
         (key, values) -> {
           Entry old = rows.get(key);
+          for (Field f : values.keySet()) {
+            if (old == null || !visible(old, f)) result.counts.merge(f, 1, Integer::sum);
+          }
           if (old != null)
             old.values.forEach(
                 (field, value) -> {
@@ -124,27 +130,34 @@ public final class MemTable {
   }
 
   public MemTable delete(Predicate<Field> matches, RangeSet<Long> ranges) {
-    MemTable result = new MemTable(this);
-    Set<Field> changed = new HashSet<>();
-    Set<Field> live = new HashSet<>();
-    for (Map.Entry<Long, Entry> row : rows.entrySet()) {
-      Entry entry = row.getValue();
-      boolean retained = false;
-      for (Field field : entry.values.keySet()) {
-        if (!visible(entry, field)) continue;
-        if (ranges.contains(row.getKey()) && matches.test(field)) {
+    if (empty()) return this;
+    // Deletion snapshots share the physical row index. A later insert copies that index
+    // before adding entries. Only masks with a newly hidden position are cloned.
+    MemTable result = new MemTable(this, false);
+    Set<Field> selected = new HashSet<>(), changed = new HashSet<>();
+    for (Field f : fields()) if (matches.test(f)) selected.add(f);
+    if (selected.isEmpty()) return this;
+    for (com.google.common.collect.Range<Long> range :
+        ranges.subRangeSet(com.google.common.collect.Range.closed(first(), last())).asRanges()) {
+      for (Entry entry :
+          rows.subMap(
+                  range.lowerEndpoint(),
+                  range.lowerBoundType() == com.google.common.collect.BoundType.CLOSED,
+                  range.upperEndpoint(),
+                  range.upperBoundType() == com.google.common.collect.BoundType.CLOSED)
+              .values()) {
+        for (Field field : entry.values.keySet()) {
+          if (!selected.contains(field) || !visible(entry, field)) continue;
           if (changed.add(field)) result.hidden.put(field, (BitSet) hidden.get(field).clone());
           result.hidden.get(field).set(entry.position);
-        } else {
-          retained = true;
-          live.add(field);
+          if (result.counts.merge(field, -1, Integer::sum) == 0) {
+            result.counts.remove(field);
+          }
         }
       }
-      if (!retained) result.rows.remove(row.getKey());
     }
     if (changed.isEmpty()) return this;
-    result.hidden.keySet().retainAll(live);
-    return result.empty() ? new MemTable() : result;
+    return result.counts.isEmpty() ? new MemTable() : result;
   }
 
   public long first() {
@@ -164,14 +177,27 @@ public final class MemTable {
         return header;
       }
 
+      private Map.Entry<Long, Entry> pending;
+
       @Override
       public boolean hasNext() {
-        return iterator.hasNext();
+        while (pending == null && iterator.hasNext()) {
+          Map.Entry<Long, Entry> row = iterator.next();
+          for (Field f : fields) {
+            if (visible(row.getValue(), f)) {
+              pending = row;
+              break;
+            }
+          }
+        }
+        return pending != null;
       }
 
       @Override
       public Row next() {
-        Map.Entry<Long, Entry> row = iterator.next();
+        if (!hasNext()) throw new NoSuchElementException();
+        Map.Entry<Long, Entry> row = pending;
+        pending = null;
         Object[] values = new Object[fields.size()];
         for (int i = 0; i < values.length; i++) {
           Field field = fields.get(i);

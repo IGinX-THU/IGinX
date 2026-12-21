@@ -58,9 +58,9 @@ jobs:
               shell: bash
               timeout-minutes: 15
               run: |
-                  python .github/scripts/test/run_bounded.py --timeout 840 --label file-lsm --retry-downloads 2 -- mvn -B test -DutTestEnv=true -pl test -am -Dtest=FileSystemLayoutTest,FileLsmTest,FileLsmMountTest,FileLsmRemoteTest,ExternalFixturesTest,ArrowFormatTest,RawOffsetTest,FileSystemHistoryLayoutTest -DfailIfNoTests=false -Dmaven.test.failure.ignore=false -P-format -q
+                  python .github/scripts/test/run_bounded.py --timeout 840 --label file-lsm --retry-downloads 2 -- mvn -B test -DutTestEnv=true -pl test -am -Dtest=FileSystemLayoutTest,FileLsmTest,FileLsmReliabilityTest,FileLsmMountTest,FileLsmRemoteTest,ExternalFixturesTest,ArrowFormatTest,RawOffsetTest,FileSystemHistoryLayoutTest -DfailIfNoTests=false -Dmaven.test.failure.ignore=false -P-format -q
                   fs=dataSource/filesystem/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.filesystem
-                  python .github/scripts/test/assert_test_reports.py "$fs.struct.lsm.FileLsmTest.xml:16" "$fs.struct.lsm.FileLsmMountTest.xml:7" "$fs.service.rpc.FileLsmRemoteTest.xml:1" "$fs.format.ExternalFixturesTest.xml:3" "$fs.format.arrow.ArrowFormatTest.xml:1" "$fs.format.raw.RawOffsetTest.xml:2" "core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.metadata.utils.FileSystemLayoutTest.xml:2"
+                  python .github/scripts/test/assert_test_reports.py "$fs.struct.lsm.FileLsmTest.xml:16" "$fs.struct.lsm.FileLsmReliabilityTest.xml:10" "$fs.struct.lsm.FileLsmMountTest.xml:7" "$fs.service.rpc.FileLsmRemoteTest.xml:1" "$fs.format.ExternalFixturesTest.xml:4" "$fs.format.arrow.ArrowFormatTest.xml:1" "$fs.format.raw.RawOffsetTest.xml:2" "core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.metadata.utils.FileSystemLayoutTest.xml:2"
                   report=test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.expansion.filesystem.FileSystemHistoryLayoutTest.xml
                   python .github/scripts/test/assert_test_reports.py "$report:4"
                   python - "$report" <<'PY'

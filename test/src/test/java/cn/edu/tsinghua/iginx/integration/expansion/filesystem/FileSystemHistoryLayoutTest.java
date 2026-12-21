@@ -52,7 +52,9 @@ public class FileSystemHistoryLayoutTest {
 
   @Test
   public void historyIsReadableAfterTwoMounts() throws Exception {
-    Path root = folder.getRoot().toPath();
+    Path root = folder.newFolder("mn").toPath();
+    Path live = folder.newFolder("iginx_mn").toPath().resolve("MANIFEST");
+    Files.write(live, new byte[] {1, 2, 3});
     List<Long> keys = Arrays.asList(10L, 30L, 40L);
     List<List<Object>> values = new ArrayList<>();
     for (long key : keys) values.add(Arrays.asList(key, 100L + key));
@@ -87,5 +89,8 @@ public class FileSystemHistoryLayoutTest {
         assertFalse(rows.hasNext());
       }
     }
+    FileSystemHistoryDataGenerator.clearHistoryDirectory(root);
+    assertFalse(Files.exists(root));
+    assertArrayEquals(new byte[] {1, 2, 3}, Files.readAllBytes(live));
   }
 }

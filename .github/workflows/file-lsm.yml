@@ -16,6 +16,23 @@ concurrency:
     cancel-in-progress: true
 
 jobs:
+    history:
+        runs-on: ubuntu-24.04
+        timeout-minutes: 30
+        env:
+            IGINX_TEST_FILESYSTEM_STRUCTURE: FileLsm
+        steps:
+            - uses: actions/checkout@v5
+            - uses: actions/setup-java@v5
+              with:
+                  java-version: 8
+                  distribution: temurin
+                  cache: maven
+            - name: Verify crash recovery and SQL remounts in separate JVMs
+              run: |
+                  python .github/scripts/test/run_bounded.py --timeout 1400 --label filesystem-remount --retry-downloads 2 -- mvn -B -P-format -pl dataSource/filesystem -am test -Dtest=FileLsmHistoryIT,FileLsmReliabilityTest,ExternalFixturesTest -DfailIfNoTests=false -Dmaven.test.failure.ignore=false -Duser.timezone=Asia/Shanghai
+                  fs=dataSource/filesystem/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.filesystem
+                  python .github/scripts/test/assert_test_reports.py "$fs.security.FileLsmHistoryIT.xml:1" "$fs.struct.lsm.FileLsmReliabilityTest.xml:10" "$fs.format.ExternalFixturesTest.xml:4"
     expansion:
         strategy:
             fail-fast: false

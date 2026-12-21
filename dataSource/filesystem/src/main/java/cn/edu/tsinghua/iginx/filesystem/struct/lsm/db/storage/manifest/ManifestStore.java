@@ -289,8 +289,30 @@ public final class ManifestStore {
     }
   }
 
+  private void preserveCurrent(Manifest old) throws IOException {
+    // CURRENT is immutable and already synced. Publish a second directory entry for it.
+    // Providers without hard links still get an independently synced atomic copy.
+    Path temp = root.resolve("manifest-" + UUID.randomUUID() + ".tmp");
+    try {
+      Files.createLink(temp, root.resolve(CURRENT));
+    } catch (UnsupportedOperationException | IOException unavailable) {
+      writeAtomic(PREVIOUS, encode(old), false);
+      return;
+    }
+    try {
+      Files.move(
+          temp,
+          root.resolve(PREVIOUS),
+          StandardCopyOption.ATOMIC_MOVE,
+          StandardCopyOption.REPLACE_EXISTING);
+      forceDirectory(root);
+    } finally {
+      Files.deleteIfExists(temp);
+    }
+  }
+
   public void publish(Manifest old, Manifest next) throws IOException {
-    writeAtomic(PREVIOUS, encode(old), false);
+    preserveCurrent(old);
     writeAtomic(CURRENT, encode(next), true);
     synchronized (this) {
       publishing = false;

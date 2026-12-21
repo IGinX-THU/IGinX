@@ -19,7 +19,6 @@
  */
 package cn.edu.tsinghua.iginx.integration.expansion.filesystem;
 
-import static cn.edu.tsinghua.iginx.integration.expansion.constant.Constant.IGINX_DATA_PATH_PREFIX_NAME;
 import static cn.edu.tsinghua.iginx.integration.expansion.constant.Constant.PORT_TO_ROOT;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
@@ -161,22 +160,17 @@ public class FileSystemHistoryDataGenerator extends BaseHistoryDataGenerator {
 
   @Override
   public void clearHistoryDataForGivenPort(int port) {
-    Path rootPath;
-    for (int i = 0; i < 2; i++) {
-      if (i == 0) {
-        rootPath = Paths.get(PORT_TO_ROOT.get(port));
-      } else {
-        rootPath = Paths.get(IGINX_DATA_PATH_PREFIX_NAME + PORT_TO_ROOT.get(port));
-      }
-      LOGGER.info("clear path {}", rootPath.toFile().getAbsolutePath());
-      if (!rootPath.toFile().exists()) {
-        continue;
-      }
-      try {
-        MoreFiles.deleteRecursively(rootPath, RecursiveDeleteOption.ALLOW_INSECURE);
-      } catch (IOException e) {
-        LOGGER.error("delete {} failure", rootPath, e);
-      }
+    // The writable iginx_* sibling belongs to a running server. In particular its LOCK
+    // and MANIFEST must survive the transition from expansion tests to the normal suite.
+    clearHistoryDirectory(Paths.get(PORT_TO_ROOT.get(port)));
+  }
+
+  static void clearHistoryDirectory(Path history) {
+    if (!Files.exists(history)) return;
+    try {
+      MoreFiles.deleteRecursively(history, RecursiveDeleteOption.ALLOW_INSECURE);
+    } catch (IOException e) {
+      throw new AssertionError("Cannot remove generated history at " + history, e);
     }
   }
 

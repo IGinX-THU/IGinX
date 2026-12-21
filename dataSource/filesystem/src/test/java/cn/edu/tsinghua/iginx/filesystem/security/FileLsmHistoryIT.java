@@ -1,0 +1,175 @@
+/*
+ * IGinX - the polystore system with high performance
+ * Copyright (C) Tsinghua University
+ * TSIGinX@gmail.com
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+ */
+package cn.edu.tsinghua.iginx.filesystem.security;
+
+import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
+import static org.junit.Assert.*;
+
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
+import cn.edu.tsinghua.iginx.filesystem.struct.*;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsm;
+import cn.edu.tsinghua.iginx.filesystem.test.DataViewGenerator;
+import cn.edu.tsinghua.iginx.thrift.*;
+import cn.edu.tsinghua.iginx.utils.ByteUtils;
+import com.typesafe.config.ConfigFactory;
+import java.io.Closeable;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+import org.junit.Test;
+
+public class FileLsmHistoryIT {
+  private static final byte[] RAW = {0, (byte) 255, (byte) 128};
+  private static final String SELECT = "SELECT * FROM history.a;";
+
+  private static void write(Path root, String format, String suffix, long offset) throws Exception {
+    FileLsm struct = new FileLsm();
+    try (Closeable shared =
+            struct.newShared(ConfigFactory.parseString("db.storage.fileFormat=" + format));
+        FileManager w = struct.newWriter(root.resolve("iginx_" + suffix), shared)) {
+      String name = "a." + suffix;
+      List<Long> keys = Arrays.asList(10L, 20L, 30L, 40L);
+      List<Object[]> rows = new ArrayList<>();
+      for (long k : keys) rows.add(new Object[] {k + offset});
+      w.insert(
+          DataViewGenerator.genRowDataView(
+              Collections.singletonList(name),
+              null,
+              Collections.singletonList(DataType.LONG),
+              keys,
+              rows));
+      w.insert(
+          DataViewGenerator.genRowDataView(
+              Collections.singletonList(name),
+              null,
+              Collections.singletonList(DataType.LONG),
+              Collections.singletonList(30L),
+              new ArrayList<>(Collections.singletonList(new Object[] {offset + 31L}))));
+      if (offset == 0)
+        w.insert(
+            DataViewGenerator.genRowDataView(
+                Collections.singletonList("a.raw"),
+                null,
+                Collections.singletonList(DataType.BINARY),
+                Arrays.asList(10L, 30L),
+                Arrays.asList(new Object[] {new byte[0]}, new Object[] {RAW})));
+      w.delete(new DataTarget(new KeyFilter(Op.E, 20L), null, null));
+    }
+  }
+
+  private static Map<Path, byte[]> contents(Path root) throws Exception {
+    Map<Path, byte[]> files = new TreeMap<>();
+    try (Stream<Path> paths = Files.walk(root)) {
+      for (Path p : (Iterable<Path>) paths::iterator)
+        files.put(p, Files.isDirectory(p) ? null : Files.readAllBytes(p));
+    }
+    return files;
+  }
+
+  private static List<List<Object>> values(ExecuteSqlResp result) {
+    return ByteUtils.getValuesFromBufferAndBitmaps(
+        result.dataTypeList, result.queryDataSet.valuesList, result.queryDataSet.bitmapList);
+  }
+
+  private static ExecuteSqlResp awaitRows(Connection node, String sql, int count) throws Exception {
+    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
+    ExecuteSqlResp result;
+    do {
+      result = node.sql(sql);
+      if (result.status.code == 200
+          && result.queryDataSet != null
+          && result.queryDataSet.valuesList.size() == count) return result;
+      Thread.sleep(100);
+    } while (System.nanoTime() < end);
+    throw new AssertionError(sql + " expected rows=" + count + " got " + result);
+  }
+
+  @Test(timeout = 300000)
+  public void addQueryRemoveRemountAndRejectBrokenUnits() throws Exception {
+    try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
+      SecurityTestEnvironment.Node owner = env.node(0, null);
+      SecurityTestEnvironment.Node other = env.node(0, null);
+      owner.start();
+      other.start();
+      ClusterTestFixture.waitForCluster(other, 2, 2);
+      for (String layout : Arrays.asList("PARQUET", "ARROW", "MIXED")) {
+        Path root = Files.createDirectories(owner.home.resolve("archive-" + layout));
+        write(root, layout.equals("MIXED") ? "PARQUET" : layout, "x", 0);
+        if (layout.equals("MIXED")) write(root, "ARROW", "y", 100);
+        Map<Path, byte[]> before = contents(root);
+        int port = port();
+        String add =
+            "ADD STORAGEENGINE (\"127.0.0.1\", "
+                + port
+                + ", \"filesystem\", OPTIONS ("
+                + "dummy_dir '"
+                + root.toString().replace('\\', '/')
+                + "', iginx_port '"
+                + owner.rpc
+                + "', dummy.struct 'FileLsm', schema_prefix 'history', has_data 'true', is_read_only 'true'));";
+        String remove =
+            "REMOVE STORAGEENGINE (\"127.0.0.1\", " + port + ", \"history\", \"\") FOR ALL;";
+        for (int pass = 0; pass < 2; pass++) {
+          owner.admin.execute(add);
+          ClusterTestFixture.waitForCluster(other, 2, 3);
+          ExecuteSqlResp rows = awaitRows(other.admin, SELECT, 3);
+          assertArrayEquals(
+              new long[] {10, 30, 40},
+              ByteUtils.getLongArrayFromByteBuffer(rows.queryDataSet.keys));
+          List<List<Object>> data = values(rows);
+          int x = rows.paths.indexOf("history.a.x");
+          int raw = rows.paths.indexOf("history.a.raw");
+          assertTrue(rows.paths.toString(), x >= 0 && raw >= 0);
+          for (int i = 0; i < 3; i++) {
+            long key = new long[] {10, 31, 40}[i];
+            assertEquals(key, data.get(i).get(x));
+            if (layout.equals("MIXED"))
+              assertEquals(key + 100, data.get(i).get(rows.paths.indexOf("history.a.y")));
+          }
+          assertArrayEquals(new byte[0], (byte[]) data.get(0).get(raw));
+          assertArrayEquals(RAW, (byte[]) data.get(1).get(raw));
+          assertNull(data.get(2).get(raw));
+          assertTrue(other.admin.execute("SHOW COLUMNS;").paths.contains("history.a.x"));
+          assertEquals(
+              31L,
+              values(other.admin.execute("SELECT x FROM history.a WHERE x > 10 AND key < 40;"))
+                  .get(0)
+                  .get(0));
+          assertEquals(
+              3L, values(other.admin.execute("SELECT COUNT(x) FROM history.a;")).get(0).get(0));
+          owner.admin.execute(remove);
+          ClusterTestFixture.waitForCluster(other, 2, 2);
+          Map<Path, byte[]> after = contents(root);
+          assertEquals(before.keySet(), after.keySet());
+          for (Path p : before.keySet())
+            assertArrayEquals(p.toString(), before.get(p), after.get(p));
+        }
+        Path manifest =
+            root.resolve(layout.equals("MIXED") ? "iginx_y" : "iginx_x").resolve("MANIFEST");
+        if (layout.equals("ARROW")) Files.delete(manifest);
+        else Files.write(manifest, new byte[] {0, 1, 2});
+        assertNotEquals("mounted corrupt " + layout, 200, owner.admin.sql(add).status.code);
+        ClusterTestFixture.waitForCluster(other, 2, 2);
+        assertFalse(other.admin.execute("SHOW COLUMNS;").paths.contains("history.a.x"));
+      }
+    }
+  }
+}

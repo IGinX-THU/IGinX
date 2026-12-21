@@ -174,7 +174,7 @@ public final class Tombstones {
     if (fields.size() == old.liveFields().size()
         && ranges.encloses(Range.closed(old.first, old.last))) return null;
     Map<Integer, RangeSet<Long>> delta = new HashMap<>();
-    Segment result = ManifestStore.JSON.convertValue(old, Segment.class);
+    Segment result = old.forDelete();
     // Small segments retain compact per-column positions across repeated deletes.
     // Build all missing projections together with one sequential pass.
     Map<Integer, RangeSet<Long>> hidden = load(old);
@@ -192,7 +192,14 @@ public final class Tombstones {
         missingIds.add(id);
         if (cacheKeys) positions.put(id, new long[(int) old.rows]);
       } else {
-        for (long key : keys) mark(id, key, ranges, hidden, delta, result);
+        // Cached positions are sorted. A narrow delete must not walk the whole column.
+        for (Range<Long> r : ranges.subRangeSet(Range.closed(old.first, old.last)).asRanges()) {
+          int start = Arrays.binarySearch(keys, r.lowerEndpoint());
+          if (start < 0) start = -start - 1;
+          else if (r.lowerBoundType() == com.google.common.collect.BoundType.OPEN) start++;
+          for (int at = start; at < keys.length && r.contains(keys[at]); at++)
+            mark(id, keys[at], ranges, hidden, delta, result);
+        }
       }
     }
     if (!missing.isEmpty()) {
@@ -222,12 +229,24 @@ public final class Tombstones {
     if (result.liveFields().isEmpty()) return null;
     long appended = old.tombstones.stream().skip(1).mapToLong(f -> f.size).sum();
     long bytes = 4 + 20L * delta.values().stream().mapToInt(v -> v.asRanges().size()).sum();
-    if (!old.tombstones.isEmpty() && appended + bytes > old.tombstones.get(0).size) {
-      load(old).forEach((i, r) -> delta.computeIfAbsent(i, k -> TreeRangeSet.create()).addAll(r));
-      result.tombstones.clear();
-    }
-    result.tombstones.add(
-        store.stage(version, "tombstone", path -> write(Files.newOutputStream(path), delta)));
+    Map<Integer, RangeSet<Long>> combined = new HashMap<>(hidden);
+    delta.forEach(
+        (id, changes) -> {
+          RangeSet<Long> prior = hidden.get(id);
+          RangeSet<Long> merged =
+              prior == null ? TreeRangeSet.create() : TreeRangeSet.create(prior);
+          merged.addAll(changes);
+          combined.put(id, merged);
+        });
+    boolean snapshot = !old.tombstones.isEmpty() && appended + bytes > old.tombstones.get(0).size;
+    if (snapshot) result.tombstones.clear();
+    FileRef ref =
+        store.stage(
+            version,
+            "tombstone",
+            path -> write(Files.newOutputStream(path), snapshot ? combined : delta));
+    result.tombstones.add(ref);
+    cache.put(ref.name, combined);
     return result;
   }
 }
