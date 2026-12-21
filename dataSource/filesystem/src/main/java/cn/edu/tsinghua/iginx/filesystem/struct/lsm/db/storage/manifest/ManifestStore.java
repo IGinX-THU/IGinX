@@ -24,11 +24,13 @@ import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.Manifest.
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.*;
 import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import java.util.zip.CRC32;
+import java.util.zip.CheckedOutputStream;
 import org.slf4j.LoggerFactory;
 
 /**
@@ -41,6 +43,7 @@ public final class ManifestStore {
   private static final String PREVIOUS = "MANIFEST.previous", LAYOUT = "LAYOUT";
   private static final String FILE = "table[0-9]{19}/[a-f0-9-]+\\.(parquet|arrow|tombstone)";
   private static final byte[] MAGIC = "IGinX FileLsm 1\n".getBytes(StandardCharsets.US_ASCII);
+  private static final java.util.regex.Pattern SEGMENT_PATH = java.util.regex.Pattern.compile(FILE);
   private final Path root;
   private cn.edu.tsinghua.iginx.auth.FilePermissionManager.Checker readAccess;
 
@@ -92,6 +95,15 @@ public final class ManifestStore {
   }
 
   private Manifest previous;
+  private byte[] mountedManifest;
+
+  /** A read-only view is reusable only while the same complete generation is installed. */
+  public boolean isCurrent() throws IOException {
+    return mountedManifest != null
+        && !Files.isSymbolicLink(root)
+        && Arrays.equals(MAGIC, readMetadata(LAYOUT))
+        && Arrays.equals(mountedManifest, readMetadata(CURRENT));
+  }
 
   public enum Stage {
     WRITE,
@@ -105,7 +117,7 @@ public final class ManifestStore {
   }
 
   public interface Writer {
-    void write(Path file) throws IOException;
+    void write(OutputStream stream) throws IOException;
   }
 
   public ManifestStore(Path path, Faults faults) {
@@ -114,7 +126,7 @@ public final class ManifestStore {
   }
 
   public Path path(FileRef ref) throws IOException {
-    if (ref == null || ref.name == null || !ref.name.matches(FILE))
+    if (ref == null || ref.name == null || !SEGMENT_PATH.matcher(ref.name).matches())
       throw new IOException("Invalid segment path in " + root);
     Path path = root.resolve(ref.name);
     if (Files.isSymbolicLink(path.getParent())
@@ -155,7 +167,8 @@ public final class ManifestStore {
     if (!Arrays.equals(readMetadata(LAYOUT), MAGIC))
       throw new IOException("Unsupported FileLsm layout at " + root);
     try {
-      Manifest manifest = decode(readMetadata(CURRENT));
+      byte[] encoded = readMetadata(CURRENT);
+      Manifest manifest = decode(encoded);
       if (manifest.layout != 1
           || !root.getFileName().toString().equals(manifest.unit)
           || manifest.sequence < 0
@@ -181,6 +194,7 @@ public final class ManifestStore {
       }
       if (expected != null && Files.exists(root.resolve(PREVIOUS)))
         previous = decode(readMetadata(PREVIOUS));
+      if (expected == null) mountedManifest = encoded;
       return manifest;
     } catch (IOException | RuntimeException e) {
       throw new IOException("Cannot open FileLsm unit " + root + ": " + e.getMessage(), e);
@@ -237,27 +251,40 @@ public final class ManifestStore {
     if (Files.isSymbolicLink(dir)) throw new IOException("Refusing linked table " + dir);
     Files.createDirectories(dir);
     String name = table + "/" + UUID.randomUUID() + "." + suffix;
-    Path temp = Files.createTempFile(dir, "segment-", ".tmp");
+    Path temp = dir.resolve("segment-" + UUID.randomUUID() + ".tmp");
+    boolean created = false;
     try {
-      faults.check(Stage.WRITE);
-      writer.write(temp);
-      faults.check(Stage.SYNC);
-      force(temp);
-      FileRef ref = new FileRef(name, Files.size(temp), checksum(temp));
+      FileRef ref;
+      try (FileChannel channel =
+          FileChannel.open(temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+        created = true;
+        faults.check(Stage.WRITE);
+        CRC32 crc = new CRC32();
+        // Format writers may close their stream. The store alone owns the descriptor
+        // and must still sync it before the rename, even when a writer calls close.
+        OutputStream output =
+            new BufferedOutputStream(
+                new CheckedOutputStream(Channels.newOutputStream(channel), crc), 32768) {
+              @Override
+              public void close() throws IOException {
+                flush();
+              }
+            };
+        writer.write(output);
+        output.flush();
+        faults.check(Stage.SYNC);
+        channel.force(true);
+        ref = new FileRef(name, channel.position(), crc.getValue());
+      }
       if (ref.size == 0) throw new IOException("Empty segment " + name);
       faults.check(Stage.RENAME);
       Files.move(temp, root.resolve(name), StandardCopyOption.ATOMIC_MOVE);
+      created = false;
       staged.add(name);
       forceDirectory(dir);
       return ref;
     } finally {
-      Files.deleteIfExists(temp);
-    }
-  }
-
-  private static void force(Path file) throws IOException {
-    try (FileChannel c = FileChannel.open(file, StandardOpenOption.WRITE)) {
-      c.force(true);
+      if (created) Files.deleteIfExists(temp);
     }
   }
 
@@ -270,10 +297,16 @@ public final class ManifestStore {
   }
 
   private void writeAtomic(String name, byte[] data, boolean commit) throws IOException {
-    Path temp = Files.createTempFile(root, "manifest-", ".tmp");
+    Path temp = root.resolve("manifest-" + UUID.randomUUID() + ".tmp");
+    boolean created = false;
     try {
-      Files.write(temp, data);
-      force(temp);
+      try (FileChannel out =
+          FileChannel.open(temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+        created = true;
+        ByteBuffer buffer = ByteBuffer.wrap(data);
+        while (buffer.hasRemaining()) out.write(buffer);
+        out.force(true);
+      }
       if (commit) {
         faults.check(Stage.PUBLISH);
         publishing = true;
@@ -283,9 +316,10 @@ public final class ManifestStore {
           root.resolve(name),
           StandardCopyOption.ATOMIC_MOVE,
           StandardCopyOption.REPLACE_EXISTING);
+      created = false;
       forceDirectory(root);
     } finally {
-      Files.deleteIfExists(temp);
+      if (created) Files.deleteIfExists(temp);
     }
   }
 
@@ -339,7 +373,7 @@ public final class ManifestStore {
     garbage.removeIf(
         name -> {
           try {
-            if (!name.matches(FILE)) return false;
+            if (!SEGMENT_PATH.matcher(name).matches()) return false;
             Path file = root.resolve(name);
             if (Files.isSymbolicLink(file.getParent())) return false;
             Files.deleteIfExists(file);

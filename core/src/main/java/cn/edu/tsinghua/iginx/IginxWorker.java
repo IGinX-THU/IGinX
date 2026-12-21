@@ -653,7 +653,8 @@ public class IginxWorker implements IService.Iface {
     // update meta info: reject immutable params (single source of truth from Constants)
     List<String> disallowed =
         newParams.keySet().stream()
-            .filter(k -> Constants.ALTER_ENGINE_IMMUTABLE_PARAMS.contains(k.toLowerCase()))
+            .filter(
+                k -> Constants.ALTER_ENGINE_IMMUTABLE_PARAMS.contains(k.toLowerCase(Locale.ROOT)))
             .sorted()
             .collect(Collectors.toList());
     if (!disallowed.isEmpty()) {
@@ -665,6 +666,17 @@ public class IginxWorker implements IService.Iface {
       return status;
     }
     if (isEmbeddedStorageEngine(targetMeta.getStorageEngine())) {
+      List<String> added =
+          newParams.keySet().stream()
+              .filter(name -> !targetMeta.getExtraParams().containsKey(name))
+              .sorted()
+              .collect(Collectors.toList());
+      if (!added.isEmpty()) {
+        status.setCode(RpcUtils.FAILURE.code);
+        status.setMessage(
+            "New filesystem options cannot be added by ALTER: " + String.join(", ", added));
+        return status;
+      }
       Map<String, String> candidate = new HashMap<>(targetMeta.getExtraParams());
       candidate.putAll(newParams);
       candidate.put(Constants.HAS_DATA, "true");

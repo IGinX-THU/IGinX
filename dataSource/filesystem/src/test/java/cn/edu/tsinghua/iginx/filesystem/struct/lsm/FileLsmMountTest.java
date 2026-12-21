@@ -249,4 +249,34 @@ public class FileLsmMountTest {
             () -> new cn.edu.tsinghua.iginx.filesystem.FileSystemStorage(meta));
     assertTrue(error.getMessage(), error.getMessage().contains("FileTree"));
   }
+
+  @Test
+  public void closedSnapshotsRefreshTogetherAndKeepExistingScans() throws Exception {
+    create("one", "PARQUET", 0);
+    try (StorageService fs = mount("FileLsm", "");
+        RowStream pinned = fs.query(DUMMY, ALL, null)) {
+      create("two", "ARROW", 100);
+      try (RowStream rows = fs.query(DUMMY, ALL, null)) {
+        assertEquals(2, rows.getHeader().getFieldSize());
+        assertTrue(rows.hasNext());
+      }
+      try (RowStream counts =
+          fs.query(DUMMY, ALL, cn.edu.tsinghua.iginx.thrift.AggregateType.COUNT)) {
+        assertArrayEquals(new Object[] {3L, 3L}, counts.next().getValues());
+      }
+      assertEquals(1, pinned.getHeader().getFieldSize());
+      assertEquals(10L, pinned.next().getKey());
+      try (FileLsmManager writer =
+          new FileLsmManager(root.resolve("iginx_one"), new FileLsmConfig(ConfigFactory.empty()))) {
+        writer.delete(ALL);
+      }
+      try (RowStream rows = fs.query(DUMMY, ALL, null)) {
+        assertEquals(1, rows.getHeader().getFieldSize());
+        assertEquals(110L, rows.next().getValues()[0]);
+      }
+      assertEquals(30L, pinned.next().getKey());
+      Files.write(root.resolve("iginx_two/MANIFEST"), new byte[] {0});
+      assertThrows(FileSystemException.class, () -> fs.query(DUMMY, ALL, null));
+    }
+  }
 }

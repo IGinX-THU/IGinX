@@ -20,11 +20,13 @@
 package cn.edu.tsinghua.iginx.filesystem.struct.lsm.db;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.filesystem.common.Filters;
 import cn.edu.tsinghua.iginx.filesystem.common.RowStreams;
+import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.io.IOException;
 import java.util.*;
 
@@ -33,6 +35,25 @@ import java.util.*;
  * cell supersedes the older value for that tagged field.
  */
 public final class ScanExecutor implements RowStream {
+  public static RowStream count(RowStream source) throws IOException {
+    try (RowStream rows = source) {
+      List<Field> fields = new ArrayList<>();
+      for (Field field : rows.getHeader().getFields())
+        fields.add(new Field("count(" + field.getName() + ")", DataType.LONG, field.getTags()));
+      Object[] counts = new Object[fields.size()];
+      Arrays.fill(counts, 0L);
+      while (rows.hasNext()) {
+        Object[] values = rows.next().getValues();
+        for (int i = 0; i < values.length; i++)
+          if (values[i] != null) counts[i] = (Long) counts[i] + 1;
+      }
+      Header header = new Header(fields);
+      return new Table(header, Collections.singletonList(new Row(header, counts)));
+    } catch (PhysicalException e) {
+      throw new IOException(e);
+    }
+  }
+
   public interface Opener {
     RowStream open() throws IOException;
   }

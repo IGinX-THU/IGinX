@@ -29,6 +29,7 @@ import cn.edu.tsinghua.iginx.filesystem.struct.FileManager;
 import cn.edu.tsinghua.iginx.filesystem.struct.FileStructure;
 import cn.edu.tsinghua.iginx.filesystem.struct.FileStructureManager;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsm;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsmLibrary;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.external.FileTree;
 import cn.edu.tsinghua.iginx.filesystem.struct.units.UnitsMerger;
 import cn.edu.tsinghua.iginx.filesystem.thrift.DataBoundary;
@@ -136,9 +137,7 @@ public class StorageService implements Service {
         if (FileLsm.NAME.equals(dummyConfig.getStruct())) {
           Path root = Paths.get(dummyConfig.getRoot());
           if (!Files.isDirectory(root)) throw new IOException("Missing FileLsm library " + root);
-          Map<DataUnit, FileManager> snapshot = getNamedDummyUnits();
-          if (snapshot.isEmpty()) throw new IOException("No FileLsm units in " + root);
-          mergedDummyManager = new UnitsMerger(() -> snapshot);
+          mergedDummyManager = new FileLsmLibrary(root);
         } else {
           mergedDummyManager = new UnitsMerger(this::getNamedDummyUnits);
         }
@@ -256,6 +255,8 @@ public class StorageService implements Service {
       throws FileSystemException {
     if (unit.isDummy()) {
       try {
+        if (dummyConfig != null && FileLsm.NAME.equals(dummyConfig.getStruct()))
+          return getOrCreateManager(unit).getBoundary(prefix);
         if (dummyBoundary == null || !Objects.equals(prefix, lastPrefix))
           synchronized (this) {
             FileManager manager = getOrCreateManager(unit);

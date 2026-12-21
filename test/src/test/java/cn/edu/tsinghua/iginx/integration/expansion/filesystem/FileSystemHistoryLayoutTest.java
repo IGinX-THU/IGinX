@@ -89,6 +89,31 @@ public class FileSystemHistoryLayoutTest {
         assertFalse(rows.hasNext());
       }
     }
+    if ("FileLsm".equals(layout.structure())) {
+      try (StorageService liveView = new StorageService(null, config)) {
+        FileSystemHistoryDataGenerator.clearManagedHistory(root, layout);
+        try (RowStream empty =
+            liveView.query(new DataUnit(true), new DataTarget(null, null, null), null)) {
+          assertFalse(empty.hasNext());
+        }
+        FileSystemHistoryDataGenerator.write(
+            root,
+            layout,
+            Arrays.asList("x.a", "x.b"),
+            Arrays.asList(DataType.LONG, DataType.LONG),
+            keys,
+            values);
+        try (RowStream updated =
+            liveView.query(new DataUnit(true), new DataTarget(null, null, null), null)) {
+          for (long k : keys) {
+            Row row = updated.next();
+            assertEquals(k, row.getKey());
+            assertEquals(100L + k, row.getValue("x.b"));
+          }
+          assertFalse(updated.hasNext());
+        }
+      }
+    }
     FileSystemHistoryDataGenerator.clearHistoryDirectory(root);
     assertFalse(Files.exists(root));
     assertArrayEquals(new byte[] {1, 2, 3}, Files.readAllBytes(live));

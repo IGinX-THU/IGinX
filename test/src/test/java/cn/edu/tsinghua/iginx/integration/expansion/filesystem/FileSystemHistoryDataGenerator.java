@@ -162,7 +162,30 @@ public class FileSystemHistoryDataGenerator extends BaseHistoryDataGenerator {
   public void clearHistoryDataForGivenPort(int port) {
     // The writable iginx_* sibling belongs to a running server. In particular its LOCK
     // and MANIFEST must survive the transition from expansion tests to the normal suite.
-    clearHistoryDirectory(Paths.get(PORT_TO_ROOT.get(port)));
+    Path history = Paths.get(PORT_TO_ROOT.get(port));
+    if (FileLsm.NAME.equals(layout().structure()) && Files.exists(history)) {
+      // Between normal ITs, publish a valid empty generation for the still-mounted archive.
+      // No SQL session may see a missing MANIFEST or a half-removed snapshot.
+      clearManagedHistory(history, layout());
+    } else {
+      clearHistoryDirectory(history);
+    }
+  }
+
+  static void clearManagedHistory(Path history, Layout layout) {
+    FileLsm structure = new FileLsm();
+    for (int i = 1; i <= (layout == Layout.MIXED ? 2 : 1); i++) {
+      Path unit = history.resolve("iginx_test000" + i);
+      if (!Files.exists(unit)) continue;
+      String format = layout == Layout.ARROW || i == 2 ? "ARROW" : "PARQUET";
+      try (Closeable shared =
+              structure.newShared(ConfigFactory.parseString("db.storage.fileFormat=" + format));
+          FileManager writer = structure.newWriter(unit, shared)) {
+        writer.delete(new cn.edu.tsinghua.iginx.filesystem.struct.DataTarget(null, null, null));
+      } catch (IOException e) {
+        throw new AssertionError("Cannot clear " + unit, e);
+      }
+    }
   }
 
   static void clearHistoryDirectory(Path history) {

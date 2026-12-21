@@ -31,6 +31,8 @@ import cn.edu.tsinghua.iginx.utils.ByteUtils;
 import com.typesafe.config.ConfigFactory;
 import java.io.Closeable;
 import java.nio.file.*;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
@@ -102,6 +104,44 @@ public class FileLsmHistoryIT {
     throw new AssertionError(sql + " expected rows=" + count + " got " + result);
   }
 
+  private static void restrict(Path root, Map<Path, Set<PosixFilePermission>> permissions)
+      throws Exception {
+    if (!Files.getFileStore(root).supportsFileAttributeView("posix")) return;
+    try (Stream<Path> files = Files.walk(root)) {
+      for (Path file : (Iterable<Path>) files::iterator) {
+        permissions.put(file, Files.getPosixFilePermissions(file));
+        Files.setPosixFilePermissions(
+            file,
+            PosixFilePermissions.fromString(Files.isDirectory(file) ? "r-x------" : "r--------"));
+      }
+    }
+  }
+
+  private static void assertLayoutIsImmutable(SecurityTestEnvironment.Node owner, int port)
+      throws Exception {
+    GetClusterInfoResp cluster =
+        owner.admin.client.getClusterInfo(new GetClusterInfoReq(owner.admin.id));
+    ok(cluster.status);
+    StorageEngineInfo mounted =
+        cluster.storageEngineInfos.stream()
+            .filter(e -> e.port == port)
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("No mounted history at " + port));
+    for (String setting :
+        Arrays.asList(
+            "dummy.struct 'FileTree'",
+            "data.struct 'LegacyParquet'",
+            "data.config.db.storage.fileFormat 'ARROW'",
+            "dummy.config.dot '_'",
+            "dummy.config.formats.RawChunk.pageSize '8'",
+            "dummy.config.chunk_size_in_bytes '2'")) {
+      ExecuteSqlResp change =
+          owner.admin.sql("ALTER STORAGEENGINE " + mounted.id + " OPTIONS (" + setting + ");");
+      assertNotEquals(setting, 200, change.status.code);
+      assertTrue(change.status.toString(), change.status.message.contains("cannot be"));
+    }
+  }
+
   @Test(timeout = 300000)
   public void addQueryRemoveRemountAndRejectBrokenUnits() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
@@ -127,40 +167,48 @@ public class FileLsmHistoryIT {
                 + "', dummy.struct 'FileLsm', schema_prefix 'history', has_data 'true', is_read_only 'true'));";
         String remove =
             "REMOVE STORAGEENGINE (\"127.0.0.1\", " + port + ", \"history\", \"\") FOR ALL;";
-        for (int pass = 0; pass < 2; pass++) {
-          owner.admin.execute(add);
-          ClusterTestFixture.waitForCluster(other, 2, 3);
-          ExecuteSqlResp rows = awaitRows(other.admin, SELECT, 3);
-          assertArrayEquals(
-              new long[] {10, 30, 40},
-              ByteUtils.getLongArrayFromByteBuffer(rows.queryDataSet.keys));
-          List<List<Object>> data = values(rows);
-          int x = rows.paths.indexOf("history.a.x");
-          int raw = rows.paths.indexOf("history.a.raw");
-          assertTrue(rows.paths.toString(), x >= 0 && raw >= 0);
-          for (int i = 0; i < 3; i++) {
-            long key = new long[] {10, 31, 40}[i];
-            assertEquals(key, data.get(i).get(x));
-            if (layout.equals("MIXED"))
-              assertEquals(key + 100, data.get(i).get(rows.paths.indexOf("history.a.y")));
+        Map<Path, Set<PosixFilePermission>> permissions = new LinkedHashMap<>();
+        try {
+          restrict(root, permissions);
+          for (int pass = 0; pass < 2; pass++) {
+            owner.admin.execute(add);
+            ClusterTestFixture.waitForCluster(other, 2, 3);
+            assertLayoutIsImmutable(owner, port);
+            ExecuteSqlResp rows = awaitRows(other.admin, SELECT, 3);
+            assertArrayEquals(
+                new long[] {10, 30, 40},
+                ByteUtils.getLongArrayFromByteBuffer(rows.queryDataSet.keys));
+            List<List<Object>> data = values(rows);
+            int x = rows.paths.indexOf("history.a.x");
+            int raw = rows.paths.indexOf("history.a.raw");
+            assertTrue(rows.paths.toString(), x >= 0 && raw >= 0);
+            for (int i = 0; i < 3; i++) {
+              long key = new long[] {10, 31, 40}[i];
+              assertEquals(key, data.get(i).get(x));
+              if (layout.equals("MIXED"))
+                assertEquals(key + 100, data.get(i).get(rows.paths.indexOf("history.a.y")));
+            }
+            assertArrayEquals(new byte[0], (byte[]) data.get(0).get(raw));
+            assertArrayEquals(RAW, (byte[]) data.get(1).get(raw));
+            assertNull(data.get(2).get(raw));
+            assertTrue(other.admin.execute("SHOW COLUMNS;").paths.contains("history.a.x"));
+            assertEquals(
+                31L,
+                values(other.admin.execute("SELECT x FROM history.a WHERE x > 10 AND key < 40;"))
+                    .get(0)
+                    .get(0));
+            assertEquals(
+                3L, values(other.admin.execute("SELECT COUNT(x) FROM history.a;")).get(0).get(0));
+            owner.admin.execute(remove);
+            ClusterTestFixture.waitForCluster(other, 2, 2);
+            Map<Path, byte[]> after = contents(root);
+            assertEquals(before.keySet(), after.keySet());
+            for (Path p : before.keySet())
+              assertArrayEquals(p.toString(), before.get(p), after.get(p));
           }
-          assertArrayEquals(new byte[0], (byte[]) data.get(0).get(raw));
-          assertArrayEquals(RAW, (byte[]) data.get(1).get(raw));
-          assertNull(data.get(2).get(raw));
-          assertTrue(other.admin.execute("SHOW COLUMNS;").paths.contains("history.a.x"));
-          assertEquals(
-              31L,
-              values(other.admin.execute("SELECT x FROM history.a WHERE x > 10 AND key < 40;"))
-                  .get(0)
-                  .get(0));
-          assertEquals(
-              3L, values(other.admin.execute("SELECT COUNT(x) FROM history.a;")).get(0).get(0));
-          owner.admin.execute(remove);
-          ClusterTestFixture.waitForCluster(other, 2, 2);
-          Map<Path, byte[]> after = contents(root);
-          assertEquals(before.keySet(), after.keySet());
-          for (Path p : before.keySet())
-            assertArrayEquals(p.toString(), before.get(p), after.get(p));
+        } finally {
+          for (Map.Entry<Path, Set<PosixFilePermission>> entry : permissions.entrySet())
+            Files.setPosixFilePermissions(entry.getKey(), entry.getValue());
         }
         Path manifest =
             root.resolve(layout.equals("MIXED") ? "iginx_y" : "iginx_x").resolve("MANIFEST");

@@ -139,6 +139,19 @@ jobs:
               shell: bash -el {0}
               run: python .github/scripts/test/run_bounded.py --timeout 14400 --label dbce-normal-it --retry-downloads 2 -- mvn test -q -Dtest=${{ inputs.functest }} -DfailIfNoTests=false -P-format
 
+            - name: Require every applicable binary scenario
+              if: matrix.DB-name == 'FileSystem' && inputs.functest == 'BinaryMixedIT'
+              shell: python
+              run: |
+                  from pathlib import Path
+                  from xml.etree import ElementTree
+                  report, = Path("test/target/surefire-reports").glob("TEST-*.BinaryMixedIT.xml")
+                  cases = {case.get("name") for case in ElementTree.parse(report).iter("testcase") if all(case.find(t) is None for t in ("skipped", "failure", "error"))}
+                  required = {"testReadBack", "testFilter", "testAggregate", "testShowColumnsAndTags", "testDelete"}
+                  if required - cases:
+                      raise SystemExit(f"Missing successful binary tests: {required - cases}")
+                  print("FileSystem binary scenarios", sorted(cases))
+
             - name: Show IGinX log
               if: always()
               shell: bash

@@ -20,7 +20,6 @@
 package cn.edu.tsinghua.iginx.filesystem.struct.lsm.db;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
-import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.physical.storage.utils.TagKVUtils;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
@@ -210,8 +209,13 @@ public final class OneTierDB implements Closeable {
     if (!retained.empty()) version++;
   }
 
+  public boolean isCurrent() throws IOException {
+    return !closed && store.isCurrent();
+  }
+
   public void clearCache() {
     tombstones.clearCache();
+    io.clearCache();
   }
 
   private RowStream scan(DataTarget target) throws IOException {
@@ -261,22 +265,7 @@ public final class OneTierDB implements Closeable {
     if (aggregate == null) return scan(target);
     if (aggregate != AggregateType.COUNT)
       throw new IOException("Unsupported aggregate " + aggregate);
-    try (RowStream rows = scan(target)) {
-      List<Field> fields = new ArrayList<>();
-      for (Field field : rows.getHeader().getFields())
-        fields.add(new Field("count(" + field.getName() + ")", DataType.LONG, field.getTags()));
-      Object[] counts = new Object[fields.size()];
-      Arrays.fill(counts, 0L);
-      while (rows.hasNext()) {
-        Object[] values = rows.next().getValues();
-        for (int i = 0; i < values.length; i++)
-          if (values[i] != null) counts[i] = (Long) counts[i] + 1;
-      }
-      Header header = new Header(fields);
-      return new Table(header, Collections.singletonList(new Row(header, counts)));
-    } catch (PhysicalException e) {
-      throw new IOException(e);
-    }
+    return ScanExecutor.count(scan(target));
   }
 
   public DataBoundary boundary(String prefix) throws IOException {

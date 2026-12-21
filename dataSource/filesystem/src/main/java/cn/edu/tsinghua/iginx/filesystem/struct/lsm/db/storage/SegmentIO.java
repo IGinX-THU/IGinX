@@ -20,9 +20,12 @@
 package cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.KeyFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.filesystem.common.*;
 import cn.edu.tsinghua.iginx.filesystem.format.arrow.ArrowFormatRowStream;
 import cn.edu.tsinghua.iginx.filesystem.format.parquet.*;
@@ -30,10 +33,12 @@ import cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsmConfig.Format;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.buffer.ArrowFields;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.Manifest.*;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.ManifestStore;
+import cn.edu.tsinghua.iginx.thrift.DataType;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import java.io.*;
-import java.nio.channels.FileChannel;
+import java.nio.channels.Channels;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.*;
 import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.*;
@@ -44,6 +49,72 @@ import shaded.iginx.org.apache.parquet.schema.MessageType;
 public final class SegmentIO {
   private final ManifestStore store;
   private final Format format;
+  // Immutable small fixed-width projections, before applying version-specific deletions.
+  private final Cache<String, Projection> points =
+      Caffeine.newBuilder()
+          .maximumWeight(4L << 20)
+          .weigher((String path, Projection data) -> 384 + 48 * data.keys.length)
+          .build();
+
+  private static final class Projection {
+    final long[] keys;
+    final Object[] values;
+
+    Projection(int rows, RowStream source) throws IOException {
+      keys = new long[rows];
+      values = new Object[rows];
+      try (RowStream input = source) {
+        for (int i = 0; i < rows; i++) {
+          if (Thread.currentThread().isInterrupted())
+            throw new InterruptedIOException("Read interrupted");
+          if (!input.hasNext()) throw new IOException("Truncated segment projection");
+          Row row = input.next();
+          keys[i] = row.getKey();
+          if (i > 0 && keys[i] <= keys[i - 1]) throw new IOException("Invalid segment key order");
+          values[i] = row.getValues()[0];
+        }
+        if (input.hasNext()) throw new IOException("Unexpected rows after segment projection");
+      } catch (PhysicalException e) {
+        throw new IOException(e);
+      }
+    }
+
+    RowStream rows(Header header, KeyFilter point) {
+      if (point != null) {
+        int index = Arrays.binarySearch(keys, point.getValue());
+        if (index < 0) return RowStreams.empty(header);
+        // The tombstone layer may null a returned cell. Never expose the cached array.
+        Row row = new Row(header, keys[index], new Object[] {values[index]});
+        return new Table(header, Collections.singletonList(row));
+      }
+      return new FileSystemRowStream() {
+        private int i;
+
+        @Override
+        public Header getHeader() {
+          return header;
+        }
+
+        @Override
+        public boolean hasNext() {
+          return i < keys.length;
+        }
+
+        @Override
+        public Row next() {
+          if (!hasNext()) throw new NoSuchElementException();
+          return new Row(header, keys[i], new Object[] {values[i++]});
+        }
+
+        @Override
+        public void close() {}
+      };
+    }
+  }
+
+  public void clearCache() {
+    points.invalidateAll();
+  }
 
   public SegmentIO(ManifestStore store, Format format) {
     this.store = store;
@@ -89,11 +160,12 @@ public final class SegmentIO {
     return row;
   }
 
-  private static void writeParquet(Path path, List<Field> fields, RowStream input, Segment segment)
+  private static void writeParquet(
+      OutputStream output, List<Field> fields, RowStream input, Segment segment)
       throws IOException, PhysicalException {
     MessageType schema = ProjectUtils.toMessageType(new Header(Field.KEY, fields));
     try (IParquetWriter writer =
-        IParquetWriter.builder(path, schema)
+        new IParquetWriter.Builder(new SegmentOutput(output), schema)
             .withCompressionCodec("UNCOMPRESSED")
             .withRowGroupSize(512 * 1024)
             .withMaxPaddingSize(0)
@@ -102,15 +174,15 @@ public final class SegmentIO {
     }
   }
 
-  private static void writeArrow(Path path, List<Field> fields, RowStream input, Segment segment)
+  private static void writeArrow(
+      OutputStream output, List<Field> fields, RowStream input, Segment segment)
       throws IOException, PhysicalException {
     List<org.apache.arrow.vector.types.pojo.Field> schema = new ArrayList<>();
     schema.add(ArrowFields.KEY);
     schema.addAll(ArrowFields.of(fields));
     try (RootAllocator allocator = new RootAllocator(256L << 20);
         VectorSchemaRoot root = VectorSchemaRoot.create(new Schema(schema), allocator);
-        FileChannel channel = FileChannel.open(path, StandardOpenOption.WRITE);
-        ArrowFileWriter writer = new ArrowFileWriter(root, null, channel)) {
+        ArrowFileWriter writer = new ArrowFileWriter(root, null, Channels.newChannel(output))) {
       writer.start();
       while (input.hasNext()) {
         root.allocateNew();
@@ -169,6 +241,25 @@ public final class SegmentIO {
     if (format == Format.ARROW)
       return new ArrowFormatRowStream(
           file, header, names, Constants.KEY, Filters.toRangeSet(keyFilter), s.batches);
+    boolean point = keyFilter instanceof KeyFilter && ((KeyFilter) keyFilter).getOp() == Op.E;
+    if ((point || Filters.isTrue(keyFilter))
+        && fields.size() == 1
+        && fields.get(0).getType() != DataType.BINARY
+        && s.rows <= 4096
+        && s.data.size <= 131072) {
+      String key = s.data.name + ":" + names.get(0);
+      Projection cached = points.getIfPresent(key);
+      if (cached == null) {
+        cached = new Projection((int) s.rows, readParquet(file, header, names, null));
+        points.put(key, cached);
+      }
+      return cached.rows(header, point ? (KeyFilter) keyFilter : null);
+    }
+    return readParquet(file, header, names, keyFilter);
+  }
+
+  private RowStream readParquet(Path file, Header header, List<String> names, Filter keyFilter)
+      throws IOException {
     IParquetReader.Builder builder = IParquetReader.builder(file).project(new HashSet<>(names));
     if (!Filters.isTrue(keyFilter)) builder.filter(keyFilter);
     IParquetReader reader = builder.build();
@@ -196,7 +287,7 @@ public final class SegmentIO {
       @Override
       public Row next() throws FileSystemException {
         if (!hasNext()) throw new NoSuchElementException();
-        Object[] cells = new Object[fields.size()];
+        Object[] cells = new Object[names.size()];
         Long key = null;
         for (Map.Entry<Integer, Object> e : pending) {
           int output = mapping[e.getKey()];

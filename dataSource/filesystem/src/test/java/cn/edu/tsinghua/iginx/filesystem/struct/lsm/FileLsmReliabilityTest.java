@@ -244,4 +244,24 @@ public class FileLsmReliabilityTest {
       pool.shutdownNow();
     }
   }
+
+  @Test
+  public void projectedPointLookupUsesSnapshotSpecificDeletes() throws Exception {
+    DataTarget target =
+        new DataTarget(new KeyFilter(Op.E, 20L), Collections.singletonList("a.x"), null);
+    try (OneTierDB db = open()) {
+      db.insert(data(10L, 20L, 40L));
+      assertEquals(Collections.singletonList(20L), keys(db.query(target, null)));
+      RowStream pinned = db.query(target, null);
+      db.delete(target);
+      assertTrue(keys(db.query(target, null)).isEmpty());
+      assertEquals(Collections.singletonList(20L), keys(pinned));
+      assertEquals(Collections.singletonList(20L), keys(db.query(at(20), null)));
+      db.clearCache();
+      assertTrue(keys(db.query(target, null)).isEmpty());
+      db.insert(data(20L));
+      assertEquals(Collections.singletonList(20L), keys(db.query(target, null)));
+      assertTrue(keys(db.query(target.withFilter(new KeyFilter(Op.E, 30L)), null)).isEmpty());
+    }
+  }
 }

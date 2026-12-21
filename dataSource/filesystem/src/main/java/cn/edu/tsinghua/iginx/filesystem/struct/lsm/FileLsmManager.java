@@ -30,7 +30,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 
 public class FileLsmManager implements FileManager {
-  private final OneTierDB db;
+  final OneTierDB db;
 
   FileLsmManager(Path path, FileLsmConfig config) throws IOException {
     db = new OneTierDB(path, config, stage -> {});

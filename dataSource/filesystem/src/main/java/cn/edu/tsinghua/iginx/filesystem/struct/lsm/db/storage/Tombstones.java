@@ -241,10 +241,7 @@ public final class Tombstones {
     boolean snapshot = !old.tombstones.isEmpty() && appended + bytes > old.tombstones.get(0).size;
     if (snapshot) result.tombstones.clear();
     FileRef ref =
-        store.stage(
-            version,
-            "tombstone",
-            path -> write(Files.newOutputStream(path), snapshot ? combined : delta));
+        store.stage(version, "tombstone", stream -> write(stream, snapshot ? combined : delta));
     result.tombstones.add(ref);
     cache.put(ref.name, combined);
     return result;
