@@ -39,15 +39,16 @@ import io.etcd.jetcd.kv.GetResponse;
 import io.etcd.jetcd.lease.LeaseKeepAliveResponse;
 import io.etcd.jetcd.options.GetOption;
 import io.etcd.jetcd.options.PutOption;
-import io.etcd.jetcd.options.WatchOption;
 import io.etcd.jetcd.watch.WatchEvent;
-import io.etcd.jetcd.watch.WatchResponse;
 import io.grpc.stub.StreamObserver;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -89,24 +90,33 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   private Client client;
 
-  private Watch.Watcher iginxWatcher;
+  /** Re-creates failed watches (see {@link EtcdPrefixWatch}). */
+  private final ScheduledExecutorService watchScheduler =
+      Executors.newSingleThreadScheduledExecutor(
+          r -> {
+            Thread thread = new Thread(r, "etcd-meta-watch");
+            thread.setDaemon(true);
+            return thread;
+          });
+
+  private EtcdPrefixWatch iginxWatcher;
   private IginxChangeHook iginxChangeHook = null;
   private long iginxLease = -1L;
   private long iginxConnectionLease = -1L;
-  private Watch.Watcher storageWatcher;
+  private EtcdPrefixWatch storageWatcher;
   private StorageChangeHook storageChangeHook = null;
   private long storageLease = -1L;
   private long storageConnectionLease = -1L;
-  private Watch.Watcher storageUnitWatcher;
+  private EtcdPrefixWatch storageUnitWatcher;
   private StorageUnitChangeHook storageUnitChangeHook = null;
   private long storageUnitLease = -1L;
-  private Watch.Watcher fragmentWatcher;
+  private EtcdPrefixWatch fragmentWatcher;
   private FragmentChangeHook fragmentChangeHook = null;
   private long fragmentLease = -1L;
-  private Watch.Watcher userWatcher;
+  private EtcdPrefixWatch userWatcher;
   private UserChangeHook userChangeHook = null;
   private long userLease = -1L;
-  private Watch.Watcher pyFunctionWatcher;
+  private EtcdPrefixWatch pyFunctionWatcher;
   private PyFunctionChangeHook pyFunctionChangeHook = null;
   private TransformJobChangeHook transformJobChangeHook = null;
   private long pyFunctionLease = -1L;
@@ -119,13 +129,13 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   private long timeseriesHeatCounterLease = -1L;
 
-  private Watch.Watcher reshardStatusWatcher;
+  private EtcdPrefixWatch reshardStatusWatcher;
   private ReshardStatusChangeHook reshardStatusChangeHook = null;
   private long reshardStatusLease = -1L;
-  private Watch.Watcher reshardCounterWatcher;
+  private EtcdPrefixWatch reshardCounterWatcher;
   private ReshardCounterChangeHook reshardCounterChangeHook = null;
   private long reshardCounterLease = -1L;
-  private Watch.Watcher maxActiveEndTimeStatisticsWatcher;
+  private EtcdPrefixWatch maxActiveEndTimeStatisticsWatcher;
   private MaxActiveEndKeyStatisticsChangeHook maxActiveEndKeyStatisticsChangeHook = null;
   private long maxActiveEndTimeStatisticsLease = -1L;
 
@@ -140,6 +150,10 @@ public class ETCDMetaStorage implements IMetaStorage {
   }
 
   public ETCDMetaStorage() {
+    this(createClient());
+  }
+
+  private static Client createClient() {
     io.etcd.jetcd.ClientBuilder builder =
         Client.builder()
             .endpoints(ConfigDescriptor.getInstance().getConfig().getEtcdEndpoints().split(","));
@@ -153,426 +167,272 @@ public class ETCDMetaStorage implements IMetaStorage {
               ByteSequence.from(
                   security.get("etcd.password"), java.nio.charset.StandardCharsets.UTF_8));
     }
-    client = builder.build();
+    return builder.build();
+  }
+
+  /** Uses the given client; the instance closes it in {@link #close()}. */
+  ETCDMetaStorage(Client client) {
+    this.client = client;
 
     // 注册 iginx 的监听
     this.iginxWatcher =
-        client
-            .getWatchClient()
-            .watch(
-                ByteSequence.from(IGINX_INFO_NODE_PREFIX.getBytes()),
-                WatchOption.newBuilder()
-                    .withPrefix(ByteSequence.from(IGINX_INFO_NODE_PREFIX.getBytes()))
-                    .withPrevKV(true)
-                    .build(),
-                new Watch.Listener() {
-                  @Override
-                  public void onNext(WatchResponse watchResponse) {
-                    if (ETCDMetaStorage.this.iginxChangeHook == null) {
-                      return;
-                    }
-                    for (WatchEvent event : watchResponse.getEvents()) {
-                      IginxMeta iginx;
-                      switch (event.getEventType()) {
-                        case PUT:
-                          iginx =
-                              JsonUtils.fromJson(
-                                  event.getKeyValue().getValue().getBytes(), IginxMeta.class);
-                          LOGGER.info(
-                              "new iginx comes to cluster: id = {} ,ip = {} , port = {}",
-                              iginx.getId(),
-                              iginx.getIp(),
-                              iginx.getPort());
-                          ETCDMetaStorage.this.iginxChangeHook.onChange(iginx.getId(), iginx);
-                          break;
-                        case DELETE:
-                          iginx =
-                              JsonUtils.fromJson(
-                                  event.getPrevKV().getValue().getBytes(), IginxMeta.class);
-                          LOGGER.info(
-                              "iginx leave from cluster: id = {} ,ip = {} , port = {}",
-                              iginx.getId(),
-                              iginx.getIp(),
-                              iginx.getPort());
-                          iginxChangeHook.onChange(iginx.getId(), null);
-                          break;
-                        default:
-                          LOGGER.error("unexpected watchEvent: {}", event.getEventType());
-                          break;
-                      }
-                    }
-                  }
-
-                  @Override
-                  public void onError(Throwable throwable) {}
-
-                  @Override
-                  public void onCompleted() {}
-                });
+        watchPrefix(
+            IGINX_INFO_NODE_PREFIX,
+            event -> {
+              if (ETCDMetaStorage.this.iginxChangeHook == null) {
+                return;
+              }
+              IginxMeta iginx;
+              switch (event.getEventType()) {
+                case PUT:
+                  iginx =
+                      JsonUtils.fromJson(
+                          event.getKeyValue().getValue().getBytes(), IginxMeta.class);
+                  LOGGER.info(
+                      "new iginx comes to cluster: id = {} ,ip = {} , port = {}",
+                      iginx.getId(),
+                      iginx.getIp(),
+                      iginx.getPort());
+                  ETCDMetaStorage.this.iginxChangeHook.onChange(iginx.getId(), iginx);
+                  break;
+                case DELETE:
+                  iginx =
+                      JsonUtils.fromJson(event.getPrevKV().getValue().getBytes(), IginxMeta.class);
+                  LOGGER.info(
+                      "iginx leave from cluster: id = {} ,ip = {} , port = {}",
+                      iginx.getId(),
+                      iginx.getIp(),
+                      iginx.getPort());
+                  iginxChangeHook.onChange(iginx.getId(), null);
+                  break;
+                default:
+                  LOGGER.error("unexpected watchEvent: {}", event.getEventType());
+                  break;
+              }
+            });
 
     // 注册 storage 的监听
     this.storageWatcher =
-        client
-            .getWatchClient()
-            .watch(
-                ByteSequence.from(STORAGE_ENGINE_NODE_PREFIX.getBytes()),
-                WatchOption.newBuilder()
-                    .withPrefix(ByteSequence.from(STORAGE_ENGINE_NODE_PREFIX.getBytes()))
-                    .withPrevKV(true)
-                    .build(),
-                new Watch.Listener() {
-                  @Override
-                  public void onNext(WatchResponse watchResponse) {
-                    if (ETCDMetaStorage.this.storageWatcher == null) {
-                      return;
-                    }
-                    for (WatchEvent event : watchResponse.getEvents()) {
-                      StorageEngineMeta storageEngine;
-                      switch (event.getEventType()) {
-                        case PUT:
-                          storageEngine =
-                              JsonUtils.fromJson(
-                                  event.getKeyValue().getValue().getBytes(),
-                                  StorageEngineMeta.class);
-                          LOGGER.info("storage engine meta updated {}", storageEngine);
-                          storageChangeHook.onChange(storageEngine.getId(), storageEngine);
-                          break;
-                        case DELETE:
-                          storageEngine =
-                              JsonUtils.fromJson(
-                                  event.getPrevKV().getValue().getBytes(), StorageEngineMeta.class);
-                          LOGGER.info(
-                              "storage engine leave from cluster: id = {} ,ip = {} , port = {}",
-                              storageEngine.getId(),
-                              storageEngine.getIp(),
-                              storageEngine.getPort());
-                          storageChangeHook.onChange(storageEngine.getId(), null);
-                          break;
-                        default:
-                          LOGGER.error("unexpected watchEvent: {}", event.getEventType());
-                          break;
-                      }
-                    }
-                  }
-
-                  @Override
-                  public void onError(Throwable throwable) {}
-
-                  @Override
-                  public void onCompleted() {}
-                });
+        watchPrefix(
+            STORAGE_ENGINE_NODE_PREFIX,
+            event -> {
+              if (ETCDMetaStorage.this.storageChangeHook == null) {
+                return;
+              }
+              StorageEngineMeta storageEngine;
+              switch (event.getEventType()) {
+                case PUT:
+                  storageEngine =
+                      JsonUtils.fromJson(
+                          event.getKeyValue().getValue().getBytes(), StorageEngineMeta.class);
+                  LOGGER.info("storage engine meta updated {}", storageEngine);
+                  storageChangeHook.onChange(storageEngine.getId(), storageEngine);
+                  break;
+                case DELETE:
+                  storageEngine =
+                      JsonUtils.fromJson(
+                          event.getPrevKV().getValue().getBytes(), StorageEngineMeta.class);
+                  LOGGER.info(
+                      "storage engine leave from cluster: id = {} ,ip = {} , port = {}",
+                      storageEngine.getId(),
+                      storageEngine.getIp(),
+                      storageEngine.getPort());
+                  storageChangeHook.onChange(storageEngine.getId(), null);
+                  break;
+                default:
+                  LOGGER.error("unexpected watchEvent: {}", event.getEventType());
+                  break;
+              }
+            });
 
     // 注册 storage unit 的监听
     this.storageUnitWatcher =
-        client
-            .getWatchClient()
-            .watch(
-                ByteSequence.from(STORAGE_UNIT_NODE_PREFIX.getBytes()),
-                WatchOption.newBuilder()
-                    .withPrefix(ByteSequence.from(STORAGE_UNIT_NODE_PREFIX.getBytes()))
-                    .withPrevKV(true)
-                    .build(),
-                new Watch.Listener() {
-                  @Override
-                  public void onNext(WatchResponse watchResponse) {
-                    if (ETCDMetaStorage.this.storageUnitWatcher == null) {
-                      return;
-                    }
-                    for (WatchEvent event : watchResponse.getEvents()) {
-                      StorageUnitMeta storageUnit;
-                      switch (event.getEventType()) {
-                        case PUT:
-                          storageUnit =
-                              JsonUtils.fromJson(
-                                  event.getKeyValue().getValue().getBytes(), StorageUnitMeta.class);
-                          storageUnitChangeHook.onChange(storageUnit.getId(), storageUnit);
-                          break;
-                        case DELETE:
-                        default:
-                          LOGGER.error("unexpected watchEvent: {}", event.getEventType());
-                          break;
-                      }
-                    }
-                  }
-
-                  @Override
-                  public void onError(Throwable throwable) {}
-
-                  @Override
-                  public void onCompleted() {}
-                });
+        watchPrefix(
+            STORAGE_UNIT_NODE_PREFIX,
+            event -> {
+              if (ETCDMetaStorage.this.storageUnitChangeHook == null) {
+                return;
+              }
+              StorageUnitMeta storageUnit;
+              switch (event.getEventType()) {
+                case PUT:
+                  storageUnit =
+                      JsonUtils.fromJson(
+                          event.getKeyValue().getValue().getBytes(), StorageUnitMeta.class);
+                  storageUnitChangeHook.onChange(storageUnit.getId(), storageUnit);
+                  break;
+                case DELETE:
+                default:
+                  LOGGER.error("unexpected watchEvent: {}", event.getEventType());
+                  break;
+              }
+            });
 
     // 注册 fragment 的监听
     this.fragmentWatcher =
-        client
-            .getWatchClient()
-            .watch(
-                ByteSequence.from(FRAGMENT_NODE_PREFIX.getBytes()),
-                WatchOption.newBuilder()
-                    .withPrefix(ByteSequence.from(FRAGMENT_NODE_PREFIX.getBytes()))
-                    .withPrevKV(true)
-                    .build(),
-                new Watch.Listener() {
-                  @Override
-                  public void onNext(WatchResponse watchResponse) {
-                    if (ETCDMetaStorage.this.fragmentChangeHook == null) {
-                      return;
-                    }
-                    for (WatchEvent event : watchResponse.getEvents()) {
-                      FragmentMeta fragment;
-                      switch (event.getEventType()) {
-                        case PUT:
-                          fragment =
-                              JsonUtils.fromJson(
-                                  event.getKeyValue().getValue().getBytes(), FragmentMeta.class);
-                          boolean isCreate =
-                              event.getPrevKV().getVersion() == 0; // 上一次如果是 0，意味着就是创建
-                          fragmentChangeHook.onChange(isCreate, fragment);
-                          break;
-                        case DELETE:
-                        default:
-                          LOGGER.error("unexpected watchEvent: {}", event.getEventType());
-                          break;
-                      }
-                    }
-                  }
-
-                  @Override
-                  public void onError(Throwable throwable) {}
-
-                  @Override
-                  public void onCompleted() {}
-                });
+        watchPrefix(
+            FRAGMENT_NODE_PREFIX,
+            event -> {
+              if (ETCDMetaStorage.this.fragmentChangeHook == null) {
+                return;
+              }
+              FragmentMeta fragment;
+              switch (event.getEventType()) {
+                case PUT:
+                  fragment =
+                      JsonUtils.fromJson(
+                          event.getKeyValue().getValue().getBytes(), FragmentMeta.class);
+                  boolean isCreate = event.getPrevKV().getVersion() == 0; // 上一次如果是 0，意味着就是创建
+                  fragmentChangeHook.onChange(isCreate, fragment);
+                  break;
+                case DELETE:
+                default:
+                  LOGGER.error("unexpected watchEvent: {}", event.getEventType());
+                  break;
+              }
+            });
 
     // 注册 user 的监听
     this.userWatcher =
-        client
-            .getWatchClient()
-            .watch(
-                ByteSequence.from(USER_NODE_PREFIX.getBytes()),
-                WatchOption.newBuilder()
-                    .withPrefix(ByteSequence.from(USER_NODE_PREFIX.getBytes()))
-                    .withPrevKV(true)
-                    .build(),
-                new Watch.Listener() {
-                  @Override
-                  public void onNext(WatchResponse watchResponse) {
-                    if (ETCDMetaStorage.this.userChangeHook == null) {
-                      return;
-                    }
-                    for (WatchEvent event : watchResponse.getEvents()) {
-                      UserMeta userMeta;
-                      switch (event.getEventType()) {
-                        case PUT:
-                          userMeta =
-                              JsonUtils.fromJson(
-                                  event.getKeyValue().getValue().getBytes(), UserMeta.class);
-                          userMeta.setRevision(event.getKeyValue().getModRevision());
-                          userMeta.setIncarnation(event.getKeyValue().getCreateRevision());
-                          userChangeHook.onChange(
-                              userMeta.getUsername(), userMeta, userMeta.getRevision());
-                          break;
-                        case DELETE:
-                          userMeta =
-                              JsonUtils.fromJson(
-                                  event.getPrevKV().getValue().getBytes(), UserMeta.class);
-                          userChangeHook.onChange(
-                              userMeta.getUsername(), null, event.getKeyValue().getModRevision());
-                          break;
-                        default:
-                          LOGGER.error("unexpected watchEvent: {}", event.getEventType());
-                          break;
-                      }
-                    }
-                  }
-
-                  @Override
-                  public void onError(Throwable throwable) {}
-
-                  @Override
-                  public void onCompleted() {}
-                });
+        watchPrefix(
+            USER_NODE_PREFIX,
+            event -> {
+              if (ETCDMetaStorage.this.userChangeHook == null) {
+                return;
+              }
+              UserMeta userMeta;
+              switch (event.getEventType()) {
+                case PUT:
+                  userMeta =
+                      JsonUtils.fromJson(event.getKeyValue().getValue().getBytes(), UserMeta.class);
+                  userMeta.setRevision(event.getKeyValue().getModRevision());
+                  userMeta.setIncarnation(event.getKeyValue().getCreateRevision());
+                  userChangeHook.onChange(userMeta.getUsername(), userMeta, userMeta.getRevision());
+                  break;
+                case DELETE:
+                  userMeta =
+                      JsonUtils.fromJson(event.getPrevKV().getValue().getBytes(), UserMeta.class);
+                  userChangeHook.onChange(
+                      userMeta.getUsername(), null, event.getKeyValue().getModRevision());
+                  break;
+                default:
+                  LOGGER.error("unexpected watchEvent: {}", event.getEventType());
+                  break;
+              }
+            });
 
     // 注册 python function 的监听
     this.pyFunctionWatcher =
-        client
-            .getWatchClient()
-            .watch(
-                ByteSequence.from(PYFUNCTION_NODE_PREFIX.getBytes()),
-                WatchOption.newBuilder()
-                    .withPrefix(ByteSequence.from(PYFUNCTION_NODE_PREFIX.getBytes()))
-                    .withPrevKV(true)
-                    .build(),
-                new Watch.Listener() {
-                  @Override
-                  public void onNext(WatchResponse watchResponse) {
-                    if (ETCDMetaStorage.this.pyFunctionChangeHook == null) {
-                      return;
-                    }
-                    for (WatchEvent event : watchResponse.getEvents()) {
-                      PyFunctionMeta functionMeta;
-                      switch (event.getEventType()) {
-                        case PUT:
-                          functionMeta =
-                              JsonUtils.fromJson(
-                                  event.getKeyValue().getValue().getBytes(), PyFunctionMeta.class);
-                          pyFunctionChangeHook.onChange(functionMeta.getName(), functionMeta);
-                          break;
-                        case DELETE:
-                          functionMeta =
-                              JsonUtils.fromJson(
-                                  event.getPrevKV().getValue().getBytes(), PyFunctionMeta.class);
-                          pyFunctionChangeHook.onChange(functionMeta.getName(), null);
-                          break;
-                        default:
-                          LOGGER.error("unexpected watchEvent: {}", event.getEventType());
-                          break;
-                      }
-                    }
-                  }
-
-                  @Override
-                  public void onError(Throwable throwable) {}
-
-                  @Override
-                  public void onCompleted() {}
-                });
+        watchPrefix(
+            PYFUNCTION_NODE_PREFIX,
+            event -> {
+              if (ETCDMetaStorage.this.pyFunctionChangeHook == null) {
+                return;
+              }
+              PyFunctionMeta functionMeta;
+              switch (event.getEventType()) {
+                case PUT:
+                  functionMeta =
+                      JsonUtils.fromJson(
+                          event.getKeyValue().getValue().getBytes(), PyFunctionMeta.class);
+                  pyFunctionChangeHook.onChange(functionMeta.getName(), functionMeta);
+                  break;
+                case DELETE:
+                  functionMeta =
+                      JsonUtils.fromJson(
+                          event.getPrevKV().getValue().getBytes(), PyFunctionMeta.class);
+                  pyFunctionChangeHook.onChange(functionMeta.getName(), null);
+                  break;
+                default:
+                  LOGGER.error("unexpected watchEvent: {}", event.getEventType());
+                  break;
+              }
+            });
 
     // 注册 reshardStatus 的监听
     this.reshardStatusWatcher =
-        client
-            .getWatchClient()
-            .watch(
-                ByteSequence.from(RESHARD_STATUS_NODE_PREFIX.getBytes()),
-                WatchOption.newBuilder()
-                    .withPrefix(ByteSequence.from(RESHARD_STATUS_NODE_PREFIX.getBytes()))
-                    .withPrevKV(true)
-                    .build(),
-                new Watch.Listener() {
-                  @Override
-                  public void onNext(WatchResponse watchResponse) {
-                    if (ETCDMetaStorage.this.reshardStatusChangeHook == null) {
-                      return;
-                    }
-                    for (WatchEvent event : watchResponse.getEvents()) {
-                      ReshardStatus status;
-                      switch (event.getEventType()) {
-                        case PUT:
-                          status =
-                              JsonUtils.fromJson(
-                                  event.getKeyValue().getValue().getBytes(), ReshardStatus.class);
-                          reshardStatusChangeHook.onChange(status);
-                          break;
-                        case DELETE:
-                          status =
-                              JsonUtils.fromJson(
-                                  event.getPrevKV().getValue().getBytes(), ReshardStatus.class);
-                          reshardStatusChangeHook.onChange(status);
-                          break;
-                        default:
-                          LOGGER.error("unexpected watchEvent: {}", event.getEventType());
-                          break;
-                      }
-                    }
-                  }
-
-                  @Override
-                  public void onError(Throwable throwable) {}
-
-                  @Override
-                  public void onCompleted() {}
-                });
+        watchPrefix(
+            RESHARD_STATUS_NODE_PREFIX,
+            event -> {
+              if (ETCDMetaStorage.this.reshardStatusChangeHook == null) {
+                return;
+              }
+              ReshardStatus status;
+              switch (event.getEventType()) {
+                case PUT:
+                  status =
+                      JsonUtils.fromJson(
+                          event.getKeyValue().getValue().getBytes(), ReshardStatus.class);
+                  reshardStatusChangeHook.onChange(status);
+                  break;
+                case DELETE:
+                  status =
+                      JsonUtils.fromJson(
+                          event.getPrevKV().getValue().getBytes(), ReshardStatus.class);
+                  reshardStatusChangeHook.onChange(status);
+                  break;
+                default:
+                  LOGGER.error("unexpected watchEvent: {}", event.getEventType());
+                  break;
+              }
+            });
 
     // 注册 reshardCounter 的监听
     this.reshardCounterWatcher =
-        client
-            .getWatchClient()
-            .watch(
-                ByteSequence.from(RESHARD_COUNTER_NODE_PREFIX.getBytes()),
-                WatchOption.newBuilder()
-                    .withPrefix(ByteSequence.from(RESHARD_COUNTER_NODE_PREFIX.getBytes()))
-                    .withPrevKV(true)
-                    .build(),
-                new Watch.Listener() {
-                  @Override
-                  public void onNext(WatchResponse watchResponse) {
-                    if (ETCDMetaStorage.this.reshardCounterChangeHook == null) {
-                      return;
-                    }
-                    for (WatchEvent event : watchResponse.getEvents()) {
-                      int counter;
-                      switch (event.getEventType()) {
-                        case PUT:
-                          counter =
-                              JsonUtils.fromJson(
-                                  event.getKeyValue().getValue().getBytes(), Integer.class);
-                          reshardCounterChangeHook.onChange(counter);
-                          break;
-                        case DELETE:
-                          counter =
-                              JsonUtils.fromJson(
-                                  event.getPrevKV().getValue().getBytes(), Integer.class);
-                          reshardCounterChangeHook.onChange(counter);
-                          break;
-                        default:
-                          LOGGER.error("unexpected watchEvent: {}", event.getEventType());
-                          break;
-                      }
-                    }
-                  }
-
-                  @Override
-                  public void onError(Throwable throwable) {}
-
-                  @Override
-                  public void onCompleted() {}
-                });
+        watchPrefix(
+            RESHARD_COUNTER_NODE_PREFIX,
+            event -> {
+              if (ETCDMetaStorage.this.reshardCounterChangeHook == null) {
+                return;
+              }
+              int counter;
+              switch (event.getEventType()) {
+                case PUT:
+                  counter =
+                      JsonUtils.fromJson(event.getKeyValue().getValue().getBytes(), Integer.class);
+                  reshardCounterChangeHook.onChange(counter);
+                  break;
+                case DELETE:
+                  counter =
+                      JsonUtils.fromJson(event.getPrevKV().getValue().getBytes(), Integer.class);
+                  reshardCounterChangeHook.onChange(counter);
+                  break;
+                default:
+                  LOGGER.error("unexpected watchEvent: {}", event.getEventType());
+                  break;
+              }
+            });
 
     // 注册 maxActiveEndTimeStatistics 的监听
     this.maxActiveEndTimeStatisticsWatcher =
-        client
-            .getWatchClient()
-            .watch(
-                ByteSequence.from(MAX_ACTIVE_END_TIME_STATISTICS_NODE_PREFIX.getBytes()),
-                WatchOption.newBuilder()
-                    .withPrefix(
-                        ByteSequence.from(MAX_ACTIVE_END_TIME_STATISTICS_NODE_PREFIX.getBytes()))
-                    .withPrevKV(true)
-                    .build(),
-                new Watch.Listener() {
-                  @Override
-                  public void onNext(WatchResponse watchResponse) {
-                    if (ETCDMetaStorage.this.maxActiveEndKeyStatisticsChangeHook == null) {
-                      return;
-                    }
-                    for (WatchEvent event : watchResponse.getEvents()) {
-                      long endTime;
-                      switch (event.getEventType()) {
-                        case PUT:
-                          endTime =
-                              JsonUtils.fromJson(
-                                  event.getKeyValue().getValue().getBytes(), Long.class);
-                          maxActiveEndKeyStatisticsChangeHook.onChange(endTime);
-                          break;
-                        case DELETE:
-                          endTime =
-                              JsonUtils.fromJson(
-                                  event.getPrevKV().getValue().getBytes(), Long.class);
-                          maxActiveEndKeyStatisticsChangeHook.onChange(endTime);
-                          break;
-                        default:
-                          LOGGER.error("unexpected watchEvent: {}", event.getEventType());
-                          break;
-                      }
-                    }
-                  }
+        watchPrefix(
+            MAX_ACTIVE_END_TIME_STATISTICS_NODE_PREFIX,
+            event -> {
+              if (ETCDMetaStorage.this.maxActiveEndKeyStatisticsChangeHook == null) {
+                return;
+              }
+              long endTime;
+              switch (event.getEventType()) {
+                case PUT:
+                  endTime =
+                      JsonUtils.fromJson(event.getKeyValue().getValue().getBytes(), Long.class);
+                  maxActiveEndKeyStatisticsChangeHook.onChange(endTime);
+                  break;
+                case DELETE:
+                  endTime = JsonUtils.fromJson(event.getPrevKV().getValue().getBytes(), Long.class);
+                  maxActiveEndKeyStatisticsChangeHook.onChange(endTime);
+                  break;
+                default:
+                  LOGGER.error("unexpected watchEvent: {}", event.getEventType());
+                  break;
+              }
+            });
+  }
 
-                  @Override
-                  public void onError(Throwable throwable) {}
-
-                  @Override
-                  public void onCompleted() {}
-                });
+  private EtcdPrefixWatch watchPrefix(String prefix, Consumer<WatchEvent> handler) {
+    EtcdPrefixWatch watch = new EtcdPrefixWatch(client, prefix, handler, watchScheduler);
+    watch.start();
+    return watch;
   }
 
   public static ETCDMetaStorage getInstance() {
@@ -2737,23 +2597,31 @@ public class ETCDMetaStorage implements IMetaStorage {
   }
 
   public void close() throws MetaStorageException {
-    this.iginxWatcher.close();
+    for (EtcdPrefixWatch watch :
+        Arrays.asList(
+            iginxWatcher,
+            storageWatcher,
+            storageUnitWatcher,
+            fragmentWatcher,
+            userWatcher,
+            pyFunctionWatcher,
+            reshardStatusWatcher,
+            reshardCounterWatcher,
+            maxActiveEndTimeStatisticsWatcher)) {
+      if (watch != null) {
+        watch.close();
+      }
+    }
     this.iginxWatcher = null;
-
-    this.storageWatcher.close();
     this.storageWatcher = null;
-
-    this.storageUnitWatcher.close();
     this.storageUnitWatcher = null;
-
-    this.fragmentWatcher.close();
     this.fragmentWatcher = null;
-
-    this.userWatcher.close();
     this.userWatcher = null;
-
-    this.pyFunctionWatcher.close();
     this.pyFunctionWatcher = null;
+    this.reshardStatusWatcher = null;
+    this.reshardCounterWatcher = null;
+    this.maxActiveEndTimeStatisticsWatcher = null;
+    watchScheduler.shutdownNow();
 
     this.client.close();
     this.client = null;
