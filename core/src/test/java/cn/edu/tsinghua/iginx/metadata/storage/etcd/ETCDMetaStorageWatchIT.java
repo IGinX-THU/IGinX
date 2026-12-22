@@ -227,7 +227,7 @@ public class ETCDMetaStorageWatchIT {
   }
 
   @Test
-  public void failingHookDoesNotStopLaterChanges() throws Exception {
+  public void failingHookDoesNotStopLaterChangesAndIsRetried() throws Exception {
     AtomicBoolean failed = new AtomicBoolean(false);
     reader.registerFragmentChangeHook(
         (create, fragment) -> {
@@ -238,9 +238,10 @@ public class ETCDMetaStorageWatchIT {
           }
           received.add("create " + fragment.getKeyInterval().getStartKey());
         });
-    reshard();
+    long failedStart = reshard();
     expect("hook failed");
     expect("create " + reshard());
+    expect("create " + failedStart);
   }
 
   @Test

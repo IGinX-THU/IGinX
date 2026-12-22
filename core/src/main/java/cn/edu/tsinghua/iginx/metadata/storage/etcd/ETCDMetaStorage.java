@@ -247,7 +247,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
     // 注册 storage unit 的监听
     this.storageUnitWatcher =
-        watchPrefix(
+        watchState(
             STORAGE_UNIT_NODE_PREFIX,
             event -> {
               if (ETCDMetaStorage.this.storageUnitChangeHook == null) {
@@ -270,7 +270,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
     // 注册 fragment 的监听
     this.fragmentWatcher =
-        watchPrefix(
+        watchState(
             FRAGMENT_NODE_PREFIX,
             event -> {
               if (ETCDMetaStorage.this.fragmentChangeHook == null) {
@@ -294,7 +294,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
     // 注册 user 的监听
     this.userWatcher =
-        watchPrefix(
+        watchState(
             USER_NODE_PREFIX,
             event -> {
               if (ETCDMetaStorage.this.userChangeHook == null) {
@@ -323,7 +323,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
     // 注册 python function 的监听
     this.pyFunctionWatcher =
-        watchPrefix(
+        watchState(
             PYFUNCTION_NODE_PREFIX,
             event -> {
               if (ETCDMetaStorage.this.pyFunctionChangeHook == null) {
@@ -429,8 +429,20 @@ public class ETCDMetaStorage implements IMetaStorage {
             });
   }
 
+  /** Watches a prefix whose hook reacts to each change once, e.g. by counting or connecting. */
   private EtcdPrefixWatch watchPrefix(String prefix, Consumer<WatchEvent> handler) {
-    EtcdPrefixWatch watch = new EtcdPrefixWatch(client, prefix, handler, watchScheduler);
+    return watchPrefix(prefix, handler, false);
+  }
+
+  /** Watches a prefix whose hook applies the state of the key; a failed change is retried. */
+  private EtcdPrefixWatch watchState(String prefix, Consumer<WatchEvent> handler) {
+    return watchPrefix(prefix, handler, true);
+  }
+
+  private EtcdPrefixWatch watchPrefix(
+      String prefix, Consumer<WatchEvent> handler, boolean retryFailed) {
+    EtcdPrefixWatch watch =
+        new EtcdPrefixWatch(client, prefix, handler, retryFailed, watchScheduler);
     watch.start();
     return watch;
   }
