@@ -155,8 +155,21 @@ final class ExternalManager implements FileManager {
     return result;
   }
 
+  // Quoted SQL identifiers may contain literal backslashes. Match the same escaping
+  // used by child() without changing the returned column names or resolving new paths.
+  private static List<String> externalPatterns(Collection<String> input) {
+    Set<String> result = new LinkedHashSet<>(input);
+    for (String pattern : input) {
+      if (pattern.indexOf('\\') >= 0) {
+        result.add(IginxPaths.join(IginxPaths.split(pattern)));
+      }
+    }
+    return new ArrayList<>(result);
+  }
+
   private final class Plan {
     final DataTarget target;
+    final List<String> outputPatterns;
     final List<String> patterns;
     final Set<Field> selected = new LinkedHashSet<>(), output = new LinkedHashSet<>();
     final List<ScanExecutor.Opener> sources = new ArrayList<>();
@@ -165,16 +178,17 @@ final class ExternalManager implements FileManager {
 
     Plan(DataTarget target) {
       this.target = target;
-      patterns = new ArrayList<>(Patterns.nonNull(target.getPatterns()));
+      outputPatterns = externalPatterns(Patterns.nonNull(target.getPatterns()));
+      patterns = new ArrayList<>(outputPatterns);
       schemaOnly = Filters.isFalse(target.getFilter());
       if (!schemaOnly && !Filters.isTrue(target.getFilter()))
-        patterns.addAll(Filters.getPaths(target.getFilter()));
+        patterns.addAll(externalPatterns(Filters.getPaths(target.getFilter())));
       keys = Filters.superSet(target.getFilter(), Filters.nonKeyFilter());
     }
 
     void add(Field field) {
       selected.add(field);
-      if (Patterns.match(target.getPatterns(), field.getName())) output.add(field);
+      if (Patterns.match(outputPatterns, field.getName())) output.add(field);
     }
 
     void walk(Path path, String name, Set<Path> ancestors) throws IOException {

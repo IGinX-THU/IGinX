@@ -20,8 +20,6 @@
 package cn.edu.tsinghua.iginx.engine.physical.storage.reconnect;
 
 import cn.edu.tsinghua.iginx.engine.physical.PhysicalEngineImpl;
-import cn.edu.tsinghua.iginx.engine.physical.storage.IStorage;
-import cn.edu.tsinghua.iginx.engine.physical.storage.StorageManager;
 import cn.edu.tsinghua.iginx.metadata.DefaultMetaManager;
 import cn.edu.tsinghua.iginx.metadata.IMetaManager;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
@@ -60,9 +58,7 @@ public class ReconnectJob implements Job {
       return;
     }
 
-    IStorage storage = StorageManager.initStorageInstance(meta);
-    if (storage != null
-        && PhysicalEngineImpl.getInstance().getStorageManager().addStorage(meta, storage)) {
+    if (PhysicalEngineImpl.getInstance().getStorageManager().addStorage(meta)) {
       metaManager.addStorageConnection(Collections.singletonList(meta));
       LOGGER.info("Successfully reconnect to storage {}.", meta);
       storageReconnectionManager.removeStorageEngine(meta);

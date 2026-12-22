@@ -44,11 +44,25 @@ import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.*;
 import org.apache.arrow.vector.ipc.ArrowFileWriter;
 import org.apache.arrow.vector.types.pojo.Schema;
+import shaded.iginx.org.apache.parquet.hadoop.metadata.BlockMetaData;
+import shaded.iginx.org.apache.parquet.hadoop.metadata.ColumnChunkMetaData;
+import shaded.iginx.org.apache.parquet.hadoop.metadata.ParquetMetadata;
 import shaded.iginx.org.apache.parquet.schema.MessageType;
 
 public final class SegmentIO {
   private final ManifestStore store;
   private final Format format;
+  // Segment names are immutable. Bound the cache by the number of column chunks, not just files.
+  private final Cache<Path, ParquetMetadata> footers =
+      Caffeine.newBuilder()
+          .maximumWeight(4096)
+          .weigher(
+              (Path path, ParquetMetadata footer) ->
+                  16
+                      + footer.getBlocks().stream()
+                          .mapToInt(block -> block.getColumns().size())
+                          .sum())
+          .build();
   // Immutable small fixed-width projections, before applying version-specific deletions.
   private final Cache<String, Projection> points =
       Caffeine.newBuilder()
@@ -114,6 +128,7 @@ public final class SegmentIO {
 
   public void clearCache() {
     points.invalidateAll();
+    footers.invalidateAll();
   }
 
   public SegmentIO(ManifestStore store, Format format) {
@@ -250,19 +265,49 @@ public final class SegmentIO {
       String key = s.data.name + ":" + names.get(0);
       Projection cached = points.getIfPresent(key);
       if (cached == null) {
-        cached = new Projection((int) s.rows, readParquet(file, header, names, null));
+        cached = new Projection((int) s.rows, readParquet(file, header, names, null, false));
         points.put(key, cached);
       }
       return cached.rows(header, point ? (KeyFilter) keyFilter : null);
     }
-    return readParquet(file, header, names, keyFilter);
+    return readParquet(file, header, names, keyFilter, true);
   }
 
-  private RowStream readParquet(Path file, Header header, List<String> names, Filter keyFilter)
+  // Null cells cannot override an older version. Keep groups with incomplete statistics.
+  private static boolean allNull(BlockMetaData group, Set<String> names) {
+    int matched = 0;
+    for (ColumnChunkMetaData column : group.getColumns()) {
+      if (!names.contains(column.getPath().toDotString())) continue;
+      if (column.getStatistics() == null
+          || !column.getStatistics().isNumNullsSet()
+          || column.getStatistics().getNumNulls() != group.getRowCount()) return false;
+      matched++;
+    }
+    return matched == names.size();
+  }
+
+  private RowStream readParquet(
+      Path file, Header header, List<String> names, Filter keyFilter, boolean pruneEmpty)
       throws IOException {
-    IParquetReader.Builder builder = IParquetReader.builder(file).project(new HashSet<>(names));
+    Set<String> columns = new HashSet<>(names);
+    IParquetReader.Builder builder = IParquetReader.builder(file).project(columns);
+    ParquetMetadata footer = footers.getIfPresent(file);
+    if (footer == null) {
+      footer = builder.footer();
+      footers.put(file, footer);
+    }
+    // Point caches validate every physical key, including rows with null values.
+    if (pruneEmpty && footer.getBlocks().size() > 1) {
+      List<BlockMetaData> groups = new ArrayList<>();
+      for (BlockMetaData group : footer.getBlocks())
+        if (!allNull(group, columns)) groups.add(group);
+      if (groups.isEmpty()) return RowStreams.empty(header);
+      if (groups.size() != footer.getBlocks().size()) {
+        footer = new ParquetMetadata(footer.getFileMetaData(), groups);
+      }
+    }
     if (!Filters.isTrue(keyFilter)) builder.filter(keyFilter);
-    IParquetReader reader = builder.build();
+    IParquetReader reader = builder.build(footer);
     MessageType schema = reader.getSchema();
     int[] mapping = new int[schema.getFieldCount()];
     for (int i = 0; i < mapping.length; i++) mapping[i] = names.indexOf(schema.getFieldName(i));

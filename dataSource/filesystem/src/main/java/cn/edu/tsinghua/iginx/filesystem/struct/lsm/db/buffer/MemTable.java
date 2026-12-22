@@ -171,24 +171,29 @@ public final class MemTable {
   public RowStream scan(List<Field> fields) {
     Header header = new Header(Field.KEY, fields);
     Iterator<Map.Entry<Long, Entry>> iterator = rows.entrySet().iterator();
+    BitSet[] masks = fields.stream().map(hidden::get).toArray(BitSet[]::new);
     return new FileSystemRowStream() {
       @Override
       public Header getHeader() {
         return header;
       }
 
-      private Map.Entry<Long, Entry> pending;
+      private Row pending;
 
       @Override
       public boolean hasNext() {
         while (pending == null && iterator.hasNext()) {
           Map.Entry<Long, Entry> row = iterator.next();
-          for (Field f : fields) {
-            if (visible(row.getValue(), f)) {
-              pending = row;
-              break;
-            }
+          Entry entry = row.getValue();
+          Object[] values = null;
+          for (int i = 0; i < masks.length; i++) {
+            if (masks[i] == null || masks[i].get(entry.position)) continue;
+            Object value = entry.values.get(fields.get(i));
+            if (value == null) continue;
+            if (values == null) values = new Object[masks.length];
+            values[i] = value;
           }
+          if (values != null) pending = new Row(header, row.getKey(), values);
         }
         return pending != null;
       }
@@ -196,14 +201,9 @@ public final class MemTable {
       @Override
       public Row next() {
         if (!hasNext()) throw new NoSuchElementException();
-        Map.Entry<Long, Entry> row = pending;
+        Row row = pending;
         pending = null;
-        Object[] values = new Object[fields.size()];
-        for (int i = 0; i < values.length; i++) {
-          Field field = fields.get(i);
-          if (visible(row.getValue(), field)) values[i] = row.getValue().values.get(field);
-        }
-        return new Row(header, row.getKey(), values);
+        return row;
       }
 
       @Override

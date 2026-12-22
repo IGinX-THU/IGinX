@@ -52,6 +52,44 @@ public class EtcdClusterAuthIT {
   }
 
   @Test(timeout = 120000)
+  public void expandingFirstNodeRetainsEveryExistingStorageConnection() throws Exception {
+    try (SecurityTestEnvironment env = new SecurityTestEnvironment();
+        EtcdTestServer server = new EtcdTestServer(env.directory);
+        Client observer = client(server.endpoint, null)) {
+      for (int i = 0; i < 2; i++) {
+        SecurityTestEnvironment.Node node = env.node(0, null);
+        node.config.setProperty("metaStorage", "etcd");
+        node.config.setProperty("etcdEndpoints", server.endpoint);
+        node.start();
+      }
+      SecurityTestEnvironment.Node owner = env.nodes.get(0);
+      ClusterTestFixture.waitForCluster(owner, 2, 2);
+      owner.admin.execute("INSERT INTO existing (key,a) VALUES (1,10);");
+      StorageTestFixture history = new StorageTestFixture(owner);
+      history.ensure(true);
+      ClusterTestFixture.waitForCluster(env.nodes.get(1), 2, 3);
+
+      // Inspect etcd before a read can repair a missing connection through the dispatcher.
+      ByteSequence prefix = b("/iginx/connection-storage");
+      List<KeyValue> entries =
+          await(
+                  observer
+                      .getKVClient()
+                      .get(
+                          prefix,
+                          io.etcd.jetcd.options.GetOption.newBuilder().withPrefix(prefix).build()))
+              .getKvs();
+      assertEquals(2, entries.size());
+      long[] ids =
+          cn.edu.tsinghua.iginx.utils.JsonUtils.fromJson(
+              entries.get(0).getValue().getBytes(), long[].class);
+      assertArrayEquals(new long[] {0, 1, history.id()}, ids);
+      assertEquals(
+          1, owner.admin.execute("SELECT * FROM existing;").queryDataSet.valuesList.size());
+    }
+  }
+
+  @Test(timeout = 120000)
   public void migrationCommandChecksRealAuthenticationAndFailsClosed() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment();
         EtcdTestServer server = new EtcdTestServer(env.directory);

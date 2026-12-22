@@ -546,22 +546,28 @@ public class IginxWorker implements IService.Iface {
       // 为什么本地文件系统必须先init instance，再加入meta，storageManager：当数据源信息被加入meta，集群内其他节点都会立刻去尝试连接本地文件引擎的服务
       // 因此必须先init开启服务，然后在加入meta时获取唯一数据源id，再将id和引擎送入storageManager进行登记
       // 其他类型的引擎也需要先init初始化，以在修改元数据前确保引擎可用
-      IStorage storage = StorageManager.initStorageInstance(meta);
-      if (storage == null) {
-        partialFailAndLog(status, String.format("init storage engine %s failed", meta));
-        iterator.remove();
-        continue;
-      }
-      if (storageEnginesExistInMeta.contains(meta)) {
-        storageManager.addStorage(meta, storage);
-        metaManager.addStorageConnection(Collections.singletonList(meta));
-      } else if (metaManager.addStorageEngines(Collections.singletonList(meta))) {
-        storageManager.addStorage(meta, storage);
-        metaManager.updateStorageConnection(Collections.singletonList(meta));
+      boolean existing = storageEnginesExistInMeta.contains(meta);
+      if (existing) {
+        if (storageManager.addStorage(meta)) {
+          metaManager.addStorageConnection(Collections.singletonList(meta));
+          continue;
+        }
       } else {
-        partialFailAndLog(status, String.format("add storage engine %s failed.", meta));
-        iterator.remove();
+        IStorage storage = StorageManager.initStorageInstance(meta);
+        if (storage == null) {
+          partialFailAndLog(status, String.format("init storage engine %s failed", meta));
+          iterator.remove();
+          continue;
+        }
+        if (!metaManager.addStorageEngines(Collections.singletonList(meta))) {
+          StorageManager.releaseUnregisteredStorage(storage);
+        } else if (storageManager.addStorage(meta, storage)) {
+          metaManager.updateStorageConnection(Collections.singletonList(meta));
+          continue;
+        }
       }
+      partialFailAndLog(status, String.format("add storage engine %s failed.", meta));
+      iterator.remove();
     }
     if (status.isSetSubStatus()) {
       if (storageEngineMetas.isEmpty()) {

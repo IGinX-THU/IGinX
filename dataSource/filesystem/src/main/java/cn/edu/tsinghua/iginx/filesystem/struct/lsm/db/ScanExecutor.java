@@ -65,6 +65,7 @@ public final class ScanExecutor implements RowStream {
     RowStream rows;
     Row current;
     int[] projection;
+    boolean identity;
 
     long key() {
       return current == null ? first : current.getKey();
@@ -77,6 +78,7 @@ public final class ScanExecutor implements RowStream {
   private final Set<RowStream> active = new HashSet<>();
   private final Filter filter;
   private final Header all, projected;
+  private final int[] outputIndexes;
   private final Runnable release;
   private final boolean dropEmpty;
   private Row next;
@@ -87,10 +89,11 @@ public final class ScanExecutor implements RowStream {
       List<Field> fields, List<Field> output, Filter filter, boolean dropEmpty, Runnable release) {
     all = new Header(Field.KEY, fields);
     projected = new Header(Field.KEY, output);
-    this.filter = filter;
+    this.filter = Filters.isTrue(filter) ? null : filter;
     this.dropEmpty = dropEmpty;
     this.release = release;
     for (int i = 0; i < fields.size(); i++) indexes.put(fields.get(i), i);
+    outputIndexes = fields.equals(output) ? null : output.stream().mapToInt(indexes::get).toArray();
   }
 
   public void add(long first, Opener opener) {
@@ -117,9 +120,12 @@ public final class ScanExecutor implements RowStream {
       s.rows = s.opener.open();
       active.add(s.rows);
       List<Field> fields = s.rows.getHeader().getFields();
-      s.projection = new int[fields.size()];
-      for (int i = 0; i < fields.size(); i++)
-        s.projection[i] = indexes.getOrDefault(fields.get(i), -1);
+      s.identity = fields.equals(all.getFields());
+      if (!s.identity) {
+        s.projection = new int[fields.size()];
+        for (int i = 0; i < fields.size(); i++)
+          s.projection[i] = indexes.getOrDefault(fields.get(i), -1);
+      }
       advance(s);
     }
   }
@@ -135,7 +141,8 @@ public final class ScanExecutor implements RowStream {
       openPending();
       if (heap.isEmpty()) break;
       long key = heap.peek().key();
-      Object[] values = new Object[all.getFieldSize()];
+      Object[] values = null;
+      boolean borrowed = false;
       while (!heap.isEmpty() && heap.peek().key() == key) {
         if (heap.peek().current == null) {
           openPending();
@@ -143,19 +150,31 @@ public final class ScanExecutor implements RowStream {
         }
         Source s = heap.remove();
         Object[] cells = s.current.getValues();
-        for (int i = 0; i < cells.length; i++)
-          if (cells[i] != null && s.projection[i] >= 0) values[s.projection[i]] = cells[i];
+        if (values == null && s.identity) {
+          // A single aligned source already has the requested layout. Never write through it.
+          values = cells;
+          borrowed = true;
+        } else {
+          if (values == null) values = new Object[all.getFieldSize()];
+          else if (borrowed) {
+            values = values.clone();
+            borrowed = false;
+          }
+          for (int i = 0; i < cells.length; i++) {
+            int index = s.identity ? i : s.projection[i];
+            if (cells[i] != null && index >= 0) values[index] = cells[i];
+          }
+        }
         advance(s);
       }
-      if (!Filters.isTrue(filter) && !FilterUtils.validate(filter, new Row(all, key, values)))
-        continue;
-      Object[] result = new Object[projected.getFieldSize()];
-      boolean any = false;
-      for (int i = 0; i < result.length; i++) {
-        result[i] = values[indexes.get(projected.getField(i))];
-        any |= result[i] != null;
+      if (filter != null && !FilterUtils.validate(filter, new Row(all, key, values))) continue;
+      Object[] result = values;
+      if (outputIndexes != null) {
+        result = new Object[outputIndexes.length];
+        for (int i = 0; i < result.length; i++) result[i] = values[outputIndexes[i]];
       }
-      if (any || !dropEmpty) return new Row(projected, key, result);
+      if (!dropEmpty) return new Row(projected, key, result);
+      for (Object value : result) if (value != null) return new Row(projected, key, result);
     }
     return null;
   }

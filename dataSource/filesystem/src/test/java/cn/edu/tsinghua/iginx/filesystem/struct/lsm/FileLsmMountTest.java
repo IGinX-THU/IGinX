@@ -90,6 +90,23 @@ public class FileLsmMountTest {
   }
 
   @Test
+  public void literalAndEscapedBackslashesMatchSameExternalField() throws Exception {
+    Files.write(root.resolve("example.txt"), new byte[] {1});
+    // A configured prefix exercises the Unix filename case on Windows too.
+    String name = "dir\\\\Ndir\\\\Ddir";
+    try (StorageService fs = mount("FileTree", "prefix=" + ConfigUtil.quoteString(name))) {
+      for (String input : Arrays.asList("dir\\Ndir\\Ddir", name)) {
+        DataTarget target =
+            new DataTarget(new BoolFilter(false), Collections.singletonList(input + ".*"), null);
+        try (RowStream rows = fs.query(DUMMY, target, null)) {
+          assertEquals(1, rows.getHeader().getFieldSize());
+          assertEquals(name + ".example\\.txt", rows.getHeader().getField(0).getName());
+        }
+      }
+    }
+  }
+
+  @Test
   public void mixedFormatsKeepTagsKeysAndContents() throws Exception {
     create("one", "PARQUET", 0);
     create("two", "ARROW", 100);

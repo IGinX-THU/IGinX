@@ -252,8 +252,11 @@ public final class OneTierDB implements Closeable {
         if (!fields.isEmpty())
           scan.add(segment.first, () -> tombstones.apply(segment, fields, keyFilter));
       }
-      if (!mem.empty() && ranges.intersects(Range.closed(mem.first(), mem.last())))
-        scan.add(mem.first(), () -> mem.scan(selected));
+      if (!mem.empty() && ranges.intersects(Range.closed(mem.first(), mem.last()))) {
+        List<Field> buffered = new ArrayList<>(selected);
+        buffered.retainAll(mem.fields());
+        if (!buffered.isEmpty()) scan.add(mem.first(), () -> mem.scan(buffered));
+      }
       handedOff = true;
       return scan;
     } finally {

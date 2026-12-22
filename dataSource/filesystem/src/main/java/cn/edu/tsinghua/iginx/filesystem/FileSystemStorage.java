@@ -216,7 +216,14 @@ public class FileSystemStorage implements IStorage {
 
   @Override
   public TaskExecuteResult executeProjectDummy(Project project, DataArea dataArea) {
-    return executeQuery(unitOfDummy(), getDataTargetOf(project, dataArea), null);
+    // Raw fields are addressed by byte offset. Once pages have been materialized, a row
+    // filter alone cannot trim them to the requested range when pushdown is disabled.
+    DataTarget target = getDataTargetOf(project, dataArea);
+    if (dataArea.getReadFilter() != null) {
+      Filter keys = Filters.superSet(dataArea.getReadFilter(), Filters.nonKeyFilter());
+      target = target.withFilter(Filters.nullableAnd(target.getFilter(), keys));
+    }
+    return executeQuery(unitOfDummy(), target, null);
   }
 
   @Override

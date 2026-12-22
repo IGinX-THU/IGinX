@@ -20,9 +20,13 @@
 package cn.edu.tsinghua.iginx.engine.physical.task;
 
 import cn.edu.tsinghua.iginx.engine.physical.task.visitor.TaskVisitor;
+import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Join;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Select;
 import cn.edu.tsinghua.iginx.engine.shared.operator.UnaryOperator;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.engine.shared.source.FragmentSource;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
 import java.util.List;
@@ -74,6 +78,30 @@ public class StoragePhysicalTask extends AbstractPhysicalTask {
     this.targetFragment = targetFragment;
     this.sync = sync;
     this.needBroadcasting = needBroadcasting;
+  }
+
+  /** Only cross operators that preserve the key. A limit, aggregation or SQL join is a barrier. */
+  public Filter getReadFilter() {
+    for (PhysicalTask next = getFollowerTask(); next != null; next = next.getFollowerTask()) {
+      for (Operator operator : next.getOperators()) {
+        switch (operator.getType()) {
+          case Select:
+            return ((Select) operator).getFilter();
+          case Join:
+            if (!Constants.KEY.equals(((Join) operator).getJoinBy())) return null;
+            break;
+          case Project:
+          case PathUnion:
+          case AddSchemaPrefix:
+          case Rename:
+          case Reorder:
+            break;
+          default:
+            return null;
+        }
+      }
+    }
+    return null;
   }
 
   public FragmentMeta getTargetFragment() {

@@ -142,6 +142,32 @@ public class FileLsmHistoryIT {
     }
   }
 
+  @Test(timeout = 120000)
+  public void externalByteRangesWithoutPushdown() throws Exception {
+    try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
+      SecurityTestEnvironment.Node owner = env.node(0, null);
+      owner.config.setProperty("enablePushDown", "false");
+      owner.config.setProperty("ruleBasedOptimizer", "FilterPushDownRule=off");
+      owner.start();
+      Path root = Files.createDirectories(owner.home.resolve("external"));
+      Files.write(root.resolve("sample.txt"), new byte[] {0, 1, 2, 3, 4, 5, 6, 7});
+      int port = port();
+      owner.admin.execute(
+          "ADD STORAGEENGINE (\"127.0.0.1\", "
+              + port
+              + ", \"filesystem\", OPTIONS (dummy_dir '"
+              + root.toString().replace('\\', '/')
+              + "', iginx_port '"
+              + owner.rpc
+              + "', has_data 'true', is_read_only 'true'));");
+      ExecuteSqlResp rows =
+          awaitRows(owner.admin, "SELECT sample\\.txt FROM * WHERE key >= 2 AND key < 6;", 1);
+      assertArrayEquals(
+          new long[] {2}, ByteUtils.getLongArrayFromByteBuffer(rows.queryDataSet.keys));
+      assertArrayEquals(new byte[] {2, 3, 4, 5}, (byte[]) values(rows).get(0).get(0));
+    }
+  }
+
   @Test(timeout = 300000)
   public void addQueryRemoveRemountAndRejectBrokenUnits() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {

@@ -235,16 +235,11 @@ public class Filters {
       return transform.apply(filter);
     }
 
+    // Replace unsupported leaves with TRUE directly in the tree. Distributing OR over AND
+    // here can materialize exponentially many clauses before any leaves are discarded.
     switch (filter.getType()) {
       case Not:
-      case And:
-      case Or:
-        filter = LogicalFilterUtils.toCNF(filter);
-    }
-
-    switch (filter.getType()) {
-      case Not:
-        throw new IllegalStateException("Not filter should be removed before calling superSet");
+        return superSet(LogicalFilterUtils.removeNot(filter.copy()), transform);
       case And:
         {
           AndFilter andFilter = (AndFilter) filter;

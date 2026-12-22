@@ -32,7 +32,6 @@ import cn.edu.tsinghua.iginx.integration.tool.TempDummyDataSource;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.jetbrains.annotations.NotNull;
-import org.junit.Assume;
 import org.junit.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -111,7 +110,7 @@ public class FileSystemCapacityExpansionIT extends BaseCapacityExpansionIT {
   protected void testQuerySpecialHistoryData() {
     testQueryDefaultExternal();
     testQueryFileTree();
-    testEscape();
+    if (!isOnWin) testEscape();
     testQueryDefaultExternalSpecialPath();
     testQueryFileTreeSpecialPath();
   }
@@ -143,8 +142,6 @@ public class FileSystemCapacityExpansionIT extends BaseCapacityExpansionIT {
   }
 
   private void testEscape() {
-    // 转义字符不在 windows 上测试
-    Assume.assumeFalse(isOnWin);
     try (TempDummyDataSource ignored =
         new TempDummyDataSource(session, 16669, filesystem, getFileTreeEscapeDummyParams())) {
       String statement = "select `a\nb\\.txt` from escape.path;";

@@ -153,6 +153,45 @@ public class FileLsmTest {
   }
 
   @Test
+  public void sparseGroupsAndOverlappingUpdatesKeepOlderCells() throws Exception {
+    try (OneTierDB db = open()) {
+      List<Long> keys = new ArrayList<>();
+      List<Object[]> rows = new ArrayList<>();
+      // Force multiple groups whose value columns are populated in different key ranges.
+      for (long i = 0; i < 2400; i++) {
+        keys.add(i);
+        rows.add(new Object[] {i == 0 || i == 2399 ? i : null, new byte[1024]});
+      }
+      db.insert(
+          DataViewGenerator.genRowDataView(
+              Arrays.asList("a", "b"),
+              null,
+              Arrays.asList(DataType.LONG, DataType.BINARY),
+              keys,
+              rows));
+      db.flush();
+      DataTarget onlyA = new DataTarget(null, Collections.singletonList("a"), null);
+      assertEquals(Arrays.asList(0L, 2399L), keys(db.query(onlyA, null)));
+      assertEquals(keys, keys(db.query(ALL, null)));
+      db.insert(
+          DataViewGenerator.genRowDataView(
+              Collections.singletonList("a"),
+              null,
+              Collections.singletonList(DataType.LONG),
+              Collections.singletonList(0L),
+              Collections.singletonList(new Object[] {33L})));
+      try (RowStream result = db.query(at(0), null)) {
+        assertTrue(result.hasNext());
+        Row merged = result.next();
+        assertEquals(33L, merged.getValues()[0]);
+        assertArrayEquals(new byte[1024], (byte[]) merged.getValues()[1]);
+      }
+      db.clearCache();
+      assertEquals(Arrays.asList(0L, 2399L), keys(db.query(onlyA, null)));
+    }
+  }
+
+  @Test
   public void failuresDoNotAcknowledgeOrDiscardWrites() throws Exception {
     for (ManifestStore.Stage point : ManifestStore.Stage.values()) {
       unit = dir.getRoot().toPath().resolve("iginx_" + point);

@@ -32,6 +32,7 @@ import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.EmptyRowStrea
 import cn.edu.tsinghua.iginx.engine.physical.optimizer.ReplicaDispatcher;
 import cn.edu.tsinghua.iginx.engine.physical.storage.IStorage;
 import cn.edu.tsinghua.iginx.engine.physical.storage.StorageManager;
+import cn.edu.tsinghua.iginx.engine.physical.storage.StorageTaskThreadPoolExecutor;
 import cn.edu.tsinghua.iginx.engine.physical.storage.domain.Column;
 import cn.edu.tsinghua.iginx.engine.physical.storage.domain.DataArea;
 import cn.edu.tsinghua.iginx.engine.physical.storage.execute.pushdown.strategy.NoPushDownStrategy;
@@ -109,8 +110,8 @@ public class StoragePhysicalTaskExecutor {
     StorageEngineChangeHook storageEngineChangeHook =
         (before, after) -> {
           if (before == null && after != null) { // 新增加存储，处理这种事件，其他事件暂时不处理
-            if (after.getCreatedBy() != metaManager.getIginxId()) {
-              storageManager.addStorage(after);
+            if (after.getCreatedBy() != metaManager.getIginxId()
+                && storageManager.addStorage(after)) {
               metaManager.addStorageConnection(Collections.singletonList(after));
             }
           } else if (before != null && after == null) { // 删除引擎时，需要release（目前仅支持dummy & read only）
@@ -255,7 +256,10 @@ public class StoragePhysicalTaskExecutor {
         }
 
         Pair<IStorage, ThreadPoolExecutor> pair = p;
-        pair.v.submit(() -> executeStorageTask(task, storageUnit, op, operators, pair));
+        pair.v.execute(
+            new StorageTaskThreadPoolExecutor.Request(
+                task.getContext(),
+                () -> executeStorageTask(task, storageUnit, op, operators, pair)));
       }
     } catch (Exception e) {
       LOGGER.error(
@@ -279,7 +283,13 @@ public class StoragePhysicalTaskExecutor {
       }
       FragmentMeta fragmentMeta = task.getTargetFragment();
       boolean isDummyStorageUnit = task.isDummyStorageUnit();
-      DataArea dataArea = new DataArea(storageUnit, fragmentMeta.getKeyInterval());
+      DataArea dataArea =
+          new DataArea(
+              storageUnit,
+              fragmentMeta.getKeyInterval(),
+              isDummyStorageUnit && op instanceof Project && operators.size() == 1
+                  ? task.getReadFilter()
+                  : null);
       switch (op.getType()) {
         case Project:
           Project project = (Project) op;
@@ -392,13 +402,13 @@ public class StoragePhysicalTaskExecutor {
   }
 
   private Pair<IStorage, ThreadPoolExecutor> reconnectStorage(long id) {
-    if (metaManager.isStorageEngineInConnection(id)) {
-      return storageManager.getStorage(id);
+    Pair<IStorage, ThreadPoolExecutor> local = storageManager.getStorage(id);
+    if (local != null && metaManager.isStorageEngineInConnection(id)) {
+      return local;
     }
 
     StorageEngineMeta meta = metaManager.getStorageEngine(id);
-    IStorage storage = StorageManager.initStorageInstance(meta);
-    if (storage != null && storageManager.addStorage(meta, storage)) {
+    if (meta != null && storageManager.addStorage(meta)) {
       metaManager.addStorageConnection(Collections.singletonList(meta));
       LOGGER.info("Successfully reconnect to storage {}.", meta);
       return storageManager.getStorage(id);
