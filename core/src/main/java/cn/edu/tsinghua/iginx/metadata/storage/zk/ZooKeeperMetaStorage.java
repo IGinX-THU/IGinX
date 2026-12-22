@@ -828,6 +828,10 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
   }
 
   private void registerStorageUnitListener() throws Exception {
+    if (this.storageUnitCache != null) {
+      // 首个创建初始分片的节点会加载两次；重复注册会让多个线程各自送达同一个变化
+      return;
+    }
     this.storageUnitCache = new TreeCache(this.client, STORAGE_UNIT_NODE_PREFIX);
     TreeCacheListener listener =
         (curatorFramework, event) -> {

@@ -236,6 +236,10 @@ public class DefaultMetaCache implements IMetaCache {
     } finally {
       storageUnitLock.readLock().unlock();
     }
+    // 元数据存储不保证按起始键的数值排序，而按键查找与“最后一个是最新分片”都要求有序
+    fragmentListMap
+        .values()
+        .forEach(e -> e.sort(Comparator.comparingLong(f -> f.getKeyInterval().getStartKey())));
     fragmentLock.writeLock().lock();
     try {
       sortedFragmentMetaLists.addAll(
@@ -285,7 +289,14 @@ public class DefaultMetaCache implements IMetaCache {
         // 更新 sortedFragmentMetaLists
         updateSortedFragmentsList(fragmentMeta.getColumnsInterval(), fragmentMetaList);
       }
-      fragmentMetaList.add(fragmentMeta);
+      // 按起始键插入：其他节点的分片可能因等待存储单元而晚于后一个分片到达
+      int index = fragmentMetaList.size();
+      while (index > 0
+          && fragmentMetaList.get(index - 1).getKeyInterval().getStartKey()
+              > fragmentMeta.getKeyInterval().getStartKey()) {
+        index--;
+      }
+      fragmentMetaList.add(index, fragmentMeta);
       if (enableFragmentCacheControl) {
         if (fragmentMeta.getKeyInterval().getStartKey() < minKey) {
           minKey = fragmentMeta.getKeyInterval().getStartKey();
@@ -333,7 +344,15 @@ public class DefaultMetaCache implements IMetaCache {
       // 更新 fragmentMetaListMap
       List<FragmentMeta> fragmentMetaList =
           fragmentMetaListMap.get(fragmentMeta.getColumnsInterval());
-      fragmentMetaList.set(fragmentMetaList.size() - 1, fragmentMeta);
+      // 按起始键定位：断线补发时，更新可能晚于后一个分片的创建，最后一个不一定是要更新的分片
+      long startKey = fragmentMeta.getKeyInterval().getStartKey();
+      for (int i = fragmentMetaList.size() - 1; i >= 0; i--) {
+        if (fragmentMetaList.get(i).getKeyInterval().getStartKey() == startKey) {
+          fragmentMetaList.set(i, fragmentMeta);
+          return;
+        }
+      }
+      LOGGER.error("unexpected update of fragment {} that is not in the cache", fragmentMeta);
     } finally {
       fragmentLock.writeLock().unlock();
     }
@@ -533,17 +552,22 @@ public class DefaultMetaCache implements IMetaCache {
 
   @Override
   public List<FragmentMeta> getFragmentMapByExactColumnsInterval(ColumnsInterval columnsInterval) {
-    List<FragmentMeta> res = fragmentMetaListMap.getOrDefault(columnsInterval, new ArrayList<>());
-    // 对象不匹配的情况需要手动匹配（?）
-    if (res.size() == 0) {
-      for (Map.Entry<ColumnsInterval, List<FragmentMeta>> fragmentMetaListEntry :
-          fragmentMetaListMap.entrySet()) {
-        if (fragmentMetaListEntry.getKey().toString().equals(columnsInterval.toString())) {
-          return fragmentMetaListEntry.getValue();
+    fragmentLock.readLock().lock();
+    try {
+      List<FragmentMeta> res = fragmentMetaListMap.getOrDefault(columnsInterval, new ArrayList<>());
+      // 对象不匹配的情况需要手动匹配（?）
+      if (res.size() == 0) {
+        for (Map.Entry<ColumnsInterval, List<FragmentMeta>> fragmentMetaListEntry :
+            fragmentMetaListMap.entrySet()) {
+          if (fragmentMetaListEntry.getKey().toString().equals(columnsInterval.toString())) {
+            return new ArrayList<>(fragmentMetaListEntry.getValue());
+          }
         }
       }
+      return new ArrayList<>(res);
+    } finally {
+      fragmentLock.readLock().unlock();
     }
-    return res;
   }
 
   @Override

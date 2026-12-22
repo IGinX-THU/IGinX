@@ -22,23 +22,34 @@ package cn.edu.tsinghua.iginx.metadata;
 import cn.edu.tsinghua.iginx.metadata.cache.IMetaCache;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageUnitMeta;
-import cn.edu.tsinghua.iginx.metadata.exception.MetaStorageException;
 import cn.edu.tsinghua.iginx.metadata.hook.StorageUnitHook;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.LongSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Applies the storage units and fragments that other IGinX nodes write to the meta storage. */
+/**
+ * Applies the storage units and fragments that other IGinX nodes write to the meta storage.
+ *
+ * <p>Storage engines, storage units and fragments are watched separately, so a change may arrive
+ * before the one it refers to. Such a change waits here and is applied as soon as the missing one
+ * arrives. The meta storage is never read from a change hook: {@code IMetaStorage.loadStorageUnit}
+ * and {@code loadFragment} stay reserved for the initialization of the cache, which holds the
+ * distributed locks (and, for ZooKeeper, registers the listeners).
+ *
+ * <p>The hooks run on different threads. All of them go through the lock of this object, so the
+ * units of other nodes are still applied one at a time.
+ *
+ * <p>A change is compared with the cached state rather than with its author: the same change may be
+ * delivered twice (a ZooKeeper listener first reports what was just loaded), and changes missed
+ * while a watch was down are delivered as one.
+ */
 final class RemoteMetaChanges {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(RemoteMetaChanges.class);
-
-  /** Reads all storage units from the meta storage, replicas attached to their masters. */
-  interface StorageUnitLoader {
-    Map<String, StorageUnitMeta> load() throws MetaStorageException;
-  }
 
   private final IMetaCache cache;
 
@@ -46,17 +57,17 @@ final class RemoteMetaChanges {
 
   private final List<StorageUnitHook> storageUnitHooks;
 
-  private final StorageUnitLoader storageUnitLoader;
+  /** Units whose storage engine or master unit has not arrived yet, by unit id. */
+  private final Map<String, StorageUnitMeta> waitingUnits = new LinkedHashMap<>();
+
+  /** Fragments whose storage unit has not arrived yet, by {@link #keyOf}. */
+  private final Map<String, FragmentMeta> waitingFragments = new LinkedHashMap<>();
 
   RemoteMetaChanges(
-      IMetaCache cache,
-      LongSupplier localIginxId,
-      List<StorageUnitHook> storageUnitHooks,
-      StorageUnitLoader storageUnitLoader) {
+      IMetaCache cache, LongSupplier localIginxId, List<StorageUnitHook> storageUnitHooks) {
     this.cache = cache;
     this.localIginxId = localIginxId;
     this.storageUnitHooks = storageUnitHooks;
-    this.storageUnitLoader = storageUnitLoader;
   }
 
   /**
@@ -72,47 +83,101 @@ final class RemoteMetaChanges {
     return storageUnit;
   }
 
-  void onStorageUnit(String id, StorageUnitMeta storageUnit) {
+  /** Must be called after a storage engine is added to the cache. */
+  synchronized void onStorageEngineAdded() {
+    applyWaiting();
+  }
+
+  synchronized void onStorageUnit(String id, StorageUnitMeta storageUnit) {
     if (storageUnit == null) {
       return;
     }
     if (storageUnit.getCreatedBy() == localIginxId.getAsLong()) { // 本地创建的
       return;
     }
-    if (storageUnit.isInitialStorageUnit()) { // 初始分片不通过异步事件更新
+    // 缓存先初始化单元、再初始化分片，且全程持锁：未完成时，加载的结果已包含这个单元
+    if (!cache.hasStorageUnit() || !cache.hasFragment()) {
       return;
     }
-    if (!cache.hasStorageUnit()) {
+    // 初始单元不通过异步事件更新。初始化完成后仍未知的单元只可能来自重分片，不论它如何标记：
+    // 旧版本节点重分片时创建的单元也带有初始标记（见 createdByResharding）
+    if (storageUnit.isInitialStorageUnit() && cache.getStorageUnit(storageUnit.getId()) != null) {
       return;
     }
-    StorageUnitMeta originStorageUnitMeta = cache.getStorageUnit(id);
-    if (originStorageUnitMeta == null) {
-      if (!storageUnit.isMaster()) { // 需要加入到主节点的子节点列表中
-        StorageUnitMeta masterStorageUnitMeta = cache.getStorageUnit(storageUnit.getMasterId());
-        if (masterStorageUnitMeta == null) { // 子节点先于主节点加入系统中，不应该发生，报错
-          LOGGER.error(
-              "unexpected storage unit "
-                  + storageUnit.toString()
-                  + ", because it does not has a master storage unit");
-        } else {
-          masterStorageUnitMeta.addReplica(storageUnit);
+    waitingUnits.put(storageUnit.getId(), storageUnit);
+    applyWaiting();
+    if (waitingUnits.containsKey(storageUnit.getId())) {
+      LOGGER.warn("{} waits for its storage engine or its master storage unit", storageUnit);
+    }
+  }
+
+  synchronized void onFragment(boolean create, FragmentMeta fragment) {
+    if (fragment == null) return;
+    if (!create && fragment.getUpdatedBy() == localIginxId.getAsLong()) {
+      return;
+    }
+    if (!cache.hasFragment()) {
+      return;
+    }
+    String key = keyOf(fragment);
+    if (cachedFragment(fragment) == null && !waitingFragments.containsKey(key)) {
+      if (!create) {
+        LOGGER.warn("ignore the update of fragment {} that this node does not know", fragment);
+        return;
+      }
+      if (fragment.getCreatedBy() == localIginxId.getAsLong()) { // 本地创建、且已从本地缓存移除的
+        return;
+      }
+      if (fragment.isInitialFragment()) { // 初始分片不通过异步事件创建
+        return;
+      }
+    }
+    // 本节点已有的分片，不论事件是创建还是更新、由谁创建，都按状态比较后应用（见 applyFragment）：
+    // 监视断开期间“本节点创建、被别的节点结束”会合并成一个创建事件，按创建者跳过就会漏掉结束，
+    // 本节点会继续按未结束的旧分片读写截断点之后的数据。初始分片的结束同理。
+    waitingFragments.put(key, fragment);
+    applyWaiting();
+    if (waitingFragments.containsKey(key)) {
+      LOGGER.warn(
+          "fragment {} waits for its storage unit {}", fragment, fragment.getMasterStorageUnitId());
+    }
+  }
+
+  /** Applies the waiting changes whose prerequisites are in the cache. */
+  private void applyWaiting() {
+    boolean progress = !waitingUnits.isEmpty();
+    while (progress) { // a unit may unblock its replicas
+      progress = false;
+      for (StorageUnitMeta unit : new ArrayList<>(waitingUnits.values())) {
+        if (cache.getStorageEngine(unit.getStorageEngineId()) != null
+            && (unit.isMaster() || cache.getStorageUnit(unit.getMasterId()) != null)) {
+          waitingUnits.remove(unit.getId());
+          applyStorageUnit(unit);
+          progress = true;
         }
       }
-    } else {
-      if (storageUnit.isMaster()) {
+    }
+    for (Map.Entry<String, FragmentMeta> entry : new ArrayList<>(waitingFragments.entrySet())) {
+      StorageUnitMeta unit = cache.getStorageUnit(entry.getValue().getMasterStorageUnitId());
+      if (unit != null) {
+        waitingFragments.remove(entry.getKey());
+        applyFragment(entry.getValue(), unit);
+      }
+    }
+  }
+
+  private void applyStorageUnit(StorageUnitMeta storageUnit) {
+    StorageUnitMeta originStorageUnitMeta = cache.getStorageUnit(storageUnit.getId());
+    if (storageUnit.isMaster()) {
+      if (originStorageUnitMeta != null) {
         storageUnit.setReplicas(originStorageUnitMeta.getReplicas());
-      } else {
-        StorageUnitMeta masterStorageUnitMeta = cache.getStorageUnit(storageUnit.getMasterId());
-        if (masterStorageUnitMeta == null) { // 子节点先于主节点加入系统中，不应该发生，报错
-          LOGGER.error(
-              "unexpected storage unit "
-                  + storageUnit.toString()
-                  + ", because it does not has a master storage unit");
-        } else {
-          masterStorageUnitMeta.removeReplica(originStorageUnitMeta);
-          masterStorageUnitMeta.addReplica(storageUnit);
-        }
       }
+    } else { // 需要加入到主节点的子节点列表中
+      StorageUnitMeta masterStorageUnitMeta = cache.getStorageUnit(storageUnit.getMasterId());
+      if (originStorageUnitMeta != null) {
+        masterStorageUnitMeta.removeReplica(originStorageUnitMeta);
+      }
+      masterStorageUnitMeta.addReplica(storageUnit);
     }
     if (originStorageUnitMeta != null) {
       cache.updateStorageUnit(storageUnit);
@@ -128,79 +193,40 @@ final class RemoteMetaChanges {
     }
   }
 
-  void onFragment(boolean create, FragmentMeta fragment) {
-    if (fragment == null) return;
-    if (create && fragment.getCreatedBy() == localIginxId.getAsLong()) {
-      return;
-    }
-    if (!create && fragment.getUpdatedBy() == localIginxId.getAsLong()) {
-      return;
-    }
-    // 初始分片不通过异步事件创建；但它被别的节点重分片结束时，结束这一更新必须应用，
-    // 否则本节点仍按未结束的旧分片读写截断点之后的数据。
-    if (create && fragment.isInitialFragment()) {
-      return;
-    }
-    if (!cache.hasFragment()) {
-      return;
-    }
-    if (!create
-        && cache.getFragmentMapByExactColumnsInterval(fragment.getColumnsInterval()).isEmpty()) {
-      LOGGER.warn("ignore the update of fragment {} that this node does not know", fragment);
-      return;
-    }
-    StorageUnitMeta masterStorageUnit = masterStorageUnitOf(fragment);
-    if (masterStorageUnit == null) {
-      LOGGER.error(
-          "ignore fragment {}: its storage unit {} is not in the meta storage",
-          fragment,
-          fragment.getMasterStorageUnitId());
-      return;
+  private void applyFragment(FragmentMeta fragment, StorageUnitMeta masterStorageUnit) {
+    FragmentMeta cached = cachedFragment(fragment);
+    if (cached != null) {
+      long cachedEnd = cached.getKeyInterval().getEndKey();
+      long end = fragment.getKeyInterval().getEndKey();
+      if (end == cachedEnd
+          && fragment.getMasterStorageUnitId().equals(cached.getMasterStorageUnitId())) {
+        return; // 本节点自己的写入，或重复送达
+      }
+      if (end == Long.MAX_VALUE && cachedEnd != Long.MAX_VALUE) {
+        return; // 分片结束后不会重新打开：这是迟到的旧状态
+      }
     }
     fragment.setMasterStorageUnit(masterStorageUnit);
-    if (create) {
+    if (cached == null) {
       cache.addFragment(fragment);
     } else {
       cache.updateFragment(fragment);
     }
   }
 
-  /**
-   * The master storage unit of a fragment. Storage units and fragments are delivered separately, so
-   * the fragment may come first; the unit and its replicas are then read from the meta storage.
-   */
-  private StorageUnitMeta masterStorageUnitOf(FragmentMeta fragment) {
-    String id = fragment.getMasterStorageUnitId();
-    StorageUnitMeta masterStorageUnit = cache.getStorageUnit(id);
-    if (masterStorageUnit != null) {
-      return masterStorageUnit;
-    }
-    Map<String, StorageUnitMeta> stored;
-    try {
-      stored = storageUnitLoader.load();
-    } catch (MetaStorageException e) {
-      LOGGER.error("cannot load storage unit {} of fragment {}", id, fragment, e);
-      return null;
-    }
-    masterStorageUnit = stored.get(id);
-    if (masterStorageUnit == null) {
-      return null;
-    }
-    addStorageUnit(masterStorageUnit);
-    for (StorageUnitMeta replica : masterStorageUnit.getReplicas()) {
-      if (cache.getStorageUnit(replica.getId()) == null) {
-        addStorageUnit(replica);
+  /** The cached fragment with the same columns interval and start key, or null. */
+  private FragmentMeta cachedFragment(FragmentMeta fragment) {
+    for (FragmentMeta cached :
+        cache.getFragmentMapByExactColumnsInterval(fragment.getColumnsInterval())) {
+      if (cached.getKeyInterval().getStartKey() == fragment.getKeyInterval().getStartKey()) {
+        return cached;
       }
     }
-    LOGGER.info("loaded storage unit {} of fragment {} ahead of its event", id, fragment);
-    return masterStorageUnit;
+    return null;
   }
 
-  private void addStorageUnit(StorageUnitMeta storageUnit) {
-    cache.addStorageUnit(storageUnit);
-    cache.getStorageEngine(storageUnit.getStorageEngineId()).addStorageUnit(storageUnit);
-    for (StorageUnitHook storageUnitHook : storageUnitHooks) {
-      storageUnitHook.onChange(null, storageUnit);
-    }
+  /** Identifies a fragment like its path in the meta storage: ending it does not change the key. */
+  private static String keyOf(FragmentMeta fragment) {
+    return fragment.getColumnsInterval() + "/" + fragment.getKeyInterval().getStartKey();
   }
 }

@@ -118,8 +118,7 @@ public class DefaultMetaManager implements IMetaManager {
 
     storageEngineChangeHooks = Collections.synchronizedList(new ArrayList<>());
     storageUnitHooks = Collections.synchronizedList(new ArrayList<>());
-    remoteChanges =
-        new RemoteMetaChanges(cache, () -> id, storageUnitHooks, storage::loadStorageUnit);
+    remoteChanges = new RemoteMetaChanges(cache, () -> id, storageUnitHooks);
 
     try {
       initIginx();
@@ -392,6 +391,7 @@ public class DefaultMetaManager implements IMetaManager {
       dummyFragment.setMasterStorageUnitId(dummyStorageUnit.getId());
     }
     cache.addStorageEngine(storageEngineMeta);
+    remoteChanges.onStorageEngineAdded();
     for (StorageEngineChangeHook hook : storageEngineChangeHooks) {
       hook.onChange(null, storageEngineMeta);
     }
