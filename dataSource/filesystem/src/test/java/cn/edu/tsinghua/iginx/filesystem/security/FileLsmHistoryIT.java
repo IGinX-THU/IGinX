@@ -129,6 +129,10 @@ public class FileLsmHistoryIT {
             .orElseThrow(() -> new AssertionError("No mounted history at " + port));
     for (String setting :
         Arrays.asList(
+            "dummy_dir 'other-history'",
+            "dir 'other-data'",
+            "iginx_port '12345'",
+            "embedded_prefix 'other'",
             "dummy.struct 'FileTree'",
             "data.struct 'LegacyParquet'",
             "data.config.db.storage.fileFormat 'ARROW'",

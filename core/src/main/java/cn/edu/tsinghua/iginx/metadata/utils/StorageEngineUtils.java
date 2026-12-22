@@ -43,6 +43,7 @@ public class StorageEngineUtils {
     return type.equals(StorageEngineType.filesystem);
   }
 
+  // Validation must not create directories. Only the writable storage service initializes its root.
   public static boolean checkEmbeddedStorageExtraParams(
       StorageEngineType type, Map<String, String> extraParams) {
     if (!isEmbeddedStorageEngine(type)) return true;
@@ -62,7 +63,8 @@ public class StorageEngineUtils {
                     null,
                     FilePermissionRuleNameFilters.filesystemRulesWithDefault(),
                     FileAccessType.READ),
-                true);
+                true,
+                false);
         if (dummy == null) return false;
       }
       if (!readOnly || extraParams.containsKey("dir")) {
@@ -73,12 +75,11 @@ public class StorageEngineUtils {
                     null,
                     FilePermissionRuleNameFilters.filesystemRulesWithDefault(),
                     readOnly ? FileAccessType.READ : FileAccessType.WRITE),
-                false);
+                false,
+                !readOnly);
         if (data == null || (dummy != null && (data.startsWith(dummy) || dummy.startsWith(data)))) {
           return false;
         }
-        // Do not create anything until both directories and their real paths have been checked.
-        if (!readOnly) Files.createDirectories(data);
       }
       if (dummy != null) {
         extraParams.putIfAbsent(
@@ -91,7 +92,8 @@ public class StorageEngineUtils {
   }
 
   static Path checkedDirectory(
-      String value, FilePermissionManager.Checker checker, boolean mustExist) throws IOException {
+      String value, FilePermissionManager.Checker checker, boolean mustExist, boolean writable)
+      throws IOException {
     if (value == null || value.isEmpty()) return null;
     // Never collapse a parent traversal across a symlink before checking permission.
     for (Path part : Paths.get(value)) {
@@ -112,6 +114,7 @@ public class StorageEngineUtils {
       Path target = real.resolve(parent.relativize(requested));
       if (target.getParent() == null || !checker.test(target) || !Files.isDirectory(real))
         return null;
+      if (writable && !Files.isWritable(real)) return null;
       return target;
     }
     return null;

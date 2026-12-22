@@ -23,6 +23,10 @@ storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=true#is_rea
 
 `dummy.struct=FileLsm` 按单元校验清单和文件，支持同一根目录下的 Parquet、Arrow 混合单元。每次查询开始时检查已提交版本，已开始的查询保留原快照。任一单元损坏时整库挂载失败。跨进程复制请使用静态快照，避免源端合并回收仍在读取的段。旧库仍需指定 `dummy.struct=LegacyParquet`，本版本不自动迁移。
 
+挂载时登记的列范围保持不变。新快照为已登记的列追加了键时，即使键超出初始范围，后续查询也能读到它，查询中的 `WHERE key` 条件仍然生效。要访问登记范围之外的新列，请重新挂载。
+
+`dir` 和 `dummy_dir` 必须符合文件权限规则，不能使用文件系统根目录或包含独立的 `..` 路径段。参数校验不会创建目录。只读库的 `dummy_dir` 必须已存在，可写库的 `dir` 可由存储服务在初始化时创建。若需更换 `dir`、`dummy_dir`、`embedded_prefix` 或 `iginx_port`，请移除原挂载并重新注册，不能通过 `ALTER STORAGEENGINE` 原地修改。
+
 ## 读取外部目录
 
 ```properties

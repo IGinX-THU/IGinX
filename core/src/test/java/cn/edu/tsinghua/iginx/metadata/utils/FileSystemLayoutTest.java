@@ -45,16 +45,24 @@ public class FileSystemLayoutTest {
           StorageEngineUtils.checkEmbeddedStorageExtraParams(StorageEngineType.filesystem, params));
     }
     assertFalse(Files.exists(dummy.resolve("nested")));
-    params.put("dir", root.resolve("existing-other").toString());
+    Path writable = root.resolve("existing-other").resolve("child");
+    params.put("dir", writable.toString());
     assertTrue(
         StorageEngineUtils.checkEmbeddedStorageExtraParams(StorageEngineType.filesystem, params));
+    assertFalse(Files.exists(writable.getParent()));
+    params.remove("dummy_dir");
+    params.put("has_data", "false");
+    assertTrue(
+        StorageEngineUtils.checkEmbeddedStorageExtraParams(StorageEngineType.filesystem, params));
+    assertFalse(Files.exists(writable.getParent()));
   }
 
   @Test
   public void rejectsTraversalAndDeniedPathsWithoutCreatingAnything() throws Exception {
     Path root = temp.getRoot().toPath();
     Path forbidden = root.resolve("forbidden");
-    assertNull(StorageEngineUtils.checkedDirectory(forbidden.toString(), path -> false, false));
+    assertNull(
+        StorageEngineUtils.checkedDirectory(forbidden.toString(), path -> false, false, true));
     Map<String, String> params = new HashMap<>();
     params.put("iginx_port", "6888");
     for (String dir :
@@ -89,7 +97,7 @@ public class FileSystemLayoutTest {
     Path nested = alias.resolve("new/child");
     assertNull(
         StorageEngineUtils.checkedDirectory(
-            nested.toString(), path -> !path.startsWith(dummy), false));
+            nested.toString(), path -> !path.startsWith(dummy), false, true));
     Map<String, String> params = new HashMap<>();
     params.put("iginx_port", "6888");
     params.put("has_data", "true");

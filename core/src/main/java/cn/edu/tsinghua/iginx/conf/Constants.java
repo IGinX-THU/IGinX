@@ -80,8 +80,7 @@ public class Constants {
    * ALTER STORAGEENGINE: these option keys cannot be modified (structural/identity). Stored in
    * lowercase; comparison with user-provided keys is case-insensitive. - ip, port, data_prefix,
    * schema_prefix: address and data layout - has_data, is_read_only: meta semantics (policy,
-   * routing) - engine: relational backend type (driver/strategy choice) - dummy_dir,
-   * embedded_prefix, iginx_port: embedded engine identity
+   * routing) - engine: relational backend type (driver/strategy choice)
    */
   public static final Set<String> ALTER_ENGINE_IMMUTABLE_PARAMS =
       Collections.unmodifiableSet(
@@ -99,6 +98,11 @@ public class Constants {
                   "data.config.db.storage.fileformat",
                   "dummy.config.formats.rawchunk.pagesize",
                   "dummy.config.dot")));
+
+  // These options bind a filesystem mount to its roots and serving node.
+  public static final Set<String> ALTER_FILESYSTEM_IMMUTABLE_PARAMS =
+      Collections.unmodifiableSet(
+          new HashSet<>(Arrays.asList("dir", DUMMY_DIR, EMBEDDED_PREFIX, "iginx_port")));
 
   public static final String DUMMY = "dummy";
 

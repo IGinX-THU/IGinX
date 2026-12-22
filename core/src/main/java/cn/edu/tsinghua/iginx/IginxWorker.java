@@ -391,6 +391,12 @@ public class IginxWorker implements IService.Iface {
             String.format("normal storage engine %s should not be read-only.", storageEngine));
         continue;
       }
+      if (isEmbeddedStorageEngine(type)) {
+        // ADD defaults to a read-only history mount, unlike a storageEngineList entry.
+        extraParams = new HashMap<>(extraParams);
+        extraParams.put(Constants.HAS_DATA, Boolean.toString(hasData));
+        extraParams.put(Constants.IS_READ_ONLY, Boolean.toString(readOnly));
+      }
       if (!checkEmbeddedStorageExtraParams(type, extraParams)) { // 参数不合法
         partialFailAndLog(
             status,
@@ -657,10 +663,15 @@ public class IginxWorker implements IService.Iface {
     }
 
     // update meta info: reject immutable params (single source of truth from Constants)
+    boolean filesystem = isEmbeddedStorageEngine(targetMeta.getStorageEngine());
     List<String> disallowed =
         newParams.keySet().stream()
             .filter(
-                k -> Constants.ALTER_ENGINE_IMMUTABLE_PARAMS.contains(k.toLowerCase(Locale.ROOT)))
+                k -> {
+                  String name = k.toLowerCase(Locale.ROOT);
+                  return Constants.ALTER_ENGINE_IMMUTABLE_PARAMS.contains(name)
+                      || (filesystem && Constants.ALTER_FILESYSTEM_IMMUTABLE_PARAMS.contains(name));
+                })
             .sorted()
             .collect(Collectors.toList());
     if (!disallowed.isEmpty()) {
@@ -671,7 +682,7 @@ public class IginxWorker implements IService.Iface {
               + ". Removing and adding a new engine is recommended.");
       return status;
     }
-    if (isEmbeddedStorageEngine(targetMeta.getStorageEngine())) {
+    if (filesystem) {
       List<String> added =
           newParams.keySet().stream()
               .filter(name -> !targetMeta.getExtraParams().containsKey(name))
@@ -683,11 +694,11 @@ public class IginxWorker implements IService.Iface {
             "New filesystem options cannot be added by ALTER: " + String.join(", ", added));
         return status;
       }
-      Map<String, String> candidate = new HashMap<>(targetMeta.getExtraParams());
-      candidate.putAll(newParams);
-      candidate.put(Constants.HAS_DATA, "true");
-      candidate.put(Constants.IS_READ_ONLY, "true");
-      if (!checkEmbeddedStorageExtraParams(targetMeta.getStorageEngine(), candidate)) {
+      // Recheck the registered roots before remounting. ALTER never supplies filesystem paths.
+      Map<String, String> registered = new HashMap<>(targetMeta.getExtraParams());
+      registered.put(Constants.HAS_DATA, "true");
+      registered.put(Constants.IS_READ_ONLY, "true");
+      if (!checkEmbeddedStorageExtraParams(targetMeta.getStorageEngine(), registered)) {
         status.setCode(RpcUtils.FAILURE.code);
         status.setMessage(
             "Invalid filesystem directories. dir and dummy_dir must exist separately and cannot contain each other.");
