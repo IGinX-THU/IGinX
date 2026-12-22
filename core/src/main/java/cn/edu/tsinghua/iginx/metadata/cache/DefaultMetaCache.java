@@ -28,6 +28,7 @@ import cn.edu.tsinghua.iginx.metadata.entity.*;
 import cn.edu.tsinghua.iginx.policy.simple.ColumnCalDO;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -709,6 +710,12 @@ public class DefaultMetaCache implements IMetaCache {
           FragmentMeta dummyFragment = storageEngineMeta.getDummyFragment();
           dummyFragment.setMasterStorageUnit(dummyStorageUnit);
           dummyStorageUnitMetaMap.put(dummyStorageUnit.getId(), dummyStorageUnit);
+          // FileLsm can publish new keys after registration. Keep the physical snapshot bounds
+          // in metadata, but route queries across all keys, including for previously mounted units.
+          if (storageEngineMeta.getStorageEngine() == StorageEngineType.filesystem
+              && "FileLsm".equals(storageEngineMeta.getExtraParams().get("dummy.struct"))) {
+            dummyFragment = dummyFragment.withKeyInterval(KeyInterval.getDefaultKeyInterval());
+          }
           dummyFragments.add(dummyFragment);
         }
       }

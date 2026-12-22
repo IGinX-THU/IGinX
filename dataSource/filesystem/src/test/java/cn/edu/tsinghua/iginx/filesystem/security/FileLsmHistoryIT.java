@@ -142,6 +142,68 @@ public class FileLsmHistoryIT {
     }
   }
 
+  private static void publishHistory(Path root, String format, boolean replace) throws Exception {
+    FileLsm struct = new FileLsm();
+    try (Closeable shared =
+            struct.newShared(ConfigFactory.parseString("db.storage.fileFormat=" + format));
+        FileManager writer = struct.newWriter(root.resolve("iginx_test0001"), shared)) {
+      List<String> paths = Arrays.asList("tm.wf05.wt01.status", "tm.wf05.wt01.temperature");
+      List<DataType> types = Arrays.asList(DataType.LONG, DataType.DOUBLE);
+      if (replace) {
+        writer.delete(new DataTarget(null, null, null));
+        writer.insert(
+            DataViewGenerator.genRowDataView(
+                Arrays.asList("a.a.c.status", "a.a.c.temperature"),
+                types,
+                Collections.singletonList(0L),
+                Collections.singletonList(Arrays.asList(3L, 4.0))));
+      }
+      writer.insert(
+          DataViewGenerator.genRowDataView(
+              paths,
+              types,
+              replace ? Collections.singletonList(999999L) : Arrays.asList(0L, 1L),
+              replace
+                  ? Collections.singletonList(Arrays.asList(9999999L, 152346.1))
+                  : Arrays.asList(Arrays.asList(1L, 2.0), Arrays.asList(2L, 3.0))));
+    }
+  }
+
+  @Test(timeout = 180000)
+  public void mountedHistoryFollowsNewKeysButRetainsColumnBounds() throws Exception {
+    for (boolean pushDown : new boolean[] {false, true}) {
+      try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
+        SecurityTestEnvironment.Node owner = env.node(0, null);
+        owner.config.setProperty("enablePushDown", Boolean.toString(pushDown));
+        if (!pushDown) owner.config.setProperty("ruleBasedOptimizer", "FilterPushDownRule=off");
+        owner.start();
+        Path root = Files.createDirectories(owner.home.resolve("history"));
+        String format = pushDown ? "ARROW" : "PARQUET";
+        publishHistory(root, format, false);
+        owner.admin.execute(
+            "ADD STORAGEENGINE (\"127.0.0.1\", "
+                + port()
+                + ", \"filesystem\", OPTIONS (dummy_dir '"
+                + root.toString().replace('\\', '/')
+                + "', iginx_port '"
+                + owner.rpc
+                + "', dummy.struct 'FileLsm', has_data 'true', is_read_only 'true'));");
+        String query = "SELECT wf05.wt01.status, wf05.wt01.temperature FROM tm";
+        awaitRows(owner.admin, query + ";", 2);
+        publishHistory(root, format, true);
+        for (String where : Arrays.asList("", " WHERE key = 999999")) {
+          ExecuteSqlResp rows = owner.admin.execute(query + where + ";");
+          assertArrayEquals(
+              new long[] {999999L}, ByteUtils.getLongArrayFromByteBuffer(rows.queryDataSet.keys));
+          assertEquals(Collections.singletonList(Arrays.asList(9999999L, 152346.1)), values(rows));
+        }
+        assertTrue(
+            owner.admin.execute(query + " WHERE key < 999999;").queryDataSet.valuesList.isEmpty());
+        assertTrue(owner.admin.execute("SELECT * FROM a.a.c;").paths.isEmpty());
+      }
+    }
+  }
+
   @Test(timeout = 120000)
   public void externalByteRangesWithoutPushdown() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {

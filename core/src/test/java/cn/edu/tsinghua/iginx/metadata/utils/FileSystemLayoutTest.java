@@ -51,6 +51,56 @@ public class FileSystemLayoutTest {
   }
 
   @Test
+  public void rejectsTraversalAndDeniedPathsWithoutCreatingAnything() throws Exception {
+    Path root = temp.getRoot().toPath();
+    Path forbidden = root.resolve("forbidden");
+    assertNull(StorageEngineUtils.checkedDirectory(forbidden.toString(), path -> false, false));
+    Map<String, String> params = new HashMap<>();
+    params.put("iginx_port", "6888");
+    for (String dir :
+        Arrays.asList(
+            root.resolve("child/../forbidden").toString(),
+            root.getRoot().toString(),
+            root + "\0invalid")) {
+      params.put("dir", dir);
+      assertFalse(
+          StorageEngineUtils.checkEmbeddedStorageExtraParams(StorageEngineType.filesystem, params));
+    }
+    assertFalse(Files.exists(forbidden));
+    params.put("dir", forbidden.toString());
+    params.put("dummy_dir", temp.newFolder().toString());
+    params.put("has_data", "true");
+    params.put("is_read_only", "true");
+    assertTrue(
+        StorageEngineUtils.checkEmbeddedStorageExtraParams(StorageEngineType.filesystem, params));
+    assertFalse(Files.exists(forbidden));
+  }
+
+  @Test
+  public void checksRealPathBeforeCreatingMissingDescendants() throws Exception {
+    Path root = temp.getRoot().toPath();
+    Path dummy = temp.newFolder().toPath().toRealPath();
+    Path alias = root.resolve("alias");
+    try {
+      Files.createSymbolicLink(alias, dummy);
+    } catch (UnsupportedOperationException | java.io.IOException | SecurityException e) {
+      Assume.assumeNoException("Symlinks unavailable on this host", e);
+    }
+    Path nested = alias.resolve("new/child");
+    assertNull(
+        StorageEngineUtils.checkedDirectory(
+            nested.toString(), path -> !path.startsWith(dummy), false));
+    Map<String, String> params = new HashMap<>();
+    params.put("iginx_port", "6888");
+    params.put("has_data", "true");
+    params.put("dummy_dir", dummy.toString());
+    params.put("dir", nested.toString());
+    assertFalse(
+        StorageEngineUtils.checkEmbeddedStorageExtraParams(StorageEngineType.filesystem, params));
+    assertFalse(Files.exists(dummy.resolve("new")));
+  }
+
+  @Test
   public void layoutOptionsCannotChangeInPlace() {
     for (String key :
         Arrays.asList(

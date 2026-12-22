@@ -249,6 +249,14 @@ public class MilvusStorage implements IStorage {
     return executeProjectWithFilter(project, filter, dataArea);
   }
 
+  static <T> List<T> collectColumns(CompletionService<List<T>> tasks, int count)
+      throws ExecutionException, InterruptedException {
+    List<T> result = new ArrayList<>();
+    // A missing collection would silently change the result schema, especially for joins.
+    for (int i = 0; i < count; i++) result.addAll(tasks.take().get());
+    return result;
+  }
+
   private TaskExecuteResult executeProjectWithFilter(
       Project project, Filter filter, DataArea dataArea) {
     String databaseName = dataArea.getStorageUnit();
@@ -268,8 +276,6 @@ public class MilvusStorage implements IStorage {
       Map<String, Set<String>> collectionToFields =
           MilvusClientUtils.determinePaths(
               client, patterns, project.getTagFilter(), false, pathSystem);
-      List<cn.edu.tsinghua.iginx.vectordb.entity.Column> columns = new ArrayList<>();
-
       ExecutorCompletionService<List<cn.edu.tsinghua.iginx.vectordb.entity.Column>>
           completionService = new ExecutorCompletionService<>(TaskExecutor.getExecutorService());
       for (Map.Entry<String, Set<String>> entry : collectionToFields.entrySet()) {
@@ -292,22 +298,16 @@ public class MilvusStorage implements IStorage {
         completionService.submit(task);
       }
 
-      for (int i = 0; i < collectionToFields.size(); i++) {
-        try {
-          Future<List<cn.edu.tsinghua.iginx.vectordb.entity.Column>> future =
-              completionService.take();
-          columns.addAll(future.get());
-        } catch (InterruptedException | ExecutionException e) {
-          LOGGER.error("Execute project task in milvus failure: ", e);
-        }
-      }
-
-      return new TaskExecuteResult(new VectorDBQueryRowStream(columns, filter), null);
+      return new TaskExecuteResult(
+          new VectorDBQueryRowStream(
+              collectColumns(completionService, collectionToFields.size()), filter),
+          null);
     } catch (Exception e) {
-      LOGGER.error("unexpected error: ", e);
+      if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+      LOGGER.error("Execute project task in milvus failure", e);
       return new TaskExecuteResult(
           new PhysicalTaskExecuteFailureException(
-              String.format("Execute project task in milvus failure : %s", e)));
+              "Execute project task in milvus failure: " + e, e));
     }
   }
 
@@ -337,8 +337,6 @@ public class MilvusStorage implements IStorage {
       Map<String, Set<String>> collectionToFields =
           MilvusClientUtils.determinePaths(
               client, patterns, project.getTagFilter(), true, pathSystem);
-      List<cn.edu.tsinghua.iginx.vectordb.entity.Column> columns = new ArrayList<>();
-
       ExecutorCompletionService<List<cn.edu.tsinghua.iginx.vectordb.entity.Column>>
           completionService = new ExecutorCompletionService<>(TaskExecutor.getExecutorService());
       for (Map.Entry<String, Set<String>> entry : collectionToFields.entrySet()) {
@@ -366,22 +364,16 @@ public class MilvusStorage implements IStorage {
         completionService.submit(task);
       }
 
-      for (int i = 0; i < collectionToFields.size(); i++) {
-        try {
-          Future<List<cn.edu.tsinghua.iginx.vectordb.entity.Column>> future =
-              completionService.take();
-          columns.addAll(future.get());
-        } catch (InterruptedException | ExecutionException e) {
-          LOGGER.error("Execute project task in milvus failure : ", e);
-        }
-      }
-
-      return new TaskExecuteResult(new VectorDBQueryRowStream(columns, filter), null);
+      return new TaskExecuteResult(
+          new VectorDBQueryRowStream(
+              collectColumns(completionService, collectionToFields.size()), filter),
+          null);
     } catch (Exception e) {
-      LOGGER.error("unexpected error: ", e);
+      if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+      LOGGER.error("Execute project task in milvus failure", e);
       return new TaskExecuteResult(
           new PhysicalTaskExecuteFailureException(
-              String.format("Execute project task in milvus failure, %s", e)));
+              "Execute project task in milvus failure: " + e, e));
     }
   }
 
