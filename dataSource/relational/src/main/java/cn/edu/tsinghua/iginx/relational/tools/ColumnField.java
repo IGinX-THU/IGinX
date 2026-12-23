@@ -22,14 +22,29 @@ package cn.edu.tsinghua.iginx.relational.tools;
 public class ColumnField {
   private final String tableName;
   private final String columnName;
+  private final String logicalName;
+  private final boolean rowKey;
   private final String columnType;
   private final int columnSize;
   private final int decimalDigits;
 
   public ColumnField(
       String tableName, String columnName, String columnType, int columnSize, int decimalDigits) {
+    this(tableName, columnName, columnType, columnSize, decimalDigits, columnName, false);
+  }
+
+  public ColumnField(
+      String tableName,
+      String columnName,
+      String columnType,
+      int columnSize,
+      int decimalDigits,
+      String logicalName,
+      boolean rowKey) {
     this.tableName = tableName;
     this.columnName = columnName;
+    this.logicalName = logicalName;
+    this.rowKey = rowKey;
     this.columnType = columnType;
     this.columnSize = columnSize;
     this.decimalDigits = decimalDigits;
@@ -41,6 +56,14 @@ public class ColumnField {
 
   public String getColumnName() {
     return columnName;
+  }
+
+  public String getLogicalName() {
+    return logicalName;
+  }
+
+  public boolean isRowKey() {
+    return rowKey;
   }
 
   public String getColumnType() {

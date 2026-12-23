@@ -443,11 +443,11 @@ public class MilvusClientUtils {
   public static void dropDatabase(MilvusClientV2 client, String databaseName) {
     try {
       useDatabase(client, databaseName);
-    } catch (InterruptedException | UnsupportedEncodingException e) {
-      return;
-    } catch (IllegalArgumentException e) {
-      LOGGER.error("Database " + databaseName + " does not exist.");
-      return;
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("Interrupted while selecting " + databaseName, e);
+    } catch (UnsupportedEncodingException e) {
+      throw new IllegalArgumentException("Cannot encode database name " + databaseName, e);
     }
     List<String> collections = client.listCollections().getCollectionNames();
     for (String collectionName : collections) {
@@ -460,7 +460,7 @@ public class MilvusClientUtils {
   public static boolean dropCollection(
       MilvusClientV2 client, String databaseName, String collectionName, Set<String> fields)
       throws UnsupportedEncodingException, InterruptedException {
-    client.useDatabase(databaseName);
+    client.useDatabase(NameUtils.escape(databaseName));
 
     if (!client.hasCollection(
         HasCollectionReq.builder().collectionName(NameUtils.escape(collectionName)).build())) {
@@ -557,9 +557,8 @@ public class MilvusClientUtils {
     client.useDatabase(NameUtils.escape(databaseName));
     if (!client.hasCollection(
         HasCollectionReq.builder().collectionName(NameUtils.escape(collectionName)).build())) {
-      LOGGER.error(
-          "Collection being deleted " + databaseName + " " + collectionName + " does not exist.");
-      return 0;
+      throw new IllegalStateException(
+          "Missing Milvus deletion target " + databaseName + "." + collectionName);
     }
     DeleteResp delete =
         client.delete(

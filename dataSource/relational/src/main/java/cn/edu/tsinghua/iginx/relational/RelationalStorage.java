@@ -36,7 +36,6 @@ import cn.edu.tsinghua.iginx.engine.physical.storage.domain.DataArea;
 import cn.edu.tsinghua.iginx.engine.physical.storage.utils.TagKVUtils;
 import cn.edu.tsinghua.iginx.engine.physical.task.TaskExecuteResult;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
-import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.ClearEmptyRowStreamWrapper;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.BitmapView;
@@ -118,6 +117,8 @@ public class RelationalStorage implements IStorage {
   private final String escape;
 
   private final char quote;
+  private final boolean foldsColumnCase;
+  private final String mappingTableName;
 
   private final int maxSingleRowSizeLimit;
 
@@ -138,8 +139,11 @@ public class RelationalStorage implements IStorage {
     }
     filterTransformer = new FilterTransformer(relationalMeta);
     Connection conn = dbStrategy.initConnection();
-    escape = conn.getMetaData().getSearchStringEscape();
+    DatabaseMetaData metadata = conn.getMetaData();
+    escape = metadata.getSearchStringEscape();
     quote = relationalMeta.getQuote();
+    foldsColumnCase = dbStrategy.foldsColumnCase(conn);
+    mappingTableName = ColumnMappings.tableName(metadata);
     // 限制：maxSingleRowSizeLimit需要减8,maxColumnNumLimit需要减1，留出一列给Key
     maxSingleRowSizeLimit = buildSingleRowSizeLimit() - 8;
     maxColumnNumLimit = buildMaxColumnNumLimit() - 1;
@@ -305,6 +309,12 @@ public class RelationalStorage implements IStorage {
 
   private List<String> getTables(String databaseName, String tablePattern, boolean isDummy)
       throws SQLException {
+    return getTables(databaseName, tablePattern, isDummy, false);
+  }
+
+  private List<String> getTables(
+      String databaseName, String tablePattern, boolean isDummy, boolean includeMappingTable)
+      throws SQLException {
     String databasePattern = dbStrategy.getDatabasePattern(databaseName, isDummy);
     String schemaPattern = dbStrategy.getSchemaPattern(databaseName, isDummy);
     if (!isDummy) {
@@ -327,6 +337,9 @@ public class RelationalStorage implements IStorage {
               String tableName = rs.getString("TABLE_NAME");
               if (!isDummy) {
                 tableName = reshapeTableNameAfterQuery(tableName, databaseName);
+                if (!includeMappingTable && mappingTableName.equals(tableName)) {
+                  continue;
+                }
               }
               tableNames.add(tableName);
             }
@@ -357,17 +370,49 @@ public class RelationalStorage implements IStorage {
               String columnName = rs.getString("COLUMN_NAME");
               String columnType = rs.getString("TYPE_NAME");
               String columnTable = rs.getString("TABLE_NAME");
+              boolean rowKey = false;
+              String logicalName = columnName;
               if (!isDummy) {
+                if (KEY_NAME.equals(columnName)) {
+                  try (ResultSet keys =
+                      databaseMetaData.getPrimaryKeys(
+                          rs.getString("TABLE_CAT"), rs.getString("TABLE_SCHEM"), columnTable)) {
+                    if (!keys.next()
+                        || !KEY_NAME.equals(keys.getString("COLUMN_NAME"))
+                        || keys.next()) {
+                      throw new SQLException("Ambiguous managed row key in " + columnTable);
+                    }
+                    rowKey = true;
+                  }
+                }
                 columnTable = reshapeTableNameAfterQuery(columnTable, databaseName);
+                if (mappingTableName.equals(columnTable)) {
+                  continue;
+                }
+                if (ColumnMappings.isMapped(columnName)) {
+                  logicalName = columnMappings(conn, databaseName).decode(columnName);
+                }
               }
               int columnSize = rs.getInt("COLUMN_SIZE");
               int decimalDigits = rs.getInt("DECIMAL_DIGITS");
               columnFields.add(
-                  new ColumnField(columnTable, columnName, columnType, columnSize, decimalDigits));
+                  new ColumnField(
+                      columnTable,
+                      columnName,
+                      columnType,
+                      columnSize,
+                      decimalDigits,
+                      logicalName,
+                      rowKey));
             }
           }
           return columnFields;
         });
+  }
+
+  private ColumnMappings columnMappings(Connection conn, String databaseName) {
+    String table = reshapeTableNameBeforeQuery(mappingTableName, databaseName);
+    return new ColumnMappings(conn, table, getQuotName(table));
   }
 
   /**
@@ -452,11 +497,12 @@ public class RelationalStorage implements IStorage {
           for (String colName : colPattern.split(", ")) {
             List<ColumnField> columnFieldList = getColumns(databaseName, tableName, colName, false);
             for (ColumnField columnField : columnFieldList) {
-              String columnName = columnField.getColumnName();
-
-              if (columnName.equals(KEY_NAME)) { // key 列不显示
+              if (!tableName.equals(columnField.getTableName())
+                  || columnField.isRowKey()
+                  || (!colName.equals("%") && !colName.equals(columnField.getColumnName()))) {
                 continue;
               }
+              String columnName = columnField.getLogicalName();
               boolean isShadow = BinaryShadowUtils.isShadow(columnName);
               Pair<String, Map<String, String>> nameAndTags =
                   splitFullName(isShadow ? BinaryShadowUtils.toBase(columnName) : columnName);
@@ -530,7 +576,8 @@ public class RelationalStorage implements IStorage {
             for (ColumnField columnField : columnFieldList) {
               String columnName = columnField.getColumnName();
 
-              if (columnName.equals(KEY_NAME)) { // key 列不显示
+              if (!tableName.equals(columnField.getTableName())
+                  || (!colName.equals("%") && !colName.equals(columnName))) {
                 continue;
               }
               boolean isShadow = BinaryShadowUtils.isShadow(columnName);
@@ -657,9 +704,6 @@ public class RelationalStorage implements IStorage {
           fullColumnNames.stream()
               .map(s -> RelationSchema.getFullName(logicalTableName, s))
               .collect(Collectors.toList()));
-      fullColumnNamesListForExpandFilter
-          .get(fullColumnNamesListForExpandFilter.size() - 1)
-          .add(RelationSchema.getFullName(logicalTableName, KEY_NAME));
     }
 
     StringBuilder fullColumnNames = new StringBuilder();
@@ -669,9 +713,6 @@ public class RelationalStorage implements IStorage {
         fullColumnNames.append(", ").append(columnName);
       }
     }
-
-    // 将Filter中的keyFilter替换成带tablename的value filter
-    keyFilterAddTableName(filter, firstTable);
 
     // 将所有表进行full join
     String fullTableName =
@@ -694,7 +735,7 @@ public class RelationalStorage implements IStorage {
     }
 
     String fullColumnNamesStr = fullColumnNames.toString();
-    String filterStr = filterTransformer.toString(filter);
+    String filterStr = new FilterTransformer(relationalMeta, firstTable).toString(filter);
     String orderByKey =
         RelationSchema.getQuoteFullName(
             logicalTableToPhysicalTableNames.entrySet().iterator().next().getKey(),
@@ -704,13 +745,6 @@ public class RelationalStorage implements IStorage {
       // 如果不支持full join,需要为left join + union模拟的full join表起别名，同时select、where、order by的部分都要调整
       fullColumnNamesStr = fullColumnNamesStr.replaceAll("`\\.`", ".");
       filterStr = filterStr.replaceAll("`\\.`", ".");
-      filterStr =
-          filterStr.replace(
-              getQuotName(KEY_NAME),
-              getQuotName(
-                  logicalTableToPhysicalTableNames.entrySet().iterator().next().getValue().get(0)
-                      + DOT
-                      + KEY_NAME));
       orderByKey = orderByKey.replaceAll("`\\.`", ".");
     }
     return String.format(
@@ -797,23 +831,90 @@ public class RelationalStorage implements IStorage {
         orderByKey);
   }
 
+  /** A failed read must never publish an empty or partial stream, especially to DELETE NOT IN. */
+  static final class QueryBatch implements AutoCloseable {
+    private final DatabaseStrategy dbStrategy;
+    private final AbstractRelationalMeta relationalMeta;
+    private final List<Connection> connections = new ArrayList<>();
+    private final List<String> databases = new ArrayList<>();
+    private final List<ResultSet> results = new ArrayList<>();
+    private boolean handedOff;
+
+    QueryBatch(DatabaseStrategy dbStrategy, AbstractRelationalMeta relationalMeta) {
+      this.dbStrategy = dbStrategy;
+      this.relationalMeta = relationalMeta;
+    }
+
+    Connection connect(String database) throws SQLException {
+      Connection connection = dbStrategy.getConnection(database);
+      if (connection == null) {
+        throw new SQLTransientConnectionException(
+            "Cannot connect to database " + database, "08001");
+      }
+      connections.add(connection);
+      return connection;
+    }
+
+    void execute(Connection connection, String database, String sql) throws SQLException {
+      LOGGER.info("[Query] execute query: {}", sql);
+      ResultSet result = connection.createStatement().executeQuery(sql);
+      if (result == null) {
+        throw new SQLException("Missing query result from database " + database);
+      }
+      databases.add(database);
+      results.add(result);
+    }
+
+    TaskExecuteResult finish(
+        boolean dummy,
+        Filter filter,
+        TagFilter tags,
+        Map<String, DataType> sumTypes,
+        Map<String, String> names,
+        boolean aggregate)
+        throws SQLException {
+      RowStream stream =
+          new RelationQueryRowStream(
+              databases,
+              results,
+              dummy,
+              filter,
+              tags,
+              connections,
+              relationalMeta,
+              sumTypes,
+              names,
+              aggregate);
+      TaskExecuteResult result = new TaskExecuteResult(new ClearEmptyRowStreamWrapper(stream));
+      handedOff = true;
+      return result;
+    }
+
+    @Override
+    public void close() {
+      if (!handedOff) {
+        // Closing each connection also releases its statements and any earlier successful cursors.
+        for (Connection connection : connections) {
+          try {
+            connection.close();
+          } catch (SQLException e) {
+            LOGGER.warn("Failed to close connection after query failure", e);
+          }
+        }
+      }
+    }
+  }
+
   private TaskExecuteResult executeProjectWithFilter(
       Project project, Filter filter, DataArea dataArea) {
-    try {
+    try (QueryBatch batch = new QueryBatch(dbStrategy, relationalMeta)) {
       String databaseName = dataArea.getStorageUnit();
-      Connection conn = dbStrategy.getConnection(databaseName);
-      if (conn == null) {
-        return new TaskExecuteResult(
-            new RelationalTaskExecuteFailureException(
-                String.format("cannot connect to database %s", databaseName)));
-      }
-      List<String> databaseNameList = new ArrayList<>();
-      List<ResultSet> resultSets = new ArrayList<>();
-      Statement stmt;
+      Connection conn = batch.connect(databaseName);
 
       Set<String> patterns = project.getPatterns().stream().collect(Collectors.toSet());
+      Map<String, String> mappedColumns = new HashMap<>();
       Map<String, String> physicalTableToColumnNames =
-          splitAndMergeQueryPatterns(databaseName, patterns);
+          splitAndMergeQueryPatterns(databaseName, patterns, mappedColumns);
       Map<String, String> logicalTableToColumnNames =
           physicalTableToColumnNames.entrySet().stream()
               .collect(
@@ -834,6 +935,18 @@ public class RelationalStorage implements IStorage {
           shadowedPaths.isEmpty()
               ? filter
               : BinaryShadowUtils.pushDownFilter(filter.copy(), shadowedPaths);
+      if (!mappedColumns.isEmpty()) {
+        // Expand wildcards and compare values only after restoring logical names and merging
+        // binary shadows. SQL must not bind a logical name to a different case or to the PK.
+        pushDownFilter =
+            LogicalFilterUtils.superSetPushDownIfMatch(
+                filter,
+                f ->
+                    f instanceof ValueFilter
+                        || f instanceof InFilter
+                        || f instanceof PathFilter
+                        || f.getType() == FilterType.Expr);
+      }
 
       // 按列顺序加上表名
       Filter expandFilter =
@@ -841,9 +954,11 @@ public class RelationalStorage implements IStorage {
 
       String statement;
       // 如果table>1的情况下存在Value或Path Filter，说明filter的匹配需要跨table，此时需要将所有table join到一起进行查询
-      if (FilterUtils.getAllPathsFromFilter(filter).stream().noneMatch(s -> s.contains("*"))
-          && !(physicalTableToColumnNames.size() > 1
-              && filterContainsType(Arrays.asList(FilterType.Value, FilterType.Path), filter))) {
+      if (!mappedColumns.isEmpty()
+          || (FilterUtils.getAllPathsFromFilter(filter).stream().noneMatch(s -> s.contains("*"))
+              && !(physicalTableToColumnNames.size() > 1
+                  && filterContainsType(
+                      Arrays.asList(FilterType.Value, FilterType.Path), filter)))) {
         for (Map.Entry<String, String> entry : physicalTableToColumnNames.entrySet()) {
           String physicalTableName = entry.getKey();
           String logicalTableName = getLogicalTableName(physicalTableName);
@@ -864,19 +979,7 @@ public class RelationalStorage implements IStorage {
                   filterStr.isEmpty() ? "" : "WHERE " + filterStr,
                   getQuotName(KEY_NAME));
 
-          ResultSet rs = null;
-          try {
-            stmt = conn.createStatement();
-            rs = stmt.executeQuery(statement);
-            LOGGER.info("[Query] execute query: {}", statement);
-          } catch (SQLException e) {
-            LOGGER.error("meet error when executing query {}: ", statement, e);
-            continue;
-          }
-          if (rs != null) {
-            databaseNameList.add(databaseName);
-            resultSets.add(rs);
-          }
+          batch.execute(conn, databaseName, statement);
         }
       }
       // table中带有了通配符，将所有table都join到一起进行查询，以便输入filter.
@@ -885,38 +988,14 @@ public class RelationalStorage implements IStorage {
             getProjectWithFilterSQL(
                 databaseName, pushDownFilter.copy(), physicalTableToColumnNames, false);
 
-        ResultSet rs = null;
-        try {
-          stmt = conn.createStatement();
-          rs = stmt.executeQuery(statement);
-          LOGGER.info("[Query] execute query: {}", statement);
-        } catch (SQLException e) {
-          LOGGER.error("meet error when executing query {}: ", statement, e);
-        }
-        if (rs != null) {
-          databaseNameList.add(databaseName);
-          resultSets.add(rs);
-        }
+        batch.execute(conn, databaseName, statement);
       }
 
       if (!relationalMeta.isSupportCreateDatabase()) {
         filter = reshapeFilterAfterQuery(filter, databaseName);
       }
 
-      RowStream rowStream =
-          new ClearEmptyRowStreamWrapper(
-              new RelationQueryRowStream(
-                  databaseNameList,
-                  resultSets,
-                  false,
-                  filter,
-                  project.getTagFilter(),
-                  Collections.singletonList(conn),
-                  relationalMeta,
-                  null,
-                  null,
-                  false));
-      return new TaskExecuteResult(rowStream);
+      return batch.finish(false, filter, project.getTagFilter(), null, mappedColumns, false);
     } catch (SQLException e) {
       LOGGER.error("unexpected error: ", e);
       return new TaskExecuteResult(
@@ -1753,7 +1832,9 @@ public class RelationalStorage implements IStorage {
       }
       return columnNames.stream()
           .flatMap(names -> Arrays.stream(names.split(", ")))
-          .anyMatch(BinaryShadowUtils::isShadow);
+          .anyMatch(
+              name ->
+                  BinaryShadowUtils.isShadow(name) || (!isDummy && ColumnMappings.isMapped(name)));
     } catch (SQLException e) {
       LOGGER.error("failed to check shadow columns: ", e);
       return true;
@@ -1768,14 +1849,9 @@ public class RelationalStorage implements IStorage {
     if (agg.getType() == OperatorType.GroupBy) {
       gbc = ((GroupBy) agg).getGroupByExpressions();
     }
-    try {
+    try (QueryBatch batch = new QueryBatch(dbStrategy, relationalMeta)) {
       String databaseName = dataArea.getStorageUnit();
-      Connection conn = dbStrategy.getConnection(databaseName);
-      if (conn == null) {
-        return new TaskExecuteResult(
-            new RelationalTaskExecuteFailureException(
-                String.format("cannot connect to database %s", databaseName)));
-      }
+      Connection conn = batch.connect(databaseName);
       Set<String> patterns = project.getPatterns().stream().collect(Collectors.toSet());
       Map<String, String> physicalTableToColumnNames =
           splitAndMergeQueryPatterns(databaseName, patterns);
@@ -1804,37 +1880,10 @@ public class RelationalStorage implements IStorage {
               databaseName,
               false);
 
-      ResultSet rs = null;
-      try {
-        Statement stmt = conn.createStatement();
-        rs = stmt.executeQuery(statement);
-        LOGGER.info("[Query] execute query: {}", statement);
-      } catch (SQLException e) {
-        LOGGER.error("meet error when executing query {}: ", statement, e);
-      }
-
-      if (rs == null) {
-        return new TaskExecuteResult(
-            new RelationalTaskExecuteFailureException("execute query failure"));
-      }
-
+      batch.execute(conn, databaseName, statement);
       Map<String, DataType> columnTypeMap = getSumDataType(functionCalls);
-
-      RowStream rowStream =
-          new ClearEmptyRowStreamWrapper(
-              new RelationQueryRowStream(
-                  Collections.singletonList(databaseName),
-                  Collections.singletonList(rs),
-                  false,
-                  select.getFilter(),
-                  project.getTagFilter(),
-                  Collections.singletonList(conn),
-                  relationalMeta,
-                  columnTypeMap,
-                  fullName2Name,
-                  true));
-      return new TaskExecuteResult(rowStream);
-
+      return batch.finish(
+          false, select.getFilter(), project.getTagFilter(), columnTypeMap, fullName2Name, true);
     } catch (SQLException | RelationalTaskExecuteFailureException e) {
       LOGGER.error("unexpected error: ", e);
       return new TaskExecuteResult(
@@ -2208,19 +2257,13 @@ public class RelationalStorage implements IStorage {
   @Override
   public TaskExecuteResult executeProjectDummyWithAggSelect(
       Project project, Select select, Operator agg, DataArea dataArea) {
-    List<Connection> connList = new ArrayList<>();
     Filter filter = select.getFilter();
     List<FunctionCall> functionCalls = OperatorUtils.getFunctionCallList(agg);
     List<Expression> gbc = new ArrayList<>();
     if (agg.getType() == OperatorType.GroupBy) {
       gbc = ((GroupBy) agg).getGroupByExpressions();
     }
-    try {
-      List<String> databaseNameList = new ArrayList<>();
-      List<ResultSet> resultSets = new ArrayList<>();
-      ResultSet rs = null;
-      Connection conn;
-      Statement stmt;
+    try (QueryBatch batch = new QueryBatch(dbStrategy, relationalMeta)) {
       String statement;
 
       // 如果下推的函数有sum,需要判断结果是小数还是整数
@@ -2232,11 +2275,7 @@ public class RelationalStorage implements IStorage {
       for (Map.Entry<String, Map<String, String>> splitEntry : splitResults.entrySet()) {
         Map<String, String> tableNameToColumnNames = splitEntry.getValue();
         String databaseName = splitEntry.getKey();
-        conn = dbStrategy.getConnection(databaseName);
-        if (conn == null) {
-          continue;
-        }
-        connList.add(conn);
+        Connection conn = batch.connect(databaseName);
 
         // 如果table没有带通配符，那直接简单构建起查询语句即可
         statement = getProjectDummyWithSQL(filter, databaseName, tableNameToColumnNames);
@@ -2254,33 +2293,10 @@ public class RelationalStorage implements IStorage {
                 databaseName,
                 true);
 
-        try {
-          stmt = conn.createStatement();
-          rs = stmt.executeQuery(statement);
-          LOGGER.info("[Query] execute query: {}", statement);
-        } catch (SQLException e) {
-          LOGGER.error("meet error when executing query {}: ", statement, e);
-        }
-        if (rs != null) {
-          databaseNameList.add(databaseName);
-          resultSets.add(rs);
-        }
+        batch.execute(conn, databaseName, statement);
       }
 
-      RowStream rowStream =
-          new ClearEmptyRowStreamWrapper(
-              new RelationQueryRowStream(
-                  databaseNameList,
-                  resultSets,
-                  true,
-                  filter,
-                  project.getTagFilter(),
-                  connList,
-                  relationalMeta,
-                  columnTypeMap,
-                  fullName2Name,
-                  true));
-      return new TaskExecuteResult(rowStream);
+      return batch.finish(true, filter, project.getTagFilter(), columnTypeMap, fullName2Name, true);
     } catch (SQLException | RelationalTaskExecuteFailureException e) {
       LOGGER.error("unexpected error: ", e);
       return new TaskExecuteResult(
@@ -2309,13 +2325,7 @@ public class RelationalStorage implements IStorage {
   }
 
   private TaskExecuteResult executeProjectDummyWithFilter(Project project, Filter filter) {
-    List<Connection> connList = new ArrayList<>();
-    try {
-      List<String> databaseNameList = new ArrayList<>();
-      List<ResultSet> resultSets = new ArrayList<>();
-      ResultSet rs = null;
-      Connection conn = null;
-      Statement stmt = null;
+    try (QueryBatch batch = new QueryBatch(dbStrategy, relationalMeta)) {
       String statement;
 
       Set<String> patterns = project.getPatterns().stream().collect(Collectors.toSet());
@@ -2323,22 +2333,28 @@ public class RelationalStorage implements IStorage {
       for (Map.Entry<String, Map<String, String>> splitEntry : splitResults.entrySet()) {
         Map<String, String> tableNameToColumnNames = splitEntry.getValue();
         String databaseName = splitEntry.getKey();
-        conn = dbStrategy.getConnection(databaseName);
-        if (conn == null) {
-          continue;
-        }
-        connList.add(conn);
+        Connection conn = batch.connect(databaseName);
 
         Set<String> shadowedPaths = getShadowedPaths(tableNameToColumnNames, databaseName, true);
         Filter pushDownFilter =
             shadowedPaths.isEmpty()
                 ? filter
                 : BinaryShadowUtils.pushDownFilter(filter.copy(), shadowedPaths);
+        boolean hasReservedValue =
+            tableNameToColumnNames.values().stream()
+                .flatMap(names -> Arrays.stream(names.split(", ")))
+                .anyMatch(KEY_NAME::equalsIgnoreCase);
+        if (hasReservedValue) {
+          // Dummy keys are synthetic. Never reference a user's same-named column as a join key.
+          pushDownFilter = new BoolFilter(true);
+        }
 
         // 如果table没有带通配符，那直接简单构建起查询语句即可
-        if (!filter.toString().contains("*")
-            && !(tableNameToColumnNames.size() > 1
-                && filterContainsType(Arrays.asList(FilterType.Value, FilterType.Path), filter))) {
+        if (hasReservedValue
+            || (!filter.toString().contains("*")
+                && !(tableNameToColumnNames.size() > 1
+                    && filterContainsType(
+                        Arrays.asList(FilterType.Value, FilterType.Path), filter)))) {
           Filter expandFilter =
               expandFilter(
                   cutFilterDatabaseNameForDummy(pushDownFilter.copy(), databaseName),
@@ -2372,47 +2388,18 @@ public class RelationalStorage implements IStorage {
                     filterStr.isEmpty() ? "" : "WHERE " + filterStr,
                     concatKey);
 
-            try {
-              stmt = conn.createStatement();
-              rs = stmt.executeQuery(statement);
-              LOGGER.info("[Query] execute query: {}", statement);
-            } catch (SQLException e) {
-              LOGGER.error("meet error when executing query {}: ", statement, e);
-              continue;
-            }
-            databaseNameList.add(databaseName);
-            resultSets.add(rs);
+            batch.execute(conn, databaseName, statement);
           }
         }
         // table中带有了通配符，将所有table都join到一起进行查询，以便输入filter.
         else if (!tableNameToColumnNames.isEmpty()) {
           statement = getProjectDummyWithSQL(pushDownFilter, databaseName, tableNameToColumnNames);
 
-          try {
-            stmt = conn.createStatement();
-            rs = stmt.executeQuery(statement);
-            LOGGER.info("[Query] execute query: {}", statement);
-          } catch (SQLException e) {
-            LOGGER.error("meet error when executing query {}: ", statement, e);
-          }
-          if (rs != null) {
-            databaseNameList.add(databaseName);
-            resultSets.add(rs);
-          }
+          batch.execute(conn, databaseName, statement);
         }
       }
 
-      RowStream rowStream =
-          new ClearEmptyRowStreamWrapper(
-              new RelationQueryRowStream(
-                  databaseNameList,
-                  resultSets,
-                  true,
-                  filter,
-                  project.getTagFilter(),
-                  connList,
-                  relationalMeta));
-      return new TaskExecuteResult(rowStream);
+      return batch.finish(true, filter, project.getTagFilter(), null, null, false);
     } catch (SQLException e) {
       LOGGER.error("unexpected error: ", e);
       return new TaskExecuteResult(
@@ -2516,7 +2503,8 @@ public class RelationalStorage implements IStorage {
                       new SQLException()));
             }
           } else {
-            tables = getTables(databaseName, "%", false);
+            // Dropping a whole unit must also remove its private column dictionary.
+            tables = getTables(databaseName, "%", false, true);
             if (!tables.isEmpty()) {
               String statementTemplate = relationalMeta.getDropTableStatement();
               List<String> statements =
@@ -2542,13 +2530,12 @@ public class RelationalStorage implements IStorage {
 
             // 对每个物理表，找到包含该列的表并删除列
             // 检查该物理表是否包含要删除的列
-            String physicalTableName =
-                getPhysicalTableNameForColumn(
-                    databaseName, logicalTableName, columnName, physicalTables);
+            ColumnField target = findValueColumn(databaseName, columnName, physicalTables);
 
-            if (physicalTableName != null) {
+            if (target != null) {
+              columnName = target.getColumnName();
               String reshapedTableName =
-                  reshapeTableNameBeforeQuery(physicalTableName, databaseName);
+                  reshapeTableNameBeforeQuery(target.getTableName(), databaseName);
               statement =
                   String.format(
                       relationalMeta.getAlterTableDropColumnStatement(),
@@ -2579,12 +2566,12 @@ public class RelationalStorage implements IStorage {
 
           // 对每个物理表，找到包含该列的表并删除数据
           // 检查该物理表是否包含要删除的列
-          String physicalTableName =
-              getPhysicalTableNameForColumn(
-                  databaseName, logicalTableName, columnName, physicalTables);
+          ColumnField target = findValueColumn(databaseName, columnName, physicalTables);
 
-          if (physicalTableName != null) {
-            String reshapedTableName = reshapeTableNameBeforeQuery(physicalTableName, databaseName);
+          if (target != null) {
+            columnName = target.getColumnName();
+            String reshapedTableName =
+                reshapeTableNameBeforeQuery(target.getTableName(), databaseName);
             for (KeyRange keyRange : delete.getKeyRanges()) {
               statement =
                   String.format(
@@ -2747,7 +2734,14 @@ public class RelationalStorage implements IStorage {
 
   private Map<String, String> splitAndMergeQueryPatterns(String databaseName, Set<String> patterns)
       throws SQLException {
+    return splitAndMergeQueryPatterns(databaseName, patterns, new HashMap<>());
+  }
+
+  private Map<String, String> splitAndMergeQueryPatterns(
+      String databaseName, Set<String> patterns, Map<String, String> mappedColumns)
+      throws SQLException {
     Map<String, String> tableNameToColumnNames = new HashMap<>();
+    Map<String, List<ColumnField>> allColumnsByTable = new HashMap<>();
 
     for (String pattern : patterns) {
       String logicalTableNamePattern;
@@ -2786,13 +2780,21 @@ public class RelationalStorage implements IStorage {
       List<ColumnField> columnFieldList = new ArrayList<>();
       if (relationalMeta.jdbcSupportSpecialChar()) {
         List<String> physicalTables = getPhysicalTables(databaseName, logicalTableNamePattern);
+        String base = columnNamePattern.substring(0, columnNamePattern.length() - 1);
+        String jdbcColumnPattern =
+            foldsColumnCase || KEY_NAME.equalsIgnoreCase(base) || ColumnMappings.isMapped(base)
+                ? "%"
+                : reformatForJDBC(columnNamePattern);
         for (String physicalTable : physicalTables) {
-          columnFieldList.addAll(
-              getColumns(
-                  databaseName,
-                  reformatForJDBC(physicalTable),
-                  reformatForJDBC(columnNamePattern),
-                  false));
+          List<ColumnField> columns = allColumnsByTable.get(physicalTable);
+          if (columns == null) {
+            columns =
+                getColumns(databaseName, reformatForJDBC(physicalTable), jdbcColumnPattern, false);
+            if ("%".equals(jdbcColumnPattern)) {
+              allColumnsByTable.put(physicalTable, columns);
+            }
+          }
+          columnFieldList.addAll(columns);
         }
       } else {
         columnFieldList = getColumns(databaseName, "%", "%", false);
@@ -2805,12 +2807,15 @@ public class RelationalStorage implements IStorage {
       for (ColumnField columnField : columnFieldList) {
         String curTableName = columnField.getTableName();
         String curColumnName = columnField.getColumnName();
-        if (curColumnName.equals(KEY_NAME)) {
+        if (columnField.isRowKey()) {
           continue;
         }
         if (!tableNamePattern.matcher(curTableName).find()
-            || !columnPattern.matcher(curColumnName).find()) {
+            || !columnPattern.matcher(columnField.getLogicalName()).find()) {
           continue;
+        }
+        if (!curColumnName.equals(columnField.getLogicalName())) {
+          mappedColumns.put(curColumnName, columnField.getLogicalName());
         }
         if (tableNameToColumnNames.containsKey(curTableName)) {
           // 用 Set 去重，同时保持插入顺序
@@ -3123,46 +3128,79 @@ public class RelationalStorage implements IStorage {
     }
   }
 
+  private void loadStoredColumns(
+      String database,
+      String table,
+      Map<String, String> logicalToPhysical,
+      Map<String, String> columnToTable) {
+    try {
+      boolean hasKey = false;
+      for (ColumnField column : getColumns(database, table, "%", false)) {
+        if (!table.equals(column.getTableName())) {
+          continue;
+        }
+        if (column.isRowKey()) {
+          hasKey = true;
+          continue;
+        }
+        String previous =
+            logicalToPhysical.putIfAbsent(column.getLogicalName(), column.getColumnName());
+        if (previous != null) {
+          throw new IllegalStateException("Ambiguous stored column: " + column.getLogicalName());
+        }
+        columnToTable.put(column.getColumnName(), table);
+      }
+      if (!hasKey) {
+        throw new IllegalStateException("Missing managed row key in " + table);
+      }
+    } catch (SQLException e) {
+      throw new IllegalStateException("Cannot read physical table columns", e);
+    }
+  }
+
   private Map<String, Map<String, String>> createOrAlterTables(
       Connection conn,
       String databseName,
       List<String> paths,
       List<Map<String, String>> tagsList,
       List<DataType> dataTypeList,
-      Set<Integer> binaryRoutedPaths) {
+      Set<Integer> binaryRoutedPaths,
+      String[] physicalNames)
+      throws SQLException {
     // 对每个路径，重构为<tableName, LinkedHashSet<Pair<String, DataType> columns>>的形式
     Map<String, List<Pair<String, DataType>>> tableToColumns = new ConcurrentHashMap<>();
     // 建立已有逻辑表到列名和物理表的映射
     Map<String, Map<String, String>> columnToPhysicalTableMap = new ConcurrentHashMap<>();
-    Set<String> logicalTableNames = ConcurrentHashMap.newKeySet();
+    Map<String, Map<String, String>> logicalToPhysical = new ConcurrentHashMap<>();
+    Map<String, Set<String>> occupiedNames = new HashMap<>();
+    Map<String, Integer> lastTableIndices = new ConcurrentHashMap<>();
     paths
         .parallelStream()
+        .map(path -> new RelationSchema(path, quote).getTableName())
+        .distinct()
         .forEach(
-            path -> {
-              RelationSchema schema = new RelationSchema(path, quote);
-              String logicalTableName = schema.getTableName();
-              // 用 concurrent set 做去重
-              if (logicalTableNames.add(logicalTableName)) {
-                List<String> physicalTableNames = getPhysicalTables(databseName, logicalTableName);
-                physicalTableNames
-                    .parallelStream()
-                    .forEach(
-                        physicalTableName -> {
-                          try {
-                            getColumns(databseName, physicalTableName, "%", false)
-                                .forEach(
-                                    column -> {
-                                      columnToPhysicalTableMap
-                                          .computeIfAbsent(
-                                              logicalTableName, k -> new ConcurrentHashMap<>())
-                                          .put(column.getColumnName(), physicalTableName);
-                                    });
-                          } catch (SQLException e) {
-                            throw new IllegalStateException(
-                                "Cannot read physical table columns", e);
-                          }
-                        });
+            logicalTableName -> {
+              List<String> tables = getPhysicalTables(databseName, logicalTableName);
+              if (tables.isEmpty()) {
+                return;
               }
+              Map<String, String> names = new ConcurrentHashMap<>();
+              Map<String, String> locations = new ConcurrentHashMap<>();
+              tables
+                  .parallelStream()
+                  .forEach(table -> loadStoredColumns(databseName, table, names, locations));
+              logicalToPhysical.put(logicalTableName, names);
+              columnToPhysicalTableMap.put(logicalTableName, locations);
+              // A shard can contain only the row key after dropping its last value column.
+              lastTableIndices.put(
+                  logicalTableName,
+                  tables.stream()
+                      .mapToInt(
+                          table ->
+                              Integer.parseInt(
+                                  table.substring(table.lastIndexOf(TABLE_SUFFIX_DELIMITER) + 1)))
+                      .max()
+                      .getAsInt());
             });
 
     for (int i = 0; i < paths.size(); i++) {
@@ -3174,15 +3212,45 @@ public class RelationalStorage implements IStorage {
       DataType dataType = dataTypeList.get(i);
       RelationSchema schema = new RelationSchema(path, quote);
       String tableName = schema.getTableName();
-      String columnName = schema.getColumnName();
-      columnName = toFullName(columnName, tags);
+      String logicalName = toFullName(schema.getColumnName(), tags);
       Map<String, String> existedColumns =
           columnToPhysicalTableMap.getOrDefault(tableName, Collections.emptyMap());
-      if (!existedColumns.containsKey(columnName)) {
+      Map<String, String> names =
+          logicalToPhysical.computeIfAbsent(tableName, k -> new HashMap<>());
+      String columnName = names.get(logicalName);
+      if (columnName == null) {
+        Set<String> occupied =
+            occupiedNames.computeIfAbsent(
+                tableName,
+                k -> {
+                  Set<String> result =
+                      foldsColumnCase
+                          ? new TreeSet<>(String.CASE_INSENSITIVE_ORDER)
+                          : new HashSet<>();
+                  result.add(KEY_NAME);
+                  result.addAll(existedColumns.keySet());
+                  return result;
+                });
+        columnName = logicalName;
+        if (occupied.contains(logicalName)
+            || ColumnMappings.isMapped(logicalName)
+            || (foldsColumnCase && occupied.contains(BinaryShadowUtils.toShadow(logicalName)))) {
+          columnName =
+              columnMappings(conn, databseName)
+                  .reserve(
+                      logicalName,
+                      dbStrategy.getDatabasePattern(databseName, false),
+                      dbStrategy.getSchemaPattern(databseName, false));
+        }
+        if (!occupied.add(columnName)) {
+          throw new SQLException("Physical column already in use: " + columnName);
+        }
+        names.put(logicalName, columnName);
         tableToColumns
             .computeIfAbsent(tableName, k -> new ArrayList<>())
             .add(new Pair<>(columnName, dataType));
       }
+      physicalNames[i] = columnName;
       String shadowColumnName = BinaryShadowUtils.toShadow(columnName);
       if (binaryRoutedPaths.contains(i) && !existedColumns.containsKey(shadowColumnName)) {
         tableToColumns
@@ -3196,8 +3264,7 @@ public class RelationalStorage implements IStorage {
       if (columns.isEmpty()) {
         continue; // 如果没有新列需要添加，跳过
       }
-      try {
-        Statement stmt = conn.createStatement();
+      try (Statement stmt = conn.createStatement()) {
         Map<String, String> columnToPhysicalTable = columnToPhysicalTableMap.get(tableName);
         List<Integer> columnIndexList = new ArrayList<>();
         if (columnToPhysicalTable == null) {
@@ -3215,12 +3282,7 @@ public class RelationalStorage implements IStorage {
               columnToPhysicalTableMap,
               stmt);
         } else {
-          // 对columnToPhysicalTable的value去重
-          List<String> physicalTables =
-              new ArrayList<>(columnToPhysicalTable.values())
-                  .stream().distinct().collect(Collectors.toList());
-          // 表已存在，找到最后一个表名
-          int lastTableIndex = physicalTables.size();
+          int lastTableIndex = lastTableIndices.get(tableName);
           String lastTableName = tableName + TABLE_SUFFIX_DELIMITER + lastTableIndex;
           // 最后一个table的列
           List<ColumnField> lastTableColumns = getColumns(databseName, lastTableName, "%", false);
@@ -3251,9 +3313,6 @@ public class RelationalStorage implements IStorage {
               columnToPhysicalTableMap,
               stmt);
         }
-        stmt.close();
-      } catch (SQLException e) {
-        LOGGER.error("create or alter table {} error: ", tableName, e);
       }
     }
     return columnToPhysicalTableMap;
@@ -3269,6 +3328,7 @@ public class RelationalStorage implements IStorage {
       checkColumnNames(data.getPaths(), data.getTagsList(), binaryRoutedPaths);
 
       // 创建表，同时建立逻辑表到列名和物理表的映射
+      String[] physicalNames = new String[data.getPathNum()];
       Map<String, Map<String, String>> logicalToPhysicalTableMapForColumn =
           createOrAlterTables(
               conn,
@@ -3276,7 +3336,8 @@ public class RelationalStorage implements IStorage {
               data.getPaths(),
               data.getTagsList(),
               data.getDataTypeList(),
-              binaryRoutedPaths);
+              binaryRoutedPaths,
+              physicalNames);
 
       // 插入数据
       Map<String, Pair<String, List<String>>> tableToColumnEntries =
@@ -3295,7 +3356,7 @@ public class RelationalStorage implements IStorage {
             String path = data.getPath(j);
             DataType dataType = data.getDataType(j);
             RelationSchema schema = new RelationSchema(path, quote);
-            String columnName = toFullName(schema.getColumnName(), data.getTags(j));
+            String columnName = physicalNames[j];
             Map<String, String> columnToPhysicalTable =
                 logicalToPhysicalTableMapForColumn.get(schema.getTableName());
 
@@ -3381,7 +3442,7 @@ public class RelationalStorage implements IStorage {
         cnt += size;
       }
       stmt.close();
-    } catch (SQLException e) {
+    } catch (SQLException | IllegalStateException e) {
       LOGGER.error("unexpected error: ", e);
       return e;
     }
@@ -3399,6 +3460,7 @@ public class RelationalStorage implements IStorage {
       checkColumnNames(data.getPaths(), data.getTagsList(), binaryRoutedPaths);
 
       // 创建表，同时建立逻辑表到列名和物理表的映射
+      String[] physicalNames = new String[data.getPathNum()];
       Map<String, Map<String, String>> logicalToPhysicalTableMapForColumn =
           createOrAlterTables(
               conn,
@@ -3406,7 +3468,8 @@ public class RelationalStorage implements IStorage {
               data.getPaths(),
               data.getTagsList(),
               data.getDataTypeList(),
-              binaryRoutedPaths);
+              binaryRoutedPaths,
+              physicalNames);
 
       // 插入数据
       Map<String, Pair<String, List<String>>> tableToColumnEntries =
@@ -3424,7 +3487,7 @@ public class RelationalStorage implements IStorage {
           String path = data.getPath(i);
           DataType dataType = data.getDataType(i);
           RelationSchema schema = new RelationSchema(path, quote);
-          String columnName = toFullName(schema.getColumnName(), data.getTags(i));
+          String columnName = physicalNames[i];
           BitmapView bitmapView = data.getBitmapView(i);
           Map<String, String> columnToPhysicalTable =
               logicalToPhysicalTableMapForColumn.get(schema.getTableName());
@@ -3522,7 +3585,7 @@ public class RelationalStorage implements IStorage {
         cnt += size;
       }
       stmt.close();
-    } catch (SQLException e) {
+    } catch (SQLException | IllegalStateException e) {
       LOGGER.error("unexpected error: ", e);
       return e;
     }
@@ -3745,29 +3808,23 @@ public class RelationalStorage implements IStorage {
     nullUpdates.clear();
   }
 
-  /** 获取指定列应该插入的物理表名 */
-  private String getPhysicalTableNameForColumn(
-      String databaseName,
-      String logicalTableName,
-      String fullColumnName,
-      List<String> physicalTables) {
-    if (physicalTables == null || physicalTables.isEmpty()) {
-      // 如果没有物理表，返回逻辑表名（将会创建新表）
-      return reshapeTableNameBeforeQuery(logicalTableName, databaseName);
+  private ColumnField findValueColumn(
+      String databaseName, String fullColumnName, List<String> physicalTables) throws SQLException {
+    ColumnField result = null;
+    for (String table : physicalTables) {
+      for (ColumnField column : getColumns(databaseName, table, "%", false)) {
+        if (column.isRowKey()
+            || !table.equals(column.getTableName())
+            || !column.getLogicalName().equals(fullColumnName)) {
+          continue;
+        }
+        if (result != null) {
+          throw new SQLException("Ambiguous stored column: " + fullColumnName);
+        }
+        result = column;
+      }
     }
-    return physicalTables
-        .parallelStream()
-        .filter(
-            physicalTableName -> {
-              try {
-                List<ColumnField> columns = getColumns(databaseName, physicalTableName, "%", false);
-                return columns.stream().anyMatch(c -> c.getColumnName().equals(fullColumnName));
-              } catch (SQLException e) {
-                throw new IllegalStateException("Cannot read physical table columns", e);
-              }
-            })
-        .findAny() // 找到任意一个即可
-        .orElse(null);
+    return result;
   }
 
   /** 获取指定逻辑表的所有物理表 */
@@ -3816,13 +3873,16 @@ public class RelationalStorage implements IStorage {
     return result;
   }
 
-  private List<Pair<String, String>> determineDeletedPaths(
-      List<String> paths, TagFilter tagFilter) {
+  private List<Pair<String, String>> determineDeletedPaths(List<String> paths, TagFilter tagFilter)
+      throws SQLException {
     try {
       List<Column> columns = getColumns(null, null).toList().blockingGet();
       List<Pair<String, String>> deletedPaths = new ArrayList<>();
 
       for (Column column : columns) {
+        if (column.isDummy()) {
+          continue;
+        }
         for (String path : paths) {
           if (Pattern.matches(StringUtils.reformatPath(path), column.getPath())) {
             if (tagFilter != null && !TagKVUtils.match(column.getTags(), tagFilter)) {
@@ -3839,8 +3899,7 @@ public class RelationalStorage implements IStorage {
       }
       return deletedPaths;
     } catch (RelationalTaskExecuteFailureException e) {
-      LOGGER.error(e.getMessage(), e);
-      return new ArrayList<>();
+      throw new SQLException("Cannot resolve value columns for deletion", e);
     }
   }
 
@@ -4056,35 +4115,6 @@ public class RelationalStorage implements IStorage {
     }
 
     return result;
-  }
-
-  private void keyFilterAddTableName(Filter filter, String tableName) {
-    switch (filter.getType()) {
-      case Or:
-        List<Filter> orChildren = ((OrFilter) filter).getChildren();
-        orChildren.replaceAll(child -> keyFilter2ValueFilter(child, tableName));
-        orChildren.forEach(child -> keyFilterAddTableName(child, tableName));
-        break;
-      case And:
-        List<Filter> andChildren = ((AndFilter) filter).getChildren();
-        andChildren.replaceAll(child -> keyFilter2ValueFilter(child, tableName));
-        andChildren.forEach(child -> keyFilterAddTableName(child, tableName));
-        break;
-      case Not:
-        NotFilter notFilter = (NotFilter) filter;
-        notFilter.setChild(keyFilter2ValueFilter(notFilter.getChild(), tableName));
-        keyFilterAddTableName(notFilter.getChild(), tableName);
-        break;
-    }
-  }
-
-  private Filter keyFilter2ValueFilter(Filter filter, String tableName) {
-    if (filter.getType() != FilterType.Key) {
-      return filter;
-    }
-    KeyFilter keyFilter = (KeyFilter) filter;
-    return new ValueFilter(
-        tableName + DOT + KEY_NAME, keyFilter.getOp(), new Value(keyFilter.getValue()));
   }
 
   private String getLogicalTableName(String physicalTableName) {

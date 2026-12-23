@@ -59,7 +59,9 @@ public class RelationQueryRowStream implements RowStream {
 
   private List<Field> rawFields; // 数据库结果集里的列，原列和它的影子列是分开的两列
 
-  private List<String> rawColumnNames; // rawFields 中每一列在数据库中的列名
+  // JDBC label lookup is case-insensitive and returns the first match. Keep the original
+  // ordinals even when a tag filter removes some fields from the output.
+  private List<Integer> rawColumnIndices;
 
   private int[] rawToOutput; // rawFields 中每一列对应返回给 IGinX 的第几列，原列和它的影子列对应同一列
 
@@ -83,17 +85,11 @@ public class RelationQueryRowStream implements RowStream {
 
   private boolean hasCachedRow;
 
-  private List<Boolean> resultSetHasColumnWithTheSameName;
-
   private List<Connection> connList;
 
   private AbstractRelationalMeta relationalMeta;
 
   private Map<String, String> fullName2Name; // 记录带tagkv的fullname到不带tagkv的name的映射
-
-  private String fullKeyName = KEY_NAME;
-
-  private boolean isPushDown = false;
 
   private Map<String, DataType> sumResType; // 记录聚合下推的sum的返回类型（需要提前计算，因为PG会统一返回小数）
 
@@ -153,9 +149,8 @@ public class RelationQueryRowStream implements RowStream {
     Field key = null;
     List<Field> fields = new ArrayList<>();
     this.resultSetSizes = new int[resultSets.size()];
-    this.rawColumnNames = new ArrayList<>();
+    this.rawColumnIndices = new ArrayList<>();
     List<Boolean> rawIsShadow = new ArrayList<>();
-    this.resultSetHasColumnWithTheSameName = new ArrayList<>();
 
     needFilter = (!isAgg && resultSets.size() != 1) || isDummy;
     Set<FilterType> filterTypes = FilterUtils.getFilterType(filter);
@@ -166,34 +161,37 @@ public class RelationQueryRowStream implements RowStream {
     for (int i = 0; i < resultSets.size(); i++) {
       ResultSetMetaData resultSetMetaData = resultSets.get(i).getMetaData();
 
-      Set<String> columnNameSet = new HashSet<>(); // 用于检查该resultSet中是否有同名的column
+      boolean qualifiedLabels =
+          !isAgg
+              && !relationalMeta.isSupportFullJoin()
+              && resultSetMetaData.getColumnLabel(1).endsWith(DOT + KEY_NAME);
 
       int cnt = 0;
       for (int j = 1; j <= resultSetMetaData.getColumnCount(); j++) {
+        // All non-aggregate projections explicitly select the physical (or synthetic) key first.
+        if (!isAgg && j == 1) {
+          key = Field.KEY;
+          continue;
+        }
         String tableName = resultSetMetaData.getTableName(j);
         String columnName = resultSetMetaData.getColumnLabel(j);
         String columnType = resultSetMetaData.getColumnTypeName(j);
         int precision = resultSetMetaData.getPrecision(j);
         int scale = resultSetMetaData.getScale(j);
 
-        if (j == 1 && columnName.contains(KEY_NAME) && columnName.contains(DOT)) {
-          isPushDown = true;
-        }
-
-        if (!relationalMeta.isSupportFullJoin() && isPushDown) {
-          System.out.println(columnName);
-          RelationSchema relationSchema =
-              new RelationSchema(columnName, isDummy, relationalMeta.getQuote());
+        if (qualifiedLabels) {
+          RelationSchema relationSchema = new RelationSchema(columnName, relationalMeta.getQuote());
           tableName = relationSchema.getTableName();
           columnName = relationSchema.getColumnName();
         }
 
-        columnNameSet.add(columnName);
-
-        if (j == 1 && columnName.equals(KEY_NAME)) {
-          key = Field.KEY;
-          this.fullKeyName = resultSetMetaData.getColumnLabel(j);
-          continue;
+        if (!isAgg && !isDummy && fullName2Name != null && !fullName2Name.isEmpty()) {
+          int start = columnName.lastIndexOf(DOT) + 1;
+          String physical = columnName.substring(start);
+          if (fullName2Name.containsKey(physical)) {
+            columnName = columnName.substring(0, start) + fullName2Name.get(physical);
+            needFilter = true;
+          }
         }
         boolean isShadow = !isAgg && BinaryShadowUtils.isShadow(columnName);
         Pair<String, Map<String, String>> namesAndTags =
@@ -240,18 +238,12 @@ public class RelationQueryRowStream implements RowStream {
         if (filterByTags && !TagKVUtils.match(namesAndTags.v, tagFilter)) {
           continue;
         }
-        rawColumnNames.add(columnName);
+        rawColumnIndices.add(j);
         rawIsShadow.add(isShadow);
         fields.add(field);
         cnt++;
       }
       resultSetSizes[i] = cnt;
-
-      if (columnNameSet.size() != resultSetMetaData.getColumnCount()) {
-        resultSetHasColumnWithTheSameName.add(true);
-      } else {
-        resultSetHasColumnWithTheSameName.add(false);
-      }
     }
 
     this.rawFields = fields;
@@ -346,17 +338,16 @@ public class RelationQueryRowStream implements RowStream {
             Set<String> tableNameSet = new HashSet<>();
 
             for (int j = 0; j < resultSetSizes[i]; j++) {
-              String columnName = rawColumnNames.get(startIndex + j);
-              RelationSchema schema =
-                  new RelationSchema(
-                      rawFields.get(startIndex + j).getName(), isDummy, relationalMeta.getQuote());
-              String tableName = schema.getTableName();
-
-              tableNameSet.add(tableName);
+              if (isDummy) {
+                RelationSchema schema =
+                    new RelationSchema(
+                        rawFields.get(startIndex + j).getName(), true, relationalMeta.getQuote());
+                tableNameSet.add(schema.getTableName());
+              }
 
               Object value = null;
               try {
-                value = getResultSetObject(resultSet, columnName, tableName);
+                value = getResultSetObject(resultSet, rawColumnIndices.get(startIndex + j));
               } catch (IOException e) {
                 throw new RuntimeException(e);
               }
@@ -368,11 +359,11 @@ public class RelationQueryRowStream implements RowStream {
                 // 在Dummy查询的Join操作中，key列的值是由多个Join表的所有列的值拼接而成的，但实际上的Key列仅由一个表的所有列的值拼接而成
                 // 所以在这里需要将key列的值截断为一个表的所有列的值，因为能合并在一行里的不同表的数据一定是key相同的
                 // 所以查询出来的KEY值一定是（我们需要的KEY值 * 表的数量），因此只需要裁剪取第一个表的key列的值即可
-                String keyString = resultSet.getString(fullKeyName);
+                String keyString = resultSet.getString(1);
                 keyString = keyString.substring(0, keyString.length() / tableNameSet.size());
                 tempKey = toHash(keyString);
               } else {
-                tempKey = resultSet.getLong(fullKeyName);
+                tempKey = resultSet.getLong(1);
               }
               cachedKeys[i] = tempKey;
             }
@@ -515,40 +506,9 @@ public class RelationQueryRowStream implements RowStream {
     return physicalTableName;
   }
 
-  /**
-   * 从结果集中获取指定column、指定table的值 不用resultSet.getObject(String
-   * columnLabel)是因为：在pg的filter下推中，可能会存在column名字相同，但是table不同的情况 这时候用resultSet.getObject(String
-   * columnLabel)就只能取到第一个column的值
-   */
-  private Object getResultSetObject(ResultSet rs, String columnName, String tableName)
+  private Object getResultSetObject(ResultSet rs, int columnIndex)
       throws SQLException, IOException {
-    Object obj;
-    if (!relationalMeta.isSupportFullJoin() && isPushDown) {
-      obj = rs.getObject(tableName + DOT + columnName);
-    } else if (!resultSetHasColumnWithTheSameName.get(resultSets.indexOf(rs))) {
-      obj = rs.getObject(columnName);
-    } else {
-      ResultSetMetaData meta = rs.getMetaData();
-      obj = null;
-      for (int j = 1; j <= meta.getColumnCount(); j++) {
-        String tempColumnName = meta.getColumnLabel(j);
-        String tempTableName;
-        if (!isDummy) {
-          tempTableName = getLogicalTableName(meta.getTableName(j));
-        } else {
-          tempTableName = meta.getTableName(j);
-        }
-        if (!relationalMeta.isSupportCreateDatabase()) {
-          int idx = tempTableName.indexOf(DOT);
-          tempTableName = tempTableName.substring(idx + 1);
-        }
-        if (tempColumnName.equals(columnName)
-            && (tempTableName.isEmpty() || tempTableName.equals(tableName))) {
-          obj = rs.getObject(j);
-          break;
-        }
-      }
-    }
+    Object obj = rs.getObject(columnIndex);
 
     if (obj instanceof Blob) {
       return BinaryShadowUtils.readBlob((Blob) obj);

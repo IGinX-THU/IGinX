@@ -31,10 +31,19 @@ public class FilterTransformer {
 
   AbstractRelationalMeta relationalMeta;
   String engine;
+  private final String keyColumn;
 
   public FilterTransformer(AbstractRelationalMeta relationalMeta) {
+    this(relationalMeta, null);
+  }
+
+  public FilterTransformer(AbstractRelationalMeta relationalMeta, String keyTable) {
     this.relationalMeta = relationalMeta;
     this.engine = ((JDBCMeta) relationalMeta).getStorageEngineMeta().getExtraParams().get("engine");
+    this.keyColumn =
+        keyTable == null
+            ? getQuotName(KEY_NAME)
+            : RelationSchema.getQuoteFullName(keyTable, KEY_NAME, relationalMeta.getQuote());
   }
 
   public String toString(Filter filter) {
@@ -92,7 +101,7 @@ public class FilterTransformer {
     String op =
         Op.op2StrWithoutAndOr(filter.getOp())
             .replace("==", "="); // postgresql does not support "==" but uses "=" instead
-    return (getQuotName(KEY_NAME) + " " + op + " " + filter.getValue());
+    return keyColumn + " " + op + " " + filter.getValue();
   }
 
   private String toString(ValueFilter filter) {
