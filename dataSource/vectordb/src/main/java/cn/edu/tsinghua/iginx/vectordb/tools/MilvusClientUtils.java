@@ -39,6 +39,8 @@ import io.milvus.response.QueryResultsWrapper;
 import io.milvus.v2.client.MilvusClientV2;
 import io.milvus.v2.common.ConsistencyLevel;
 import io.milvus.v2.common.IndexParam;
+import io.milvus.v2.exception.ErrorCode;
+import io.milvus.v2.exception.MilvusClientException;
 import io.milvus.v2.service.collection.request.*;
 import io.milvus.v2.service.collection.response.DescribeCollectionResp;
 import io.milvus.v2.service.database.request.CreateDatabaseReq;
@@ -53,6 +55,7 @@ import io.milvus.v2.service.vector.response.UpsertResp;
 import java.io.UnsupportedEncodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -99,8 +102,8 @@ public class MilvusClientUtils {
     return !dbName.startsWith(DATABASE_PREFIX);
   }
 
-  static Map<String, DataType> getCollectionPaths(
-      MilvusClientV2 client, String databaseName, String collectionName, CollectionLoads loads) {
+  public static Map<String, DataType> getCollectionPaths(
+      MilvusClientV2 client, String databaseName, String collectionName) {
     DescribeCollectionResp resp =
         client.describeCollection(
             DescribeCollectionReq.builder().collectionName(collectionName).build());
@@ -123,16 +126,6 @@ public class MilvusClientUtils {
 
       // 处理动态字段
       if (resp.getEnableDynamicField()) {
-        // Sampling dynamic fields is a data read too, even during discovery.
-        if (loads != null) {
-          try {
-            loads.await(NameUtils.unescape(databaseName), NameUtils.unescape(collectionName));
-          } catch (Exception ex) {
-            if (ex instanceof InterruptedException) Thread.currentThread().interrupt();
-            throw new IllegalStateException(
-                "Cannot discover Milvus fields for " + databaseName + "." + collectionName, ex);
-          }
-        }
         String filter;
         if (resp.getCollectionSchema().getField(resp.getPrimaryFieldName()).getDataType()
             == io.milvus.v2.common.DataType.VarChar) {
@@ -337,18 +330,6 @@ public class MilvusClientUtils {
       DataType fieldType,
       PathSystem pathSystem)
       throws UnsupportedEncodingException {
-    doCreateCollection(client, databaseName, collectionName, idType, fieldType, pathSystem, null);
-  }
-
-  public static void doCreateCollection(
-      MilvusClientV2 client,
-      String databaseName,
-      String collectionName,
-      DataType idType,
-      DataType fieldType,
-      PathSystem pathSystem,
-      CollectionLoads loads)
-      throws UnsupportedEncodingException {
     String escapedCollectionName = NameUtils.escape(collectionName);
     CreateCollectionReq.CreateCollectionReqBuilder builder =
         CreateCollectionReq.builder()
@@ -408,19 +389,16 @@ public class MilvusClientUtils {
       BinaryFieldUtils.markBinaryField(databaseName, escapedCollectionName);
     }
 
+    PathUtils.getPathSystem(client, pathSystem)
+        .addPath(PathUtils.getPathUnescaped(databaseName, collectionName, ""), false, fieldType);
+
     client.createIndex(
         CreateIndexReq.builder()
             .collectionName(escapedCollectionName)
             .indexParams(indexes)
             .build());
-    if (loads == null) {
-      client.loadCollection(
-          LoadCollectionReq.builder().collectionName(escapedCollectionName).async(false).build());
-    } else {
-      loads.preload(databaseName, collectionName);
-    }
-    PathUtils.getPathSystem(client, pathSystem)
-        .addPath(PathUtils.getPathUnescaped(databaseName, collectionName, ""), false, fieldType);
+    client.loadCollection(
+        LoadCollectionReq.builder().collectionName(escapedCollectionName).async(false).build());
   }
 
   public static boolean addProperty(
@@ -523,8 +501,13 @@ public class MilvusClientUtils {
                 columnToTags.getV(), tagFilter)) {
           continue;
         }
-        // Do not manufacture empty sibling columns after broadening a historical path.
-        if (!isDummy || PathUtils.match(p, paths)) pathSet.add(p);
+        cn.edu.tsinghua.iginx.engine.physical.storage.domain.Column c =
+            PathUtils.getPathSystem(client, pathSystem).getColumn(p);
+        if (isDummy && c != null && c.isDummy()) {
+          pathSet.add(p);
+        } else {
+          pathSet.add(p);
+        }
       }
     }
 
@@ -593,8 +576,24 @@ public class MilvusClientUtils {
     return delete.getDeleteCnt();
   }
 
-  /** Read only after the owning storage has coordinated collection readiness. */
-  public static List<Column> queryLoaded(
+  static void ensureLoaded(
+      String database, String collection, BooleanSupplier loaded, Runnable load) {
+    if (loaded.getAsBoolean()) return;
+    try {
+      load.run();
+    } catch (MilvusClientException e) {
+      // SDK 2.4.7 reports its synchronous polling timeout as SERVER_ERROR. The server
+      // may have finished loading in the meantime. Never retry arbitrary server errors.
+      if (e.getErrorCode() != ErrorCode.TIMEOUT
+          && !(e.getErrorCode() == ErrorCode.SERVER_ERROR
+              && "Load collection timeout".equals(e.getMessage()))) throw e;
+      if (loaded.getAsBoolean()) return;
+      LOGGER.warn("Retrying timed-out Milvus collection load for {}.{}", database, collection);
+      load.run();
+    }
+  }
+
+  public static List<Column> query(
       MilvusClientV2 client,
       String databaseName,
       String collectionName,
@@ -611,7 +610,30 @@ public class MilvusClientUtils {
       collectionNameEscaped = NameUtils.escape(collectionName);
     }
 
-    client.useDatabase(NameUtils.escape(databaseName));
+    useDatabase(client, databaseName);
+
+    GetLoadStateReq state = GetLoadStateReq.builder().collectionName(collectionNameEscaped).build();
+    try {
+      ensureLoaded(
+          databaseName,
+          collectionName,
+          () -> client.getLoadState(state),
+          () ->
+              client.loadCollection(
+                  LoadCollectionReq.builder()
+                      .collectionName(collectionNameEscaped)
+                      .async(false)
+                      .build()));
+    } catch (RuntimeException e) {
+      throw new IllegalStateException(
+          "Cannot load Milvus collection "
+              + databaseName
+              + "."
+              + collectionName
+              + ": "
+              + e.getMessage(),
+          e);
+    }
 
     String primaryFieldName = MILVUS_PRIMARY_FIELD_NAME;
     DescribeCollectionResp describeCollectionResp = null;

@@ -37,16 +37,10 @@ public class PathUtils {
 
   public static PathSystem getPathSystem(MilvusClientV2 client, PathSystem pathSystem)
       throws UnsupportedEncodingException {
-    return getPathSystem(client, pathSystem, null);
-  }
-
-  public static PathSystem getPathSystem(
-      MilvusClientV2 client, PathSystem pathSystem, CollectionLoads loads)
-      throws UnsupportedEncodingException {
     if (!pathSystem.inited()) {
       synchronized (pathSystem.getDatabaseName().intern()) {
         if (!pathSystem.inited()) {
-          init(client, pathSystem, loads);
+          init(client, pathSystem);
         }
       }
     }
@@ -55,25 +49,17 @@ public class PathUtils {
   }
 
   private static void initDatabase(
-      MilvusClientV2 client, String databaseName, PathSystem pathSystem, CollectionLoads loads)
+      MilvusClientV2 client, String databaseName, PathSystem pathSystem)
       throws UnsupportedEncodingException {
     final String escapedDatabaseName = NameUtils.escape(databaseName);
     try {
       client.useDatabase(escapedDatabaseName);
-    } catch (InterruptedException ex) {
-      Thread.currentThread().interrupt();
-      throw new IllegalStateException(
-          "Interrupted initializing Milvus database " + databaseName, ex);
-    } catch (RuntimeException ex) {
-      // A new managed unit may not exist until its first write. Never mark a
-      // partially discovered historical catalog as initialized after an RPC failure.
-      if (!MilvusClientUtils.isDummy(databaseName)
-          && !client.listDatabases().getDatabaseNames().contains(escapedDatabaseName)) return;
-      throw ex;
+    } catch (Exception e) {
+      return;
     }
     for (String collectionName : client.listCollections().getCollectionNames()) {
       Map<String, DataType> paths =
-          MilvusClientUtils.getCollectionPaths(client, escapedDatabaseName, collectionName, loads);
+          MilvusClientUtils.getCollectionPaths(client, escapedDatabaseName, collectionName);
       paths
           .keySet()
           .forEach(
@@ -83,24 +69,23 @@ public class PathUtils {
     }
   }
 
-  private static void init(MilvusClientV2 client, PathSystem pathSystem, CollectionLoads loads)
+  private static void init(MilvusClientV2 client, PathSystem pathSystem)
       throws UnsupportedEncodingException {
     if (!"".equals(pathSystem.getDatabaseName())) {
       String databaseName = pathSystem.getDatabaseName();
-      initDatabase(client, databaseName, pathSystem, loads);
+      initDatabase(client, databaseName, pathSystem);
     } else {
       for (String databaseName : MilvusClientUtils.listDatabase(client)) {
         if (databaseName.startsWith(Constants.DATABASE_PREFIX)) {
           continue;
         }
-        initDatabase(client, databaseName, pathSystem, loads);
+        initDatabase(client, databaseName, pathSystem);
       }
     }
     pathSystem.setInited(true);
   }
 
-  public static void initStorage(
-      MilvusClientV2 client, MilvusStorage storage, CollectionLoads loads) {
+  public static void initStorage(MilvusClientV2 client, MilvusStorage storage) {
     for (String databaseName : MilvusClientUtils.listDatabase(client)) {
       try {
         PathSystem pathSystem;
@@ -113,9 +98,8 @@ public class PathUtils {
           pathSystem =
               storage.getPathSystemMap().computeIfAbsent("", s -> new MilvusPathSystem(""));
         }
-        PathUtils.getPathSystem(client, pathSystem, loads);
+        PathUtils.getPathSystem(client, pathSystem);
       } catch (UnsupportedEncodingException e) {
-        throw new IllegalStateException("Cannot discover Milvus database " + databaseName, e);
       }
     }
   }
