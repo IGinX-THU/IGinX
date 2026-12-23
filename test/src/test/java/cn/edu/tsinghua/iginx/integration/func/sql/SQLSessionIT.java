@@ -2658,6 +2658,33 @@ public class SQLSessionIT {
     executor.executeAndCompare(queryOverDeleteRange, expected);
   }
 
+  @Test
+  public void testDeleteKeyNotEqual() {
+    if (!isAbleToDelete && isScaling) {
+      return;
+    }
+    executor.execute("INSERT INTO del(key, s1, s2) VALUES (104, 1, 4), (105, 2, 5), (106, 3, 6);");
+    String query = "SELECT s1, s2 FROM del ORDER BY KEY;";
+    String header =
+        "ResultSets:\n"
+            + "+---+------+------+\n"
+            + "|key|del.s1|del.s2|\n"
+            + "+---+------+------+\n";
+    String footer = "+---+------+------+\nTotal line number = 3\n";
+    String before =
+        header + "|104|     1|     4|\n|105|     2|     5|\n|106|     3|     6|\n" + footer;
+    executor.executeAndCompare(query, before);
+    String delete = "DELETE FROM del.s1 WHERE KEY != 105;";
+    if (!isAbleToDelete) {
+      assertDeleteRejected(delete);
+      executor.executeAndCompare(query, before);
+      return;
+    }
+    executor.execute(delete);
+    executor.executeAndCompare(
+        query, header + "|104|  null|     4|\n|105|     2|     5|\n|106|  null|     6|\n" + footer);
+  }
+
   /** Engines that cannot delete arbitrary columns must reject such deletions without data loss. */
   @Test
   public void testRejectUnsupportedDelete() {
@@ -6732,9 +6759,6 @@ public class SQLSessionIT {
     errClause = "DELETE FROM us.d1.s1 WHERE key > 105 AND key < 115 AND s1 < 10;";
     executor.executeAndCompareErrMsg(errClause, "delete clause can not use value or path filter.");
 
-    errClause = "DELETE FROM us.d1.s1 WHERE key != 105;";
-    executor.executeAndCompareErrMsg(errClause, "Not support [!=] in delete clause.");
-
     errClause = "SELECT s1 FROM us.d1 OVER WINDOW (size 100 IN (0, 1000));";
     executor.executeAndCompareErrMsg(
         errClause, "Downsample clause cannot be used without aggregate function.");
@@ -7911,13 +7935,13 @@ public class SQLSessionIT {
     statement = "select a, b, key as eee, key as key from test;";
     expected =
         "ResultSets:\n"
-            + "+---+------+------+---+\n"
-            + "|key|test.a|test.b|eee|\n"
-            + "+---+------+------+---+\n"
-            + "|  0|     1|   1.1|  0|\n"
-            + "|  1|     3|   3.1|  1|\n"
-            + "|  2|     3|   3.1|  2|\n"
-            + "+---+------+------+---+\n"
+            + "+------+------+---+---+\n"
+            + "|test.a|test.b|eee|key|\n"
+            + "+------+------+---+---+\n"
+            + "|     1|   1.1|  0|  0|\n"
+            + "|     3|   3.1|  1|  1|\n"
+            + "|     3|   3.1|  2|  2|\n"
+            + "+------+------+---+---+\n"
             + "Total line number = 3\n";
     executor.executeAndCompare(statement, expected);
 
