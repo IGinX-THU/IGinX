@@ -118,7 +118,7 @@ public class IParquetWriter implements Closeable {
     IRecord record = new IRecord();
     record.add(schema.getFieldIndex(Constants.KEY_FIELD_NAME), key);
     while (value.iterate()) {
-      record.add(schema.getFieldIndex(value.key()), value.value());
+      record.add(ParquetLayout.valueIndex(schema, value.key()), value.value());
     }
     record.sort();
     return record;

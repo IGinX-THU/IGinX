@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.format.parquet;
 
-import java.util.Collections;
+import java.util.HashMap;
 import java.util.Map;
 import shaded.iginx.org.apache.parquet.io.api.Binary;
 import shaded.iginx.org.apache.parquet.io.api.RecordConsumer;
@@ -63,7 +63,10 @@ class IRecordDematerializer extends RecordDematerializer<IRecord> {
 
   @Override
   public Map<String, String> getExtraMetaData() {
-    return Collections.singletonMap(OBJECT_MODEL_NAME_PROP, OBJECT_MODEL_NAME_VALUE);
+    Map<String, String> metadata = new HashMap<>();
+    metadata.put(OBJECT_MODEL_NAME_PROP, OBJECT_MODEL_NAME_VALUE);
+    ParquetLayout.writeMetadata(schema, metadata);
+    return metadata;
   }
 
   private void addGroup(GroupType groupType, IRecord record) {

@@ -228,27 +228,21 @@ public class Neo4jStorage implements IStorage {
     try (Session session = driver.session()) {
       List<String> paths = delete.getPatterns();
       TagFilter tagFilter = delete.getTagFilter();
-      if (delete.getKeyRanges() == null
-          || delete.getKeyRanges().isEmpty()
-          || (delete.getKeyRanges().size() == 1
-              && delete.getKeyRanges().get(0).getActualBeginKey() == 0
-              && delete.getKeyRanges().get(0).getEndKey() == Long.MAX_VALUE)) {
-        if (paths.size() == 1 && paths.get(0).equals("*") && delete.getTagFilter() == null) {
-          Neo4jClientUtils.clearDatabase(session);
-        } else {
-          Map<String, Map<String, String>> labelToProperties =
-              Neo4jClientUtils.determinePaths(
-                  session, paths, tagFilter, dataArea.getStorageUnit(), false);
-          for (Map.Entry<String, Map<String, String>> entry : labelToProperties.entrySet()) {
-            Neo4jClientUtils.removeProperties(session, entry.getKey(), entry.getValue().keySet());
-          }
-        }
+      if (delete.isDropColumns()
+          && paths.size() == 1
+          && paths.get(0).equals("*")
+          && tagFilter == null) {
+        Neo4jClientUtils.clearDatabase(session);
       } else {
         Map<String, Map<String, String>> labelToProperties =
-            Neo4jClientUtils.determinePaths(
-                session, paths, tagFilter, dataArea.getStorageUnit(), false);
+            Neo4jClientUtils.determineDeletePaths(
+                session, paths, tagFilter, dataArea.getStorageUnit());
 
         for (Map.Entry<String, Map<String, String>> entry : labelToProperties.entrySet()) {
+          if (delete.isDropColumns()) {
+            Neo4jClientUtils.removeProperties(session, entry.getKey(), entry.getValue().keySet());
+            continue;
+          }
           for (KeyRange keyRange : delete.getKeyRanges()) {
             Neo4jClientUtils.deleteByRange(
                 session, entry.getKey(), entry.getValue().keySet(), keyRange);
@@ -260,7 +254,7 @@ public class Neo4jStorage implements IStorage {
     } catch (Exception e) {
       LOGGER.error("unexpected error: ", e);
       return new TaskExecuteResult(
-          new PhysicalException(String.format("execute delete task in neo4j failure: %s", e)));
+          new PhysicalException("execute delete task in neo4j failure: " + e, e));
     }
   }
 

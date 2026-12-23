@@ -53,6 +53,7 @@ import java.util.ListIterator;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -382,7 +383,7 @@ public class RedisStorage implements IStorage {
     List<KeyRange> deletedKeyRanges = delete.getKeyRanges();
     boolean deleteAllColumn =
         delete.getPatterns().stream().anyMatch(STAR::equals) && delete.getTagFilter() == null;
-    boolean deleteAllRange = delete.getKeyRanges() == null || deletedKeyRanges.isEmpty();
+    boolean deleteAllRange = delete.isDropColumns();
 
     if (deleteAllColumn && deleteAllRange) {
       try (Jedis jedis = getDataConnection()) {
@@ -390,7 +391,7 @@ public class RedisStorage implements IStorage {
       }
     } else {
       List<String> deletedPaths =
-          determinePathList(storageUnit, delete.getPatterns(), delete.getTagFilter());
+          determinePathList(storageUnit, delete.getPatterns(), delete.getTagFilter(), true);
       if (!deletedPaths.isEmpty()) {
         if (deleteAllRange) {
           deleteColumns(deletedPaths, storageUnit);
@@ -444,10 +445,27 @@ public class RedisStorage implements IStorage {
 
   private List<String> determinePathList(
       String storageUnit, List<String> patterns, TagFilter tagFilter) {
+    return determinePathList(storageUnit, patterns, tagFilter, false);
+  }
+
+  // The trailing '*' used to discover tagged columns also returns siblings and descendants.
+  static Predicate<String> deletePathMatcher(String pattern, TagFilter tagFilter) {
+    Predicate<String> matches = StringUtils.toColumnMatcher(pattern);
+    return physicalPath -> {
+      Pair<String, Map<String, String>> column = TagKVUtils.splitFullName(physicalPath);
+      return matches.test(column.getK())
+          && (tagFilter == null || TagKVUtils.match(column.getV(), tagFilter));
+    };
+  }
+
+  private List<String> determinePathList(
+      String storageUnit, List<String> patterns, TagFilter tagFilter, boolean forDelete) {
     boolean hasTagFilter = tagFilter != null;
     List<String> paths = new ArrayList<>();
     try (Jedis jedis = getDataConnection()) {
       for (String pattern : patterns) {
+        Predicate<String> matches =
+            forDelete ? deletePathMatcher(pattern, tagFilter) : path -> true;
         String escapedPattern = TagKVUtils.getPattern(pattern);
         String queryPattern = String.format(KEY_FORMAT_STRING_PATH, storageUnit, escapedPattern);
         queryPattern += TAG_SUFFIX;
@@ -460,9 +478,14 @@ public class RedisStorage implements IStorage {
                 return;
               }
               String path = key.substring(secondColonIndex + 1);
-              paths.add(path);
+              if (matches.test(path)) {
+                paths.add(path);
+              }
             });
       }
+    }
+    if (forDelete) {
+      return paths.stream().distinct().collect(Collectors.toList());
     }
     if (!hasTagFilter) {
       return paths;
