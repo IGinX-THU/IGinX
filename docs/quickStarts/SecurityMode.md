@@ -108,7 +108,7 @@ Java/Python 会话客户端继续使用已有登录和读写接口，公共 `rpc
 mvn -P-format -pl dataSource/filesystem -am test -Dtest=SecurityConfigTest,SessionManagerTest,StatementAuthTableTest,UploadRegistryTest,NaivePolicyReplicaTest,ZkAclTest,InternalAuthTest -DfailIfNoTests=false
 mvn -P-format -pl dataSource/filesystem -am test -Dtest=SecurityIntegrationIT,SecurityStartupIT -DfailIfNoTests=false
 mvn -P-format -pl dataSource/filesystem -am test -Dtest=ClusterSecurityIT -DfailIfNoTests=false
-IGINX_TEST_ETCD=/path/to/etcd mvn -P-format -pl core -am test -Dtest=EtcdAuthIT -DfailIfNoTests=false
+IGINX_TEST_ETCD=/path/to/etcd mvn -P-format -pl core -am test -Dtest=EtcdAuthIT,ETCDMetaStorageWatchIT -DfailIfNoTests=false
 ```
 
 集成测试使用临时目录和本机端口，需允许回环网络连接。`SecurityIntegrationIT` 单独运行，避免配置单例被其他测试提前初始化。CI 的 `security-test.yml` 在 Linux/Windows 上运行隔离测试、在 Linux 上验证 etcd，并在安全模式下运行现有 FileSystem 回归清单。每步使用 `assert_test_reports.py` 检查执行数量及失败数，防止漏跑。原来的 UserPermissionIT 清单项已修正为实际存在的 JUnit 4 UserManagementIT；LegacyBehaviorIT 只在非安全模式执行。
