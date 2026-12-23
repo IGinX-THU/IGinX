@@ -21,26 +21,52 @@ package cn.edu.tsinghua.iginx.vectordb;
 
 import static org.junit.Assert.*;
 
-import java.util.Collections;
-import java.util.List;
+import java.util.*;
 import java.util.concurrent.*;
 import org.junit.Test;
 
 public class MilvusStorageTest {
-  @Test
-  public void failedCollectionCannotReturnPartialColumns() throws Exception {
-    CompletionService<List<String>> tasks = new ExecutorCompletionService<>(Runnable::run);
-    tasks.submit(() -> Collections.singletonList("student.s_id"));
-    IllegalStateException failure = new IllegalStateException("Cannot load math.s_id");
-    tasks.submit(
-        () -> {
-          throw failure;
-        });
+  @Test(timeout = 5000)
+  public void rejectsPartialProjectionAndCancelsRemainingTasks() throws Exception {
+    CountDownLatch started = new CountDownLatch(1), stopped = new CountDownLatch(1);
+    ExecutorService executor = Executors.newFixedThreadPool(3);
     try {
-      MilvusStorage.collectColumns(tasks, 2);
-      fail("expected the collection failure instead of a partial join schema");
-    } catch (ExecutionException e) {
-      assertSame(failure, e.getCause());
+      List<Callable<List<String>>> jobs =
+          Arrays.asList(
+              () -> Collections.singletonList("a"),
+              () -> {
+                started.await();
+                throw new IllegalStateException("missing b");
+              },
+              () -> {
+                started.countDown();
+                try {
+                  new CountDownLatch(1).await();
+                  return Collections.emptyList();
+                } finally {
+                  stopped.countDown();
+                }
+              });
+      try {
+        MilvusStorage.gather(jobs, executor);
+        fail("partial result returned");
+      } catch (ExecutionException ex) {
+        assertEquals("missing b", ex.getCause().getMessage());
+      }
+      assertTrue(stopped.await(2, TimeUnit.SECONDS));
+    } finally {
+      executor.shutdownNow();
     }
+  }
+
+  @Test
+  public void emptyPlanAndCompletePlan() throws Exception {
+    assertTrue(MilvusStorage.gather(Collections.emptyList(), Runnable::run).isEmpty());
+    assertEquals(
+        Arrays.asList("a", "b"),
+        MilvusStorage.gather(
+            Arrays.asList(
+                () -> Collections.singletonList("a"), () -> Collections.singletonList("b")),
+            Runnable::run));
   }
 }

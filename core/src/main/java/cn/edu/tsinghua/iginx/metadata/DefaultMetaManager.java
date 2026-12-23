@@ -456,6 +456,18 @@ public class DefaultMetaManager implements IMetaManager {
     return false;
   }
 
+  public boolean replaceReadOnlyStorage(StorageEngineMeta candidate) {
+    try {
+      if (!storage.replaceReadOnlyStorage(candidate)) return false;
+    } catch (MetaStorageException ex) {
+      LOGGER.error("Cannot publish read-only storage {}", candidate.getId(), ex);
+      return false;
+    }
+    // The watch might have already published this exact revision.
+    cache.addStorageEngine(candidate);
+    return true;
+  }
+
   private void addStorageEngine(long storageEngineId, StorageEngineMeta storageEngineMeta) {
     if (storageEngineMeta.isHasData()) {
       StorageUnitMeta dummyStorageUnit = storageEngineMeta.getDummyStorageUnit();
@@ -466,7 +478,11 @@ public class DefaultMetaManager implements IMetaManager {
       dummyFragment.setMasterStorageUnit(dummyStorageUnit);
       dummyFragment.setMasterStorageUnitId(dummyStorageUnit.getId());
     }
+    StorageEngineMeta previous = cache.getStorageEngine(storageEngineId);
     cache.addStorageEngine(storageEngineMeta);
+    // Reload keeps the same RPC endpoint, engine and dummy unit. Never reconnect on an update.
+    if (previous != null
+        && (storageEngineMeta.getMountRevision() > 0 || previous.getMountRevision() > 0)) return;
     for (StorageEngineChangeHook hook : storageEngineChangeHooks) {
       hook.onChange(null, storageEngineMeta);
     }
@@ -578,22 +594,37 @@ public class DefaultMetaManager implements IMetaManager {
     return cache.getIginxConnectivity();
   }
 
+  // Prevent an older refresh from overwriting the snapshot of a newer reconnect.
+  private final Object connectionUpdates = new Object();
+
   @Override
   public void addStorageConnection(List<StorageEngineMeta> storageEngines) {
-    try {
-      storage.addStorageConnection(id, storageEngines);
-      cache.updateStorageConnections(storage.refreshClusterStorageConnections());
-    } catch (MetaStorageException e) {
-      LOGGER.error("add storage engine connections {} error: ", storageEngines, e);
+    publishStorageConnections(storageEngines);
+  }
+
+  public boolean publishStorageConnections(List<StorageEngineMeta> engines) {
+    synchronized (connectionUpdates) {
+      try {
+        storage.addStorageConnection(id, engines);
+        Map<Long, Set<Long>> snapshot = storage.refreshClusterStorageConnections();
+        cache.updateStorageConnections(snapshot);
+        Set<Long> mine = snapshot.getOrDefault(id, Collections.emptySet());
+        return engines.stream().allMatch(engine -> mine.contains(engine.getId()));
+      } catch (MetaStorageException e) {
+        LOGGER.error("Failed to publish storage connections for IGinX {}", id, e);
+        return false;
+      }
     }
   }
 
   @Override
   public void updateStorageConnection(List<StorageEngineMeta> storageEngines) {
-    try {
-      cache.updateStorageConnections(storage.refreshClusterStorageConnections());
-    } catch (MetaStorageException e) {
-      LOGGER.error("update storage engine connections {} error: ", storageEngines, e);
+    synchronized (connectionUpdates) {
+      try {
+        cache.updateStorageConnections(storage.refreshClusterStorageConnections());
+      } catch (MetaStorageException e) {
+        LOGGER.error("update storage engine connections {} error: ", storageEngines, e);
+      }
     }
   }
 

@@ -17,6 +17,16 @@ python dataSource/filesystem/benchmarks/compare.py --main ../main --original ../
 python dataSource/filesystem/benchmarks/compare.py --main ../main --original ../pr675 --current . --output target/reverse --order reverse
 ```
 
+## 跨合并阈值的持续写入
+
+下方 16 批的原始对照表只适合短写入比较。验证后台合并时可以保留每批 512 行，改用 49 批（25,088 行）或 256 批（131,072 行），并分别运行正序和逆序。例如：
+
+```sh
+python dataSource/filesystem/benchmarks/compare.py --main ../main --original ../pr675 --current . --output target/long --rows 131072 --batches 256 --order forward
+```
+
+`flush.csv` 逐批记录前台插入耗时，并在每轮末批单列关闭写端的耗时（含等待后台合并）。查看第 17、33、49 批及整轮尾延迟，同时检查写入总字节、关闭耗时和重开后的全量数据校验。合并在后台异步执行，触发批次与实际发布批次可能不同。原始短测结果不能用于推断持续写入吞吐。
+
 ## 写入和读取
 
 在 Windows 上使用 JDK 21，限制为 4 个处理器、堆 256–768 MiB、直接内存 512 MiB。当前版本使用 JDK 8 编译的类和测试类路径，含 Windows 同步写入改动。每轮交替改变五个版本和格式的运行次序。每项启动五个独立 JVM，每个执行两次预热和一次正式测量。原始轮次分别保留在 [顺序样本](forward.csv) 和 [逆序样本](reverse.csv)，pass 为 0 表示冷启动，1 为第二次预热，2 为正式测量。复跑时每个目录另有 JFR 文件和含逐次延迟的日志。

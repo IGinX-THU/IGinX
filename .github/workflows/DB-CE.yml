@@ -84,6 +84,7 @@ jobs:
                   metadata: ${{ matrix.metadata }}
 
             - name: Run DB
+              timeout-minutes: ${{ matrix.DB-name == 'VectorDB' && startsWith(matrix.os, 'windows') && 20 || inputs.timeout-minutes }}
               uses: ./.github/actions/dbRunner
               with:
                   DB-name: ${{ matrix.DB-name }}

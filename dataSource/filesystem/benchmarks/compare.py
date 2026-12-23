@@ -54,14 +54,14 @@ def execute(command, env, log):
         raise RuntimeError(f"Process failed with code {process.returncode}, see {log}")
 
 
-def samples(log):
+def samples(log, batches=16):
     result = []
     for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
         if not line.startswith("SAMPLE "):
             continue
         name, numbers = line[7:].split(",", 1)
         fields = json.loads("[" + numbers + "]")
-        if len(fields) != 11 or len(fields[-2]) != 16 or len(fields[-1]) != 64:
+        if len(fields) != 11 or len(fields[-2]) != batches or len(fields[-1]) != 64:
             raise ValueError(f"Incomplete sample in {log}")
         result.append((name, *fields))
     if len(result) != 3 or [row[1] for row in result] != [0, 1, 2]:
@@ -79,18 +79,18 @@ def row(sample):
             percentile(queries, .95), percentile(queries, .99), reopen, first, heap, direct, gc)
 
 
-def report(path, entries):
+def report(path, entries, batches):
     with path.open("w", encoding="utf-8", newline="") as out:
         writer = csv.writer(out)
         writer.writerow(("revision", "round", "format", "pass", "rows", "rows_per_s", "write_bytes",
                          "write_p99_ns", "query_p95_ns", "query_p99_ns", "reopen_ns", "first_row_ns",
                          "sampled_heap_bytes", "sampled_direct_bytes", "gc_ms"))
         for revision, index, log in entries:
-            for sample in samples(log):
+            for sample in samples(log, batches):
                 writer.writerow((revision, index, *row(sample)))
     for revision, fmt in CASES:
         observations = [row(s) for name, _, log in entries if name == revision
-                        for s in samples(log) if s[0] == fmt and s[1] == 2]
+                        for s in samples(log, batches) if s[0] == fmt and s[1] == 2]
         if observations:
             print(revision, fmt, "median", [statistics.median(values)
                                             for values in list(zip(*observations))[3:9]])
@@ -101,13 +101,14 @@ def main():
     for name in ("main", "original", "current", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--rows", default=8192, type=int)
+    parser.add_argument("--batches", default=16, type=int)
     parser.add_argument("--order", default="forward", choices=("forward", "reverse"))
     parser.add_argument("--rounds", default=5, type=int)
     parser.add_argument("--recovery", action="store_true")
     parser.add_argument("--resources", action="store_true")
     args = parser.parse_args()
-    if args.rows <= 0 or args.rows % 16 or args.rounds < 5:
-        parser.error("Use a positive row count divisible by 16 and at least five independent rounds")
+    if args.batches <= 0 or args.rows <= 0 or args.rows % args.batches or args.rounds < 5:
+        parser.error("Use a positive row count divisible by --batches and at least five independent rounds")
     out = args.output.resolve()
     classes = out / "classes"
     classes.mkdir(parents=True, exist_ok=False)
@@ -115,7 +116,7 @@ def main():
                     for name in ("main", "original", "current")}
     execute(["javac", "-proc:none", "-d", str(classes), str(HERE / "FileLsmComparison.java"),
              str(HERE / "FileLsmRecovery.java"), str(HERE / "FileLsmResources.java")], environments["current"], out / "compile.log")
-    metadata = {"platform": platform.platform(), "java": JVM, "order": args.order, "rows": args.rows}
+    metadata = {"platform": platform.platform(), "java": JVM, "order": args.order, "rows": args.rows, "batches": args.batches}
     for name in environments:
         metadata[name] = subprocess.check_output(["git", "-C", str(getattr(args, name)), "rev-parse",
                                                   "HEAD"], text=True).strip()
@@ -127,11 +128,22 @@ def main():
             root = out / str(index) / (revision + "-" + fmt)
             root.mkdir(parents=True)
             log = root / "run.log"
-            execute(JVM + ["FileLsmComparison", fmt, str(root), "3", str(args.rows), args.order],
+            execute(JVM + ["FileLsmComparison", fmt, str(root), "3", str(args.rows), args.order, str(args.batches)],
                     environments[revision], log)
-            samples(log)
+            samples(log, args.batches)
             entries.append((revision, index, log))
-    report(out / "measurements.csv", entries)
+    report(out / "measurements.csv", entries, args.batches)
+    with (out / "flush.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("revision", "round", "format", "sample", "batch", "insert_ns", "close_ns"))
+        for revision, index, log in entries:
+            drains = dict(tuple(map(int, line[6:].split(","))) for line in
+                          log.read_text(encoding="utf-8", errors="replace").splitlines()
+                          if line.startswith("DRAIN "))
+            for sample in samples(log, args.batches):
+                for batch, nanos in enumerate(sample[-2], 1):
+                    writer.writerow((revision, index, sample[0], sample[1], batch, nanos,
+                                     drains[sample[1]] if batch == args.batches else ""))
     if args.resources:
         flags = [flag for flag in JVM if not flag.startswith(("-Xmx", "-XX:MaxDirectMemorySize="))]
         for rows in (100000, 1000000):

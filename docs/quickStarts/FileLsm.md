@@ -25,7 +25,14 @@ storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=true#is_rea
 
 挂载时登记的列范围保持不变。新快照为已登记的列追加了键时，即使键超出初始范围，后续查询也能读到它，查询中的 `WHERE key` 条件仍然生效。要访问登记范围之外的新列，请重新挂载。
 
-`dir` 和 `dummy_dir` 必须符合文件权限规则，不能使用文件系统根目录或包含独立的 `..` 路径段。参数校验不会创建目录。只读库的 `dummy_dir` 必须已存在，可写库的 `dir` 可由存储服务在初始化时创建。若需更换 `dir`、`dummy_dir`、`embedded_prefix` 或 `iginx_port`，请移除原挂载并重新注册，不能通过 `ALTER STORAGEENGINE` 原地修改。
+`dir` 和 `dummy_dir` 必须符合文件权限规则，不能使用文件系统根目录或包含独立的 `..` 路径段。参数校验不会创建目录。只读库的 `dummy_dir` 必须已存在，可写库的 `dir` 可由存储服务在初始化时创建。修改已挂载的历史只读引擎时，可通过 `SHOW CLUSTER INFO` 查询 ID。仅 `has_data=true` 且 `is_read_only=true` 的引擎可以执行 `ALTER STORAGEENGINE`。请在提供该挂载服务的 IGinX 节点上执行。
+
+```sql
+ALTER STORAGEENGINE 1 OPTIONS (dummy_dir 'reports', dummy.struct 'FileTree');
+ALTER STORAGEENGINE 1 OPTIONS (dummy.config.unreadable 'SKIP');
+```
+
+`ip`、`port`、`data_prefix`、`schema_prefix`、`has_data`、`is_read_only` 和 `engine` 不可修改。其他 OPTIONS 可以新增或修改，并按完整配置重新校验。目录与权限、结构及其适用参数、`iginx_port` 所属节点仍须有效。更改 `dummy_dir` 时，使用默认前缀的挂载会重新推导前缀，可同时指定 `embedded_prefix`。校验成功后会在同一个 ID 下自动重载，已经启动的读取保留原视图。校验失败则继续使用原配置。
 
 ## 读取外部目录
 
@@ -46,7 +53,7 @@ storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=true#is_rea
 
 根目录名和文件名中的点默认转义为 `\.`，可用 `dummy.config.dot=_` 更换。隐藏文件和越出根目录的链接不会列出。空目录可在列清单中看到，放入文件后改为显示文件列。`dummy.config.boundary_level=0` 使用整个前缀，设为 1 时按注册时子项的范围确定边界，之后超出范围的新增子项需重新挂载。
 
-外部目录中遇到完整的 FileLsm 单元时，读取器按清单展示逻辑列。识别失败会告警并继续按普通文件发现物理文件。只需要已提交数据时应使用上面的只读库挂载方式。
+外部目录中的 `iginx_*` 子目录带有 FileLsm 布局或清单标记时，读取器检查权限、布局与当前清单，按逻辑列匹配查询。只查询旁边的普通文件时无需校验这些单元的数据段。清单内容有变化时重新解析，命中单元后再校验数据文件。标记存在但清单无效时按 `dummy.config.unreadable` 报错或跳过该单元，避免把内部段文件当成普通文件暴露。
 
 ## 验证历史数据
 

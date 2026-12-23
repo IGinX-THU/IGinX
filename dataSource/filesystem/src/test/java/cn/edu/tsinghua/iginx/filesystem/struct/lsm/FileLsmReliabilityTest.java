@@ -264,4 +264,90 @@ public class FileLsmReliabilityTest {
       assertTrue(keys(db.query(target.withFilter(new KeyFilter(Op.E, 30L)), null)).isEmpty());
     }
   }
+
+  @Test(timeout = 60000)
+  public void failedMergePublicationOnlyDiscardsTheUncommittedOutput() throws Exception {
+    AtomicBoolean failed = new AtomicBoolean();
+    try (OneTierDB db =
+        new OneTierDB(
+            unit,
+            config,
+            stage -> {
+              if (stage == ManifestStore.Stage.PUBLISH
+                  && Thread.currentThread().getName().equals("FileLsm compaction")) {
+                failed.set(true);
+                throw new IOException("injected before merge publication");
+              }
+            })) {
+      for (long k = 1; k <= 16; k++) db.insert(data(k));
+    }
+    assertTrue(failed.get());
+    try (java.util.stream.Stream<Path> files = Files.walk(unit)) {
+      assertEquals(
+          16,
+          files
+              .filter(p -> p.toString().endsWith(".parquet") || p.toString().endsWith(".arrow"))
+              .count());
+    }
+    try (OneTierDB db = open()) {
+      List<Long> expected = new ArrayList<>();
+      for (long k = 1; k <= 16; k++) expected.add(k);
+      assertEquals(expected, keys(db.query(ALL, null)));
+    }
+  }
+
+  @Test(timeout = 120000)
+  public void backgroundMergeDoesNotBlockFlushAndRejectsStaleDeletes() throws Exception {
+    CountDownLatch writing = new CountDownLatch(1), resume = new CountDownLatch(1);
+    ExecutorService foreground = Executors.newSingleThreadExecutor();
+    try (OneTierDB db =
+        new OneTierDB(
+            unit,
+            config,
+            stage -> {
+              if (stage == ManifestStore.Stage.WRITE
+                  && Thread.currentThread().getName().equals("FileLsm compaction")) {
+                writing.countDown();
+                try {
+                  if (!resume.await(45, TimeUnit.SECONDS))
+                    throw new IOException("merge test timeout");
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  throw new InterruptedIOException();
+                }
+              }
+            })) {
+      for (long k = 1; k <= 16; k++) db.insert(data(k));
+      try (RowStream pinned = db.query(ALL, null)) {
+        try {
+          assertTrue(writing.await(20, TimeUnit.SECONDS));
+          foreground
+              .submit(
+                  () -> {
+                    db.insert(data(17L));
+                    db.delete(at(1L));
+                    return null;
+                  })
+              .get(12, TimeUnit.SECONDS);
+          assertFalse(keys(db.query(ALL, null)).contains(1L));
+          assertEquals(1L, pinned.next().getKey());
+        } finally {
+          resume.countDown();
+        }
+      }
+      for (long k = 18; k <= 49; k++) db.insert(data(k));
+    } finally {
+      resume.countDown();
+      foreground.shutdownNow();
+    }
+    List<Long> expected = new ArrayList<>();
+    for (long k = 2; k <= 49; k++) expected.add(k);
+    try (OneTierDB db = open()) {
+      assertEquals(expected, keys(db.query(ALL, null)));
+    }
+    cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.Manifest m =
+        new ManifestStore(unit, stage -> {}).open(null);
+    assertTrue("did not drain: " + m.segments.size(), m.segments.size() < 16);
+    assertTrue("compaction rewrote the whole unit", m.segments.size() > 1);
+  }
 }

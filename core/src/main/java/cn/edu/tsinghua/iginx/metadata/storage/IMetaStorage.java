@@ -42,6 +42,9 @@ public interface IMetaStorage {
 
   long addStorageEngine(long iginxId, StorageEngineMeta storageEngine) throws MetaStorageException;
 
+  /** Publish a validated replacement without removing the engine or its connections. */
+  boolean replaceReadOnlyStorage(StorageEngineMeta replacement) throws MetaStorageException;
+
   void removeDummyStorageEngine(long iginxId, long storageEngineId, boolean forAllIginx)
       throws MetaStorageException;
 

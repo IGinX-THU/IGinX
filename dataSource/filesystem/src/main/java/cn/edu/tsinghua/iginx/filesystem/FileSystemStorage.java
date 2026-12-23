@@ -47,7 +47,9 @@ import cn.edu.tsinghua.iginx.filesystem.common.FileSystemException;
 import cn.edu.tsinghua.iginx.filesystem.common.Filters;
 import cn.edu.tsinghua.iginx.filesystem.service.FileSystemConfig;
 import cn.edu.tsinghua.iginx.filesystem.service.FileSystemService;
+import cn.edu.tsinghua.iginx.filesystem.service.Service;
 import cn.edu.tsinghua.iginx.filesystem.service.storage.StorageConfig;
+import cn.edu.tsinghua.iginx.filesystem.service.storage.StorageService;
 import cn.edu.tsinghua.iginx.filesystem.struct.DataTarget;
 import cn.edu.tsinghua.iginx.filesystem.struct.FileStructure;
 import cn.edu.tsinghua.iginx.filesystem.struct.FileStructureManager;
@@ -83,8 +85,6 @@ public class FileSystemStorage implements IStorage {
 
   private final FileSystemService service;
 
-  private final FileSystemConfig fileSystemConfig;
-
   private final ExecutorService executor = Executors.newCachedThreadPool();
 
   private final boolean supportsCount;
@@ -109,7 +109,7 @@ public class FileSystemStorage implements IStorage {
     supportsCount = structure != null && structure.supportsCount();
 
     InetSocketAddress address = new InetSocketAddress(meta.getIp(), meta.getPort());
-    this.fileSystemConfig = toFileSystemConfig(meta);
+    FileSystemConfig fileSystemConfig = toFileSystemConfig(meta);
     try {
       this.service = new FileSystemService(address, fileSystemConfig);
     } catch (FileSystemException e) {
@@ -120,9 +120,9 @@ public class FileSystemStorage implements IStorage {
   static FileSystemConfig toFileSystemConfig(StorageEngineMeta meta)
       throws StorageInitializationException {
     Config rawConfig = toConfig(meta);
-    LOGGER.debug("storage of {} config: {}", meta, rawConfig);
+
     FileSystemConfig fileSystemConfig = FileSystemConfig.of(rawConfig);
-    LOGGER.debug("storage of {} will be initialized with {}", meta, fileSystemConfig);
+
     List<AbstractConfig.ValidationProblem> problems = fileSystemConfig.validate();
     if (!problems.isEmpty()) {
       throw new StorageInitializationException("invalided config: " + problems);
@@ -376,6 +376,29 @@ public class FileSystemStorage implements IStorage {
 
   @Override
   public Pair<ColumnsInterval, KeyInterval> getBoundaryOfStorage(String prefix)
+      throws PhysicalException {
+    return boundaryOf(service, prefix);
+  }
+
+  @Override
+  public boolean reloadReadOnly(
+      StorageEngineMeta candidate,
+      java.util.function.Predicate<Pair<ColumnsInterval, KeyInterval>> publish)
+      throws PhysicalException {
+    FileSystemConfig config = toFileSystemConfig(candidate);
+    if (!config.isServe() || config.getData() != null || config.getDummy() == null) return false;
+    StorageService staged = new StorageService(null, config.getDummy());
+    boolean installed = false;
+    try {
+      Pair<ColumnsInterval, KeyInterval> boundary = boundaryOf(staged, candidate.getDataPrefix());
+      installed = service.replaceReadOnly(staged, () -> publish.test(boundary));
+      return installed;
+    } finally {
+      if (!installed) staged.close();
+    }
+  }
+
+  private static Pair<ColumnsInterval, KeyInterval> boundaryOf(Service service, String prefix)
       throws PhysicalException {
     Map<DataUnit, DataBoundary> units = service.getUnits(Strings.emptyToNull(prefix));
     DataBoundary boundary = units.get(unitOfDummy());

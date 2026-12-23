@@ -22,7 +22,10 @@ package cn.edu.tsinghua.iginx.metadata.utils;
 import static org.junit.Assert.*;
 
 import cn.edu.tsinghua.iginx.conf.Constants;
+import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
+import cn.edu.tsinghua.iginx.metadata.entity.StorageUnitMeta;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
+import cn.edu.tsinghua.iginx.utils.JsonUtils;
 import java.nio.file.*;
 import java.util.*;
 import org.junit.*;
@@ -109,15 +112,43 @@ public class FileSystemLayoutTest {
   }
 
   @Test
-  public void layoutOptionsCannotChangeInPlace() {
-    for (String key :
-        Arrays.asList(
-            "data.struct",
-            "dummy.struct",
-            "data.config.db.storage.fileFormat",
-            "dummy.config.formats.RawChunk.pageSize",
-            "dummy.config.dot"))
-      assertTrue(
-          key, Constants.ALTER_ENGINE_IMMUTABLE_PARAMS.contains(key.toLowerCase(Locale.ROOT)));
+  public void onlyIdentityAndMountModeAreImmutable() {
+    assertEquals(
+        new java.util.HashSet<>(
+            Arrays.asList(
+                "ip",
+                "port",
+                "data_prefix",
+                "schema_prefix",
+                "has_data",
+                "is_read_only",
+                "engine")),
+        Constants.ALTER_ENGINE_IMMUTABLE_PARAMS);
+  }
+
+  @Test
+  public void reloadRevisionSurvivesMetadataRoundTrip() {
+    StorageEngineMeta before =
+        new StorageEngineMeta(
+            7L,
+            "127.0.0.1",
+            21001,
+            true,
+            null,
+            null,
+            true,
+            new HashMap<>(),
+            StorageEngineType.filesystem,
+            0);
+    Map<String, String> options = new HashMap<>();
+    options.put("dummy_dir", "other");
+    StorageEngineMeta changed = before.newMount(options);
+    changed.setDummyStorageUnit(new StorageUnitMeta("dummy0000000007", 7));
+    StorageEngineMeta restored =
+        JsonUtils.fromJson(JsonUtils.toJson(changed), StorageEngineMeta.class);
+    assertEquals(1, restored.getMountRevision());
+    assertEquals(2, restored.newMount(options).getMountRevision());
+    assertEquals(0, before.getMountRevision());
+    assertTrue(before.getExtraParams().isEmpty());
   }
 }

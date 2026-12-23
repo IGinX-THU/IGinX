@@ -61,12 +61,30 @@ runs:
           shell: wsl-bash {0}
           working-directory: ${{ github.workspace }}
           run: |
-              for port in ${{ inputs.ports }}; do
-                sudo chown -R $(whoami) $port/
-                sudo nohup docker compose -f $port/docker-compose-$port.yml up -d
-              done
-              sleep 30
-              docker ps -a
+              bash .github/scripts/dataSources/startup/milvus_windows.sh ${{ inputs.ports }}
+
+        - if: fromJSON(inputs.start) && runner.os == 'Windows'
+          name: Verify Milvus forwarding from the Windows test process
+          shell: pwsh
+          env:
+              MILVUS_PORTS: ${{ inputs.ports }}
+          run: |
+              $deadline = [DateTime]::UtcNow.AddSeconds(60)
+              foreach ($port in $env:MILVUS_PORTS.Split(' ', [StringSplitOptions]::RemoveEmptyEntries)) {
+                  do {
+                      $client = [Net.Sockets.TcpClient]::new()
+                      try {
+                          $ready = $client.ConnectAsync('127.0.0.1', [int]$port).Wait(2000)
+                      } catch {
+                          $ready = $false
+                      } finally {
+                          $client.Dispose()
+                      }
+                      if ($ready) { break }
+                      Start-Sleep -Seconds 2
+                  } while ([DateTime]::UtcNow -lt $deadline)
+                  if (-not $ready) { throw "Milvus port $port is unreachable from Windows" }
+              }
 
         - if: runner.os == 'macOS'
           name: replace host

@@ -95,26 +95,32 @@ public class FileLsmComparison {
     int rounds = Integer.parseInt(args[2]);
     int size = Integer.parseInt(args[3]);
     boolean reverse = args.length > 4 && args[4].equals("reverse");
+    int batches=args.length>5?Integer.parseInt(args[5]):16;
+    if(batches<=0 || size<=0 || size%batches!=0)throw new IllegalArgumentException("Rows must be divisible by batches");
     for (int round = 0; round < rounds; round++) {
       Path unit = root.resolve("iginx_r" + round);
       if (Files.exists(unit)) throw new IllegalStateException("Use a fresh output directory");
-      long[] writes = new long[16], points = new long[64];
+      long[] writes = new long[batches], points = new long[64];
       long bytes, writeWall = 0;
       try (Recording recording = new Recording()) {
         recording.enable("jdk.FileWrite").withThreshold(Duration.ZERO).withoutStackTrace();
         recording.start();
+        long drainStart;
         try (Closeable shared = structure.newShared(cfg);
             FileManager writer = structure.newWriter(unit, shared)) {
           for (int b = 0; b < writes.length; b++) {
-            int first = (reverse ? 15 - b : b) * size / 16;
-            var view = data(first, size / 16);
+            int first = (reverse ? batches - 1 - b : b) * (size / batches);
+            var view = data(first, size / batches);
             long start = System.nanoTime();
             writer.insert(view);
             writes[b] = System.nanoTime() - start;
             writeWall += writes[b];
           }
+          drainStart=System.nanoTime();
         }
+        long drain=System.nanoTime()-drainStart;
         recording.stop();
+        System.out.printf(Locale.ROOT,"DRAIN %d,%d%n",round,drain);
         Path file = root.resolve(round + ".jfr");
         recording.dump(file);
         bytes = output(file, unit);

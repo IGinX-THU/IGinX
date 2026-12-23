@@ -703,7 +703,8 @@ public class DefaultMetaCache implements IMetaCache {
     storageUnitLock.writeLock().lock();
     fragmentLock.writeLock().lock();
     try {
-      if (!storageEngineMetaMap.containsKey(storageEngineMeta.getId())) {
+      StorageEngineMeta previous = storageEngineMetaMap.get(storageEngineMeta.getId());
+      if (previous == null || storageEngineMeta.getMountRevision() > previous.getMountRevision()) {
         storageEngineMetaMap.put(storageEngineMeta.getId(), storageEngineMeta);
         if (storageEngineMeta.isHasData()) {
           StorageUnitMeta dummyStorageUnit = storageEngineMeta.getDummyStorageUnit();
@@ -715,6 +716,10 @@ public class DefaultMetaCache implements IMetaCache {
           if (storageEngineMeta.getStorageEngine() == StorageEngineType.filesystem
               && "FileLsm".equals(storageEngineMeta.getExtraParams().get("dummy.struct"))) {
             dummyFragment = dummyFragment.withKeyInterval(KeyInterval.getDefaultKeyInterval());
+          }
+          if (previous != null) {
+            dummyFragments.removeIf(
+                f -> dummyStorageUnit.getId().equals(f.getMasterStorageUnitId()));
           }
           dummyFragments.add(dummyFragment);
         }

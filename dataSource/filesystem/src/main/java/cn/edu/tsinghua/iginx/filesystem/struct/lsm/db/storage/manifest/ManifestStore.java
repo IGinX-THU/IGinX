@@ -132,6 +132,22 @@ public final class ManifestStore {
     this.faults = faults;
   }
 
+  /** Independent staging list for output produced while foreground commits proceed. */
+  public ManifestStore compactionStage() {
+    return new ManifestStore(root, faults);
+  }
+
+  /**
+   * Transfer ownership before publication so abort can distinguish a failed pre-commit from an
+   * ambiguous rename. Caller serializes this with foreground publication.
+   */
+  public void publishCompaction(ManifestStore stage, Manifest old, Manifest next)
+      throws IOException {
+    staged.addAll(stage.staged);
+    stage.staged.clear();
+    publish(old, next);
+  }
+
   public Path path(FileRef ref) throws IOException {
     if (ref == null || ref.name == null || !SEGMENT_PATH.matcher(ref.name).matches())
       throw new IOException("Invalid segment path in " + root);
@@ -145,17 +161,67 @@ public final class ManifestStore {
     return path;
   }
 
-  public Manifest open(Format expected) throws IOException {
-    if (expected == null) {
-      readAccess =
-          cn.edu.tsinghua.iginx.auth.FilePermissionManager.getInstance()
-              .getChecker(
-                  null,
-                  cn.edu.tsinghua.iginx.auth.utils.FilePermissionRuleNameFilters
-                      .filesystemRulesWithDefault(),
-                  cn.edu.tsinghua.iginx.auth.entity.FileAccessType.READ);
-      checkRead(root);
+  private void checkReader() throws IOException {
+    readAccess =
+        cn.edu.tsinghua.iginx.auth.FilePermissionManager.getInstance()
+            .getChecker(
+                null,
+                cn.edu.tsinghua.iginx.auth.utils.FilePermissionRuleNameFilters
+                    .filesystemRulesWithDefault(),
+                cn.edu.tsinghua.iginx.auth.entity.FileAccessType.READ);
+    checkRead(root);
+  }
+
+  /** Discovery only. Never use this view to read records or to authorize opening data files. */
+  public static final class Catalog {
+    private final byte[] encoded;
+    private final Set<String> paths;
+
+    private Catalog(byte[] encoded, Manifest manifest) {
+      this.encoded = encoded;
+      Set<String> names = new TreeSet<>();
+      for (Segment segment : manifest.segments)
+        for (Column field : segment.columns) if (field.count > 0) names.add(field.name);
+      paths = Collections.unmodifiableSet(names);
     }
+
+    public Set<String> paths() {
+      return paths;
+    }
+
+    public int weight() {
+      return encoded.length + 256;
+    }
+  }
+
+  private void validateIdentity(Manifest manifest) throws IOException {
+    if (manifest.layout != 1
+        || !root.getFileName().toString().equals(manifest.unit)
+        || manifest.sequence < 0
+        || manifest.format == null
+        || !"UNCOMPRESSED".equals(manifest.encoding))
+      throw new IOException("Unsupported layout, encoding or unit identity in " + root);
+  }
+
+  public Catalog catalog(Catalog cached) throws IOException {
+    checkReader();
+    if (Files.isSymbolicLink(root)
+        || Files.exists(root.resolve("tables"))
+        || !Arrays.equals(readMetadata(LAYOUT), MAGIC))
+      throw new IOException("Invalid FileLsm unit " + root);
+    byte[] encoded = readMetadata(CURRENT);
+    if (cached != null && Arrays.equals(cached.encoded, encoded)) return cached;
+    try {
+      Manifest manifest = decode(encoded);
+      validateIdentity(manifest);
+      return new Catalog(encoded, manifest);
+    } catch (RuntimeException ex) {
+      throw new IOException("Invalid FileLsm catalog " + root, ex);
+    }
+  }
+
+  public Manifest open(Format expected) throws IOException {
+    if (expected == null) checkReader();
     if (Files.isSymbolicLink(root)) throw new IOException("Linked storage unit " + root);
     if (Files.exists(root.resolve("tables")))
       throw new IOException("LegacyParquet unit " + root + " requires LegacyParquet");
@@ -171,12 +237,7 @@ public final class ManifestStore {
     try {
       byte[] encoded = readMetadata(CURRENT);
       Manifest manifest = decode(encoded);
-      if (manifest.layout != 1
-          || !root.getFileName().toString().equals(manifest.unit)
-          || manifest.sequence < 0
-          || manifest.format == null
-          || !"UNCOMPRESSED".equals(manifest.encoding))
-        throw new IOException("Unsupported layout, encoding or unit identity in " + root);
+      validateIdentity(manifest);
       if (expected != null && expected != manifest.format)
         throw new IOException(
             "Cannot change fileFormat from " + manifest.format + " to " + expected + " in " + root);

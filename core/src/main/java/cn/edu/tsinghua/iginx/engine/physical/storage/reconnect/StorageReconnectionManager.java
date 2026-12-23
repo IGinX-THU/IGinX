@@ -36,7 +36,7 @@ public class StorageReconnectionManager {
 
   private Scheduler scheduler;
 
-  private final Map<StorageEngineMeta, ReconnectState> storageStateMap = new ConcurrentHashMap<>();
+  private final Map<Long, ReconnectState> storageStateMap = new ConcurrentHashMap<>();
 
   public static StorageReconnectionManager getInstance() {
     if (instance == null) {
@@ -72,7 +72,7 @@ public class StorageReconnectionManager {
   }
 
   public synchronized void addStorageEngine(StorageEngineMeta meta) {
-    if (storageStateMap.containsKey(meta)) {
+    if (storageStateMap.containsKey(meta.getId())) {
       LOGGER.debug("Storage engine {} is already in reconnection list.", meta);
       return;
     }
@@ -90,16 +90,26 @@ public class StorageReconnectionManager {
               .withIdentity("trigger_" + jobId, "storageReconnectGroup")
               .startNow()
               .build();
-      scheduler.scheduleJob(jobDetail, trigger);
-      storageStateMap.put(meta, new ReconnectState(jobDetail));
+      ReconnectState state = new ReconnectState(jobDetail);
+      storageStateMap.put(meta.getId(), state);
+      try {
+        scheduler.scheduleJob(jobDetail, trigger);
+      } catch (SchedulerException | RuntimeException ex) {
+        storageStateMap.remove(meta.getId(), state);
+        throw ex;
+      }
       LOGGER.info("Added storage engine {} to reconnection list.", meta);
-    } catch (SchedulerException e) {
+    } catch (SchedulerException | RuntimeException e) {
       LOGGER.error("Failed to schedule reconnection job for {}", meta, e);
     }
   }
 
+  synchronized void finish(StorageEngineMeta meta, ReconnectState state) {
+    if (getReconnectState(meta) == state) removeStorageEngine(meta);
+  }
+
   public synchronized void removeStorageEngine(StorageEngineMeta meta) {
-    ReconnectState state = storageStateMap.remove(meta);
+    ReconnectState state = storageStateMap.remove(meta.getId());
     if (state != null && state.getJobDetail() != null) {
       try {
         boolean deleted = scheduler.deleteJob(state.getJobDetail().getKey());
@@ -126,6 +136,6 @@ public class StorageReconnectionManager {
   }
 
   public ReconnectState getReconnectState(StorageEngineMeta meta) {
-    return storageStateMap.getOrDefault(meta, null);
+    return storageStateMap.get(meta.getId());
   }
 }

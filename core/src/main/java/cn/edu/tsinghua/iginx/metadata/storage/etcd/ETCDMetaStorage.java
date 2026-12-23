@@ -30,6 +30,7 @@ import cn.edu.tsinghua.iginx.metadata.entity.*;
 import cn.edu.tsinghua.iginx.metadata.exception.MetaStorageException;
 import cn.edu.tsinghua.iginx.metadata.hook.*;
 import cn.edu.tsinghua.iginx.metadata.storage.IMetaStorage;
+import cn.edu.tsinghua.iginx.metadata.storage.StorageConnectionIds;
 import cn.edu.tsinghua.iginx.metadata.utils.ReshardStatus;
 import cn.edu.tsinghua.iginx.session.Session;
 import cn.edu.tsinghua.iginx.utils.JsonUtils;
@@ -231,7 +232,7 @@ public class ETCDMetaStorage implements IMetaStorage {
                               JsonUtils.fromJson(
                                   event.getKeyValue().getValue().getBytes(),
                                   StorageEngineMeta.class);
-                          LOGGER.info("storage engine meta updated {}", storageEngine);
+                          LOGGER.info("storage engine meta updated {}", storageEngine.getId());
                           storageChangeHook.onChange(storageEngine.getId(), storageEngine);
                           break;
                         case DELETE:
@@ -755,7 +756,7 @@ public class ETCDMetaStorage implements IMetaStorage {
                   StorageEngineMeta storageEngine =
                       JsonUtils.fromJson(e.getValue().getBytes(), StorageEngineMeta.class);
                   storageEngines.put(storageEngine.getId(), storageEngine);
-                  LOGGER.info("storage engine meta updated {}", storageEngine);
+                  LOGGER.info("storage engine meta updated {}", storageEngine.getId());
                   storageChangeHook.onChange(storageEngine.getId(), storageEngine);
                 });
       } else { // 服务器上还没有，将本地的注册到服务器上
@@ -799,7 +800,7 @@ public class ETCDMetaStorage implements IMetaStorage {
   }
 
   static long[] mergeConnectionIds(long[] existing, LongStream added) {
-    return LongStream.concat(Arrays.stream(existing), added).distinct().sorted().toArray();
+    return StorageConnectionIds.merge(existing, added);
   }
 
   @Override
@@ -827,6 +828,31 @@ public class ETCDMetaStorage implements IMetaStorage {
   }
 
   @Override
+  public boolean replaceReadOnlyStorage(StorageEngineMeta replacement) throws MetaStorageException {
+    try (StorageMutex ignored = new StorageMutex(STORAGE_ENGINE_LOCK_NODE)) {
+      ByteSequence key =
+          ByteSequence.from(
+              generateID(
+                      STORAGE_ENGINE_NODE_PREFIX, STORAGE_ENGINE_NODE_LENGTH, replacement.getId())
+                  .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      GetResponse response = client.getKVClient().get(key).get();
+      if (response.getCount() == 0) return false;
+      StorageEngineMeta prior =
+          JsonUtils.fromJson(
+              response.getKvs().get(0).getValue().getBytes(), StorageEngineMeta.class);
+      if (!prior.isHasData()
+          || !prior.isReadOnly()
+          || prior.getMountRevision() + 1 != replacement.getMountRevision()) return false;
+      client.getKVClient().put(key, ByteSequence.from(JsonUtils.toJson(replacement))).get();
+      return true;
+    } catch (ExecutionException | InterruptedException ex) {
+      if (ex instanceof InterruptedException) Thread.currentThread().interrupt();
+      throw new MetaStorageException(
+          "Failed to publish read-only mount " + replacement.getId(), ex);
+    }
+  }
+
+  @Override
   public void removeDummyStorageEngine(long iginxId, long storageEngineId, boolean forAllIginx)
       throws MetaStorageException {
     try (StorageMutex engines = new StorageMutex(STORAGE_ENGINE_LOCK_NODE);
@@ -837,61 +863,31 @@ public class ETCDMetaStorage implements IMetaStorage {
         this.client.getKVClient().delete(ByteSequence.from(nodeName.getBytes())).get();
       }
 
-      // 删除连接状态
-      String connectionPath =
-          generateID(STORAGE_CONNECTION_NODE_PREFIX, IGINX_NODE_LENGTH, iginxId);
-      GetResponse response =
-          this.client.getKVClient().get(ByteSequence.from(connectionPath.getBytes())).get();
-      if (response.getCount() != 0L) {
-        long[] ids =
-            JsonUtils.fromJson(response.getKvs().get(0).getValue().getBytes(), long[].class);
-        // Older nodes could write duplicate or unsorted IDs on reconnect.
-        long[] newIds = Arrays.stream(ids).filter(id -> id != storageEngineId).toArray();
-        if (newIds.length != ids.length) {
-          if (newIds.length > 0) {
-            this.client
-                .getKVClient()
-                .put(
-                    ByteSequence.from(connectionPath.getBytes()),
-                    ByteSequence.from(JsonUtils.toJson(newIds)))
-                .get();
-            if (this.client
-                    .getKVClient()
-                    .get(ByteSequence.from(nodeName.getBytes()))
-                    .get()
-                    .getCount()
-                != 0L) {
-              // 检查存储节点是否还有连接
-              boolean connected = false;
-              List<KeyValue> kvs =
-                  this.client
-                      .getKVClient()
-                      .get(
-                          ByteSequence.from(STORAGE_CONNECTION_NODE_PREFIX.getBytes()),
-                          GetOption.newBuilder()
-                              .withPrefix(
-                                  ByteSequence.from(STORAGE_CONNECTION_NODE_PREFIX.getBytes()))
-                              .build())
-                      .get()
-                      .getKvs();
-              for (KeyValue kv : kvs) {
-                ids = JsonUtils.fromJson(kv.getValue().getBytes(), long[].class);
-                if (Arrays.stream(ids).anyMatch(id -> id == storageEngineId)) {
-                  connected = true;
-                  break;
-                }
-              }
-              // iginx 将没有连接的存储节点
-              if (!connected) {
-                this.client.getKVClient().delete(ByteSequence.from(nodeName.getBytes())).get();
-              }
-            }
-          } else {
-            // iginx 将没有连接的存储节点
-            this.client.getKVClient().delete(ByteSequence.from(connectionPath.getBytes())).get();
-          }
+      String local = generateID(STORAGE_CONNECTION_NODE_PREFIX, IGINX_NODE_LENGTH, iginxId);
+      ByteSequence prefix =
+          ByteSequence.from(STORAGE_CONNECTION_NODE_PREFIX.getBytes(StandardCharsets.UTF_8));
+      KV kv = client.getKVClient();
+      boolean removed = false, connected = false;
+      for (KeyValue record :
+          kv.get(prefix, GetOption.newBuilder().withPrefix(prefix).build()).get().getKvs()) {
+        long[] ids = JsonUtils.fromJson(record.getValue().getBytes(), long[].class);
+        if (!StorageConnectionIds.contains(ids, storageEngineId)) continue;
+        if (!forAllIginx && !local.equals(record.getKey().toString(StandardCharsets.UTF_8))) {
+          connected = true;
+          continue;
         }
+        long[] remaining = StorageConnectionIds.without(ids, storageEngineId);
+        if (remaining.length == 0) kv.delete(record.getKey()).get();
+        else
+          kv.put(
+                  record.getKey(),
+                  ByteSequence.from(JsonUtils.toJson(remaining)),
+                  PutOption.newBuilder().withLeaseId(record.getLease()).build())
+              .get();
+        removed = true;
       }
+      if (!forAllIginx && removed && !connected)
+        kv.delete(ByteSequence.from(nodeName.getBytes(StandardCharsets.UTF_8))).get();
     } catch (Exception e) {
       LOGGER.error("got error when removing dummy storage engine: ", e);
       throw new MetaStorageException(e);
@@ -1049,8 +1045,8 @@ public class ETCDMetaStorage implements IMetaStorage {
                             .getBytes()))
                 .get();
         if (response.getCount() != 1) {
-          LOGGER.error("storage engine {} does not exist", storageEngine.getId());
-          return;
+          throw new MetaStorageException(
+              "Storage engine no longer exists: " + storageEngine.getId());
         } else {
           LOGGER.info("connect to storage engine {} ", storageEngine);
         }

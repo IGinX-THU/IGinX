@@ -65,6 +65,7 @@ import org.slf4j.LoggerFactory;
 public class MilvusStorage implements IStorage {
 
   private MilvusConnectPool milvusConnectPool;
+  private final CollectionLoads loads;
 
   private static final Logger LOGGER = LoggerFactory.getLogger(MilvusStorage.class);
 
@@ -106,6 +107,7 @@ public class MilvusStorage implements IStorage {
             minIdle,
             maxTotal);
     this.milvusConnectPool = config.milvusConnectPool();
+    this.loads = new CollectionLoads(meta);
   }
 
   private Exception insertRecords(MilvusClientV2 client, String databaseName, DataView data) {
@@ -134,8 +136,14 @@ public class MilvusStorage implements IStorage {
 
         String collectionNameEscaped = NameUtils.escape(collectionName);
         if (!collections.contains(collectionNameEscaped)) {
-          MilvusClientUtils.createCollection(
-              client, databaseName, collectionName, DataType.LONG, data.getDataType(j), pathSystem);
+          MilvusClientUtils.doCreateCollection(
+              client,
+              databaseName,
+              collectionName,
+              DataType.LONG,
+              data.getDataType(j),
+              pathSystem,
+              loads);
         }
         boolean withBinaryField =
             dataType == DataType.BINARY
@@ -249,65 +257,98 @@ public class MilvusStorage implements IStorage {
     return executeProjectWithFilter(project, filter, dataArea);
   }
 
-  static <T> List<T> collectColumns(CompletionService<List<T>> tasks, int count)
-      throws ExecutionException, InterruptedException {
-    List<T> result = new ArrayList<>();
-    // A missing collection would silently change the result schema, especially for joins.
-    for (int i = 0; i < count; i++) result.addAll(tasks.take().get());
-    return result;
-  }
-
   private TaskExecuteResult executeProjectWithFilter(
       Project project, Filter filter, DataArea dataArea) {
-    String databaseName = dataArea.getStorageUnit();
-    try (MilvusPoolClient milvusClient = new MilvusPoolClient(this.milvusConnectPool)) {
-      MilvusClientV2 client = milvusClient.getClient();
-      if (client == null) {
-        return new TaskExecuteResult(
-            new PhysicalTaskExecuteFailureException(
-                String.format("cannot connect to database %s", databaseName)));
-      }
-      List<String> patterns = project.getPatterns();
-      if (patterns == null) {
-        patterns = Arrays.asList("*");
-      }
-      PathSystem pathSystem =
-          pathSystemMap.computeIfAbsent(databaseName, s -> new MilvusPathSystem(databaseName));
-      Map<String, Set<String>> collectionToFields =
-          MilvusClientUtils.determinePaths(
-              client, patterns, project.getTagFilter(), false, pathSystem);
-      ExecutorCompletionService<List<cn.edu.tsinghua.iginx.vectordb.entity.Column>>
-          completionService = new ExecutorCompletionService<>(TaskExecutor.getExecutorService());
-      for (Map.Entry<String, Set<String>> entry : collectionToFields.entrySet()) {
-        String collectionName = entry.getKey();
-        Set<String> fields = entry.getValue();
-        Callable<List<cn.edu.tsinghua.iginx.vectordb.entity.Column>> task =
-            () -> {
-              try (MilvusPoolClient c = new MilvusPoolClient(this.milvusConnectPool)) {
-                return MilvusClientUtils.query(
-                    c.getClient(),
-                    databaseName,
-                    collectionName,
-                    new ArrayList<>(fields),
-                    filter,
-                    null,
-                    pathSystem,
-                    topK);
-              }
-            };
-        completionService.submit(task);
-      }
+    return projectCollections(project, filter, dataArea.getStorageUnit(), false);
+  }
 
+  private TaskExecuteResult projectCollections(
+      Project project, Filter filter, String unit, boolean historical) {
+    List<String> patterns =
+        project.getPatterns() == null ? Collections.singletonList("*") : project.getPatterns();
+    PathSystem paths = pathSystemMap.computeIfAbsent(unit, MilvusPathSystem::new);
+    try {
+      Map<String, Set<String>> plan;
+      // Metadata sampling uses the independent readiness channel. Release the catalog lease before
+      // starting data tasks.
+      try (MilvusPoolClient lease = new MilvusPoolClient(milvusConnectPool)) {
+        MilvusClientV2 client = lease.getClient();
+        PathUtils.getPathSystem(client, paths, loads);
+        plan =
+            MilvusClientUtils.determinePaths(
+                client, patterns, project.getTagFilter(), historical, paths);
+      }
+      List<Callable<List<cn.edu.tsinghua.iginx.vectordb.entity.Column>>> jobs = new ArrayList<>();
+      long deadline = CollectionLoads.deadline();
+      for (Map.Entry<String, Set<String>> item : plan.entrySet()) {
+        String name = item.getKey();
+        int split = historical ? name.indexOf('.') : -1;
+        String db = historical ? name.substring(0, split) : unit;
+        String collection = name.substring(split + 1);
+        List<String> fields = new ArrayList<>(item.getValue());
+        CollectionLoads.Target target = loads.pin(db, collection, deadline);
+        jobs.add(
+            () -> {
+              try {
+                loads.await(target, deadline);
+                try (MilvusPoolClient lease = new MilvusPoolClient(milvusConnectPool)) {
+                  List<cn.edu.tsinghua.iginx.vectordb.entity.Column> columns =
+                      MilvusClientUtils.queryLoaded(
+                          lease.getClient(),
+                          db,
+                          collection,
+                          fields,
+                          filter,
+                          historical ? patterns : null,
+                          paths,
+                          topK);
+                  Set<String> actual = new HashSet<>();
+                  for (cn.edu.tsinghua.iginx.vectordb.entity.Column column : columns) {
+                    actual.add(column.getPathName());
+                  }
+                  for (String field : fields) {
+                    String path =
+                        PathUtils.getPathUnescaped(db, collection, field)
+                            .replaceAll("\\[\\[[a-zA-Z0-9]+\\]\\]", "");
+                    if (!actual.contains(path))
+                      throw new IllegalStateException("Missing Milvus column " + path);
+                  }
+                  loads.verify(target);
+                  return columns;
+                }
+              } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw ex;
+              } catch (Exception ex) {
+                throw new IllegalStateException(
+                    "Cannot read Milvus collection " + db + "." + collection, ex);
+              }
+            });
+      }
       return new TaskExecuteResult(
-          new VectorDBQueryRowStream(
-              collectColumns(completionService, collectionToFields.size()), filter),
+          new VectorDBQueryRowStream(gather(jobs, TaskExecutor.getExecutorService()), filter),
           null);
-    } catch (Exception e) {
-      if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-      LOGGER.error("Execute project task in milvus failure", e);
+    } catch (Exception ex) {
+      if (ex instanceof InterruptedException) Thread.currentThread().interrupt();
+      Throwable cause = ex instanceof ExecutionException ? ex.getCause() : ex;
+      LOGGER.error("Milvus projection failed for database {}", unit, cause);
       return new TaskExecuteResult(
           new PhysicalTaskExecuteFailureException(
-              "Execute project task in milvus failure: " + e, e));
+              "Incomplete Milvus projection: " + cause.getMessage(), cause));
+    }
+  }
+
+  static <T> List<T> gather(List<Callable<List<T>>> jobs, Executor executor)
+      throws InterruptedException, ExecutionException {
+    CompletionService<List<T>> results = new ExecutorCompletionService<>(executor);
+    List<Future<List<T>>> tasks = new ArrayList<>();
+    List<T> columns = new ArrayList<>();
+    try {
+      for (Callable<List<T>> job : jobs) tasks.add(results.submit(job));
+      for (int i = 0; i < tasks.size(); i++) columns.addAll(results.take().get());
+      return columns;
+    } finally {
+      for (Future<?> task : tasks) if (!task.isDone()) task.cancel(true);
     }
   }
 
@@ -323,58 +364,7 @@ public class MilvusStorage implements IStorage {
   }
 
   private TaskExecuteResult executeProjectDummyWithFilter(Project project, Filter filter) {
-    try (MilvusPoolClient milvusClient = new MilvusPoolClient(this.milvusConnectPool)) {
-      MilvusClientV2 client = milvusClient.getClient();
-      if (client == null) {
-        return new TaskExecuteResult(
-            new PhysicalTaskExecuteFailureException(String.format("cannot connect to milvus")));
-      }
-      List<String> patterns = project.getPatterns();
-      if (patterns == null) {
-        patterns = Arrays.asList("*");
-      }
-      PathSystem pathSystem = pathSystemMap.computeIfAbsent("", s -> new MilvusPathSystem(""));
-      Map<String, Set<String>> collectionToFields =
-          MilvusClientUtils.determinePaths(
-              client, patterns, project.getTagFilter(), true, pathSystem);
-      ExecutorCompletionService<List<cn.edu.tsinghua.iginx.vectordb.entity.Column>>
-          completionService = new ExecutorCompletionService<>(TaskExecutor.getExecutorService());
-      for (Map.Entry<String, Set<String>> entry : collectionToFields.entrySet()) {
-        String collectionName = entry.getKey();
-        String databaseName = collectionName.substring(0, collectionName.indexOf("."));
-        collectionName = collectionName.substring(collectionName.indexOf(".") + 1);
-        Set<String> fields = entry.getValue();
-
-        String finalCollectionName = collectionName;
-        List<String> finalPatterns = patterns;
-        Callable<List<cn.edu.tsinghua.iginx.vectordb.entity.Column>> task =
-            () -> {
-              try (MilvusPoolClient c = new MilvusPoolClient(this.milvusConnectPool)) {
-                return MilvusClientUtils.query(
-                    c.getClient(),
-                    databaseName,
-                    finalCollectionName,
-                    new ArrayList<>(fields),
-                    filter,
-                    finalPatterns,
-                    pathSystem,
-                    topK);
-              }
-            };
-        completionService.submit(task);
-      }
-
-      return new TaskExecuteResult(
-          new VectorDBQueryRowStream(
-              collectColumns(completionService, collectionToFields.size()), filter),
-          null);
-    } catch (Exception e) {
-      if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-      LOGGER.error("Execute project task in milvus failure", e);
-      return new TaskExecuteResult(
-          new PhysicalTaskExecuteFailureException(
-              "Execute project task in milvus failure: " + e, e));
-    }
+    return projectCollections(project, filter, "", true);
   }
 
   @Override
@@ -434,6 +424,7 @@ public class MilvusStorage implements IStorage {
               && delete.getKeyRanges().get(0).getEndKey() == Long.MAX_VALUE)) {
         if (paths.size() == 1 && paths.get(0).equals("*") && delete.getTagFilter() == null) {
           dropDatabase(client, databaseName);
+          loads.invalidate(databaseName, null);
           pathSystemMap.remove(databaseName);
         } else {
           MilvusClientUtils.useDatabase(client, databaseName);
@@ -447,6 +438,7 @@ public class MilvusStorage implements IStorage {
             Callable<Boolean> task =
                 () -> {
                   try (MilvusPoolClient c = new MilvusPoolClient(this.milvusConnectPool)) {
+                    loads.invalidate(databaseName, collectionName);
                     pathSystem.deletePath(
                         PathUtils.getPathUnescaped(databaseName, collectionName, ""));
                     return MilvusClientUtils.dropCollection(
@@ -561,7 +553,7 @@ public class MilvusStorage implements IStorage {
         patterns.add("*");
       }
 
-      PathUtils.initStorage(client, this);
+      PathUtils.initStorage(client, this, loads);
       Set<Column> columns = new HashSet<>();
       for (String pattern : patterns) {
         for (PathSystem pathSystem : pathSystemMap.values()) {
@@ -591,7 +583,7 @@ public class MilvusStorage implements IStorage {
       ColumnsInterval columnsInterval;
       TreeSet<String> paths = new TreeSet<>();
 
-      PathUtils.initStorage(client, this);
+      PathUtils.initStorage(client, this, loads);
       for (PathSystem pathSystem : pathSystemMap.values()) {
         for (Column c : PathUtils.getPathSystem(client, pathSystem).getColumns().values()) {
           if (org.apache.commons.lang3.StringUtils.isNotEmpty(prefix)
@@ -622,6 +614,7 @@ public class MilvusStorage implements IStorage {
   @Override
   public void release() throws PhysicalException {
     LOGGER.info("close milvus client pool ...");
+    loads.close();
     this.milvusConnectPool.close();
   }
 }

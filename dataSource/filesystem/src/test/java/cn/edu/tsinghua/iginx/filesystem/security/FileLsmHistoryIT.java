@@ -117,7 +117,7 @@ public class FileLsmHistoryIT {
     }
   }
 
-  private static void assertLayoutIsImmutable(SecurityTestEnvironment.Node owner, int port)
+  private static void assertReloadPreservesHistory(SecurityTestEnvironment.Node owner, int port)
       throws Exception {
     GetClusterInfoResp cluster =
         owner.admin.client.getClusterInfo(new GetClusterInfoReq(owner.admin.id));
@@ -129,20 +129,117 @@ public class FileLsmHistoryIT {
             .orElseThrow(() -> new AssertionError("No mounted history at " + port));
     for (String setting :
         Arrays.asList(
-            "dummy_dir 'other-history'",
-            "dir 'other-data'",
-            "iginx_port '12345'",
-            "embedded_prefix 'other'",
-            "dummy.struct 'FileTree'",
-            "data.struct 'LegacyParquet'",
-            "data.config.db.storage.fileFormat 'ARROW'",
-            "dummy.config.dot '_'",
-            "dummy.config.formats.RawChunk.pageSize '8'",
-            "dummy.config.unreadable 'SKIP'")) {
+            "dummy_dir 'nonexistent-history-729'",
+            "iginx_port 'invalid'",
+            "dummy.struct 'invalid-structure'",
+            "schema_prefix 'other'",
+            "is_read_only 'false'")) {
       ExecuteSqlResp change =
           owner.admin.sql("ALTER STORAGEENGINE " + mounted.id + " OPTIONS (" + setting + ");");
       assertNotEquals(setting, 200, change.status.code);
-      assertTrue(change.status.toString(), change.status.message.contains("cannot be"));
+    }
+    owner.admin.execute(
+        "ALTER STORAGEENGINE "
+            + mounted.id
+            + " OPTIONS (dummy.struct 'FileLsm', password '123456');");
+    assertTrue(
+        owner.admin.client.getClusterInfo(new GetClusterInfoReq(owner.admin.id)).storageEngineInfos
+            .stream()
+            .anyMatch(e -> e.id == mounted.id && e.port == port));
+  }
+
+  @Test
+  public void alterReadOnlyOptionsReloadInPlaceAndRollbackInvalidSettings() throws Exception {
+    try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
+      SecurityTestEnvironment.Node node = env.node(0, null);
+      node.start();
+      StorageTestFixture storage = new StorageTestFixture(node);
+      node.admin.execute(storage.addSql());
+      long id = storage.id();
+      String alter = "ALTER STORAGEENGINE " + id + " OPTIONS (";
+      for (String key :
+          Arrays.asList(
+              "ip", "PORT", "data_prefix", "schema_prefix", "has_data", "is_read_only", "engine")) {
+        assertNotEquals(key, 200, node.admin.sql(alter + key + " '0');").status.code);
+      }
+      node.admin.execute(alter + "password '123456');");
+      ok(
+          node.admin.client.alterStorageEngine(
+              new AlterStorageEngineReq(
+                  node.admin.id,
+                  id,
+                  Collections.singletonMap("dummy_dir", storage.directory.toString()))));
+      Path replacement = Files.createDirectory(node.home.resolve("replacement"));
+      Files.write(replacement.resolve("example.csv"), Arrays.asList("x:long", "7", "8"));
+      String root = replacement.toString().replace('\\', '/');
+      node.admin.execute(
+          alter
+              + "dummy_dir '"
+              + root
+              + "', dummy.struct 'FileTree', dummy.config.unreadable 'SKIP', dummy.config.dot '_');");
+      ExecuteSqlResp changed = awaitRows(node.admin, "SELECT * FROM history;", 2);
+      assertTrue(
+          changed.paths.toString(), changed.paths.contains("history.replacement.example_csv.x"));
+      List<List<Object>> expected = values(changed);
+      assertEquals(7L, expected.get(0).get(0));
+      assertEquals(8L, expected.get(1).get(0));
+      for (String invalid :
+          Arrays.asList(
+              "dummy.config.unreadable 'BAD'",
+              "dummy.config.unreadable 'FAIL', port '999'",
+              "dummy_dir '" + root + "/missing'",
+              "dir '" + root + "'",
+              "dummy.struct 'FileLsm'")) {
+        ExecuteSqlResp error = node.admin.sql(alter + invalid + ");");
+        assertNotEquals(invalid, 200, error.status.code);
+        assertNotEquals(invalid, 500, error.status.code);
+        assertEquals(Long.valueOf(id), storage.id());
+        ExecuteSqlResp after = awaitRows(node.admin, "SELECT * FROM history;", 2);
+        assertEquals(changed.paths, after.paths);
+        assertEquals(expected, values(after));
+      }
+      assertFalse(Files.exists(replacement.resolve("missing")));
+    }
+  }
+
+  @Test(timeout = 180000)
+  public void outerPredicateUsesPromotedKeyWithAndWithoutPushdown() throws Exception {
+    Properties defaults = new Properties();
+    try (java.io.InputStream input =
+        Files.newInputStream(
+            SecurityTestEnvironment.projectRoot().resolve("conf/config.properties"))) {
+      defaults.load(input);
+    }
+    for (boolean enabled : new boolean[] {false, true}) {
+      try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
+        SecurityTestEnvironment.Node node = env.node(0, null);
+        node.config.setProperty("enablePushDown", Boolean.toString(enabled));
+        String rules = defaults.getProperty("ruleBasedOptimizer");
+        node.config.setProperty(
+            "ruleBasedOptimizer", enabled ? rules : rules.replace("Rule=on", "Rule=off"));
+        node.start();
+        StorageTestFixture storage = new StorageTestFixture(node);
+        Files.write(
+            storage.directory.resolve("measure.csv"),
+            Arrays.asList("d:long,x:long", "1001,4", "1002,5", "1003,6"));
+        node.admin.execute(storage.addSql());
+        String sql =
+            "SELECT * FROM (SELECT d AS key, x FROM history.history.measure\\.csv) WHERE key > ";
+        ExecuteSqlResp result = awaitRows(node.admin, sql + "1000;", 3);
+        assertArrayEquals(
+            new long[] {1001, 1002, 1003},
+            ByteUtils.getLongArrayFromByteBuffer(result.queryDataSet.keys));
+        assertEquals(
+            Arrays.asList(
+                Collections.singletonList(4L),
+                Collections.singletonList(5L),
+                Collections.singletonList(6L)),
+            values(result));
+        ExecuteSqlResp tail = node.admin.execute(sql + "1002;");
+        assertArrayEquals(
+            new long[] {1003}, ByteUtils.getLongArrayFromByteBuffer(tail.queryDataSet.keys));
+        assertEquals(Collections.singletonList(Collections.singletonList(6L)), values(tail));
+      }
     }
   }
 
@@ -265,7 +362,7 @@ public class FileLsmHistoryIT {
           for (int pass = 0; pass < 2; pass++) {
             owner.admin.execute(add);
             ClusterTestFixture.waitForCluster(other, 2, 3);
-            assertLayoutIsImmutable(owner, port);
+            assertReloadPreservesHistory(owner, port);
             ExecuteSqlResp rows = awaitRows(other.admin, SELECT, 3);
             assertArrayEquals(
                 new long[] {10, 30, 40},

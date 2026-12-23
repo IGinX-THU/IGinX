@@ -85,24 +85,7 @@ public class Constants {
   public static final Set<String> ALTER_ENGINE_IMMUTABLE_PARAMS =
       Collections.unmodifiableSet(
           new HashSet<>(
-              Arrays.asList(
-                  IP,
-                  PORT,
-                  DATA_PREFIX,
-                  SCHEMA_PREFIX,
-                  HAS_DATA,
-                  IS_READ_ONLY,
-                  ENGINE,
-                  "data.struct",
-                  "dummy.struct",
-                  "data.config.db.storage.fileformat",
-                  "dummy.config.formats.rawchunk.pagesize",
-                  "dummy.config.dot")));
-
-  // These options bind a filesystem mount to its roots and serving node.
-  public static final Set<String> ALTER_FILESYSTEM_IMMUTABLE_PARAMS =
-      Collections.unmodifiableSet(
-          new HashSet<>(Arrays.asList("dir", DUMMY_DIR, EMBEDDED_PREFIX, "iginx_port")));
+              Arrays.asList(IP, PORT, DATA_PREFIX, SCHEMA_PREFIX, HAS_DATA, IS_READ_ONLY, ENGINE)));
 
   public static final String DUMMY = "dummy";
 

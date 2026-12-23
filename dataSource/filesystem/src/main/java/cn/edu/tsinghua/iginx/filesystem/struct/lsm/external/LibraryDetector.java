@@ -19,29 +19,38 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.struct.lsm.external;
 
-import cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsmReadOnlyManager;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.ManifestStore;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.ManifestStore.Catalog;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import java.io.IOException;
 import java.nio.file.*;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import org.slf4j.LoggerFactory;
 
+/**
+ * Only catalogs are cached. Recheck permissions, layout and exact manifest bytes on every visit.
+ */
 final class LibraryDetector {
-  private final Set<Path> warned = ConcurrentHashMap.newKeySet();
+  private final Cache<Path, Catalog> catalogs =
+      Caffeine.newBuilder()
+          .maximumWeight(8L << 20)
+          .weigher((Path path, Catalog catalog) -> catalog.weight())
+          .build();
 
-  FileLsmReadOnlyManager detect(Path path) {
+  Catalog detect(Path path) throws IOException {
     if (!path.getFileName().toString().startsWith("iginx_") || !Files.isDirectory(path))
       return null;
-    try {
-      return new FileLsmReadOnlyManager(path);
-    } catch (IOException e) {
-      if (warned.add(path))
-        LoggerFactory.getLogger(LibraryDetector.class)
-            .warn(
-                "Reading {} as ordinary files because it is not a complete FileLsm unit: {}",
-                path,
-                e.getMessage());
+    if (Files.notExists(path.resolve("LAYOUT"), LinkOption.NOFOLLOW_LINKS)
+        && Files.notExists(path.resolve(ManifestStore.CURRENT), LinkOption.NOFOLLOW_LINKS)
+        && Files.notExists(path.resolve("MANIFEST.previous"), LinkOption.NOFOLLOW_LINKS))
       return null;
+    Path real = path.toRealPath();
+    try {
+      Catalog catalog = new ManifestStore(path, stage -> {}).catalog(catalogs.getIfPresent(real));
+      catalogs.put(real, catalog);
+      return catalog;
+    } catch (IOException e) {
+      catalogs.invalidate(real);
+      throw e;
     }
   }
 }

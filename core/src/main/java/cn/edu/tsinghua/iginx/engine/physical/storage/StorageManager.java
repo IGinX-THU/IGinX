@@ -68,7 +68,10 @@ public class StorageManager {
         StorageReconnectionManager.getInstance().addStorageEngine(meta);
       }
     }
-    DefaultMetaManager.getInstance().addStorageConnection(successList);
+    if (!DefaultMetaManager.getInstance().publishStorageConnections(successList)) {
+      for (StorageEngineMeta meta : successList)
+        StorageReconnectionManager.getInstance().addStorageEngine(meta);
+    }
   }
 
   /** 仅适用于已经被注册的引擎 */

@@ -90,4 +90,12 @@ public interface IStorage {
 
   /** 释放底层连接 */
   void release() throws PhysicalException;
+
+  /** Prepare and validate a replacement before publishing its boundaries on the owning node. */
+  default boolean reloadReadOnly(
+      StorageEngineMeta candidate,
+      java.util.function.Predicate<Pair<ColumnsInterval, KeyInterval>> publish)
+      throws PhysicalException {
+    throw new PhysicalException("Storage does not support in-place reload");
+  }
 }

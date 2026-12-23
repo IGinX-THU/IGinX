@@ -48,7 +48,10 @@ public class FilterPushDownRenameRule extends Rule {
 
   @Override
   public boolean matches(RuleCall call) {
-    return super.matches(call);
+    if (!super.matches(call)) return false;
+    Select select = (Select) call.getMatchedRoot();
+    Rename rename = (Rename) ((OperatorSource) select.getSource()).getOperator();
+    return rename.preservesKey();
   }
 
   @Override

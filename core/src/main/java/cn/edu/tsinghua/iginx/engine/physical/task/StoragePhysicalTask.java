@@ -24,6 +24,7 @@ import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Join;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Rename;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Select;
 import cn.edu.tsinghua.iginx.engine.shared.operator.UnaryOperator;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
@@ -90,10 +91,12 @@ public class StoragePhysicalTask extends AbstractPhysicalTask {
           case Join:
             if (!Constants.KEY.equals(((Join) operator).getJoinBy())) return null;
             break;
+          case Rename:
+            if (!((Rename) operator).preservesKey()) return null;
+            break;
           case Project:
           case PathUnion:
           case AddSchemaPrefix:
-          case Rename:
           case Reorder:
             break;
           default:

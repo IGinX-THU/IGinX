@@ -21,7 +21,6 @@ package cn.edu.tsinghua.iginx.engine.physical.storage.reconnect;
 
 import cn.edu.tsinghua.iginx.engine.physical.PhysicalEngineImpl;
 import cn.edu.tsinghua.iginx.metadata.DefaultMetaManager;
-import cn.edu.tsinghua.iginx.metadata.IMetaManager;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import java.util.Collections;
 import java.util.Date;
@@ -37,7 +36,7 @@ public class ReconnectJob implements Job {
 
   @Override
   public void execute(JobExecutionContext context) throws JobExecutionException {
-    IMetaManager metaManager = DefaultMetaManager.getInstance();
+    DefaultMetaManager metaManager = DefaultMetaManager.getInstance();
     StorageReconnectionManager storageReconnectionManager =
         StorageReconnectionManager.getInstance();
 
@@ -45,25 +44,29 @@ public class ReconnectJob implements Job {
     StorageEngineMeta meta = (StorageEngineMeta) jobDataMap.get("storageEngineMeta");
 
     ReconnectState state = storageReconnectionManager.getReconnectState(meta);
-    if (state == null) {
-      LOGGER.warn("No reconnect state found for {}, removing from reconnection list.", meta);
-      storageReconnectionManager.removeStorageEngine(meta);
+    if (state == null || !state.getJobDetail().getKey().equals(context.getJobDetail().getKey()))
+      return;
+    if (metaManager.getStorageEngine(meta.getId()) == null) {
+      storageReconnectionManager.finish(meta, state);
       return;
     }
-
-    // 通过其他方式连接上了该storage，停止尝试重启
-    if (metaManager.getConnectStorageEngines().contains(meta)) {
-      LOGGER.info("Storage {} has been reconnected, removing from reconnection list.", meta);
-      storageReconnectionManager.removeStorageEngine(meta);
-      return;
+    try {
+      if (PhysicalEngineImpl.getInstance().getStorageManager().addStorage(meta)
+          && metaManager.publishStorageConnections(Collections.singletonList(meta))
+          && metaManager.isStorageEngineInConnection(meta.getId())) {
+        LOGGER.info(
+            "Reconnected IGinX {} to engine {} on {}:{}",
+            metaManager.getIginxId(),
+            meta.getId(),
+            meta.getIp(),
+            meta.getPort());
+        storageReconnectionManager.finish(meta, state);
+        return;
+      }
+    } catch (RuntimeException e) {
+      LOGGER.warn("Storage reconnect failed for engine {}", meta.getId(), e);
     }
-
-    if (PhysicalEngineImpl.getInstance().getStorageManager().addStorage(meta)) {
-      metaManager.addStorageConnection(Collections.singletonList(meta));
-      LOGGER.info("Successfully reconnect to storage {}.", meta);
-      storageReconnectionManager.removeStorageEngine(meta);
-      return;
-    }
+    if (storageReconnectionManager.getReconnectState(meta) != state) return;
 
     // 重新调度任务
     try {
@@ -74,10 +77,16 @@ public class ReconnectJob implements Job {
               .withIdentity(triggerId, "storageReconnectGroup")
               .startAt(new Date(System.currentTimeMillis() + state.calculateNextInterval() * 1000))
               .build();
-      context.getScheduler().rescheduleJob(context.getTrigger().getKey(), newTrigger);
+      // The current one-shot trigger may already have fired. Attach a fresh trigger
+      // before Quartz disposes the job instead of replacing a completed trigger.
+      context.getScheduler().scheduleJob(newTrigger);
       LOGGER.info("Scheduled next reconnection attempt for {}", meta);
     } catch (SchedulerException e) {
-      LOGGER.error("Error during reconnection attempt for {}", meta, e);
+      if (storageReconnectionManager.getReconnectState(meta) == state) {
+        LOGGER.error("Cannot schedule next attempt for engine {}", meta.getId(), e);
+        storageReconnectionManager.finish(meta, state);
+        storageReconnectionManager.addStorageEngine(meta);
+      }
     }
   }
 }

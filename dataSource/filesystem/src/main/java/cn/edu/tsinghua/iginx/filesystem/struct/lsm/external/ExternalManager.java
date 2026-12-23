@@ -33,6 +33,7 @@ import cn.edu.tsinghua.iginx.filesystem.struct.DataTarget;
 import cn.edu.tsinghua.iginx.filesystem.struct.FileManager;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsmReadOnlyManager;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.ScanExecutor;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.ManifestStore.Catalog;
 import cn.edu.tsinghua.iginx.filesystem.thrift.DataBoundary;
 import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
 import cn.edu.tsinghua.iginx.thrift.*;
@@ -131,16 +132,12 @@ final class ExternalManager implements FileManager {
       TreeSet<String> names = new TreeSet<>();
       if (Files.isDirectory(dir)) {
         for (Path path : children(dir)) {
-          try (FileLsmReadOnlyManager db = libraries.detect(path)) {
-            if (db == null) names.add(child(current, path));
-            else
-              try (RowStream rows =
-                  db.query(new DataTarget(new BoolFilter(false), null, null), null)) {
-                for (Field field : rows.getHeader().getFields())
-                  names.add(IginxPaths.join(current, field.getName()));
-              } catch (PhysicalException e) {
-                throw new IOException(e);
-              }
+          try {
+            Catalog catalog = libraries.detect(path);
+            if (catalog == null) names.add(child(current, path));
+            else for (String field : catalog.paths()) names.add(IginxPaths.join(current, field));
+          } catch (IOException e) {
+            unreadable(path, e);
           }
         }
       } else names.add(current);
@@ -207,9 +204,15 @@ final class ExternalManager implements FileManager {
         for (Path entry : children) {
           String next = child(name, entry);
           try {
-            FileLsmReadOnlyManager library = libraries.detect(entry);
-            if (library != null) {
-              managed(library, name, entry);
+            // Managed units expose columns under the parent, not under their directory name.
+            Catalog catalog = libraries.detect(entry);
+            if (catalog != null) {
+              for (String field : catalog.paths()) {
+                if (Patterns.match(patterns, IginxPaths.join(name, field))) {
+                  managed(new FileLsmReadOnlyManager(entry), name, entry);
+                  break;
+                }
+              }
               continue;
             }
             if (Patterns.startsWith(patterns, next) || Patterns.match(patterns, next))

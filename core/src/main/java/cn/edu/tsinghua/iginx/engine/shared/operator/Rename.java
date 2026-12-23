@@ -19,6 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.engine.shared.operator;
 
+import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import cn.edu.tsinghua.iginx.utils.Pair;
@@ -48,18 +49,24 @@ public class Rename extends AbstractUnaryOperator {
     return aliasList;
   }
 
+  /** Header.renamedHeader promotes a column aliased to key, replacing the input row key. */
+  public boolean preservesKey() {
+    return aliasList.stream().noneMatch(alias -> Constants.KEY.equalsIgnoreCase(alias.v));
+  }
+
   public List<String> getIgnorePatterns() {
     return ignorePatterns;
   }
 
   @Override
   public Operator copy() {
-    return new Rename(getSource().copy(), new ArrayList<>(aliasList));
+    return new Rename(
+        getSource().copy(), new ArrayList<>(aliasList), new ArrayList<>(ignorePatterns));
   }
 
   @Override
   public UnaryOperator copyWithSource(Source source) {
-    return new Rename(source, new ArrayList<>(aliasList));
+    return new Rename(source, new ArrayList<>(aliasList), new ArrayList<>(ignorePatterns));
   }
 
   @Override

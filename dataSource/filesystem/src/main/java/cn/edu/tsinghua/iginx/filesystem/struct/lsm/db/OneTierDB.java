@@ -48,7 +48,20 @@ import org.slf4j.LoggerFactory;
  * independently of the writer during disk I/O.
  */
 public final class OneTierDB implements Closeable {
-  private static final int MAX_SOURCES = 16;
+  private static final int COMPACT_AT = 16;
+  private static final int BACKLOG = 64;
+  private static final int FAN_IN = 8;
+  private static final long MERGE_BYTES = 128L << 20;
+  // At most one outstanding merge per writer and two running merges across all units.
+  private static final ExecutorService MERGES =
+      Executors.newFixedThreadPool(
+          2,
+          r -> {
+            Thread thread = new Thread(r, "FileLsm compaction");
+            thread.setDaemon(true);
+            return thread;
+          });
+  private boolean compacting, closing;
   private final FileLsmConfig config;
   private final ManifestStore store;
   private final SegmentIO io;
@@ -115,12 +128,18 @@ public final class OneTierDB implements Closeable {
   }
 
   private void writable() throws IOException {
-    if (closed || config == null) throw new IOException("FileLsm unit is closed or read-only");
+    if (closed || closing || config == null)
+      throw new IOException("FileLsm unit is closed or read-only");
     if (failure != null) flush();
   }
 
   public synchronized void insert(DataView data) throws IOException {
     writable();
+    // Backpressure only at a sustained backlog. wait() releases the writer monitor.
+    while (compacting && committed.segments.size() >= BACKLOG) {
+      awaitMerge();
+      writable();
+    }
     MemTable updated = memory.insert(data, schema(committed, memory));
     if (updated.empty()) return;
     synchronized (snapshots) {
@@ -165,22 +184,116 @@ public final class OneTierDB implements Closeable {
       commit(
           () -> {
             Manifest next = new Manifest(committed.unit, committed.format, sequence);
-            if (committed.segments.size() >= MAX_SOURCES && !frozen.empty()) {
-              // Compact through the same streaming merge as a normal read.
-              next.segments.add(io.write(sequence, scan(new DataTarget(null, null, null))));
-            } else {
-              next.segments.addAll(committed.segments);
-              if (!frozen.empty())
-                next.segments.add(
-                    io.write(sequence, frozen.scan(new ArrayList<>(frozen.fields()))));
-            }
+            next.segments.addAll(committed.segments);
+            if (!frozen.empty())
+              next.segments.add(io.write(sequence, frozen.scan(new ArrayList<>(frozen.fields()))));
             return next;
           },
           new MemTable());
       failure = null;
+      scheduleMerge();
     } catch (IOException e) {
       failure = e; // Keep the frozen data until an explicit retry succeeds.
       throw e;
+    }
+  }
+
+  private void awaitMerge() throws InterruptedIOException {
+    try {
+      wait();
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new InterruptedIOException("Interrupted waiting for FileLsm compaction");
+    }
+  }
+
+  // Only consecutive generations can be replaced without changing last-write-wins
+  // for overlapping keys. Prefer similarly sized inputs and never rewrite a large
+  // base just because a small batch was appended.
+  private Manifest selectInputs() {
+    List<Segment> segments = committed.segments;
+    int best = -1, count = 1;
+    long bestCost = Long.MAX_VALUE;
+    for (int i = 0; i < segments.size() - 1; i++) {
+      long bytes = 0, smallest = Long.MAX_VALUE, largest = 0;
+      for (int j = i; j < Math.min(segments.size(), i + FAN_IN); j++) {
+        Segment s = segments.get(j);
+        long size = s.data.size;
+        for (Manifest.FileRef delta : s.tombstones) size += delta.size;
+        if (size > MERGE_BYTES - bytes) break;
+        bytes += size;
+        smallest = Math.min(smallest, size);
+        largest = Math.max(largest, size);
+        if (largest > smallest * 8) break;
+        int length = j - i + 1;
+        if (length >= 2 && (length > count || (length == count && bytes < bestCost))) {
+          best = i;
+          count = length;
+          bestCost = bytes;
+        }
+      }
+    }
+    if (best < 0) return null;
+    Manifest batch = new Manifest(committed.unit, committed.format, committed.sequence);
+    batch.segments.addAll(segments.subList(best, best + count));
+    return batch;
+  }
+
+  private void scheduleMerge() {
+    if (compacting || closed || config == null || committed.segments.size() < COMPACT_AT) return;
+    Manifest batch = selectInputs();
+    if (batch == null) return;
+    compacting = true;
+    store.pin();
+    MERGES.execute(() -> compact(batch));
+  }
+
+  private void compact(Manifest batch) {
+    // A foreground abort must never collect the background writer's unpublished output.
+    ManifestStore staging = store.compactionStage();
+    boolean retry = false;
+    try {
+      List<Field> fields = new ArrayList<>(schema(batch, new MemTable()).values());
+      ScanExecutor rows = new ScanExecutor(fields, fields, null, true, () -> {});
+      for (Segment s : batch.segments)
+        rows.add(s.first, () -> tombstones.apply(s, s.liveFields(), null));
+      Segment merged = new SegmentIO(staging, batch.format).write(batch.sequence, rows);
+      synchronized (this) {
+        // Deletes replace affected segment objects. A different object (including
+        // different tombstones) invalidates this merge. Concurrent appends survive.
+        int start = Collections.indexOfSubList(committed.segments, batch.segments);
+        if (start >= 0) {
+          Manifest next = new Manifest(committed.unit, committed.format, committed.sequence);
+          next.segments.addAll(committed.segments);
+          next.segments.subList(start, start + batch.segments.size()).clear();
+          next.segments.add(start, merged);
+          try {
+            store.publishCompaction(staging, committed, next);
+          } catch (IOException | RuntimeException error) {
+            store.abort();
+            throw error;
+          }
+          synchronized (snapshots) {
+            committed = next;
+          }
+        }
+        retry = true;
+      }
+    } catch (IOException | RuntimeException ex) {
+      // The old manifest remains readable. Retry only after a subsequent foreground commit.
+      LoggerFactory.getLogger(OneTierDB.class)
+          .warn("FileLsm compaction failed for {}", batch.unit, ex);
+    } finally {
+      try {
+        staging.abort();
+        store.release();
+      } finally {
+        synchronized (this) {
+          compacting = false;
+          if (retry) scheduleMerge();
+          notifyAll();
+        }
+      }
     }
   }
 
@@ -291,12 +404,20 @@ public final class OneTierDB implements Closeable {
 
   @Override
   public synchronized void close() throws IOException {
+    while (closing) awaitMerge();
     if (closed) return;
-    if (timer != null) timer.shutdown();
-    flush();
-    synchronized (snapshots) {
-      closed = true;
+    closing = true;
+    try {
+      flush();
+      while (compacting) awaitMerge();
+      if (timer != null) timer.shutdown();
+      synchronized (snapshots) {
+        closed = true;
+      }
+      store.closeWriter();
+    } finally {
+      closing = false;
+      notifyAll();
     }
-    store.closeWriter();
   }
 }

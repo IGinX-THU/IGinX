@@ -141,7 +141,10 @@ public class FileLsmMountTest {
     Files.delete(root.resolve("iginx_two/MANIFEST"));
     assertThrows(FileSystemException.class, () -> mount("FileLsm", ""));
     try (StorageService fs = mount("FileTree", "")) {
-      assertTrue(columns(fs).contains("dir\\.v1.iginx_two.LAYOUT"));
+      assertThrows(FileSystemException.class, () -> columns(fs));
+    }
+    try (StorageService fs = mount("FileTree", "unreadable=SKIP")) {
+      assertFalse(columns(fs).contains("dir\\.v1.iginx_two.LAYOUT"));
       assertTrue(columns(fs).contains("dir\\.v1.a.x"));
     }
   }
@@ -261,7 +264,7 @@ public class FileLsmMountTest {
     root = unit.getParent();
     assertThrows(FileSystemException.class, () -> mount("FileLsm", ""));
     try (StorageService fs = mount("FileTree", "unreadable=SKIP")) {
-      assertTrue(columns(fs).contains("lib.iginx_old.MANIFEST"));
+      assertFalse(columns(fs).contains("lib.iginx_old.MANIFEST"));
       assertFalse(columns(fs).contains("lib.a.x"));
     }
   }
@@ -317,6 +320,42 @@ public class FileLsmMountTest {
       assertEquals(30L, pinned.next().getKey());
       Files.write(root.resolve("iginx_two/MANIFEST"), new byte[] {0});
       assertThrows(FileSystemException.class, () -> fs.query(DUMMY, ALL, null));
+    }
+  }
+
+  @Test
+  public void unrelatedProjectionDoesNotOpenDataAndNewCatalogIsVisible() throws Exception {
+    create("one", "ARROW", 0);
+    Files.write(root.resolve("only.csv"), Arrays.asList("d:long", "1001", "1002", "1003"));
+    try (StorageService fs = mount("FileTree", "")) {
+      Path unit = root.resolve("iginx_one");
+      Path file;
+      try (Stream<Path> paths = Files.walk(unit)) {
+        file = paths.filter(p -> p.toString().endsWith(".arrow")).findFirst().get();
+      }
+      byte[] valid = Files.readAllBytes(file);
+      byte[] corrupt = valid.clone();
+      corrupt[corrupt.length / 2] ^= 1;
+      Files.write(file, corrupt);
+      for (int i = 0; i < 3; i++) {
+        try (RowStream rows =
+            fs.query(
+                DUMMY,
+                new DataTarget(null, Collections.singletonList("dir\\.v1.only\\.csv.d"), null),
+                null)) {
+          for (long v = 1001; v <= 1003; v++) assertEquals(v, rows.next().getValues()[0]);
+          assertFalse(rows.hasNext());
+        }
+      }
+      assertThrows(FileSystemException.class, () -> columns(fs));
+      Files.write(file, valid);
+      assertTrue(columns(fs).contains("dir\\.v1.a.x"));
+      try (FileLsmManager writer =
+          new FileLsmManager(
+              unit, new FileLsmConfig(ConfigFactory.parseString("db.storage.fileFormat=ARROW")))) {
+        writer.delete(ALL);
+      }
+      assertFalse(columns(fs).contains("dir\\.v1.a.x"));
     }
   }
 }

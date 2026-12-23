@@ -597,10 +597,15 @@ public class IginxWorker implements IService.Iface {
       return true;
     }
     String dataPrefix = meta.getDataPrefix();
+    return setDummyBoundary(meta, id, StorageManager.getBoundaryOfStorage(meta, dataPrefix));
+  }
+
+  private static boolean setDummyBoundary(
+      StorageEngineMeta meta, long id, Pair<ColumnsInterval, KeyInterval> boundary) {
+    String dataPrefix = meta.getDataPrefix();
     String schemaPrefix = meta.getSchemaPrefix();
-    StorageUnitMeta dummyStorageUnit = new StorageUnitMeta(generateDummyStorageUnitId(0), id);
-    Pair<ColumnsInterval, KeyInterval> boundary =
-        StorageManager.getBoundaryOfStorage(meta, dataPrefix);
+    StorageUnitMeta dummyStorageUnit = new StorageUnitMeta(generateDummyStorageUnitId(id), id);
+    dummyStorageUnit.setMasterId(dummyStorageUnit.getId());
     if (boundary == null) {
       return false;
     }
@@ -667,11 +672,7 @@ public class IginxWorker implements IService.Iface {
     List<String> disallowed =
         newParams.keySet().stream()
             .filter(
-                k -> {
-                  String name = k.toLowerCase(Locale.ROOT);
-                  return Constants.ALTER_ENGINE_IMMUTABLE_PARAMS.contains(name)
-                      || (filesystem && Constants.ALTER_FILESYSTEM_IMMUTABLE_PARAMS.contains(name));
-                })
+                k -> Constants.ALTER_ENGINE_IMMUTABLE_PARAMS.contains(k.toLowerCase(Locale.ROOT)))
             .sorted()
             .collect(Collectors.toList());
     if (!disallowed.isEmpty()) {
@@ -682,30 +683,53 @@ public class IginxWorker implements IService.Iface {
               + ". Removing and adding a new engine is recommended.");
       return status;
     }
+    Map<String, String> options = new HashMap<>(targetMeta.getExtraParams());
+    options.putAll(newParams);
     if (filesystem) {
-      List<String> added =
-          newParams.keySet().stream()
-              .filter(name -> !targetMeta.getExtraParams().containsKey(name))
-              .sorted()
-              .collect(Collectors.toList());
-      if (!added.isEmpty()) {
-        status.setCode(RpcUtils.FAILURE.code);
-        status.setMessage(
-            "New filesystem options cannot be added by ALTER: " + String.join(", ", added));
-        return status;
+      // A changed root gets its own default prefix unless the caller set a custom prefix.
+      if (newParams.containsKey(Constants.DUMMY_DIR)
+          && !newParams.containsKey(Constants.EMBEDDED_PREFIX)
+          && Objects.equals(
+              options.get(Constants.EMBEDDED_PREFIX),
+              StorageEngineMeta.extractEmbeddedPrefix(
+                  targetMeta.getExtraParams().get(Constants.DUMMY_DIR)))) {
+        options.remove(Constants.EMBEDDED_PREFIX);
       }
-      // Recheck the registered roots before remounting. ALTER never supplies filesystem paths.
-      Map<String, String> registered = new HashMap<>(targetMeta.getExtraParams());
-      registered.put(Constants.HAS_DATA, "true");
-      registered.put(Constants.IS_READ_ONLY, "true");
-      if (!checkEmbeddedStorageExtraParams(targetMeta.getStorageEngine(), registered)) {
-        status.setCode(RpcUtils.FAILURE.code);
-        status.setMessage(
-            "Invalid filesystem directories. dir and dummy_dir must exist separately and cannot contain each other.");
-        return status;
+      options.put(Constants.HAS_DATA, "true");
+      options.put(Constants.IS_READ_ONLY, "true");
+      if (!checkEmbeddedStorageExtraParams(targetMeta.getStorageEngine(), options)) {
+        return new Status(RpcUtils.FAILURE.code)
+            .setMessage(
+                "Invalid filesystem directories or permissions. The original mount is unchanged.");
+      }
+      StorageEngineMeta candidate = targetMeta.newMount(options);
+      try {
+        if (!isLocal(targetMeta) || !isLocal(candidate)) {
+          return new Status(RpcUtils.FAILURE.code)
+              .setMessage(
+                  "Reload the filesystem mount on its serving IGinX node with its local iginx_port.");
+        }
+        Pair<IStorage, ?> local =
+            PhysicalEngineImpl.getInstance().getStorageManager().getStorage(targetId);
+        if (local != null
+            && local.k.reloadReadOnly(
+                candidate,
+                boundary ->
+                    setDummyBoundary(candidate, targetId, boundary)
+                        && DefaultMetaManager.getInstance().replaceReadOnlyStorage(candidate))) {
+          return status;
+        }
+        return new Status(RpcUtils.FAILURE.code)
+            .setMessage("Mount unavailable or changed concurrently. Refresh SHOW CLUSTER INFO.");
+      } catch (Exception ex) {
+        LOGGER.warn(
+            "Cannot reload filesystem mount {} ({})", targetId, ex.getClass().getSimpleName());
+        return new Status(RpcUtils.FAILURE.code)
+            .setMessage(
+                "Invalid filesystem options or unavailable data. The original mount is unchanged.");
       }
     }
-    targetMeta.updateExtraParams(newParams);
+    StorageEngineMeta updated = targetMeta.newMount(options);
 
     // remove, then add
     if (!metaManager.removeDummyStorageEngine(targetId, true, true)) {
@@ -715,7 +739,7 @@ public class IginxWorker implements IService.Iface {
       return status;
     }
 
-    addStorageEngineMetas(Collections.singletonList(targetMeta), status, true);
+    addStorageEngineMetas(new ArrayList<>(Collections.singletonList(updated)), status, true);
     return status;
   }
 

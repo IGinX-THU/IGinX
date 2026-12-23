@@ -40,6 +40,7 @@ import cn.edu.tsinghua.iginx.engine.physical.storage.execute.pushdown.strategy.P
 import cn.edu.tsinghua.iginx.engine.physical.storage.execute.pushdown.strategy.PushDownStrategyFactory;
 import cn.edu.tsinghua.iginx.engine.physical.storage.execute.stream.ShowColumnsRowStream;
 import cn.edu.tsinghua.iginx.engine.physical.storage.queue.StoragePhysicalTaskQueue;
+import cn.edu.tsinghua.iginx.engine.physical.storage.reconnect.StorageReconnectionManager;
 import cn.edu.tsinghua.iginx.engine.physical.task.GlobalPhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.MemoryPhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.StoragePhysicalTask;
@@ -111,11 +112,14 @@ public class StoragePhysicalTaskExecutor {
         (before, after) -> {
           if (before == null && after != null) { // 新增加存储，处理这种事件，其他事件暂时不处理
             if (after.getCreatedBy() != metaManager.getIginxId()
-                && storageManager.addStorage(after)) {
-              metaManager.addStorageConnection(Collections.singletonList(after));
+                && (!storageManager.addStorage(after)
+                    || !DefaultMetaManager.getInstance()
+                        .publishStorageConnections(Collections.singletonList(after)))) {
+              StorageReconnectionManager.getInstance().addStorageEngine(after);
             }
           } else if (before != null && after == null) { // 删除引擎时，需要release（目前仅支持dummy & read only）
             try {
+              StorageReconnectionManager.getInstance().removeStorageEngine(before);
               if (!storageManager.releaseStorage(before)) {
                 LOGGER.error(
                     "Fail to release deleted storage engine. Please look into server log.");
