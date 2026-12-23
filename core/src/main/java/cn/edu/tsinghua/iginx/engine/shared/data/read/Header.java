@@ -66,7 +66,9 @@ public final class Header {
   }
 
   public Header(Field key, List<Field> fields, List<ColumnRole> columnRoles) {
-    this(key, fields, columnRoles, key != null && fields.isEmpty());
+    // An empty storage fragment (including one filtered by tags) is not SELECT KEY.
+    // Only an explicit key projection may retain rows with no value columns.
+    this(key, fields, columnRoles, columnRoles != null && key != null && fields.isEmpty());
   }
 
   /** Each ROW_KEY references Row.key; all other positions consume one field in order. */

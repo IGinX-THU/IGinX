@@ -154,6 +154,21 @@ public class StorageKeyProjectionTest {
   }
 
   @Test
+  public void filteredStorageColumnsAreNotAnExplicitKeyProjection() throws Exception {
+    Header filtered = new Header(Field.KEY, Collections.emptyList());
+    assertFalse(new ClearEmptyRowStreamWrapper(input(filtered, 1)).hasNext());
+    Header values = new Header(Field.KEY, singletonList(new Field("p.v", LONG)));
+    for (List<Header> inputs :
+        Arrays.asList(Arrays.asList(filtered, values), Arrays.asList(values, filtered))) {
+      Header merged = Header.mergeFragments(inputs);
+      assertFalse(merged.isRetainAllNullRows());
+      assertFalse(new ClearEmptyRowStreamWrapper(input(merged, 1, (Object) null)).hasNext());
+    }
+    Header keyOnly = new Header(Field.KEY, Collections.emptyList(), singletonList(ROW_KEY));
+    assertTrue(new ClearEmptyRowStreamWrapper(input(keyOnly, 1)).hasNext());
+  }
+
+  @Test
   public void explicitNullRowsAndKeyOnlyRowsSurviveSparseFiltering() throws Exception {
     List<Field> fields = singletonList(new Field("p.key", LONG));
     Header sparse = new Header(Field.KEY, fields);
