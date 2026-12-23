@@ -80,17 +80,22 @@ public class RowUtils {
 
   public static Row transform(Row row, Header targetHeader) {
     Object[] values = new Object[targetHeader.getFieldSize()];
-    for (int i = 0; i < targetHeader.getFieldSize(); i++) {
-      Field field = targetHeader.getField(i);
-      values[i] = row.getValue(field);
+    writeFragment(values, row, targetHeader);
+    return targetHeader.hasKey()
+        ? new Row(targetHeader, row.getKey(), values)
+        : new Row(targetHeader, values);
+  }
+
+  public static void writeFragment(Object[] values, Row row, Header targetHeader) {
+    Header source = row.getHeader();
+    for (int i = 0; i < source.getFieldSize(); i++) {
+      if (row.getValue(i) != null) {
+        int index = targetHeader.matchingIndex(source, i);
+        if (index >= 0) {
+          values[index] = row.getValue(i);
+        }
+      }
     }
-    Row targetRow;
-    if (targetHeader.hasKey()) {
-      targetRow = new Row(targetHeader, row.getKey(), values);
-    } else {
-      targetRow = new Row(targetHeader, values);
-    }
-    return targetRow;
   }
 
   public static Row combineMultipleColumns(List<Row> columnList) {
@@ -288,7 +293,7 @@ public class RowUtils {
         System.arraycopy(halfRow.getValues(), 0, valuesJoin, 0, halfRow.getValues().length);
       }
     } else {
-      if (halfRow.getHeader().hasKey()) {
+      if (halfRow.getHeader().hasKey() && prefix != null) {
         valuesJoin[anotherRowSize] = halfRow.getKey();
         System.arraycopy(
             halfRow.getValues(), 0, valuesJoin, anotherRowSize + 1, halfRow.getValues().length);
@@ -347,10 +352,10 @@ public class RowUtils {
 
     Object[] valuesJoin = new Object[size];
 
-    if (rowA.getHeader().hasKey()) {
+    if (rowA.getHeader().hasKey() && prefixA != null) {
       valuesJoin[0] = rowA.getKey();
     }
-    if (rowB.getHeader().hasKey()) {
+    if (rowB.getHeader().hasKey() && prefixB != null) {
       valuesJoin[rowBStartIndex - 1] = rowB.getKey();
     }
     System.arraycopy(valuesA, 0, valuesJoin, rowAStartIndex, valuesA.length);
@@ -977,20 +982,28 @@ public class RowUtils {
         });
   }
 
+  public static Row project(Row row, Header targetHeader, List<Integer> indexes) {
+    Object[] values = new Object[indexes.size()];
+    for (int i = 0; i < values.length; i++) {
+      values[i] = row.getValue(indexes.get(i));
+    }
+    return targetHeader.hasKey()
+        ? new Row(targetHeader, row.getKey(), values)
+        : new Row(targetHeader, values);
+  }
+
   public static Table project(Header header, List<Row> rows, List<String> patterns) {
-    Pair<Header, List<Integer>> pair = header.projectedHeader(patterns, false);
-    Header targetHeader = pair.getK();
-    List<Integer> indexList = pair.getV();
-    List<Field> targetFields = targetHeader.getFields();
+    return project(header, rows, patterns, false);
+  }
+
+  public static Table project(
+      Header header, List<Row> rows, List<String> patterns, boolean remainKey) {
+    Pair<Header, List<Integer>> pair = header.projectedHeader(patterns, remainKey);
     List<Row> targetRows = new ArrayList<>();
     for (Row row : rows) {
-      Object[] objects = new Object[targetFields.size()];
-      for (int i = 0; i < targetFields.size(); i++) {
-        objects[i] = row.getValue(indexList.get(i));
-      }
-      targetRows.add(new Row(targetHeader, row.getKey(), objects));
+      targetRows.add(project(row, pair.k, pair.v));
     }
-    return new Table(targetHeader, targetRows);
+    return new Table(pair.k, targetRows);
   }
 
   public static List<Row> removeDuplicateRows(List<Row> rows) throws PhysicalException {
@@ -1054,13 +1067,9 @@ public class RowUtils {
       }
     }
 
-    Set<Field> targetFieldSet = new LinkedHashSet<>();
-    for (Table table : tableList) {
-      targetFieldSet.addAll(table.getHeader().getFields());
-    }
-    List<Field> targetFields = new ArrayList<>(targetFieldSet);
-
-    Header targetHeader = hasKey ? new Header(Field.KEY, targetFields) : new Header(targetFields);
+    Header targetHeader =
+        Header.mergeFragments(
+            tableList.stream().map(Table::getHeader).collect(Collectors.toList()));
     List<Row> rows = new ArrayList<>();
 
     if (!hasKey) {

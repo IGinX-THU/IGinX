@@ -22,15 +22,11 @@ package cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream;
 import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils;
-import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.PathUnion;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Set;
+import java.util.Arrays;
 
 public class PathUnionLazyStream extends BinaryLazyStream {
 
@@ -58,16 +54,7 @@ public class PathUnionLazyStream extends BinaryLazyStream {
     if (headerA.hasKey() ^ headerB.hasKey()) {
       throw new InvalidOperatorParameterException("row stream to be union must have same fields");
     }
-    boolean hasTimestamp = headerA.hasKey();
-    Set<Field> targetFieldSet = new HashSet<>();
-    targetFieldSet.addAll(headerA.getFields());
-    targetFieldSet.addAll(headerB.getFields());
-    List<Field> targetFields = new ArrayList<>(targetFieldSet);
-    if (hasTimestamp) {
-      header = new Header(Field.KEY, targetFields);
-    } else {
-      header = new Header(targetFields);
-    }
+    header = Header.mergeFragments(Arrays.asList(headerA, headerB));
     hasInitialized = true;
   }
 
@@ -94,10 +81,7 @@ public class PathUnionLazyStream extends BinaryLazyStream {
     }
     if (!header.hasKey()) {
       // 不包含时间戳，只需要迭代式的顺次访问两个 stream 即可
-      if (streamA.hasNext()) {
-        return streamA.next();
-      }
-      return streamB.next();
+      return RowUtils.transform(streamA.hasNext() ? streamA.next() : streamB.next(), header);
     }
     if (nextA == null && streamA.hasNext()) {
       nextA = streamA.next();
@@ -115,7 +99,7 @@ public class PathUnionLazyStream extends BinaryLazyStream {
       nextA = null;
       return RowUtils.transform(row, header);
     }
-    if (nextA.getKey() == nextB.getKey()) {
+    if (nextA.getKey() == nextB.getKey() && getContext() != null) {
       getContext().setWarningMsg("The query results contain overlapped keys.");
     }
     if (nextA.getKey() <= nextB.getKey()) {

@@ -19,7 +19,6 @@
  */
 package cn.edu.tsinghua.iginx.engine.shared.function.udf.python;
 
-import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionType;
@@ -77,21 +76,7 @@ public class PyUDTF extends PyUDF implements UDTF {
       return Row.EMPTY_ROW;
     }
 
-    // [["key", col1, col2 ....],
-    // ["LONG", type1, type2 ...],
-    // [key1, val11, val21 ...]]
-    boolean hasKey = res.get(0).get(0).equals("key");
-    long key = -1;
-    if (hasKey) {
-      res.get(0).remove(0);
-      res.get(1).remove(0);
-      key = (Long) res.get(2).remove(0);
-    }
-
-    Header header =
-        RowUtils.constructHeaderWithFirstTwoRowsUsingFuncName(
-            res, row.getHeader().hasKey(), funcName);
-    return RowUtils.constructNewRowWithKey(header, hasKey ? key : row.getKey(), res.get(2));
+    return RowUtils.readRow(res, funcName, row);
   }
 
   @Override

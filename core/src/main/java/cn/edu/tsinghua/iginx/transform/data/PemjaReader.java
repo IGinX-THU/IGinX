@@ -25,10 +25,13 @@ import static cn.edu.tsinghua.iginx.utils.TagKVUtils.tagMatchRegex;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
+import cn.edu.tsinghua.iginx.engine.shared.function.udf.utils.PythonColumns;
+import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.transform.exception.ReadBatchException;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -48,6 +51,10 @@ public class PemjaReader extends AbstractBatchReader {
   private int offset = 0;
 
   public PemjaReader(Object data, int batchSize) throws ReadBatchException {
+    this(data, batchSize, false);
+  }
+
+  public PemjaReader(Object data, int batchSize, boolean inputHasKey) throws ReadBatchException {
     super(batchSize);
     if (!isList(data) || ((List<Object>) data).isEmpty()) {
       throw new ReadBatchException(
@@ -55,11 +62,11 @@ public class PemjaReader extends AbstractBatchReader {
     }
     this.data = (List<Object>) data;
 
-    this.header = getHeaderFromData();
+    this.header = getHeaderFromData(inputHasKey);
     this.rowList = getRowListFromData();
   }
 
-  private Header getHeaderFromData() throws ReadBatchException {
+  private Header getHeaderFromData(boolean inputHasKey) throws ReadBatchException {
     List<Field> fieldList = new ArrayList<>();
     if (!isList(data.get(0))) {
       throw new ReadBatchException(
@@ -80,7 +87,7 @@ public class PemjaReader extends AbstractBatchReader {
             "Column name returned by python transformer must be a non-empty string, got: "
                 + firstRow.get(i));
       }
-      fieldName = (String) firstRow.get(i);
+      fieldName = PythonColumns.decodeValue((String) firstRow.get(i));
       Matcher matcher = tagMatchRegex.matcher(fieldName);
       if (!matcher.find()) {
         throw new ReadBatchException(
@@ -89,6 +96,13 @@ public class PemjaReader extends AbstractBatchReader {
         p = fromFullName(fieldName);
         fieldList.add(new Field(p.k, typeList.get(i), p.v));
       }
+    }
+    if (inputHasKey && PythonColumns.KEY.equals(firstRow.get(0))) {
+      // Transform writes a fresh key for temporary tables. The original key stays in values[].
+      List<ColumnRole> roles =
+          new ArrayList<>(Collections.nCopies(fieldList.size(), ColumnRole.VALUE));
+      roles.set(0, ColumnRole.SOURCE_KEY);
+      return new Header(null, fieldList, roles);
     }
     return new Header(fieldList);
   }

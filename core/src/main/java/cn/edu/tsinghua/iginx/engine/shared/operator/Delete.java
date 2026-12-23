@@ -19,27 +19,88 @@
  */
 package cn.edu.tsinghua.iginx.engine.shared.operator;
 
+import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
+import cn.edu.tsinghua.iginx.engine.shared.operator.tag.AndTagFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.tag.BasePreciseTagFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.tag.BaseTagFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.tag.OrTagFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.tag.PreciseTagFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.source.FragmentSource;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 
 public class Delete extends AbstractUnaryOperator {
 
+  /** PENDING, EMPTY and OUTSIDE_DOMAIN are statement-only states. */
+  public enum State {
+    PENDING,
+    EMPTY,
+    OUTSIDE_DOMAIN,
+    EXACT,
+    DELETE_ALL_DATA,
+    DROP_COLUMNS
+  }
+
+  private final State state;
   private final List<KeyRange> keyRanges;
   private final List<String> patterns;
 
   private final TagFilter tagFilter;
 
+  /** Legacy callers request column cleanup with an originally empty, non-null range list. */
   public Delete(
       FragmentSource source, List<KeyRange> keyRanges, List<String> patterns, TagFilter tagFilter) {
+    this(
+        source,
+        keyRanges,
+        patterns,
+        tagFilter,
+        keyRanges != null && keyRanges.isEmpty() ? State.DROP_COLUMNS : State.EXACT);
+  }
+
+  public Delete(
+      FragmentSource source,
+      List<KeyRange> keyRanges,
+      List<String> patterns,
+      TagFilter tagFilter,
+      State state) {
     super(OperatorType.Delete, source);
-    this.keyRanges = keyRanges;
-    this.patterns = patterns;
+    if (keyRanges == null
+        || (state != State.EXACT
+            && state != State.DELETE_ALL_DATA
+            && state != State.DROP_COLUMNS)) {
+      throw new IllegalArgumentException("Unresolved DELETE or missing key ranges.");
+    }
+    this.state = state;
+    this.keyRanges = DeleteKeyRanges.normalize(keyRanges);
+    if (isDropColumns() ? !keyRanges.isEmpty() : this.keyRanges.isEmpty()) {
+      throw new IllegalArgumentException("Only DROP_COLUMNS may have empty DELETE ranges.");
+    }
+    if (state == State.DELETE_ALL_DATA && this.keyRanges.get(0).getBeginKey() < 0) {
+      throw new IllegalArgumentException("Unconditional DELETE cannot include negative keys.");
+    }
+    this.patterns = Collections.unmodifiableList(new ArrayList<>(patterns));
     this.tagFilter = tagFilter;
+  }
+
+  public static Delete dropColumns(
+      FragmentSource source, List<String> patterns, TagFilter tagFilter) {
+    return new Delete(source, Collections.emptyList(), patterns, tagFilter, State.DROP_COLUMNS);
+  }
+
+  public State getState() {
+    return state;
+  }
+
+  public boolean isDropColumns() {
+    return state == State.DROP_COLUMNS;
   }
 
   public List<KeyRange> getKeyRanges() {
@@ -56,30 +117,29 @@ public class Delete extends AbstractUnaryOperator {
 
   @Override
   public Operator copy() {
-    return new Delete(
-        (FragmentSource) getSource().copy(),
-        new ArrayList<>(keyRanges),
-        new ArrayList<>(patterns),
-        tagFilter == null ? null : tagFilter.copy());
+    return copyWithSource(getSource().copy());
   }
 
   @Override
   public UnaryOperator copyWithSource(Source source) {
     return new Delete(
         (FragmentSource) source,
-        new ArrayList<>(keyRanges),
-        new ArrayList<>(patterns),
-        tagFilter == null ? null : tagFilter.copy());
+        keyRanges,
+        patterns,
+        tagFilter == null ? null : tagFilter.copy(),
+        state);
+  }
+
+  public Delete withPatterns(List<String> authorizedPatterns) {
+    return new Delete(
+        (FragmentSource) getSource(), keyRanges, authorizedPatterns, tagFilter, state);
   }
 
   @Override
   public String getInfo() {
-    StringBuilder builder = new StringBuilder();
-    builder.append("Patterns: ");
-    for (String pattern : patterns) {
-      builder.append(pattern).append(",");
-    }
-    builder.deleteCharAt(builder.length() - 1);
+    StringBuilder builder = new StringBuilder("State: ").append(state);
+    builder.append(", KeyRanges: ").append(keyRanges);
+    builder.append(", Patterns: ").append(String.join(",", patterns));
     if (tagFilter != null) {
       builder.append(", TagFilter: ").append(tagFilter.toString());
     }
@@ -94,12 +154,55 @@ public class Delete extends AbstractUnaryOperator {
     if (object == null || getClass() != object.getClass()) {
       return false;
     }
-    if (!super.equals(object)) {
-      return false;
-    }
     Delete that = (Delete) object;
-    return keyRanges.equals(that.keyRanges)
+    return state == that.state
+        && ((FragmentSource) getSource())
+            .getFragment()
+            .equals(((FragmentSource) that.getSource()).getFragment())
+        && keyRanges.equals(that.keyRanges)
         && patterns.equals(that.patterns)
-        && tagFilter.equals(that.tagFilter);
+        && Objects.equals(tagIdentity(tagFilter), tagIdentity(that.tagFilter));
+  }
+
+  @Override
+  public int hashCode() {
+    return Objects.hash(
+        state,
+        ((FragmentSource) getSource()).getFragment(),
+        keyRanges,
+        patterns,
+        tagIdentity(tagFilter));
+  }
+
+  // TagFilter implementations do not define value equality; retain type and child boundaries.
+  private static Object tagIdentity(TagFilter filter) {
+    if (filter == null) {
+      return null;
+    }
+    List<? extends TagFilter> children;
+    switch (filter.getType()) {
+      case Base:
+        BaseTagFilter base = (BaseTagFilter) filter;
+        return Arrays.asList(filter.getType(), base.getTagKey(), base.getTagValue());
+      case BasePrecise:
+        return Arrays.asList(filter.getType(), ((BasePreciseTagFilter) filter).getTags());
+      case And:
+        children = ((AndTagFilter) filter).getChildren();
+        break;
+      case Or:
+        children = ((OrTagFilter) filter).getChildren();
+        break;
+      case Precise:
+        children = ((PreciseTagFilter) filter).getChildren();
+        break;
+      case WithoutTag:
+        return filter.getType();
+      default:
+        throw new IllegalStateException("Unknown DELETE tag filter: " + filter.getType());
+    }
+    List<Object> identity = new ArrayList<>();
+    identity.add(filter.getType());
+    children.forEach(child -> identity.add(tagIdentity(child)));
+    return identity;
   }
 }

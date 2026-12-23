@@ -62,6 +62,7 @@ public class UnarySelectStatement extends SelectStatement {
   private final WhereClause whereClause;
   private final GroupByClause groupByClause;
   private final HavingClause havingClause;
+  private boolean retainAllNullColumns;
 
   public UnarySelectStatement() {
     this(false);
@@ -170,6 +171,15 @@ public class UnarySelectStatement extends SelectStatement {
             new ArrayList<>(
                 Arrays.asList(new KeyFilter(Op.GE, startKey), new KeyFilter(Op.L, endKey)))));
     setHasValueFilter(true);
+  }
+
+  /** Internal scans can bind columns even when none of the scanned rows has a value. */
+  public void setRetainAllNullColumns(boolean retainAllNullColumns) {
+    this.retainAllNullColumns = retainAllNullColumns;
+  }
+
+  public boolean isRetainAllNullColumns() {
+    return retainAllNullColumns;
   }
 
   public boolean isDistinct() {

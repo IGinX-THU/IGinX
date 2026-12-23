@@ -20,8 +20,12 @@
 package cn.edu.tsinghua.iginx.auth;
 
 import cn.edu.tsinghua.iginx.metadata.entity.UserMeta;
+import cn.edu.tsinghua.iginx.resource.QueryResourceManager;
 import cn.edu.tsinghua.iginx.security.SecurityConfig;
 import cn.edu.tsinghua.iginx.thrift.AuthType;
+import cn.edu.tsinghua.iginx.thrift.OpenSessionReq;
+import cn.edu.tsinghua.iginx.thrift.OpenSessionResp;
+import cn.edu.tsinghua.iginx.utils.RpcUtils;
 import cn.edu.tsinghua.iginx.utils.SnowFlakeUtils;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -45,7 +49,8 @@ public class SessionManager {
   private final boolean secure;
   private final SecureRandom random = new SecureRandom();
   private final Map<Long, SessionIdentity> identities = new ConcurrentHashMap<>();
-  private final Set<Long> sessionIds = ConcurrentHashMap.newKeySet();
+  // Presence denotes an open session, including legacy sessions with a false capability.
+  private final Map<Long, Boolean> orderedProjectionBySession = new ConcurrentHashMap<>();
 
   private SessionManager(UserManager userManager) {
     this(userManager::getUser, SecurityConfig.getInstance().isEnabled());
@@ -66,7 +71,12 @@ public class SessionManager {
   }
 
   public Set<Long> getSessionIds() {
+    Set<Long> sessionIds = orderedProjectionBySession.keySet();
     return secure ? new HashSet<>(sessionIds) : sessionIds;
+  }
+
+  public boolean supportsOrderedProjection(long sessionId) {
+    return Boolean.TRUE.equals(orderedProjectionBySession.get(sessionId));
   }
 
   public boolean checkSession(long sessionId, AuthType auth) {
@@ -81,19 +91,34 @@ public class SessionManager {
     if (userMeta == null) {
       throw new IllegalArgumentException("non-existed user: " + username);
     }
-    return createSession(userMeta.copy());
+    return createSession(userMeta.copy(), false);
   }
 
-  public synchronized long openSession(String username, String password) {
+  public OpenSessionResp openSession(OpenSessionReq req) {
+    boolean ordered = req.isSetSupportsOrderedProjection() && req.isSupportsOrderedProjection();
+    long id = openSession(req.getUsername(), req.getPassword(), ordered);
+    if (id == 0) {
+      return new OpenSessionResp(RpcUtils.WRONG_USERNAME_OR_PASSWORD).setSessionId(0);
+    }
+    return new OpenSessionResp(RpcUtils.SUCCESS)
+        .setSessionId(id)
+        .setSupportsOrderedProjection(ordered);
+  }
+
+  public long openSession(String username, String password) {
+    return openSession(username, password, false);
+  }
+
+  private synchronized long openSession(String username, String password, boolean ordered) {
     UserMeta user = users.apply(username);
     if (user == null) return 0;
     UserMeta snapshot = user.copy();
     if (!snapshot.getPassword().equals(password)) return 0;
-    long id = createSession(snapshot);
+    long id = createSession(snapshot, ordered);
     return isValidSession(id) ? id : 0;
   }
 
-  private synchronized long createSession(UserMeta userMeta) {
+  private synchronized long createSession(UserMeta userMeta, boolean ordered) {
     String username = userMeta.getUsername();
     long sessionId;
     if (secure) {
@@ -110,16 +135,16 @@ public class SessionManager {
     }
     if (secure) identities.put(sessionId, new SessionIdentity(username, version(userMeta)));
     else LOGGER.info("new session id comes: {}", sessionId);
-    sessionIds.add(sessionId);
+    orderedProjectionBySession.put(sessionId, ordered);
     return sessionId;
   }
 
   public synchronized void closeSession(long sessionId) {
     if (!secure) LOGGER.info("session id {} is removed.", sessionId);
-    sessionIds.remove(sessionId);
+    orderedProjectionBySession.remove(sessionId);
     identities.remove(sessionId);
+    QueryResourceManager.getInstance().releaseSession(sessionId);
     if (secure) {
-      cn.edu.tsinghua.iginx.resource.QueryResourceManager.getInstance().releaseSession(sessionId);
       UploadRegistry.getInstance().releaseSession(sessionId);
     }
   }
@@ -129,7 +154,7 @@ public class SessionManager {
   }
 
   public synchronized boolean isValidSession(long id) {
-    if (!sessionIds.contains(id)) return false;
+    if (!orderedProjectionBySession.containsKey(id)) return false;
     if (!secure) return true;
     SessionIdentity identity = identities.get(id);
     UserMeta current = identity == null ? null : users.apply(identity.username);

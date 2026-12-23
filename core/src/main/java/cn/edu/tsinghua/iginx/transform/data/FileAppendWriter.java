@@ -22,8 +22,6 @@ package cn.edu.tsinghua.iginx.transform.data;
 import cn.edu.tsinghua.iginx.auth.FilePermissionManager;
 import cn.edu.tsinghua.iginx.auth.entity.FileAccessType;
 import cn.edu.tsinghua.iginx.auth.utils.FilePermissionRuleNameFilters;
-import cn.edu.tsinghua.iginx.constant.GlobalConstant;
-import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.transform.exception.WriteBatchException;
 import java.io.BufferedWriter;
@@ -31,8 +29,6 @@ import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.function.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -67,14 +63,7 @@ public class FileAppendWriter extends ExportWriter {
   @Override
   public void write(BatchData batchData) throws WriteBatchException {
     if (!hasWriteHeader) {
-      Header header = batchData.getHeader();
-
-      List<String> headerList = new ArrayList<>();
-      if (header.hasKey()) {
-        headerList.add(GlobalConstant.KEY_NAME);
-      }
-      header.getFields().forEach(field -> headerList.add(field.getFullName()));
-      writeFile(fileName, String.join(",", headerList) + "\n");
+      writeFile(fileName, String.join(",", batchData.getPythonColumnNames()) + "\n");
       hasWriteHeader = true;
     }
     for (Row row : batchData.getRowList()) {
