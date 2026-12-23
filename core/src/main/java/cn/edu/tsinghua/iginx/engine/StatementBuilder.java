@@ -29,8 +29,11 @@ import cn.edu.tsinghua.iginx.sql.statement.StatementType;
 import cn.edu.tsinghua.iginx.thrift.SqlType;
 import java.util.HashMap;
 import java.util.Map;
+import org.antlr.v4.runtime.BailErrorStrategy;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.atn.PredictionMode;
+import org.antlr.v4.runtime.misc.ParseCancellationException;
 import org.antlr.v4.runtime.tree.ParseTree;
 
 public class StatementBuilder {
@@ -88,15 +91,34 @@ public class StatementBuilder {
     lexer.removeErrorListeners();
     lexer.addErrorListener(SQLParseError.INSTANCE);
 
-    CommonTokenStream tokens = new CommonTokenStream(lexer);
-    SqlParser parser = new SqlParser(tokens);
-    parser.removeErrorListeners();
-    parser.addErrorListener(SQLParseError.INSTANCE);
-
+    ParseTree tree = parse(lexer);
     IginXSqlVisitor visitor = new IginXSqlVisitor();
-    ParseTree tree = parser.sqlStatement();
     Statement statement = visitor.visit(tree);
     ctx.setStatement(statement);
     ctx.setSqlType(typeMap.get(statement.getType()));
+  }
+
+  private static ParseTree parse(SqlLexer lexer) {
+    CommonTokenStream tokens = new CommonTokenStream(lexer);
+    // KEY expressions overlap the legacy path predicates. Avoid full-context prediction
+    // at each predicate on the common path, but only accept a complete parse through EOF.
+    if (tokens.LA(1) == SqlParser.SELECT || tokens.LA(1) == SqlParser.WITH) {
+      SqlParser fast = new SqlParser(tokens);
+      fast.removeErrorListeners();
+      fast.setErrorHandler(new BailErrorStrategy());
+      fast.getInterpreter().setPredictionMode(PredictionMode.SLL);
+      try {
+        return fast.sqlStatement();
+      } catch (ParseCancellationException ignored) {
+        // Restart the lexer too: speculative lookahead may have consumed an invalid token.
+        // Let the original parser report the first error with its original location.
+        lexer.reset();
+        tokens = new CommonTokenStream(lexer);
+      }
+    }
+    SqlParser parser = new SqlParser(tokens);
+    parser.removeErrorListeners();
+    parser.addErrorListener(SQLParseError.INSTANCE);
+    return parser.sqlStatement();
   }
 }

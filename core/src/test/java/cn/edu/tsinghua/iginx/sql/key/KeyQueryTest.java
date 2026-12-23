@@ -27,16 +27,20 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import cn.edu.tsinghua.iginx.engine.StatementBuilder;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
+import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
+import cn.edu.tsinghua.iginx.sql.SQLParseError;
 import cn.edu.tsinghua.iginx.sql.SqlLexer;
 import cn.edu.tsinghua.iginx.sql.SqlParser;
 import cn.edu.tsinghua.iginx.sql.TestUtils;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.utils.SnowFlakeUtils;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -44,6 +48,7 @@ import java.util.List;
 import java.util.Map;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.misc.ParseCancellationException;
 import org.junit.Test;
 
 /** SELECT contract from the KEY design, sections 8.1–8.8, without a storage engine. */
@@ -51,6 +56,38 @@ public class KeyQueryTest {
   private static final String[] SPELLINGS = {
     "key", "keY", "kEy", "kEY", "Key", "KeY", "KEy", "KEY"
   };
+
+  @Test
+  public void queryPredictionPreservesKeyBindingAndOriginalErrors() {
+    SnowFlakeUtils.init(0);
+    RequestContext ctx =
+        new RequestContext(1L, "SELECT `KEY`, KeY FROM a WHERE key IN (SELECT `keY` FROM b);");
+    StatementBuilder.getInstance().buildFromSQL(ctx);
+    assertTrue(ctx.getStatement() instanceof KeyQuery);
+
+    for (String sql :
+        Arrays.asList(
+            "SELECT KEY FROM a WHERE KEY IN (SELECT v FROM b;",
+            "SELECT KEY FROM a; SELECT `key` FROM b;",
+            "SELECT KEY FROM a WHERE KEY > 1 AND < 3 AND v = \\'bad\\';",
+            "WITH t AS (SELECT KEY FROM a) SELECT KEY FROM t WHERE KEY > ;")) {
+      SqlLexer lexer = new SqlLexer(CharStreams.fromString(sql));
+      lexer.removeErrorListeners();
+      lexer.addErrorListener(SQLParseError.INSTANCE);
+      SqlParser parser = new SqlParser(new CommonTokenStream(lexer));
+      parser.removeErrorListeners();
+      parser.addErrorListener(SQLParseError.INSTANCE);
+      String expected =
+          assertThrows(ParseCancellationException.class, parser::sqlStatement).getMessage();
+      assertEquals(
+          sql,
+          expected,
+          assertThrows(
+                  ParseCancellationException.class,
+                  () -> StatementBuilder.getInstance().buildFromSQL(new RequestContext(1L, sql)))
+              .getMessage());
+    }
+  }
 
   private static Object[] row(Object... cells) {
     for (int i = 0; i < cells.length; i++) {
