@@ -115,7 +115,9 @@ def column_values_to_bytes(values, type):
             format_str_list.append("d")
             values_to_be_packed.append(value)
         elif type == DataType.BINARY:
-            value_bytes = bytes(value, "utf-8")
+            if not isinstance(value, (str, bytes)):
+                raise RuntimeError(f"Can't resolve value:{value} to binary")
+            value_bytes = value.encode("utf-8") if isinstance(value, str) else value
             format_str_list.append("i")
             format_str_list.append(str(len(value_bytes)))
             format_str_list.append("s")

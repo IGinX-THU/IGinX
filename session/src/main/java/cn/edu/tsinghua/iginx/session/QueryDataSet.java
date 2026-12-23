@@ -22,17 +22,20 @@ package cn.edu.tsinghua.iginx.session;
 import static cn.edu.tsinghua.iginx.utils.ByteUtils.getBytesFromByteBufferByDataType;
 import static cn.edu.tsinghua.iginx.utils.ByteUtils.getValueFromByteBufferByDataType;
 
+import cn.edu.tsinghua.iginx.constant.GlobalConstant;
 import cn.edu.tsinghua.iginx.exception.SessionException;
+import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.thrift.ExportCSV;
 import cn.edu.tsinghua.iginx.thrift.QueryDataSetV2;
-import cn.edu.tsinghua.iginx.utils.Bitmap;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
-public class QueryDataSet {
+public class QueryDataSet implements AutoCloseable {
 
   enum State {
     HAS_MORE,
@@ -47,6 +50,12 @@ public class QueryDataSet {
   private final List<String> columnList;
 
   private final List<DataType> dataTypeList;
+
+  private final List<ColumnRole> columnRoles;
+
+  private final List<Map<String, String>> tagsList;
+
+  private final boolean retainAllNullRows;
 
   private final int fetchSize;
 
@@ -75,28 +84,80 @@ public class QueryDataSet {
       String warningMsg,
       String exportStreamDir,
       ExportCSV exportCSV) {
+    this(
+        session,
+        queryId,
+        columnList,
+        dataTypeList,
+        fetchSize,
+        valuesList,
+        bitmapList,
+        warningMsg,
+        exportStreamDir,
+        exportCSV,
+        null,
+        null,
+        null,
+        false);
+  }
+
+  public QueryDataSet(
+      Session session,
+      long queryId,
+      List<String> columnList,
+      List<DataType> dataTypeList,
+      int fetchSize,
+      List<ByteBuffer> valuesList,
+      List<ByteBuffer> bitmapList,
+      String warningMsg,
+      String exportStreamDir,
+      ExportCSV exportCSV,
+      List<Map<String, String>> tagsList,
+      List<ColumnRole> columnRoles,
+      Boolean hasRowKey,
+      boolean retainAllNullRows) {
     this.session = session;
     this.queryId = queryId;
-    this.columnList = columnList;
-    this.dataTypeList = dataTypeList;
+    this.columnList = columnList == null ? Collections.emptyList() : columnList;
+    this.dataTypeList = dataTypeList == null ? Collections.emptyList() : dataTypeList;
+    int width = this.columnList.size();
+    this.tagsList =
+        tagsList == null ? Collections.nCopies(width, Collections.emptyMap()) : tagsList;
+    if (columnRoles == null) {
+      // A pre-layout server only indicated a streaming key by the first column's name.
+      boolean keyed =
+          hasRowKey != null
+              ? hasRowKey
+              : width > 0 && GlobalConstant.KEY_NAME.equals(this.columnList.get(0));
+      columnRoles = new ArrayList<>(Collections.nCopies(width, ColumnRole.VALUE));
+      if (keyed && width > 0) {
+        columnRoles.set(0, ColumnRole.ROW_KEY);
+      }
+    }
+    if (columnRoles.size() != width
+        || this.dataTypeList.size() != width
+        || this.tagsList.size() != width
+        || (hasRowKey != null && hasRowKey != columnRoles.contains(ColumnRole.ROW_KEY))) {
+      throw new IllegalArgumentException("Inconsistent streaming SQL column layout");
+    }
+    this.columnRoles = Collections.unmodifiableList(new ArrayList<>(columnRoles));
+    this.retainAllNullRows = retainAllNullRows;
     this.fetchSize = fetchSize;
     this.valuesList = valuesList;
     this.bitmapList = bitmapList;
     this.exportStreamDir = exportStreamDir;
     this.exportCSV = exportCSV;
-    this.state = State.UNKNOWN;
+    this.state = valuesList == null ? State.NO_MORE : State.UNKNOWN;
     this.index = 0;
     this.warningMsg = warningMsg;
   }
 
+  @Override
   public void close() throws SessionException {
     session.closeQuery(queryId);
   }
 
   private void fetch() throws SessionException {
-    if (bitmapList != null && index != bitmapList.size()) { // 只有之前的被消费完才有可能继续取数据
-      return;
-    }
     bitmapList = null;
     valuesList = null;
     index = 0;
@@ -110,34 +171,36 @@ public class QueryDataSet {
   }
 
   public boolean hasMore() throws SessionException {
-    if (valuesList != null && index < valuesList.size()) {
-      return true;
-    }
-    bitmapList = null;
-    valuesList = null;
-    index = 0;
-    if (state == State.HAS_MORE || state == State.UNKNOWN) {
+    while (valuesList == null || index >= valuesList.size()) {
+      if (state == State.NO_MORE) {
+        return false;
+      }
       fetch();
     }
-    return valuesList != null;
+    return true;
   }
 
   public Object[] nextRow() throws SessionException {
     if (!hasMore()) {
       return null;
     }
-    // nextRow 只会返回本地的 row，如果本地没有，在进行 hasMore 操作时候，就一定也已经取回来了
-    ByteBuffer valuesBuffer = valuesList.get(index);
-    ByteBuffer bitmapBuffer = bitmapList.get(index);
-    index++;
-    Bitmap bitmap = new Bitmap(dataTypeList.size(), bitmapBuffer.array());
-    Object[] values = new Object[dataTypeList.size()];
-    for (int i = 0; i < dataTypeList.size(); i++) {
-      if (bitmap.get(i)) {
-        values[i] = getValueFromByteBufferByDataType(valuesBuffer, dataTypeList.get(i));
+    int row = index++;
+    return decodeRow(dataTypeList, valuesList.get(row), bitmapList.get(row));
+  }
+
+  static Object[] decodeRow(List<DataType> types, ByteBuffer buffer, ByteBuffer bitmap) {
+    ByteBuffer data = buffer.duplicate();
+    Object[] values = new Object[types.size()];
+    for (int i = 0; i < types.size(); i++) {
+      if (isPresent(bitmap, i)) {
+        values[i] = getValueFromByteBufferByDataType(data, types.get(i));
       }
     }
     return values;
+  }
+
+  private static boolean isPresent(ByteBuffer bitmap, int i) {
+    return (bitmap.get(bitmap.position() + i / 8) & (1 << (i % 8))) != 0;
   }
 
   public List<byte[]> nextRowAsBytes() throws SessionException {
@@ -145,13 +208,12 @@ public class QueryDataSet {
       return null;
     }
     // nextRow 只会返回本地的 row，如果本地没有，在进行 hasMore 操作时候，就一定也已经取回来了
-    ByteBuffer valuesBuffer = valuesList.get(index);
+    ByteBuffer valuesBuffer = valuesList.get(index).duplicate();
     ByteBuffer bitmapBuffer = bitmapList.get(index);
     index++;
-    Bitmap bitmap = new Bitmap(dataTypeList.size(), bitmapBuffer.array());
     List<byte[]> bytesValues = new ArrayList<>(dataTypeList.size());
     for (int i = 0; i < dataTypeList.size(); i++) {
-      if (bitmap.get(i)) {
+      if (isPresent(bitmapBuffer, i)) {
         bytesValues.add(getBytesFromByteBufferByDataType(valuesBuffer, dataTypeList.get(i)));
       } else {
         bytesValues.add(new byte[0]);
@@ -168,6 +230,22 @@ public class QueryDataSet {
     return dataTypeList;
   }
 
+  public List<ColumnRole> getColumnRoles() {
+    return columnRoles;
+  }
+
+  public List<Map<String, String>> getTagsList() {
+    return tagsList;
+  }
+
+  public boolean hasRowKey() {
+    return columnRoles.contains(ColumnRole.ROW_KEY);
+  }
+
+  public boolean isRetainAllNullRows() {
+    return retainAllNullRows;
+  }
+
   public String getWarningMsg() {
     return warningMsg;
   }
@@ -181,6 +259,6 @@ public class QueryDataSet {
   }
 
   public int getActualSize() {
-    return valuesList.size();
+    return valuesList == null ? 0 : valuesList.size();
   }
 }

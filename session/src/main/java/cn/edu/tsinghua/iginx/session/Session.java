@@ -170,6 +170,7 @@ public class Session {
     OpenSessionReq req = new OpenSessionReq();
     req.setUsername(username);
     req.setPassword(password);
+    req.setSupportsOrderedProjection(true);
 
     return client.openSession(req);
   }
@@ -1029,6 +1030,9 @@ public class Session {
   }
 
   public QueryDataSet executeQuery(String statement, int fetchSize) throws SessionException {
+    if (fetchSize <= 0) {
+      throw new IllegalArgumentException("fetchSize must be positive");
+    }
     ExecuteStatementReq req = new ExecuteStatementReq(sessionId, statement);
     req.setFetchSize(fetchSize);
     Reference<ExecuteStatementResp> ref = new Reference<>();
@@ -1048,11 +1052,15 @@ public class Session {
         columns,
         dataTypes,
         fetchSize,
-        dataSetV2.valuesList,
-        dataSetV2.bitmapList,
+        dataSetV2 == null ? null : dataSetV2.valuesList,
+        dataSetV2 == null ? null : dataSetV2.bitmapList,
         warningMessage,
         dir,
-        exportCSV);
+        exportCSV,
+        ref.resp.getTagsList(),
+        ref.resp.getColumnRoles(),
+        ref.resp.isSetHasRowKey() ? ref.resp.isHasRowKey() : null,
+        ref.resp.isRetainAllNullRows());
   }
 
   Pair<QueryDataSetV2, Boolean> fetchResult(long queryId, int fetchSize) throws SessionException {

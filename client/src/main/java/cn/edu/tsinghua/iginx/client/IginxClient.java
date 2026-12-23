@@ -28,11 +28,11 @@ import static cn.edu.tsinghua.iginx.utils.FileUtils.exportByteStream;
 import cn.edu.tsinghua.iginx.client.state.InputState;
 import cn.edu.tsinghua.iginx.client.state.NormalState;
 import cn.edu.tsinghua.iginx.client.utils.SqlEscapeUtils;
-import cn.edu.tsinghua.iginx.constant.GlobalConstant;
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.session.QueryDataSet;
 import cn.edu.tsinghua.iginx.session.Session;
 import cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult;
+import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.ExportCSV;
 import cn.edu.tsinghua.iginx.thrift.FileChunk;
 import cn.edu.tsinghua.iginx.thrift.LoadUDFResp;
@@ -41,6 +41,7 @@ import cn.edu.tsinghua.iginx.utils.Pair;
 import java.io.*;
 import java.net.URL;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.security.InvalidParameterException;
@@ -395,9 +396,7 @@ public class IginxClient {
   }
 
   private static void processSqlWithStream(String sql) {
-    try {
-      QueryDataSet res = session.executeQuery(sql, fetchSize);
-
+    try (QueryDataSet res = session.executeQuery(sql, fetchSize)) {
       if (res.getExportStreamDir() != null) {
         processExportByteStream(res);
         return;
@@ -449,7 +448,6 @@ public class IginxClient {
       if (!isCancelled) {
         System.out.print(FormatUtils.formatCount(total));
       }
-      res.close();
     } catch (SessionException | IOException e) {
       System.out.println(e.getMessage());
     } catch (Exception e) {
@@ -460,35 +458,24 @@ public class IginxClient {
   }
 
   private static List<List<String>> cacheResult(QueryDataSet queryDataSet) throws SessionException {
-    return cacheResult(queryDataSet, false);
-  }
-
-  private static List<List<String>> cacheResult(QueryDataSet queryDataSet, boolean skipHeader)
-      throws SessionException {
     List<String> columns = queryDataSet.getColumnList();
-    boolean hasKey = !columns.isEmpty() && columns.get(0).equals(GlobalConstant.KEY_NAME);
+    List<ColumnRole> roles = queryDataSet.getColumnRoles();
     List<List<String>> cache = new ArrayList<>();
-    if (!skipHeader) {
-      cache.add(new ArrayList<>(columns));
-    }
+    cache.add(new ArrayList<>(columns));
 
-    int rowIndex = 0;
-    while (queryDataSet.hasMore() && rowIndex < queryDataSet.getActualSize()) {
+    int pageSize = queryDataSet.hasMore() ? queryDataSet.getActualSize() : 0;
+    for (int rowIndex = 0; rowIndex < pageSize; rowIndex++) {
       List<String> strRow = new ArrayList<>();
       Object[] nextRow = queryDataSet.nextRow();
       if (nextRow != null) {
-        if (hasKey && isSetTimeUnit()) {
+        for (int i = 0; i < nextRow.length; i++) {
           strRow.add(
-              FormatUtils.formatTime(
-                  (Long) nextRow[0], FormatUtils.DEFAULT_TIME_FORMAT, timestampPrecision));
-          for (int i = 1; i < nextRow.length; i++) {
-            strRow.add(FormatUtils.valueToString(nextRow[i]));
-          }
-        } else {
-          Arrays.stream(nextRow).forEach(val -> strRow.add(FormatUtils.valueToString(val)));
+              roles.get(i) == ColumnRole.ROW_KEY && isSetTimeUnit()
+                  ? FormatUtils.formatTime(
+                      (Long) nextRow[i], FormatUtils.DEFAULT_TIME_FORMAT, timestampPrecision)
+                  : FormatUtils.valueToString(nextRow[i]));
         }
         cache.add(strRow);
-        rowIndex++;
       }
     }
     return cache;
@@ -496,6 +483,9 @@ public class IginxClient {
 
   private static void processExportByteStream(QueryDataSet res)
       throws SessionException, IOException {
+    if (res.getColumnRoles().stream().allMatch(role -> role == ColumnRole.ROW_KEY)) {
+      throw new IOException("AS STREAM requires a non-row-key column.");
+    }
     String dir = res.getExportStreamDir();
 
     File dirFile = new File(dir);
@@ -512,7 +502,7 @@ public class IginxClient {
     Map<String, Integer> countMap = new HashMap<>();
     for (int i = 0; i < columnsSize; i++) {
       String originColumn = res.getColumnList().get(i);
-      if (originColumn.equals(GlobalConstant.KEY_NAME)) {
+      if (res.getColumnRoles().get(i) == ColumnRole.ROW_KEY) {
         columns[i] = "";
         finalCnt--;
         continue;
@@ -535,8 +525,6 @@ public class IginxClient {
       List<List<byte[]>> cache = cacheResultByteArray(res);
       exportByteStream(cache, columns);
     }
-    res.close();
-
     System.out.println(
         "Successfully write "
             + finalCnt
@@ -559,6 +547,27 @@ public class IginxClient {
     return cache;
   }
 
+  // Escape before CSV quoting. Keep this convention in sync with CsvInsertReader and session_py.
+  static String csvValue(Object value, boolean quoted) {
+    if (value == null) {
+      return "null";
+    }
+    if (!(value instanceof byte[]) && !(value instanceof String)) {
+      return value.toString(); // In particular, use the raw LONG regardless of CLI time settings.
+    }
+    String text =
+        value instanceof byte[]
+            ? new String((byte[]) value, StandardCharsets.UTF_8)
+            : (String) value;
+    if (quoted && text.equals("NULL")) {
+      return text; // The enclosing quotes distinguish this literal from unquoted NULL.
+    }
+    String prefix = "~iginx~";
+    return text.isEmpty() || text.equalsIgnoreCase("null") || text.startsWith(prefix)
+        ? prefix + text
+        : text;
+  }
+
   private static void processExportCsv(QueryDataSet res) throws SessionException, IOException {
     ExportCSV exportCSV = res.getExportCSV();
 
@@ -578,26 +587,23 @@ public class IginxClient {
       return;
     }
 
-    try {
-      CSVPrinter printer = getCSVBuilder(exportCSV).build().print(new PrintWriter(file));
-
+    try (CSVPrinter printer =
+        getCSVBuilder(exportCSV).build().print(Files.newBufferedWriter(file.toPath()))) {
       if (exportCSV.isExportHeader) {
         printer.printRecord(res.getColumnList());
       }
 
       while (res.hasMore()) {
-        List<List<String>> cache = cacheResult(res, true);
-        printer.printRecords(cache);
+        for (Object value : res.nextRow()) {
+          printer.print(csvValue(value, exportCSV.quote != 0));
+        }
+        printer.println();
       }
-
-      printer.flush();
-      printer.close();
     } catch (IOException e) {
       System.out.println(
           "Encounter an error when writing csv file " + path + ", because " + e.getMessage());
       return;
     }
-    res.close();
     System.out.println("Successfully write csv file: \"" + file.getAbsolutePath() + "\".");
   }
 
