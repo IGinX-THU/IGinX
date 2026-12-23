@@ -19,8 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.jdbc;
 
-import cn.edu.tsinghua.iginx.constant.GlobalConstant;
 import cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult;
+import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.io.InputStream;
 import java.io.Reader;
@@ -33,9 +33,7 @@ import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
 import java.util.Map;
-import lombok.extern.slf4j.Slf4j;
 
-@Slf4j
 public class IginXResultSet implements ResultSet {
 
   private final Statement statement;
@@ -49,7 +47,7 @@ public class IginXResultSet implements ResultSet {
   private int fetchSize;
   private boolean isClosed;
   private boolean wasNull;
-  private boolean hasTime;
+  private List<ColumnRole> columnRoles;
   private SQLWarning warningChain;
 
   public IginXResultSet(Statement statement, SessionExecuteSqlResult result) {
@@ -72,29 +70,16 @@ public class IginXResultSet implements ResultSet {
     this.pos = -1;
     this.isClosed = false;
     this.statement = statement;
-    this.metadata = new IginXResultMetadata(columnNames, columnTypes, hasTime);
+    this.metadata = new IginXResultMetadata(columnNames, columnTypes, columnRoles);
   }
 
   private void constructQueryResult(SessionExecuteSqlResult result) {
-    columnTypes = result.getDataTypeList() != null ? result.getDataTypeList() : new ArrayList<>();
-    values = result.getValues();
-
-    columnNames = result.getPaths();
-
-    long[] keys = result.getKeys();
-    if (keys != null) {
-      if (keys.length != values.size()) {
-        log.error("keys and values size did not match.");
-        return;
-      }
-      columnNames.add(0, GlobalConstant.KEY_NAME);
-      columnTypes.add(0, DataType.LONG);
-      for (int i = 0; i < keys.length; i++) {
-        values.get(i).add(0, keys[i]);
-      }
-      hasTime = true;
-    } else {
-      hasTime = false;
+    columnNames = result.getColumnList();
+    columnTypes = result.getDisplayDataTypes();
+    columnRoles = result.getColumnRoles();
+    values = new ArrayList<>(result.getValues().size());
+    for (int i = 0; i < result.getValues().size(); i++) {
+      values.add(result.getDisplayRow(i));
     }
   }
 
@@ -218,7 +203,6 @@ public class IginXResultSet implements ResultSet {
     }
     wasNull = false;
     long valueAsLong = Long.parseLong(value.toString());
-    if (valueAsLong == Integer.MIN_VALUE) return 0;
     if (valueAsLong < Integer.MIN_VALUE || valueAsLong > Integer.MAX_VALUE)
       throwRangeException(value.toString(), columnIndex, Types.INTEGER);
     return (int) valueAsLong;
@@ -237,7 +221,6 @@ public class IginXResultSet implements ResultSet {
     long valueAsLong = 0;
     try {
       valueAsLong = Long.parseLong(value.toString());
-      if (valueAsLong == Long.MIN_VALUE) return 0;
     } catch (NumberFormatException e) {
       throwRangeException(value.toString(), columnIndex, Types.BIGINT);
     }
@@ -404,7 +387,9 @@ public class IginXResultSet implements ResultSet {
   @Override
   public Object getObject(int columnIndex) throws SQLException {
     checkAvailability(columnIndex, values.get(pos).size());
-    return values.get(pos).get(columnIndex - 1);
+    Object value = values.get(pos).get(columnIndex - 1);
+    wasNull = value == null;
+    return value;
   }
 
   @Override
@@ -536,9 +521,17 @@ public class IginXResultSet implements ResultSet {
   @Override
   public int findColumn(String columnLabel) throws SQLException {
     checkClosed();
-    int columnIndex = columnNames.indexOf(columnLabel);
-    if (columnIndex == -1) throw new SQLException("cannot find Column in resultSet");
-    return columnIndex + 1;
+    // Preserve distinct SQL labels such as a.`key` and a.`KEY` before JDBC's fallback.
+    int exact = columnNames.indexOf(columnLabel);
+    if (exact >= 0) {
+      return exact + 1;
+    }
+    for (int i = 0; i < columnNames.size(); i++) {
+      if (columnNames.get(i).equalsIgnoreCase(columnLabel)) {
+        return i + 1;
+      }
+    }
+    throw new SQLException("cannot find Column in resultSet: " + columnLabel);
   }
 
   @Override

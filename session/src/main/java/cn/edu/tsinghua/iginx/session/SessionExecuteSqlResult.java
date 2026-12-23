@@ -19,21 +19,27 @@
  */
 package cn.edu.tsinghua.iginx.session;
 
-import static cn.edu.tsinghua.iginx.utils.ByteUtils.getLongArrayFromByteBuffer;
-import static cn.edu.tsinghua.iginx.utils.ByteUtils.getValuesFromBufferAndBitmaps;
-
 import cn.edu.tsinghua.iginx.constant.GlobalConstant;
 import cn.edu.tsinghua.iginx.thrift.*;
 import cn.edu.tsinghua.iginx.utils.FormatUtils;
+import java.nio.ByteBuffer;
 import java.util.*;
+import java.util.regex.Pattern;
 
 public class SessionExecuteSqlResult {
+
+  // SQL quotes only the final KEY node, before any {tag=value} suffix.
+  private static final Pattern QUOTED_KEY = Pattern.compile("(?i)^([^{}]*\\.)?`(key)`(?=\\{|$)");
 
   private SqlType sqlType;
   private long[] keys;
   private List<String> paths;
+  private List<String> displayPaths;
   private List<List<Object>> values;
   private List<DataType> dataTypeList;
+  private List<Map<String, String>> tagsList;
+  private List<ColumnRole> columnRoles;
+  private boolean retainAllNullRows;
   private int replicaNum;
   private long pointsNum;
   private String parseErrorMsg;
@@ -135,21 +141,111 @@ public class SessionExecuteSqlResult {
   }
 
   private void constructQueryResult(ExecuteSqlResp resp) {
-    this.paths = resp.getPaths();
-    this.dataTypeList = resp.getDataTypeList();
+    paths = resp.isSetPaths() ? resp.getPaths() : Collections.emptyList();
+    dataTypeList =
+        resp.isSetDataTypeList() ? resp.getDataTypeList() : Collections.nCopies(paths.size(), null);
+    tagsList = resp.getTagsList();
+    retainAllNullRows = resp.isRetainAllNullRows();
+    boolean keyed = resp.isSetHasRowKey() ? resp.isHasRowKey() : resp.isSetKeys();
+    if (resp.isSetColumnRoles()) {
+      columnRoles = Collections.unmodifiableList(new ArrayList<>(resp.getColumnRoles()));
+      int keyCount = Collections.frequency(columnRoles, ColumnRole.ROW_KEY);
+      if (columnRoles.size() - keyCount != paths.size()
+          || paths.size() != dataTypeList.size()
+          || (tagsList != null && paths.size() != tagsList.size())
+          || (resp.isSetHasRowKey() && keyed != (keyCount > 0))) {
+        throw new IllegalArgumentException("Inconsistent SQL column layout");
+      }
+      keyed = keyCount > 0;
 
-    if (resp.keys != null) {
-      this.keys = getLongArrayFromByteBuffer(resp.keys);
+      // The wire carries SQL labels. Preserve them verbatim for display and JDBC, but
+      // expose unquoted VALUE paths in the same positional order as getValues().
+      displayPaths = paths;
+      paths = new ArrayList<>(displayPaths.size());
+      for (ColumnRole role : columnRoles) {
+        if (role == ColumnRole.ROW_KEY) {
+          continue;
+        }
+        String label = displayPaths.get(paths.size());
+        paths.add(
+            role == ColumnRole.VALUE && label.indexOf('`') >= 0
+                ? QUOTED_KEY.matcher(label).replaceFirst("$1$2")
+                : label);
+      }
     }
 
-    // parse values
-    if (resp.getQueryDataSet() != null) {
-      this.values =
-          getValuesFromBufferAndBitmaps(
-              resp.dataTypeList, resp.queryDataSet.valuesList, resp.queryDataSet.bitmapList);
-    } else {
-      this.values = new ArrayList<>();
+    cn.edu.tsinghua.iginx.thrift.QueryDataSet data = resp.getQueryDataSet();
+    if (keyed) {
+      ByteBuffer buffer = resp.keys;
+      if (buffer == null && data != null) {
+        buffer = data.keys;
+      }
+      keys = new long[buffer == null ? 0 : buffer.remaining() / Long.BYTES];
+      if (buffer != null) {
+        buffer.asLongBuffer().get(keys);
+      }
     }
+    values = new ArrayList<>();
+    if (data != null) {
+      for (int i = 0; i < data.valuesList.size(); i++) {
+        values.add(
+            Arrays.asList(
+                QueryDataSet.decodeRow(
+                    dataTypeList, data.valuesList.get(i), data.bitmapList.get(i))));
+      }
+    }
+    if (keyed && keys.length != values.size()) {
+      throw new IllegalArgumentException("SQL row key and value counts differ");
+    }
+  }
+
+  public List<ColumnRole> getColumnRoles() {
+    if (columnRoles != null) {
+      return columnRoles;
+    }
+    List<ColumnRole> roles = new ArrayList<>();
+    if (keys != null) {
+      roles.add(ColumnRole.ROW_KEY);
+    }
+    roles.addAll(Collections.nCopies(paths == null ? 0 : paths.size(), ColumnRole.VALUE));
+    return Collections.unmodifiableList(roles);
+  }
+
+  public boolean hasRowKey() {
+    return getColumnRoles().contains(ColumnRole.ROW_KEY);
+  }
+
+  public boolean isRetainAllNullRows() {
+    return retainAllNullRows;
+  }
+
+  // getPaths/getDataTypeList/getValues retain the original split-key API.
+  private <T> List<T> inDisplayOrder(List<T> fields, T key) {
+    List<ColumnRole> roles = getColumnRoles();
+    List<T> displayed = new ArrayList<>(roles.size());
+    int field = 0;
+    for (ColumnRole role : roles) {
+      displayed.add(role == ColumnRole.ROW_KEY ? key : fields.get(field++));
+    }
+    return displayed;
+  }
+
+  public List<String> getColumnList() {
+    return inDisplayOrder(displayPaths == null ? paths : displayPaths, GlobalConstant.KEY_NAME);
+  }
+
+  public List<DataType> getDisplayDataTypes() {
+    return inDisplayOrder(dataTypeList, DataType.LONG);
+  }
+
+  public List<Map<String, String>> getDisplayTags() {
+    List<Map<String, String>> tags =
+        tagsList == null ? Collections.nCopies(paths.size(), Collections.emptyMap()) : tagsList;
+    return inDisplayOrder(tags, Collections.emptyMap());
+  }
+
+  public List<Object> getDisplayRow(int row) {
+    return inDisplayOrder(values.get(row), keys == null ? null : keys[row]);
   }
 
   public List<List<String>> getResultInList(
@@ -235,54 +331,24 @@ public class SessionExecuteSqlResult {
   private List<List<String>> cacheResult(
       boolean needFormatTime, String timeFormat, String timePrecision) {
     List<List<String>> cache = new ArrayList<>();
-    List<String> label = new ArrayList<>();
-    int annotationPathIndex = -1;
-    if (keys != null) {
-      label.add(GlobalConstant.KEY_NAME);
-    }
-    for (int i = 0; i < paths.size(); i++) {
-      String path = paths.get(i);
-      if (!path.equals("title.description")) { // TODO 不展示系统级时间序列
-        label.add(path);
-      } else {
-        annotationPathIndex = i;
-      }
-    }
-
+    List<ColumnRole> roles = getColumnRoles();
+    cache.add(getColumnList());
     for (int i = 0; i < values.size(); i++) {
-      List<String> rowCache = new ArrayList<>();
-      if (keys != null) {
-        if (keys[i] == Long.MAX_VALUE - 1 || keys[i] == Long.MAX_VALUE - 2) {
-          continue;
-        }
-        String timeValue;
-        if (needFormatTime) {
-          timeValue = FormatUtils.formatTime(keys[i], timeFormat, timePrecision);
-        } else {
-          timeValue = String.valueOf(keys[i]);
-        }
-        rowCache.add(timeValue);
+      // Check the split fields before inserting ROW_KEY slots. A key-only row has no fields.
+      List<Object> fields = values.get(i);
+      if (!retainAllNullRows && !fields.isEmpty() && fields.stream().allMatch(Objects::isNull)) {
+        continue;
       }
-
-      List<Object> rowData = values.get(i);
-      boolean isNull = !rowData.isEmpty();
-      for (int j = 0; j < rowData.size(); j++) {
-        if (j == annotationPathIndex) {
-          continue;
-        }
-        String rowValue = FormatUtils.valueToString(rowData.get(j));
-        rowCache.add(rowValue);
-        if (!rowValue.equalsIgnoreCase("null")) {
-          isNull = false;
-        }
+      List<Object> row = getDisplayRow(i);
+      List<String> rowCache = new ArrayList<>(roles.size());
+      for (int j = 0; j < roles.size(); j++) {
+        rowCache.add(
+            needFormatTime && roles.get(j) == ColumnRole.ROW_KEY
+                ? FormatUtils.formatTime((Long) row.get(j), timeFormat, timePrecision)
+                : FormatUtils.valueToString(row.get(j)));
       }
-      if (!isNull) {
-        cache.add(rowCache);
-      }
+      cache.add(rowCache);
     }
-
-    cache.add(0, label);
-
     return cache;
   }
 
@@ -577,6 +643,7 @@ public class SessionExecuteSqlResult {
 
   public void setPaths(List<String> paths) {
     this.paths = paths;
+    this.displayPaths = null;
   }
 
   public List<List<Object>> getValues() {
