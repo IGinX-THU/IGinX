@@ -1464,7 +1464,7 @@ public class RelationalStorage implements IStorage {
     return filter;
   }
 
-  private Filter expandFilter(Filter filter, List<List<String>> columnNamesList) {
+  static Filter expandFilter(Filter filter, List<List<String>> columnNamesList) {
     switch (filter.getType()) {
       case And:
         List<Filter> andChildren = ((AndFilter) filter).getChildren();
@@ -1534,10 +1534,8 @@ public class RelationalStorage implements IStorage {
           if (matchedPath.size() == 0) {
             return new BoolFilter(true);
           } else if (matchedPath.size() == 1) {
-            return new PathFilter(
-                matchedPath.get(0),
-                ((PathFilter) filter).getOp(),
-                ((PathFilter) filter).getPathB());
+            // The right operand may still need expansion, even for a single historical table.
+            filter = new PathFilter(matchedPath.get(0), ((PathFilter) filter).getOp(), pathB);
           } else {
             List<Filter> andPathChildren = new ArrayList<>();
             for (String matched : matchedPath) {
@@ -1573,7 +1571,7 @@ public class RelationalStorage implements IStorage {
                   new PathFilter(
                       ((PathFilter) filter).getPathA(), ((PathFilter) filter).getOp(), matched));
             }
-            if (Op.isOrOp(((ValueFilter) filter).getOp())) {
+            if (Op.isOrOp(((PathFilter) filter).getOp())) {
               return new OrFilter(andPathChildren);
             }
             return new AndFilter(andPathChildren);
@@ -1590,7 +1588,7 @@ public class RelationalStorage implements IStorage {
     return filter;
   }
 
-  private List<String> getMatchedPath(String path, List<List<String>> columnNamesList) {
+  private static List<String> getMatchedPath(String path, List<List<String>> columnNamesList) {
     List<String> matchedPath = new ArrayList<>();
     path = StringUtils.reformatPath(path);
     Pattern pattern = Pattern.compile("^" + path + "$");
@@ -2349,12 +2347,11 @@ public class RelationalStorage implements IStorage {
           pushDownFilter = new BoolFilter(true);
         }
 
-        // 如果table没有带通配符，那直接简单构建起查询语句即可
-        if (hasReservedValue
+        // A cross-storage wildcard can resolve to just one table in this historical database.
+        if (tableNameToColumnNames.size() <= 1
+            || hasReservedValue
             || (!filter.toString().contains("*")
-                && !(tableNameToColumnNames.size() > 1
-                    && filterContainsType(
-                        Arrays.asList(FilterType.Value, FilterType.Path), filter)))) {
+                && !filterContainsType(Arrays.asList(FilterType.Value, FilterType.Path), filter))) {
           Filter expandFilter =
               expandFilter(
                   cutFilterDatabaseNameForDummy(pushDownFilter.copy(), databaseName),
@@ -2742,6 +2739,7 @@ public class RelationalStorage implements IStorage {
       throws SQLException {
     Map<String, String> tableNameToColumnNames = new HashMap<>();
     Map<String, List<ColumnField>> allColumnsByTable = new HashMap<>();
+    List<ColumnField> allColumns = null;
 
     for (String pattern : patterns) {
       String logicalTableNamePattern;
@@ -2797,7 +2795,12 @@ public class RelationalStorage implements IStorage {
           columnFieldList.addAll(columns);
         }
       } else {
-        columnFieldList = getColumns(databaseName, "%", "%", false);
+        // Drivers without JDBC pattern support return the same full schema for each path.
+        // Reuse its validated keys and logical names only within this projection.
+        if (allColumns == null) {
+          allColumns = getColumns(databaseName, "%", "%", false);
+        }
+        columnFieldList = allColumns;
       }
 
       List<Pattern> patternList =

@@ -321,7 +321,11 @@ public class Neo4jClientUtils {
                 Result result = tx.run(query, parameters("label", label));
                 return result.list();
               });
-      List<LabelProperty> propertiesList = getProperties(session, label, ".*");
+      if (records.isEmpty()) {
+        return null;
+      }
+      // SHOW CONSTRAINTS takes a literal label, whereas getProperties takes a regex.
+      List<LabelProperty> propertiesList = getProperties(session, escapeRegex(label), ".*");
       Map<String, String> properties = new HashMap<>();
       for (LabelProperty labelProperty : propertiesList) {
         properties.put(labelProperty.getPropertyName(), labelProperty.getPropertyType());

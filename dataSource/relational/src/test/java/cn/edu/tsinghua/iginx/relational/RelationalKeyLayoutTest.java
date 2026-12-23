@@ -23,7 +23,11 @@ import static cn.edu.tsinghua.iginx.relational.tools.Constants.KEY_NAME;
 import static org.junit.Assert.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.relational.meta.JDBCMeta;
 import cn.edu.tsinghua.iginx.relational.query.entity.RelationQueryRowStream;
@@ -33,7 +37,9 @@ import java.lang.reflect.Proxy;
 import java.sql.DatabaseMetaData;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Types;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.Properties;
 import javax.sql.rowset.CachedRowSet;
 import javax.sql.rowset.RowSetMetaDataImpl;
@@ -41,6 +47,25 @@ import javax.sql.rowset.RowSetProvider;
 import org.junit.Test;
 
 public class RelationalKeyLayoutTest {
+  @Test
+  public void historicalTableExpandsBothOperandsWithoutFoldingKeyNames() {
+    List<List<String>> columns = Collections.singletonList(Arrays.asList("t.key", "t.KEY", "t.v"));
+    PathFilter single =
+        (PathFilter)
+            RelationalStorage.expandFilter(new PathFilter("*.key", Op.G_AND, "*.KEY"), columns);
+    assertEquals("t.key", single.getPathA());
+    assertEquals("t.KEY", single.getPathB());
+
+    Filter many = RelationalStorage.expandFilter(new PathFilter("*.v", Op.G_AND, "t.*"), columns);
+    List<Filter> terms = ((AndFilter) many).getChildren();
+    assertEquals(3, terms.size());
+    for (int i = 0; i < terms.size(); i++) {
+      PathFilter term = (PathFilter) terms.get(i);
+      assertEquals("t.v", term.getPathA());
+      assertEquals(columns.get(0).get(i), term.getPathB());
+    }
+  }
+
   @Test
   public void dictionaryNameUsesQuotedTableRulesOnly() {
     assertEquals("igx$column$v1", ColumnMappings.tableName(tableMetadata(true)));
