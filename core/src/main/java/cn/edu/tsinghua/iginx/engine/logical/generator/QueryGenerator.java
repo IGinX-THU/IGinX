@@ -117,10 +117,12 @@ public class QueryGenerator extends AbstractGenerator {
     // 计算语句的操作符树
     Operator root = generateRoot(selectStatement);
 
-    // 去除最终结果的空列
-    root = new RemoveNullColumn(new OperatorSource(root));
-
-    return root;
+    if (root == null
+        || (selectStatement instanceof UnarySelectStatement
+            && ((UnarySelectStatement) selectStatement).isRetainAllNullColumns())) {
+      return root;
+    }
+    return new RemoveNullColumn(new OperatorSource(root));
   }
 
   private Operator generateRoot(SelectStatement selectStatement) {

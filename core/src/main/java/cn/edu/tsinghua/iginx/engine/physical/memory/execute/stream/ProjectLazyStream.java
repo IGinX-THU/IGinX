@@ -19,24 +19,22 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream;
 
-import static cn.edu.tsinghua.iginx.engine.shared.Constants.KEY;
-
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
-import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Project;
-import cn.edu.tsinghua.iginx.utils.StringUtils;
-import java.util.ArrayList;
+import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.List;
-import java.util.regex.Pattern;
 
 public class ProjectLazyStream extends UnaryLazyStream {
 
   private final Project project;
 
-  private Header header;
+  private Pair<Header, List<Integer>> projection;
+
+  private boolean retainEmptyRows;
 
   private Row nextRow = null;
 
@@ -47,31 +45,15 @@ public class ProjectLazyStream extends UnaryLazyStream {
 
   @Override
   public Header getHeader() throws PhysicalException {
-    if (header == null) {
-      List<String> patterns = project.getPatterns();
-      Header header = stream.getHeader();
-      List<Field> targetFields = new ArrayList<>();
-
-      for (Field field : header.getFields()) {
-        if (project.isRemainKey() && field.getName().endsWith(KEY)) {
-          targetFields.add(field);
-          continue;
-        }
-        for (String pattern : patterns) {
-          if (!StringUtils.isPattern(pattern)) {
-            if (pattern.equals(field.getFullName())) {
-              targetFields.add(field);
-            }
-          } else {
-            if (Pattern.matches(StringUtils.reformatPath(pattern), field.getFullName())) {
-              targetFields.add(field);
-            }
-          }
-        }
-      }
-      this.header = new Header(header.getKey(), targetFields);
+    if (projection == null) {
+      Header input = stream.getHeader();
+      projection = input.projectedHeader(project.getPatterns(), project.isRemainKey());
+      // A full scan must not discard a row that the storage stream already chose to return.
+      retainEmptyRows =
+          input.isRetainAllNullRows()
+              || (input.hasKey() && input.getFields().equals(projection.k.getFields()));
     }
-    return header;
+    return projection.k;
   }
 
   @Override
@@ -84,24 +66,10 @@ public class ProjectLazyStream extends UnaryLazyStream {
 
   private Row calculateNext() throws PhysicalException {
     Header header = getHeader();
-    List<Field> fields = header.getFields();
     while (stream.hasNext()) {
-      Row row = stream.next();
-      Object[] objects = new Object[fields.size()];
-      boolean allNull = true;
-      for (int i = 0; i < fields.size(); i++) {
-        objects[i] = row.getValue(fields.get(i));
-        if (allNull && objects[i] != null) {
-          allNull = false;
-        }
-      }
-      if (allNull) {
-        continue;
-      }
-      if (header.hasKey()) {
-        return new Row(header, row.getKey(), objects);
-      } else {
-        return new Row(header, objects);
+      Row row = RowUtils.project(stream.next(), header, projection.v);
+      if (retainEmptyRows || !row.isEmpty()) {
+        return row;
       }
     }
     return null;

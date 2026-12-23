@@ -20,11 +20,9 @@
 package cn.edu.tsinghua.iginx.engine;
 
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.CLEAR_DUMMY_DATA_CAUTION;
-import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_NAME;
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.NO_WRITABLE_FRAGMENT_CAUTION;
-import static cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUtils.moveForwardNotNull;
-import static cn.edu.tsinghua.iginx.utils.StringUtils.replaceSpecialCharsWithUnderscore;
-import static cn.edu.tsinghua.iginx.utils.StringUtils.tryParse2Key;
 
 import cn.edu.tsinghua.iginx.auth.PathAuthorizer;
 import cn.edu.tsinghua.iginx.auth.SessionManager;
@@ -58,6 +56,7 @@ import cn.edu.tsinghua.iginx.engine.shared.file.write.ExportByteStream;
 import cn.edu.tsinghua.iginx.engine.shared.file.write.ExportCsv;
 import cn.edu.tsinghua.iginx.engine.shared.file.write.ExportFile;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
+import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.visitor.OperatorInfoVisitor;
 import cn.edu.tsinghua.iginx.engine.shared.processor.*;
 import cn.edu.tsinghua.iginx.exception.StatusCode;
@@ -65,7 +64,9 @@ import cn.edu.tsinghua.iginx.metadata.DefaultMetaManager;
 import cn.edu.tsinghua.iginx.metadata.IMetaManager;
 import cn.edu.tsinghua.iginx.resource.ResourceManager;
 import cn.edu.tsinghua.iginx.security.SecurityConfig;
+import cn.edu.tsinghua.iginx.sql.DeletePredicate;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
+import cn.edu.tsinghua.iginx.sql.key.KeyQuery;
 import cn.edu.tsinghua.iginx.sql.statement.*;
 import cn.edu.tsinghua.iginx.sql.statement.select.SelectStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
@@ -82,8 +83,8 @@ import java.lang.reflect.InvocationTargetException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.util.*;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.antlr.v4.runtime.misc.ParseCancellationException;
+import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVParser;
 import org.apache.commons.csv.CSVRecord;
 import org.slf4j.Logger;
@@ -355,6 +356,8 @@ public class StatementExecutor {
       }
     } catch (SecurityException e) {
       ctx.setResult(new Result(new Status(RpcUtils.ACCESS_DENY).setMessage(e.getMessage())));
+    } catch (SQLParserException e) {
+      ctx.setResult(new Result(RpcUtils.status(StatusCode.STATEMENT_PARSE_ERROR, e.getMessage())));
     } catch (StatementExecutionException | PhysicalException | IOException e) {
       for (Throwable cause = e; cause != null; cause = cause.getCause()) {
         if (cause instanceof SecurityException) {
@@ -379,6 +382,31 @@ public class StatementExecutor {
 
   private void process(RequestContext ctx) throws StatementExecutionException, PhysicalException {
     new PathAuthorizer(ctx).check(ctx.getStatement());
+    if (ctx.getStatement() instanceof KeyQuery) {
+      KeyQuery query = (KeyQuery) ctx.getStatement();
+      if (query.isNeedLogicalExplain() || query.isNeedPhysicalExplain()) {
+        explainKeyQuery(ctx, query);
+      } else {
+        setResult(ctx, query.open(keyScan(ctx)));
+      }
+      return;
+    }
+    if (ctx.getStatement() instanceof DeleteStatement) {
+      DeleteStatement delete = (DeleteStatement) ctx.getStatement();
+      // Target authorization above still applies. Never plan an empty storage deletion.
+      if (delete.isOutsideDomain()) {
+        ctx.setResult(new Result(RpcUtils.SUCCESS));
+        return;
+      }
+      if (delete.getPendingDelete() != null
+          && SecurityConfig.getInstance().isEnabled()
+          && !ctx.isInternal()
+          && !StatementPermissions.permits(ctx.getSessionId(), StatementType.SELECT)) {
+        throw new SecurityException("DELETE subquery requires SELECT permission");
+      }
+      DeletePredicate.resolve(
+          delete, subquery -> KeyQuery.readDeleteValues(subquery, keyScan(ctx)));
+    }
     StatementType type = ctx.getStatement().getType();
     List<LogicalGenerator> generatorList = generatorMap.get(type);
     for (LogicalGenerator generator : generatorList) {
@@ -416,6 +444,103 @@ public class StatementExecutor {
       }
     }
     throw new StatementExecutionException("Execute Error: can not construct a legal logical tree.");
+  }
+
+  private KeyQuery.Scan keyScan(RequestContext parent) {
+    return new KeyQuery.Scan() {
+      @Override
+      public RowStream open(String path, TagFilter tags) throws PhysicalException {
+        return open(path, tags, KEY_MIN_VAL, KEY_MAX_VAL);
+      }
+
+      @Override
+      public RowStream open(String path, TagFilter tags, long start, long end)
+          throws PhysicalException {
+        String pattern = path.equals("*") ? "*" : path + ".*";
+        if (parent.getStatement() instanceof KeyQuery
+            && ((KeyQuery) parent.getStatement()).isNeedLogicalExplain()) {
+          ShowColumnsStatement catalog = new ShowColumnsStatement();
+          catalog.setPathRegex(pattern);
+          catalog.setTagFilter(tags);
+          List<Field> schema = new ArrayList<>();
+          try (RowStream columns = metadata(catalog)) {
+            while (columns.hasNext()) {
+              Row row = columns.next();
+              Pair<String, Map<String, String>> name =
+                  TagKVUtils.fromFullName(row.getAsValue(0).getAsString());
+              DataType type = DataTypeUtils.getDataTypeFromString(row.getAsValue(1).getAsString());
+              schema.add(new Field(name.k, type, name.v));
+            }
+          }
+          return new Table(new Header(Field.KEY, schema), Collections.emptyList());
+        }
+        UnarySelectStatement scan =
+            new UnarySelectStatement(Collections.singletonList(pattern), start, end);
+        scan.setRetainAllNullColumns(true);
+        scan.setTagFilter(tags);
+        return read(scan);
+      }
+
+      @Override
+      public RowStream metadata(ShowColumnsStatement statement) throws PhysicalException {
+        return read(statement);
+      }
+
+      @Override
+      public void authorize(Collection<String> paths) {
+        new PathAuthorizer(parent).checkPaths(paths);
+      }
+
+      private RowStream read(Statement statement) throws PhysicalException {
+        RequestContext child = parent.child(statement, true);
+        child.inheritControl(parent);
+        try {
+          process(child);
+        } catch (StatementExecutionException e) {
+          throw new PhysicalException(e.getMessage());
+        }
+        RowStream rows = child.getResult().getResultStream();
+        if (child.getWarningMsg() != null) {
+          if (parent.getStatement() instanceof DeleteStatement) {
+            if (rows != null) rows.close();
+            throw new PhysicalException("Incomplete DELETE source: " + child.getWarningMsg());
+          }
+          parent.setWarningMsg(child.getWarningMsg());
+        }
+        if (rows == null) throw new PhysicalException("Missing SELECT stream");
+        return rows;
+      }
+    };
+  }
+
+  private void explainKeyQuery(RequestContext ctx, KeyQuery query)
+      throws PhysicalException, StatementExecutionException {
+    boolean physical = query.isNeedPhysicalExplain();
+    String[] titles =
+        physical
+            ? new String[] {
+              "Physical Tree", "Execute Time", "Task Type", "Task Info", "Affect Rows"
+            }
+            : new String[] {"Logical Tree", "Operator Type", "Operator Info"};
+    List<Field> fields = new ArrayList<>();
+    for (String title : titles) fields.add(new Field(title, DataType.BINARY));
+    Header header = new Header(fields);
+    List<Row> rows = new ArrayList<>();
+    for (String[] stage : query.explain(keyScan(ctx))) {
+      String id = Integer.toString(rows.size());
+      String[] values =
+          physical
+              ? new String[] {
+                id,
+                stage.length > 2 ? stage[2] : "",
+                stage[0],
+                stage[1],
+                stage.length > 3 ? stage[3] : ""
+              }
+              : new String[] {id, stage[0], stage[1]};
+      rows.add(new Row(header, Arrays.stream(values).map(String::getBytes).toArray()));
+    }
+    setResult(ctx, new Table(header, rows));
   }
 
   private void processExplainLogicalStatement(RequestContext ctx, Operator root)
@@ -508,11 +633,7 @@ public class StatementExecutor {
         ctx.getResult().setLoadCSVPath(importCsv.getFilepath());
       } else {
         loadValuesSpecFromCsv(
-            ctx,
-            (ImportCsv) importFile,
-            insertStatement,
-            statement.getKeyBase(),
-            statement.getKeyCol());
+            ctx, importCsv, insertStatement, statement.getKeyBase(), statement.getKeyCol());
       }
     } else {
       throw new RuntimeException("Unknown import file type: " + importFile.getType());
@@ -525,8 +646,11 @@ public class StatementExecutor {
       InsertStatement insertStatement,
       long keyBase,
       String keyCol)
-      throws IOException {
+      throws IOException, StatementExecutionException, PhysicalException {
     final int BATCH_SIZE = config.getBatchSizeImportCsv();
+    if (BATCH_SIZE <= 0) {
+      throw new StatementExecutionException("CSV batch size must be positive.");
+    }
     String filepath =
         String.join(File.separator, System.getProperty("java.io.tmpdir"), ctx.getLoadCSVFileName());
     File tmpCSV =
@@ -537,210 +661,65 @@ public class StatementExecutor {
             : new File(filepath);
     long count = 0;
     LOGGER.info("Begin to load data from csv file: {}", tmpCSV.getCanonicalPath());
+    CSVFormat format = CsvInsertReader.inputFormat(importCsv);
     try (CSVParser parser =
-        importCsv
-            .getCSVBuilder()
-            .build()
-            .parse(
-                new InputStreamReader(
-                    Files.newInputStream(tmpCSV.toPath()), CharsetDetector.detect(tmpCSV)))) {
+        format.parse(
+            new InputStreamReader(
+                Files.newInputStream(tmpCSV.toPath()), CharsetDetector.detect(tmpCSV)))) {
 
-      CSVRecord tmp;
-      Iterator<CSVRecord> iterator = parser.stream().iterator();
-      // 跳过解析第一行
+      Iterator<CSVRecord> iterator = parser.iterator();
       if (importCsv.isSkippingImportHeader() && iterator.hasNext()) {
-        tmp = iterator.next();
+        iterator.next();
       }
 
-      int pathSize = insertStatement.getPaths().size();
-      // only when the first column in the file is KEY
-      AtomicBoolean keyInFile = new AtomicBoolean(false);
-      int keyIdx = 0;
-      // 处理未给声明路径的情况
-      if (pathSize == 0) {
-        keyIdx = -1; // 未声明路径的情况，默认就是key列不存在
-        // 从文件中读出列名来，并设置给insertStatement
-        tmp = iterator.next();
-        for (int i = 0; i < tmp.size(); i++) {
-          new PathAuthorizer(ctx)
-              .checkPaths(
-                  Collections.singletonList(insertStatement.getPrefixPath() + "." + tmp.get(i)));
-          String colName = replaceSpecialCharsWithUnderscore(tmp.get(i));
-          if (colName.equalsIgnoreCase(KEY_NAME)) {
-            keyInFile.set(true);
-            if (keyCol == null) keyIdx = i;
-          } else { // colName should only be taken as path when it is not called key
-            insertStatement.setPath(colName, insertStatement.getGlobalTags());
-          }
-          if (keyCol != null && colName.equalsIgnoreCase(keyCol)) {
-            keyIdx = i;
-          }
+      PathAuthorizer authorizer = new PathAuthorizer(ctx);
+      CSVRecord header = null;
+      if (insertStatement.getPaths().isEmpty()) {
+        if (!iterator.hasNext()) {
+          throw new StatementExecutionException("Missing CSV header.");
         }
-        if (keyCol != null) {
-          if (keyInFile.get() && !keyCol.equalsIgnoreCase(KEY_NAME))
-            throw new StatementExecutionException("Key columns conflict. Execution aborted.");
-          if (keyIdx == -1)
-            throw new StatementExecutionException(
-                "The specified key column is not in file. Execution aborted.");
+        header = iterator.next();
+        for (String name : header) {
+          authorizer.checkPaths(
+              Collections.singletonList(
+                  insertStatement.getPrefixPath() + "." + CsvInsertReader.headerName(name)));
         }
-        // update pathSize accordingly
-        pathSize = insertStatement.getPaths().size();
-      } else keyInFile.set(true);
-
-      new PathAuthorizer(ctx).check(insertStatement);
-
-      // sort by paths
-      List<String> iPaths = insertStatement.getPaths();
-      Integer[] idx = new Integer[iPaths.size()];
-      for (int i = 0; i < iPaths.size(); i++) {
-        idx[i] = i;
       }
-      Arrays.sort(idx, Comparator.comparing(iPaths::get));
-      Collections.sort(iPaths);
-
-      int delta = keyInFile.get() && keyIdx == 0 ? 1 : 0;
-      // type must be fixed once set, just like paths
-      List<DataType> types = null;
+      CsvInsertReader reader = new CsvInsertReader(insertStatement, header, keyCol, format);
+      authorizer.check(insertStatement);
+      List<String> allPaths = insertStatement.getPaths();
 
       while (iterator.hasNext()) {
-        long KeyStart = keyBase + count;
         List<CSVRecord> records = new ArrayList<>(BATCH_SIZE);
-        // 每次从文件中取出BATCH_SIZE行数据
         for (int n = 0; n < BATCH_SIZE && iterator.hasNext(); n++) {
-          tmp = iterator.next();
-          // more values are OK; the extra ones are skipped
-          if (tmp.size() < pathSize + delta) {
-            throw new RuntimeException(
-                "The paths' size doesn't match csv data at line: " + tmp.getRecordNumber());
-          }
-          records.add(tmp);
+          records.add(iterator.next());
         }
-
-        int recordsSize = records.size();
-        Long[] keys = new Long[recordsSize];
-        Object[][] values = new Object[recordsSize][pathSize];
-        List<Bitmap> bitmaps = new ArrayList<>();
-
-        // 填充 types
-        // 类型推断一定可以在一个batch中完成
-        if (types == null) {
-          types = new ArrayList<>();
-          Set<Integer> dataTypeIndex = new HashSet<>();
-          for (int i = 0; i < pathSize; i++) {
-            types.add(null);
-          }
-          for (int i = 0; i < pathSize; i++) {
-            dataTypeIndex.add(i);
-          }
-
-          for (CSVRecord record : records) {
-            if (dataTypeIndex.isEmpty()) {
-              break;
-            }
-            for (int j = 0; j < pathSize; j++) {
-              if (!dataTypeIndex.contains(j)) {
-                continue;
-              }
-              DataType inferredDataType =
-                  DataTypeInferenceUtils.getInferredDataType(record.get(j + delta));
-              if (inferredDataType != null) { // 找到每一列第一个不为 null 的值进行类型推断
-                types.set(j, inferredDataType);
-                dataTypeIndex.remove(j);
-              }
-            }
-          }
-          if (!dataTypeIndex.isEmpty()) {
-            for (Integer index : dataTypeIndex) {
-              types.set(index, DataType.BINARY);
-            }
-          }
-          // sort types by paths
-          List<DataType> sortedDataTypeList = new ArrayList<>();
-          for (int i = 0; i < idx.length; i++) {
-            sortedDataTypeList.add(types.get(idx[i]));
-          }
-          types = sortedDataTypeList;
+        if (!reader.loadBatch(records, count, keyBase)) {
+          // No typed columns yet. The file positions still count towards generated keys.
+          count += records.size();
+          continue;
         }
-
-        // 填充 keys, values 和 bitmaps
-        for (int i = 0; i < recordsSize; i++) {
-          CSVRecord record = records.get(i);
-          if (keyInFile.get()) keys[i] = Long.parseLong(record.get(keyIdx)) + keyBase; // 指定了同名key列
-          else if (keyIdx != -1) keys[i] = tryParse2Key(record.get(keyIdx)) + keyBase; // 指定了非同名key列
-          else keys[i] = (long) i + KeyStart; // 需要自增key列
-          Bitmap bitmap = new Bitmap(pathSize);
-
-          // 按照排好序的列来处理
-          for (int index = 0; index < pathSize; ) {
-            int j = idx[index];
-            if (!record.get(j + delta).equalsIgnoreCase("null")) {
-              bitmap.mark(index);
-              switch (types.get(index)) { // types已经排好序了
-                case BOOLEAN:
-                  values[i][index] = Boolean.parseBoolean(record.get(j + delta));
-                  index++;
-                  break;
-                case INTEGER:
-                  values[i][index] = Integer.parseInt(record.get(j + delta));
-                  index++;
-                  break;
-                case LONG:
-                  values[i][index] = Long.parseLong(record.get(j + delta));
-                  index++;
-                  break;
-                case FLOAT:
-                  values[i][index] = Float.parseFloat(record.get(j + delta));
-                  index++;
-                  break;
-                case DOUBLE:
-                  values[i][index] = Double.parseDouble(record.get(j + delta));
-                  index++;
-                  break;
-                case BINARY:
-                  values[i][index] = record.get(j + delta).getBytes();
-                  index++;
-                  break;
-                default:
-              }
-            }
-          }
-          bitmaps.add(bitmap);
-        }
-
-        insertStatement.setKeys(new ArrayList<>(Arrays.asList(keys)));
-        insertStatement.setValues(values);
-        insertStatement.setTypes(types);
-        insertStatement.setBitmaps(bitmaps);
-
-        // do the actual insert
-        LOGGER.info("Inserting {} rows, {} rows completed", recordsSize, count);
+        LOGGER.info("Inserting {} rows, {} rows completed", records.size(), count);
         RequestContext subInsertContext = ctx.child(insertStatement, false);
         subInsertContext.inheritControl(ctx);
         process(subInsertContext);
 
         if (!subInsertContext.getResult().getStatus().equals(RpcUtils.SUCCESS)) {
-          ctx.setResult(new Result(RpcUtils.FAILURE));
+          ctx.setResult(subInsertContext.getResult());
           return;
         }
-        count += recordsSize;
+        count += records.size();
       }
       ctx.setResult(new Result(RpcUtils.SUCCESS));
-      ctx.getResult().setLoadCSVColumns(insertStatement.getPaths());
+      ctx.getResult().setLoadCSVColumns(allPaths);
       ctx.getResult().setLoadCSVRecordNum(count);
-    } catch (IOException e) {
-      throw new RuntimeException(
-          "Encounter an error when reading csv file "
-              + tmpCSV.getCanonicalPath()
-              + ", because "
-              + e.getMessage());
-    } catch (StatementExecutionException | PhysicalException e) {
-      throw new RuntimeException(e);
+    } finally {
+      if (SecurityConfig.getInstance().isEnabled()) {
+        UploadRegistry.getInstance().release(ctx.getSessionId(), ctx.getLoadCSVFileName());
+      }
     }
-
-    if (SecurityConfig.getInstance().isEnabled()) {
-      UploadRegistry.getInstance().release(ctx.getSessionId(), ctx.getLoadCSVFileName());
-    } else {
-      Files.delete(tmpCSV.toPath());
+    if (!SecurityConfig.getInstance().isEnabled()) {
+      Files.deleteIfExists(tmpCSV.toPath());
     }
   }
 
@@ -754,12 +733,24 @@ public class StatementExecutor {
     subSelectContext.inheritControl(ctx);
     process(subSelectContext);
 
-    RowStream rowStream = subSelectContext.getResult().getResultStream();
-
-    // step 2: insert stage
     InsertStatement insertStatement = statement.getSubInsertStatement();
-    parseOldTagsFromHeader(rowStream.getHeader(), insertStatement);
-    parseInsertValuesSpecFromRowStream(statement.getKeyOffset(), rowStream, insertStatement);
+    Result source = subSelectContext.getResult();
+    try (RowStream rowStream = source.getResultStream()) {
+      if (source.getStatus().code != RpcUtils.SUCCESS.code) {
+        ctx.setResult(new Result(source.getStatus()));
+        return;
+      }
+      if (rowStream == null) {
+        throw new StatementExecutionException("Insert query did not return a result stream.");
+      }
+      parseInsertValuesSpecFromRowStream(statement.getKeyOffset(), rowStream, insertStatement);
+    }
+
+    // Do not route a partial result, or ask the generator for the range of an empty batch.
+    if (insertStatement.getKeys().isEmpty()) {
+      ctx.setResult(new Result(RpcUtils.SUCCESS));
+      return;
+    }
     RequestContext subInsertContext = ctx.child(insertStatement, ctx.isUseStream());
     subInsertContext.inheritControl(ctx);
     process(subInsertContext);
@@ -802,14 +793,15 @@ public class StatementExecutor {
     process(ctx);
   }
 
-  private void setEmptyQueryResp(RequestContext ctx, List<String> paths, boolean hasKey) {
+  private void setEmptyQueryResp(RequestContext ctx) {
     Result result = new Result(RpcUtils.SUCCESS);
-    if (hasKey) {
-      result.setKeys(new Long[0]);
+    if (ctx.isUseStream()) {
+      result.setResultStream(new EmptyRowStream(Header.EMPTY_HEADER));
+    } else {
+      result.setQueryHeader(Header.EMPTY_HEADER);
+      result.setValuesList(new ArrayList<>());
+      result.setBitmapList(new ArrayList<>());
     }
-    result.setValuesList(new ArrayList<>());
-    result.setBitmapList(new ArrayList<>());
-    result.setPaths(paths);
     ctx.setResult(result);
   }
 
@@ -844,67 +836,8 @@ public class StatementExecutor {
 
   private void setResultFromRowStream(RequestContext ctx, RowStream stream)
       throws PhysicalException {
-    Result result = null;
-    if (ctx.isUseStream()) {
-      Status status = RpcUtils.SUCCESS;
-      if (ctx.getWarningMsg() != null && !ctx.getWarningMsg().isEmpty()) {
-        status = new Status(StatusCode.PARTIAL_SUCCESS.getStatusCode());
-        status.setMessage(ctx.getWarningMsg());
-      }
-      result = new Result(status);
-      result.setResultStream(stream);
-      ctx.setResult(result);
-      return;
-    }
-
     if (stream == null) {
-      setEmptyQueryResp(ctx, new ArrayList<>(), false);
-      return;
-    }
-
-    List<String> paths = new ArrayList<>();
-    List<Map<String, String>> tagsList = new ArrayList<>();
-    List<DataType> types = new ArrayList<>();
-    stream
-        .getHeader()
-        .getFields()
-        .forEach(
-            field -> {
-              paths.add(field.getFullName());
-              types.add(field.getType());
-              if (field.getTags() == null) {
-                tagsList.add(new HashMap<>());
-              } else {
-                tagsList.add(field.getTags());
-              }
-            });
-
-    List<Long> keyList = new ArrayList<>();
-    List<ByteBuffer> valuesList = new ArrayList<>();
-    List<ByteBuffer> bitmapList = new ArrayList<>();
-
-    boolean hasKey = stream.getHeader().hasKey();
-    while (stream.hasNext()) {
-      Row row = stream.next();
-
-      Object[] rowValues = row.getValues();
-      valuesList.add(ByteUtils.getRowByteBuffer(rowValues, types));
-
-      Bitmap bitmap = new Bitmap(rowValues.length);
-      for (int i = 0; i < rowValues.length; i++) {
-        if (rowValues[i] != null) {
-          bitmap.mark(i);
-        }
-      }
-      bitmapList.add(ByteBuffer.wrap(bitmap.getBytes()));
-
-      if (hasKey) {
-        keyList.add(row.getKey());
-      }
-    }
-
-    if (valuesList.isEmpty()) { // empty result
-      setEmptyQueryResp(ctx, paths, hasKey);
+      setEmptyQueryResp(ctx);
       return;
     }
 
@@ -913,19 +846,42 @@ public class StatementExecutor {
       status = new Status(StatusCode.PARTIAL_SUCCESS.getStatusCode());
       status.setMessage(ctx.getWarningMsg());
     }
-    result = new Result(status);
-    if (!keyList.isEmpty()) {
-      Long[] keys = keyList.toArray(new Long[keyList.size()]);
-      result.setKeys(keys);
+    Result result = new Result(status);
+    if (ctx.isUseStream()) {
+      result.setResultStream(stream);
+      ctx.setResult(result);
+      return;
     }
-    result.setValuesList(valuesList);
-    result.setBitmapList(bitmapList);
-    result.setPaths(paths);
-    result.setTagsList(tagsList);
-    result.setDataTypes(types);
-    ctx.setResult(result);
 
-    stream.close();
+    try (RowStream rows = stream) {
+      Header header = rows.getHeader();
+      result.setQueryHeader(header);
+      List<Long> keyList = new ArrayList<>();
+      List<ByteBuffer> valuesList = new ArrayList<>();
+      List<ByteBuffer> bitmapList = new ArrayList<>();
+      while (rows.hasNext()) {
+        Row row = rows.next();
+        if (header.hasKey()) {
+          keyList.add(row.getKey());
+        }
+        // Even a key-only row has one (zero-width) value buffer and bitmap.
+        Object[] rowValues = row.getValues();
+        valuesList.add(ByteUtils.getRowByteBuffer(rowValues, result.getDataTypes()));
+        Bitmap bitmap = new Bitmap(rowValues.length);
+        for (int i = 0; i < rowValues.length; i++) {
+          if (rowValues[i] != null) {
+            bitmap.mark(i);
+          }
+        }
+        bitmapList.add(ByteBuffer.wrap(bitmap.getBytes()));
+      }
+      if (header.hasKey()) {
+        result.setKeys(keyList.toArray(new Long[0]));
+      }
+      result.setValuesList(valuesList);
+      result.setBitmapList(bitmapList);
+    }
+    ctx.setResult(result);
   }
 
   private void setShowTSRowStreamResult(RequestContext ctx, RowStream stream)
@@ -964,69 +920,48 @@ public class StatementExecutor {
     ctx.setResult(result);
   }
 
-  private void parseOldTagsFromHeader(Header header, InsertStatement insertStatement)
-      throws PhysicalException, StatementExecutionException {
-    if (insertStatement.getPaths().size() != header.getFieldSize()) {
-      throw new StatementExecutionException(
-          "Execute Error: Insert path size and value size must be equal.");
-    }
-    List<Field> fields = header.getFields();
-    List<Map<String, String>> tagsList = insertStatement.getTagsList();
-    for (int i = 0; i < fields.size(); i++) {
-      Field field = fields.get(i);
-      Map<String, String> tags = tagsList.get(i);
-      Map<String, String> oldTags = field.getTags();
-      if (oldTags != null && !oldTags.isEmpty()) {
-        if (tags == null) {
-          tagsList.set(i, oldTags);
-        } else {
-          tags.putAll(oldTags);
-        }
-      }
-    }
-  }
-
   private void parseInsertValuesSpecFromRowStream(
       long offset, RowStream rowStream, InsertStatement insertStatement)
       throws PhysicalException, StatementExecutionException {
     Header header = rowStream.getHeader();
-    if (insertStatement.getPaths().size() != header.getFieldSize()) {
+    // Displayed repetitions of the independent key do not consume ordinary target columns.
+    List<String> paths = insertStatement.getPaths();
+    if (paths.isEmpty() || paths.size() != header.getFieldSize()) {
       throw new StatementExecutionException(
           "Execute Error: Insert path size and value size must be equal.");
     }
 
-    List<DataType> types = new ArrayList<>();
-    header.getFields().forEach(field -> types.add(field.getType()));
-
-    List<Long> times = new ArrayList<>();
-    List<Object[]> rows = new ArrayList<>();
-    List<Bitmap> bitmaps = new ArrayList<>();
-
-    for (long i = 0; rowStream.hasNext(); i++) {
-      Row row = rowStream.next();
-      rows.add(moveForwardNotNull(row.getValues()));
-
-      int rowLen = row.getValues().length;
-      Bitmap bitmap = new Bitmap(rowLen);
-      for (int j = 0; j < rowLen; j++) {
-        if (row.getValue(j) != null) {
-          bitmap.mark(j);
-        }
+    List<Map<String, String>> tagsList = insertStatement.getTagsList();
+    Set<Pair<String, Map<String, String>>> targets = new HashSet<>();
+    for (int i = 0; i < paths.size(); i++) {
+      Map<String, String> tags = tagsList.get(i);
+      Map<String, String> sourceTags = header.getField(i).getTags();
+      if (!sourceTags.isEmpty()) {
+        tags = tags == null ? new HashMap<>() : new HashMap<>(tags);
+        tags.putAll(sourceTags);
+        tagsList.set(i, tags);
       }
-      bitmaps.add(bitmap);
-
-      if (header.hasKey()) {
-        times.add(row.getKey() + offset);
-      } else {
-        times.add(i + offset);
+      if (!targets.add(new Pair<>(paths.get(i), tags))) {
+        throw new StatementExecutionException("Duplicate insert target: " + paths.get(i));
       }
     }
-    Object[][] values = rows.toArray(new Object[0][0]);
 
-    insertStatement.setKeys(times);
-    insertStatement.setValues(values);
-    insertStatement.setTypes(types);
-    insertStatement.setBitmaps(bitmaps);
+    List<Long> keys = new ArrayList<>();
+    List<Object[]> rows = new ArrayList<>();
+    for (long i = 0; rowStream.hasNext(); i++) {
+      Row row = rowStream.next();
+      if (row.getValues().length != paths.size()) {
+        throw new StatementExecutionException("Insert query row width differs from its header.");
+      }
+      keys.add(InsertStatement.offsetKey(header.hasKey() ? row.getKey() : i, offset));
+      rows.add(row.getValues().clone());
+    }
+
+    insertStatement.setKeys(keys);
+    insertStatement.setValues(rows.toArray(new Object[0][]));
+    insertStatement.setTypes(header.getDataTypes());
+    Integer[] columns = insertStatement.sortColumns();
+    insertStatement.sortRows(columns, true);
   }
 
   private void before(RequestContext ctx, List<? extends Processor> list) {

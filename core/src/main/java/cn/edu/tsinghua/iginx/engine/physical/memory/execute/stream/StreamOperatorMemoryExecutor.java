@@ -26,6 +26,7 @@ import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.UnexpectedOperatorException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.OperatorMemoryExecutor;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.naive.NaiveOperatorMemoryExecutor;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils;
 import cn.edu.tsinghua.iginx.engine.shared.Constants;
@@ -128,6 +129,12 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
         break;
       case ValueToSelectedPath:
         result = executeValueToSelectedPath((ValueToSelectedPath) operator, stream);
+        break;
+      case RemoveNullColumn:
+        // The output schema depends on every row. Use the same blocking operator as Naive.
+        result =
+            NaiveOperatorMemoryExecutor.getInstance()
+                .executeUnaryOperator(operator, stream, context);
         break;
       default:
         throw new UnexpectedOperatorException("unknown unary operator: " + operator.getType());

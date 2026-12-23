@@ -70,6 +70,6 @@ public class ClearEmptyRowStreamWrapper implements RowStream {
         break;
       }
       nextRow = stream.next();
-    } while (nextRow.isEmpty());
+    } while (nextRow.isEmpty() && !nextRow.getHeader().isRetainAllNullRows());
   }
 }

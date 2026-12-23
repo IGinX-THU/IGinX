@@ -74,8 +74,7 @@ cteClause
    ;
 
 commonTableExpr
-   : cteName (LR_BRACKET columnsList RR_BRACKET)? AS LR_BRACKET queryClause RR_BRACKET
-   | cteName (LR_BRACKET columnsList RR_BRACKET)? AS LR_BRACKET queryClause orderByClause limitClause RR_BRACKET
+   : cteName (LR_BRACKET columnsList RR_BRACKET)? AS LR_BRACKET queryClause orderByClause? limitClause? RR_BRACKET
    ;
 
 ruleAssignment
@@ -195,6 +194,9 @@ predicate
    | (NOT | EXCLAMATION)? LR_BRACKET orExpression RR_BRACKET
    | predicateWithSubquery
    | expression comparisonOperator expression
+   | expression inOperator array
+   | NOT predicate
+   | expression NOT? stringLikeOperator regex = stringLiteral
    ;
 
 predicateWithSubquery
@@ -280,7 +282,7 @@ fromClause
 joinPart
    : COMMA tableReference
    | CROSS JOIN tableReference
-   | join tableReference (ON orExpression | USING (KEY | colList))?
+   | join tableReference (ON orExpression | USING (colList | LR_BRACKET colList RR_BRACKET | KEY))?
    ;
 
 tableReference
@@ -442,7 +444,7 @@ insertPath
 
 insertValuesSpec
    : (COMMA? insertMultiValue)*
-   | LR_BRACKET cteClause? queryClause RR_BRACKET (TIME_OFFSET OPERATOR_EQ INT)?
+   | LR_BRACKET cteClause? queryClause orderByClause? limitClause? RR_BRACKET (TIME_OFFSET OPERATOR_EQ INT)?
    ;
 
 insertMultiValue

@@ -54,6 +54,9 @@ public class ColumnKeyTranslator {
   }
 
   public String translate(ColumnKey columnKey) {
+    if (columnKey.isRowKey()) {
+      throw new IllegalArgumentException("The row key has no ordinary column identifier");
+    }
     StringBuilder sb = new StringBuilder();
     escaper.escape(columnKey.getPath(), sb);
     for (Map.Entry<String, String> entry : columnKey.getTags().entrySet()) {

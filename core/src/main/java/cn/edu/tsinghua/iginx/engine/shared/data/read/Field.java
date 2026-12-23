@@ -20,6 +20,7 @@
 package cn.edu.tsinghua.iginx.engine.shared.data.read;
 
 import cn.edu.tsinghua.iginx.constant.GlobalConstant;
+import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.TagKVUtils;
 import java.util.*;
@@ -35,6 +36,8 @@ public final class Field {
   private final Map<String, String> tags;
 
   private final DataType type;
+
+  private final ColumnRole role;
 
   public Field() {
     this(GlobalConstant.KEY_NAME, DataType.LONG, Collections.emptyMap());
@@ -53,10 +56,34 @@ public final class Field {
   }
 
   public Field(String name, String fullName, DataType type, Map<String, String> tags) {
+    this(name, fullName, type, tags, ColumnRole.VALUE);
+  }
+
+  private Field(
+      String name, String fullName, DataType type, Map<String, String> tags, ColumnRole role) {
     this.name = Objects.requireNonNull(name);
     this.fullName = Objects.requireNonNull(fullName);
     this.type = Objects.requireNonNull(type);
     this.tags = Optional.ofNullable(tags).orElse(Collections.emptyMap());
+    this.role = role;
+  }
+
+  /** A JOIN materializes a source's row key in a value slot, possibly beside a homonym. */
+  public static Field sourceKey(String prefix) {
+    String name = prefix + "." + GlobalConstant.KEY_NAME;
+    return new Field(name, name, DataType.LONG, Collections.emptyMap(), ColumnRole.SOURCE_KEY);
+  }
+
+  public ColumnRole getRole() {
+    return role;
+  }
+
+  Field withRole(ColumnRole role) {
+    return this.role == role ? this : new Field(name, fullName, type, tags, role);
+  }
+
+  public Field renamed(String name) {
+    return new Field(name, TagKVUtils.toFullName(name, tags), type, tags, role);
   }
 
   public String getName() {
@@ -93,11 +120,12 @@ public final class Field {
     return Objects.equals(name, that.name)
         && Objects.equals(fullName, that.fullName)
         && type == that.type
+        && role == that.role
         && Objects.equals(tags, that.tags);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(name, fullName, type, tags);
+    return Objects.hash(name, fullName, type, tags, role);
   }
 }

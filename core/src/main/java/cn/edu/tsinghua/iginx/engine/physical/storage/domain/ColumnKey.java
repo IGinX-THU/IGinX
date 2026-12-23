@@ -23,7 +23,8 @@ import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import java.util.*;
 
 public class ColumnKey {
-  public static final ColumnKey KEY = new ColumnKey(Constants.KEY, Collections.emptyMap());
+  public static final ColumnKey KEY = new ColumnKey(Constants.KEY, Collections.emptyMap(), true);
+  private final boolean rowKey;
   private final String path;
   private final SortedMap<String, String> tags;
 
@@ -32,8 +33,17 @@ public class ColumnKey {
   }
 
   public ColumnKey(String path, Map<String, String> tagList) {
+    this(path, tagList, false);
+  }
+
+  private ColumnKey(String path, Map<String, String> tagList, boolean rowKey) {
+    this.rowKey = rowKey;
     this.path = Objects.requireNonNull(path);
     this.tags = Collections.unmodifiableSortedMap(new TreeMap<>(tagList));
+  }
+
+  public boolean isRowKey() {
+    return rowKey;
   }
 
   public String getPath() {
@@ -49,12 +59,14 @@ public class ColumnKey {
     if (this == o) return true;
     if (o == null || getClass() != o.getClass()) return false;
     ColumnKey columnKey = (ColumnKey) o;
-    return Objects.equals(path, columnKey.path) && Objects.equals(tags, columnKey.tags);
+    return rowKey == columnKey.rowKey
+        && Objects.equals(path, columnKey.path)
+        && Objects.equals(tags, columnKey.tags);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(path, tags);
+    return rowKey ? Objects.hash(path, tags, true) : Objects.hash(path, tags);
   }
 
   @Override

@@ -60,6 +60,17 @@ public class IginXWriter extends ExportWriter {
     if (batchData.getRowList().isEmpty()) {
       return;
     }
+    Header header = batchData.getHeader();
+    if (!header.hasKey() && batchData.hasPythonKey()) {
+      // Pemja's materialized source key and an ordinary alias cannot share a storage path.
+      for (int i = 1; i < header.getFieldSize(); i++) {
+        if (header.getField(0).getFullName().equals(header.getField(i).getFullName())) {
+          throw new WriteBatchException(
+              "Cannot store both the Python source key and an ordinary 'key' column. "
+                  + "Rename one of them before writing to IGinX.");
+        }
+      }
+    }
     InsertRowRecordsReq rowRecordsReq = buildInsertRowReq(batchData);
     RequestContext ctx = contextBuilder.build(rowRecordsReq);
     ctx.setInternal(true);

@@ -28,6 +28,9 @@ from concurrent.futures.thread import ThreadPoolExecutor
 from class_loader import load_class
 from constant import Status
 
+# BatchData/ArrowReader use this schema marker; pandas does not propagate Arrow metadata.
+ROW_KEY_INDEX = b"iginx.row_key_index"
+
 
 def main(argv):
     if len(argv) != 4:
@@ -112,22 +115,30 @@ class Worker(threading.Thread):
         reader = pa.ipc.RecordBatchStreamReader(conn_file)
         table = reader.read_all()
 
-        df = table.to_pandas()
+        key_index = (table.schema.metadata or {}).get(ROW_KEY_INDEX)
+        # Arrow's pandas adapter can reject duplicate field names. Convert by ordinal.
+        df = table.rename_columns([str(i) for i in range(table.num_columns)]).to_pandas()
+        df.columns = table.column_names
         conn_file.close()
         client.close()
 
         # user define logic
         ret = self._clazz.transform(df)
 
-        self.send_msg(ret)
+        self.send_msg(ret, key_index)
         pass
 
-    def send_msg(self, df):
+    def send_msg(self, df, key_index):
         sender = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sender.connect((self._host, self._sender_port))
         conn_file = sender.makefile(mode="wb")
 
-        batch = pa.record_batch(df, names=df.columns.values.tolist())
+        names = df.columns.values.tolist()
+        batch = pa.record_batch([pa.array(df.iloc[:, i]) for i in range(len(names))], names=names)
+        if key_index is not None:
+            # Only an input key can survive; ordinary aliases were escaped before crossing IPC.
+            keep_key = key_index == b"0" and names and names[0] == "key"
+            batch = batch.replace_schema_metadata({ROW_KEY_INDEX: b"0" if keep_key else b"-1"})
         try:
             with pa.ipc.new_stream(conn_file, batch.schema) as writer:
                 writer.write_batch(batch)

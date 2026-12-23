@@ -1,0 +1,192 @@
+/*
+ * IGinX - the polystore system with high performance
+ * Copyright (C) Tsinghua University
+ * TSIGinX@gmail.com
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this program; if not, write to the Free Software
+ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+ */
+package cn.edu.tsinghua.iginx.sql.key;
+
+import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.*;
+
+import cn.edu.tsinghua.iginx.sql.SqlParser.*;
+import cn.edu.tsinghua.iginx.thrift.ColumnRole;
+import java.util.*;
+import java.util.regex.Pattern;
+
+/** A lexical scope. Only an explicit qualifier may cross a query boundary. */
+final class KeyScope implements KeyExpressions.PathExpansion {
+  private final KeyQuery.Execution execution;
+  private final KeyScope outer;
+  private final List<Slot> slots;
+  private final Map<SubqueryContext, Plan> plans = new IdentityHashMap<>();
+  private Map<String, Expr> aliases = Collections.emptyMap();
+  private boolean having;
+  java.util.function.IntConsumer validateCapture = i -> {};
+  private int captures;
+
+  int captures() {
+    return captures;
+  }
+
+  cn.edu.tsinghua.iginx.sql.IginXSqlVisitor visitor() {
+    return execution.visitor;
+  }
+
+  KeyScope(KeyQuery.Execution execution, KeyScope outer, List<Slot> slots) {
+    this.execution = execution;
+    this.outer = outer;
+    this.slots = slots;
+  }
+
+  void aliases(Map<String, Expr> aliases, boolean having) {
+    this.aliases = aliases;
+    this.having = having;
+  }
+
+  @Override
+  public Expr expr(ExpressionContext ctx) {
+    return KeyExpressions.bind(this, ctx);
+  }
+
+  @Override
+  public Expr condition(OrExpressionContext ctx) {
+    return KeyExpressions.condition(this, ctx);
+  }
+
+  @Override
+  public Object constant(ConstantContext ctx) {
+    return execution.visitor.parseValue(ctx);
+  }
+
+  @Override
+  public Plan subquery(SubqueryContext ctx) {
+    return plans.computeIfAbsent(ctx, q -> execution.subquery(q, this));
+  }
+
+  @Override
+  public Expr key() {
+    for (int i = 0; i < slots.size(); i++) {
+      if (slots.get(i).key()) return column(i, 0);
+    }
+    throw error("The current query does not have a row key.");
+  }
+
+  String argumentLabel(Expr expr) {
+    return expr.direct < 0 ? expr.name : KeyNames.argument(slots.get(expr.direct));
+  }
+
+  private Expr column(int index, int depth) {
+    Slot slot = slots.get(index);
+    if (depth > 0) {
+      validateCapture.accept(index);
+      captures++;
+    }
+    boolean key = slot.role != ColumnRole.VALUE;
+    return new Expr(
+        slot.key() ? "KEY" : slot.field.getName(),
+        slot.field.getType(),
+        false,
+        key,
+        depth == 0 ? index : -1,
+        frame -> {
+          for (int i = 0; i < depth; i++) frame = frame.parent;
+          return frame.row[index];
+        });
+  }
+
+  @Override
+  public Expr path(PathContext path) {
+    List<Expr> result = expand(path);
+    if (result.size() != 1) throw ambiguousColumn(path.getText());
+    return result.get(0);
+  }
+
+  @Override
+  public List<Expr> expand(PathContext path) {
+    boolean key = KeyNames.isKey(path);
+    List<NodeNameContext> nodes = path.nodeName();
+    if (key && nodes.size() == 1) return Collections.singletonList(key());
+    String name = KeyNames.path(path);
+    boolean wildcard = nodes.stream().anyMatch(n -> n.STAR() != null);
+    if (key && wildcard) throw error("A row key cannot use a wildcard source in '" + name + "'.");
+    Expr alias = nodes.size() == 1 ? aliases.get(name) : null;
+    if (alias != null && !having) return Collections.singletonList(alias);
+    // Match whole nodes, longest qualifier first in the nearest scope. Never split quoted dots.
+    List<String> prefixes = new ArrayList<>();
+    StringJoiner prefix = new StringJoiner(".");
+    for (int i = 0; i < nodes.size() - 1; i++) {
+      prefixes.add(prefix.add(KeyNames.node(nodes.get(i))).toString());
+    }
+    int depth = 0;
+    for (KeyScope scope = this; scope != null; scope = scope.outer, depth++) {
+      String source = null;
+      for (Slot slot : scope.slots) {
+        if (slot.source != null
+            && prefixes.contains(slot.source)
+            && (source == null || slot.source.length() > source.length())) source = slot.source;
+      }
+      if (source != null) {
+        if (depth > 1) {
+          // An indirect capture also parameterizes every intervening subquery.
+          for (KeyScope s = outer; s != scope; s = s.outer) s.captures++;
+        }
+        return scope.lookup(
+            source, name.substring(source.length() + 1), key, wildcard, depth, null);
+      }
+    }
+    return lookup(null, name, key, wildcard, 0, alias);
+  }
+
+  private List<Expr> lookup(
+      String source, String relative, boolean key, boolean wildcard, int depth, Expr alias) {
+    List<Expr> matches = new ArrayList<>();
+    Pattern pattern =
+        wildcard ? Pattern.compile(Pattern.quote(relative).replace("*", "\\E.*\\Q")) : null;
+    for (int i = 0; i < slots.size(); i++) {
+      Slot slot = slots.get(i);
+      if (source == null ? slot.hidden : !source.equals(slot.source)) continue;
+      if (key != (slot.role != ColumnRole.VALUE)) continue;
+      boolean match;
+      if (key) {
+        int dot = relative.lastIndexOf('.');
+        match =
+            dot < 0
+                ? slot.name.equalsIgnoreCase("key")
+                    && (slot.key() || slots.stream().noneMatch(Slot::key) || slot.hidden)
+                : slot.role == ColumnRole.SOURCE_KEY
+                    && slot.name.equals(relative.substring(0, dot + 1) + "key");
+      } else {
+        match = pattern == null ? slot.name.equals(relative) : pattern.matcher(slot.name).matches();
+      }
+      if (match) {
+        matches.add(column(i, depth));
+        if (slot.key()) break; // Repeated ROW_KEY positions have one identity.
+      }
+    }
+    if (alias != null) {
+      if (!matches.isEmpty() && (matches.size() != 1 || matches.get(0).direct != alias.direct)) {
+        throw ambiguousColumn(relative);
+      }
+      return Collections.singletonList(alias);
+    }
+    if (matches.isEmpty()) {
+      String name = source == null ? relative : source + "." + relative;
+      if (key) throw missingKey(name);
+      throw error("Column '" + name + "' does not exist.");
+    }
+    return matches;
+  }
+}
