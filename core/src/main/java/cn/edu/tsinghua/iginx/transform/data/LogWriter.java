@@ -32,7 +32,7 @@ public class LogWriter extends ExportWriter {
   @Override
   public void write(BatchData batchData) {
     if (!hasWriteHeader) {
-      LOGGER.info(String.join(",", batchData.getPythonColumnNames()));
+      LOGGER.info(String.join(",", batchData.getExportColumnNames()));
       hasWriteHeader = true;
     }
 

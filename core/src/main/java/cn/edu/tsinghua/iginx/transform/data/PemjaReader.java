@@ -48,6 +48,8 @@ public class PemjaReader extends AbstractBatchReader {
 
   private final List<Row> rowList;
 
+  private boolean explicitKeyLabel;
+
   private int offset = 0;
 
   public PemjaReader(Object data, int batchSize) throws ReadBatchException {
@@ -97,7 +99,9 @@ public class PemjaReader extends AbstractBatchReader {
         fieldList.add(new Field(p.k, typeList.get(i), p.v));
       }
     }
-    if (inputHasKey && PythonColumns.KEY.equals(firstRow.get(0))) {
+    // Check the original token: both "key" and "`key`" decode to the same field name.
+    explicitKeyLabel = PythonColumns.KEY.equals(firstRow.get(0));
+    if (inputHasKey && explicitKeyLabel) {
       // Transform writes a fresh key for temporary tables. The original key stays in values[].
       List<ColumnRole> roles =
           new ArrayList<>(Collections.nCopies(fieldList.size(), ColumnRole.VALUE));
@@ -162,6 +166,11 @@ public class PemjaReader extends AbstractBatchReader {
   @Override
   protected Header readHeader() {
     return header;
+  }
+
+  @Override
+  protected BatchData newBatch(Header header) {
+    return new BatchData(header, explicitKeyLabel);
   }
 
   @Override

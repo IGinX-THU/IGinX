@@ -42,9 +42,16 @@ public class BatchData {
 
   private final Header header;
 
+  private final boolean explicitKeyLabel;
+
   public BatchData(Header header) {
+    this(header, false);
+  }
+
+  BatchData(Header header, boolean explicitKeyLabel) {
     this.rowList = new ArrayList<>();
     this.header = header;
+    this.explicitKeyLabel = explicitKeyLabel;
   }
 
   public void appendRow(Row row) {
@@ -61,13 +68,28 @@ public class BatchData {
   }
 
   public List<String> getPythonColumnNames() {
+    return getColumnNames(false);
+  }
+
+  List<String> getExportColumnNames() {
+    return getColumnNames(true);
+  }
+
+  private List<String> getColumnNames(boolean forExport) {
     List<String> names = new ArrayList<>();
-    if (hasPythonKey()) {
+    // A transformer can explicitly label a computed value "key" after dropping the input key.
+    // Preserve that spelling only for text output, never as key provenance for another stage.
+    if (hasPythonKey() || (forExport && explicitKeyLabel)) {
       names.add(PythonColumns.KEY);
     }
     int start = !header.hasKey() && !names.isEmpty() ? 1 : 0;
     for (int i = start; i < header.getFieldSize(); i++) {
-      names.add(PythonColumns.encodeValue(header.getField(i).getFullName()));
+      String name = header.getField(i).getFullName();
+      // CSV auto-detection, unlike the Python wire protocol, is case-insensitive.
+      names.add(
+          forExport && PythonColumns.KEY.equalsIgnoreCase(name)
+              ? "`" + name + "`"
+              : PythonColumns.encodeValue(name));
     }
     return names;
   }

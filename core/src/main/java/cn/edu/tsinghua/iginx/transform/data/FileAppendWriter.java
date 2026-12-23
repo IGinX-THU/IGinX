@@ -63,7 +63,7 @@ public class FileAppendWriter extends ExportWriter {
   @Override
   public void write(BatchData batchData) throws WriteBatchException {
     if (!hasWriteHeader) {
-      writeFile(fileName, String.join(",", batchData.getPythonColumnNames()) + "\n");
+      writeFile(fileName, String.join(",", batchData.getExportColumnNames()) + "\n");
       hasWriteHeader = true;
     }
     for (Row row : batchData.getRowList()) {
