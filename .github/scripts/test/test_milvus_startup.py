@@ -47,6 +47,15 @@ class MilvusStartupTest(unittest.TestCase):
                 (root / port).mkdir()
                 (root / port / f"docker-compose-{port}.yml").touch()
             for name, body in {
+                # Simulate the Linux utilities used inside WSL even when the
+                # test host is macOS. The subprocess itself still has a deadline.
+                "free": "exit 0",
+                "ps": "exit 0",
+                "timeout": """test "$1" = -k || exit 64
+test "$2" -gt 0 && test "$3" -gt 0 || exit 64
+shift 3
+exec "$@"
+""",
                 "sudo": 'test "$1" = -n && shift; exec "$@"',
                 "sleep": "exit 0",
                 "docker": """echo "$*" >> calls
