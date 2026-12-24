@@ -71,6 +71,10 @@ public final class MemTable {
     return rows.isEmpty();
   }
 
+  public int physicalRows() {
+    return rows.size();
+  }
+
   public long bytes() {
     return bytes;
   }
@@ -99,6 +103,7 @@ public final class MemTable {
   public static Batch prepare(DataView data, Map<String, Field> schema) throws IOException {
     Batch batch = new Batch();
     List<Field> fields = new ArrayList<>();
+    Map<String, Field> added = new HashMap<>();
     for (int i = 0; i < data.getPathNum(); i++) {
       Map<String, String> tags = data.getTags(i);
       Field field =
@@ -106,7 +111,8 @@ public final class MemTable {
               data.getPath(i),
               data.getDataType(i),
               tags == null ? Collections.emptyMap() : new TreeMap<>(tags));
-      Field old = schema.put(field.getFullName(), field);
+      Field old = schema.get(field.getFullName());
+      if (old == null) old = added.put(field.getFullName(), field);
       if (old != null && !field.equals(old))
         throw new IOException("Type conflict for " + field.getFullName());
       fields.add(field);

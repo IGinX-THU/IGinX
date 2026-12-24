@@ -511,4 +511,269 @@ public class FileLsmTest {
       assertEquals(Arrays.asList(10L, 30L), keys(db.query(ALL, null)));
     }
   }
+
+  private static DataView series(long key, long value) {
+    return DataViewGenerator.genRowDataView(
+        Collections.singletonList("series"),
+        null,
+        Collections.singletonList(DataType.LONG),
+        Collections.singletonList(key),
+        Collections.singletonList(new Object[] {value}));
+  }
+
+  @Test
+  public void recoveryKeepsBothGenerationsAndUnrelatedFiles() throws Exception {
+    try (OneTierDB db = open()) {
+      db.insert(data(1L));
+      db.insert(data(2L));
+      db.delete(at(1));
+    }
+    Manifest current = new ManifestStore(unit, stage -> {}).open(null);
+    Path data = unit.resolve(current.segments.get(0).data.name);
+    byte[] saved = Files.readAllBytes(unit.resolve("MANIFEST.previous"));
+    Manifest old = ManifestStore.JSON.readValue(saved, 8, saved.length - 8, Manifest.class);
+    Set<String> prior = old.files();
+    prior.removeAll(current.files());
+    assertEquals(1, prior.size());
+    Path previousData = unit.resolve(prior.iterator().next());
+    String suffix = config.format == FileLsmConfig.Format.ARROW ? ".arrow" : ".parquet";
+    Path orphan =
+        Files.copy(
+            data,
+            data.resolveSibling("d1-" + UUID.randomUUID().toString().replace("-", "") + suffix));
+    Path foreign = Files.copy(data, data.resolveSibling("unrelated" + suffix));
+    try (FileLsmReadOnlyManager reader = new FileLsmReadOnlyManager(unit)) {
+      assertEquals(Collections.singletonList(2L), keys(reader.query(ALL, null)));
+      assertTrue(Files.exists(orphan));
+    }
+    try (OneTierDB db = open()) {
+      assertTrue(Files.isRegularFile(previousData));
+      db.insert(data(3L));
+      assertFalse(Files.exists(orphan));
+      assertTrue(Files.exists(foreign));
+      assertTrue(Files.isRegularFile(data));
+      assertTrue(Files.isRegularFile(unit.resolve("MANIFEST.previous")));
+      assertEquals(Arrays.asList(2L, 3L), keys(db.query(ALL, null)));
+    }
+  }
+
+  @Test
+  public void snapshotStaysPinnedAcrossWriterReopen() throws Exception {
+    RowStream pinned;
+    try (OneTierDB db = open()) {
+      db.insert(data(1L, 3L));
+      pinned = db.query(ALL, null);
+      db.delete(ALL);
+      db.insert(data(8L));
+    }
+    try (OneTierDB db = open()) {
+      db.insert(data(9L));
+      assertEquals(Arrays.asList(1L, 3L), keys(pinned));
+      assertEquals(Arrays.asList(8L, 9L), keys(db.query(ALL, null)));
+    } finally {
+      pinned.close();
+    }
+  }
+
+  @Test
+  public void parallelOpenRejectsCorruptSegmentAndReleasesWriter() throws Exception {
+    try (OneTierDB db = open()) {
+      for (long i = 0; i < 8; i++) db.insert(data(i));
+    }
+    Manifest m = new ManifestStore(unit, stage -> {}).open(null);
+    Path file = unit.resolve(m.segments.get(5).data.name);
+    byte[] original = Files.readAllBytes(file);
+    byte[] broken = original.clone();
+    broken[broken.length / 2] ^= 1;
+    Files.write(file, broken);
+    assertThrows(IOException.class, this::open);
+    Files.write(file, original);
+    try (OneTierDB db = open()) {
+      assertEquals(8, keys(db.query(ALL, null)).size());
+    }
+  }
+
+  @Test
+  public void rangeDeletesClipToPhysicalSegmentWithoutFillingHolesAcrossRequests()
+      throws Exception {
+    try (OneTierDB db = open()) {
+      db.insert(data(Long.MIN_VALUE, -6L, -3L, 0L, 3L, 9L, Long.MAX_VALUE));
+      DataTarget low = ALL.withFilter(new KeyFilter(Op.L, 0L));
+      try (RowStream snapshot = db.query(ALL, null)) {
+        db.delete(low);
+        db.delete(low);
+        assertEquals(Long.MIN_VALUE, snapshot.next().getKey());
+      }
+      Manifest m = new ManifestStore(unit, stage -> {}).open(null);
+      assertEquals(1, m.segments.get(0).tombstones.size());
+      assertEquals(44L, m.segments.get(0).tombstones.get(0).size);
+      db.clearCache();
+      db.delete(
+          ALL.withFilter(
+              new OrFilter(Arrays.asList(new KeyFilter(Op.E, 0L), new KeyFilter(Op.G, 3L)))));
+      db.insert(data(-3L, Long.MAX_VALUE));
+    }
+    try (OneTierDB db = open()) {
+      assertEquals(Arrays.asList(-3L, 3L, Long.MAX_VALUE), keys(db.query(ALL, null)));
+      try (RowStream rows = db.query(ALL, AggregateType.COUNT)) {
+        assertArrayEquals(new Object[] {3L, 3L}, rows.next().getValues());
+      }
+    }
+  }
+
+  @Test
+  public void adjacentRunsKeepShuffledKeysDisjointAndOverwritesOrdered() throws Exception {
+    List<Long> expected = new ArrayList<>();
+    for (long k = 0; k < 64; k++) expected.add(k);
+    List<Long> order = new ArrayList<>(expected);
+    Collections.shuffle(order, new Random(729));
+    try (OneTierDB db = open()) {
+      for (Long k : order) db.insert(data(k));
+    }
+    Manifest m = new ManifestStore(unit, stage -> {}).open(null);
+    m.segments.sort(Comparator.comparingLong(s -> s.first));
+    for (int i = 1; i < m.segments.size(); i++)
+      assertTrue(m.segments.get(i - 1).last < m.segments.get(i).first);
+    try (OneTierDB db = open()) {
+      assertEquals(expected, keys(db.query(ALL, null)));
+      try (RowStream rows = db.query(ALL, AggregateType.COUNT)) {
+        assertArrayEquals(new Object[] {64L, 64L}, rows.next().getValues());
+      }
+    }
+    unit = dir.getRoot().toPath().resolve("iginx_overlap");
+    try (OneTierDB db = open()) {
+      for (long k = 0; k < 48; k++) db.insert(series(k % 3, k));
+    }
+    try (OneTierDB db = open();
+        RowStream rows = db.query(ALL, null)) {
+      for (long k = 0; k < 3; k++) {
+        Row row = rows.next();
+        assertEquals(k, row.getKey());
+        assertEquals(45L + k, row.getValues()[0]);
+      }
+      assertFalse(rows.hasNext());
+    }
+  }
+
+  @Test
+  public void boundedCloseConsolidatesFragmentedMicroBatchesWithoutDroppingPrevious()
+      throws Exception {
+    try (OneTierDB db = open()) {
+      for (long k = 0; k < 8; k++) db.insert(series(k, k));
+    }
+    Manifest m = new ManifestStore(unit, stage -> {}).open(null);
+    assertEquals(1, m.segments.size());
+    assertEquals(8, m.segments.get(0).rows);
+    byte[] encoded = Files.readAllBytes(unit.resolve("MANIFEST.previous"));
+    Manifest old = ManifestStore.JSON.readValue(encoded, 8, encoded.length - 8, Manifest.class);
+    assertEquals(8, old.segments.size());
+    for (String ref : old.files()) assertTrue(Files.isRegularFile(unit.resolve(ref)));
+  }
+
+  @Test
+  public void sparseDeletesCountOnlyFreshCellsAcrossOverlappingRequests() throws Exception {
+    try (OneTierDB db = open()) {
+      db.insert(
+          DataViewGenerator.genRowDataView(
+              Arrays.asList("a", "b"),
+              null,
+              Arrays.asList(DataType.LONG, DataType.LONG),
+              Arrays.asList(1L, 3L, 5L, 7L, 9L, 11L),
+              Arrays.asList(
+                  new Object[] {1L, null},
+                  new Object[] {null, 3L},
+                  new Object[] {5L, 5L},
+                  new Object[] {7L, null},
+                  new Object[] {9L, 9L},
+                  new Object[] {11L, 11L})));
+      DataTarget onlyA =
+          new DataTarget(new KeyFilter(Op.L, 7L), Collections.singletonList("a"), null);
+      db.delete(onlyA);
+      db.clearCache();
+      db.delete(
+          onlyA.withFilter(
+              new AndFilter(Arrays.asList(new KeyFilter(Op.G, 3L), new KeyFilter(Op.L, 9L)))));
+      try (RowStream rows = db.query(ALL, AggregateType.COUNT)) {
+        assertArrayEquals(new Object[] {2L, 4L}, rows.next().getValues());
+      }
+      db.insert(
+          DataViewGenerator.genRowDataView(
+              Collections.singletonList("a"),
+              null,
+              Collections.singletonList(DataType.LONG),
+              Collections.singletonList(5L),
+              Collections.singletonList(new Object[] {55L})));
+    }
+    try (OneTierDB db = open()) {
+      assertEquals(Arrays.asList(3L, 5L, 9L, 11L), keys(db.query(ALL, null)));
+      try (RowStream rows = db.query(at(5), null)) {
+        assertArrayEquals(new Object[] {55L, 5L}, rows.next().getValues());
+      }
+      try (RowStream rows = db.query(ALL, AggregateType.COUNT)) {
+        assertArrayEquals(new Object[] {3L, 4L}, rows.next().getValues());
+      }
+    }
+  }
+
+  @Test
+  public void closeDoesNotFoldIndependentColumnsOrRewriteIdleUnits() throws Exception {
+    try (OneTierDB db = open()) {
+      for (long k = 0; k < 8; k++)
+        db.insert(
+            DataViewGenerator.genRowDataView(
+                Collections.singletonList("v" + k),
+                null,
+                Collections.singletonList(DataType.LONG),
+                Collections.singletonList(k),
+                Collections.singletonList(new Object[] {k})));
+    }
+    Manifest m = new ManifestStore(unit, stage -> {}).open(null);
+    assertEquals(8, m.segments.size());
+    byte[] encoded = Files.readAllBytes(unit.resolve("MANIFEST"));
+    try (OneTierDB db = open()) {
+      assertEquals(8, keys(db.query(ALL, null)).size());
+    }
+    assertArrayEquals(encoded, Files.readAllBytes(unit.resolve("MANIFEST")));
+  }
+
+  @Test(timeout = 120000)
+  public void boundedCloseDrainsMicroBatchesQueuedBehindFirstMerge() throws Exception {
+    CountDownLatch started = new CountDownLatch(1), resume = new CountDownLatch(1);
+    try (OneTierDB db =
+        new OneTierDB(
+            unit,
+            config,
+            stage -> {
+              if (stage == ManifestStore.Stage.WRITE
+                  && Thread.currentThread().getName().equals("FileLsm compaction")) {
+                started.countDown();
+                try {
+                  if (!resume.await(45, TimeUnit.SECONDS))
+                    throw new IOException("Timed out waiting for foreground appends");
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  throw new InterruptedIOException();
+                }
+              }
+            })) {
+      try {
+        for (long k = 0; k < 16; k++) db.insert(series(k, k));
+        assertTrue(started.await(20, TimeUnit.SECONDS));
+        for (long k = 16; k < 64; k++) db.insert(series(k, k));
+      } finally {
+        resume.countDown();
+      }
+    }
+    Manifest m = new ManifestStore(unit, stage -> {}).open(null);
+    assertEquals(1, m.segments.size());
+    try (OneTierDB db = open();
+        RowStream rows = db.query(ALL, null)) {
+      for (long k = 0; k < 64; k++) {
+        Row row = rows.next();
+        assertEquals(k, row.getKey());
+        assertEquals(k, row.getValues()[0]);
+      }
+      assertFalse(rows.hasNext());
+    }
+  }
 }

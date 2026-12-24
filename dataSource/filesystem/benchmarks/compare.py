@@ -102,7 +102,7 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--rows", default=8192, type=int)
     parser.add_argument("--batches", default=16, type=int)
-    parser.add_argument("--order", default="forward", choices=("forward", "reverse"))
+    parser.add_argument("--order", default="forward", choices=("forward", "reverse", "shuffle"))
     parser.add_argument("--rounds", default=5, type=int)
     parser.add_argument("--recovery", action="store_true")
     parser.add_argument("--resources", action="store_true")

@@ -161,7 +161,8 @@ public final class SegmentIO {
     this.format = format;
   }
 
-  public Segment write(long sequence, RowStream rows) throws IOException {
+  public Segment write(ManifestStore destination, long sequence, RowStream rows, long rowBound)
+      throws IOException {
     Segment segment = new Segment();
     try (RowStream input = rows) {
       List<Field> physical = new ArrayList<>();
@@ -169,18 +170,31 @@ public final class SegmentIO {
         segment.columns.add(new Column(field));
         physical.add(new Field("c" + physical.size(), field.getType()));
       }
+      // Single fixed-width runs are common merge inputs. Populate the existing
+      // bounded projection cache from the validated stream, avoiding a second
+      // Parquet decode. A partial, failed or overlapping run is never installed.
+      Projection projection =
+          format == Format.PARQUET
+                  && physical.size() == 1
+                  && physical.get(0).getType() != DataType.BINARY
+                  && rowBound > 0
+                  && rowBound <= PROJECTION_ROWS
+              ? new Projection(new long[(int) rowBound])
+              : null;
       segment.data =
-          store.stage(
+          destination.stage(
               sequence,
               format == Format.ARROW ? "arrow" : "parquet",
               file -> {
                 try {
                   if (format == Format.ARROW) writeArrow(file, physical, input, segment);
-                  else writeParquet(file, physical, input, segment);
+                  else writeParquet(file, physical, input, segment, projection);
                 } catch (PhysicalException e) {
                   throw new IOException(e);
                 }
               });
+      if (projection != null && projection.keys.length == segment.rows)
+        points.put(segment.data.name + ":c0", projection);
       return segment;
     } catch (PhysicalException e) {
       throw new IOException(e);
@@ -201,7 +215,11 @@ public final class SegmentIO {
   }
 
   private static void writeParquet(
-      OutputStream output, List<Field> fields, RowStream input, Segment segment)
+      OutputStream output,
+      List<Field> fields,
+      RowStream input,
+      Segment segment,
+      Projection projection)
       throws IOException, PhysicalException {
     MessageType schema = ProjectUtils.toMessageType(new Header(Field.KEY, fields));
     try (IParquetWriter writer =
@@ -212,7 +230,15 @@ public final class SegmentIO {
             .withRowGroupSize(512 * 1024)
             .withMaxPaddingSize(0)
             .build()) {
-      while (input.hasNext()) writer.write(ProjectUtils.toRecord(record(input, segment)));
+      while (input.hasNext()) {
+        Row row = record(input, segment);
+        if (projection != null && segment.rows <= projection.keys.length) {
+          int index = (int) segment.rows - 1;
+          projection.keys[index] = row.getKey();
+          projection.values[index] = row.getValues()[0];
+        }
+        writer.write(ProjectUtils.toRecord(row));
+      }
     }
   }
 

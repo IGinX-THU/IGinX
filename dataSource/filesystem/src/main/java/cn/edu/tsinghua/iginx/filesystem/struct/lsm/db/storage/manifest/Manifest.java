@@ -35,6 +35,20 @@ public final class Manifest {
   public long sequence;
   public List<Segment> segments = new ArrayList<>();
 
+  // Filled only after publication. Derived state never enters the layout-1 JSON.
+  private transient volatile Map<String, Field> schema;
+
+  public Map<String, Field> schema() {
+    Map<String, Field> result = schema;
+    if (result == null) {
+      Map<String, Field> fields = new TreeMap<>();
+      for (Segment segment : segments)
+        for (Field field : segment.liveFields()) fields.put(field.getFullName(), field);
+      schema = result = Collections.unmodifiableMap(fields);
+    }
+    return result;
+  }
+
   public Manifest() {}
 
   public Manifest(String unit, Format format, long sequence) {

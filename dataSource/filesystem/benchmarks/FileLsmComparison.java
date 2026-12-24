@@ -82,6 +82,7 @@ public class FileLsmComparison {
     boolean base = format.equals("LEGACY");
     Path root = Path.of(args[1]).toAbsolutePath().normalize();
     Files.createDirectories(root);
+    System.out.println("STORE " + Files.getFileStore(root).type());
     var structure =
         (FileStructure)
             Class.forName(PREFIX + (base ? "legacy.parquet.LegacyParquet" : "lsm.FileLsm"))
@@ -95,11 +96,16 @@ public class FileLsmComparison {
     int rounds = Integer.parseInt(args[2]);
     int size = Integer.parseInt(args[3]);
     boolean reverse = args.length > 4 && args[4].equals("reverse");
-    int batches=args.length>5?Integer.parseInt(args[5]):16;
-    if(batches<=0 || size<=0 || size%batches!=0)throw new IllegalArgumentException("Rows must be divisible by batches");
+    int batches = args.length > 5 ? Integer.parseInt(args[5]) : 16;
+    if (batches <= 0 || size <= 0 || size % batches != 0)
+      throw new IllegalArgumentException("Rows must be divisible by batches");
     for (int round = 0; round < rounds; round++) {
       Path unit = root.resolve("iginx_r" + round);
       if (Files.exists(unit)) throw new IllegalStateException("Use a fresh output directory");
+      List<Integer> batchOrder = new ArrayList<>();
+      for (int b = 0; b < batches; b++) batchOrder.add(reverse ? batches - 1 - b : b);
+      if (args.length > 4 && args[4].equals("shuffle"))
+        Collections.shuffle(batchOrder, new Random(729));
       long[] writes = new long[batches], points = new long[64];
       long bytes, writeWall = 0;
       try (Recording recording = new Recording()) {
@@ -109,7 +115,7 @@ public class FileLsmComparison {
         try (Closeable shared = structure.newShared(cfg);
             FileManager writer = structure.newWriter(unit, shared)) {
           for (int b = 0; b < writes.length; b++) {
-            int first = (reverse ? batches - 1 - b : b) * (size / batches);
+            int first = batchOrder.get(b) * (size / batches);
             var view = data(first, size / batches);
             long start = System.nanoTime();
             writer.insert(view);
@@ -162,6 +168,19 @@ public class FileLsmComparison {
                 || rows.hasNext()) throw new AssertionError("Wrong point " + key);
           }
           points[j] = System.nanoTime() - start;
+        }
+        if (args.length > 6 && args[6].equals("smoke")) {
+          long[] timings = new long[3];
+          for (int j = 0; j < timings.length; j++) {
+            start = System.nanoTime();
+            try (RowStream rows = reader.query(ALL, cn.edu.tsinghua.iginx.thrift.AggregateType.COUNT)) {
+              if (!rows.hasNext() || !Long.valueOf(size).equals(rows.next().getValues()[0])
+                  || rows.hasNext()) throw new AssertionError("Incorrect COUNT for " + size);
+            }
+            timings[j] = System.nanoTime() - start;
+          }
+          Arrays.sort(timings);
+          System.out.printf(Locale.ROOT, "COUNT %d,%d%n", round, timings[1]);
         }
       }
       System.out.printf(

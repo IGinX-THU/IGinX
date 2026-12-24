@@ -62,7 +62,9 @@ public final class OneTierDB implements Closeable {
             thread.setDaemon(true);
             return thread;
           });
-  private boolean compacting, closing;
+  private boolean compacting, closing, dirty;
+  private long closeBytes;
+  private int closeRounds;
   private final FileLsmConfig config;
   private final ManifestStore store;
   private final SegmentIO io;
@@ -115,9 +117,8 @@ public final class OneTierDB implements Closeable {
   }
 
   private static Map<String, Field> schema(Manifest manifest, MemTable mem) {
-    Map<String, Field> result = new TreeMap<>();
-    for (Segment segment : manifest.segments)
-      for (Field f : segment.liveFields()) result.put(f.getFullName(), f);
+    if (mem.fields().isEmpty()) return manifest.schema();
+    Map<String, Field> result = new TreeMap<>(manifest.schema());
     for (Field f : mem.fields()) result.put(f.getFullName(), f);
     return result;
   }
@@ -162,6 +163,7 @@ public final class OneTierDB implements Closeable {
           throw new InterruptedIOException("FileLsm commit interrupted");
         Manifest next = transaction.prepare();
         store.publish(committed, next);
+        dirty = true;
         synchronized (snapshots) {
           committed = next;
           memory = retained;
@@ -187,7 +189,12 @@ public final class OneTierDB implements Closeable {
             Manifest next = new Manifest(committed.unit, committed.format, sequence);
             next.segments.addAll(committed.segments);
             if (!frozen.empty())
-              next.segments.add(io.write(sequence, frozen.scan(new ArrayList<>(frozen.fields()))));
+              next.segments.add(
+                  io.write(
+                      store,
+                      sequence,
+                      frozen.scan(new ArrayList<>(frozen.fields())),
+                      frozen.physicalRows()));
             return next;
           },
           new MemTable());
@@ -208,17 +215,37 @@ public final class OneTierDB implements Closeable {
     }
   }
 
-  // Only consecutive generations can be replaced without changing last-write-wins
-  // for overlapping keys. Prefer similarly sized inputs and never rewrite a large
-  // base just because a small batch was appended.
+  // Reordering is safe only when *every* live key range is disjoint. Otherwise
+  // consecutive generations preserve the winner of each independently updated column.
   private Manifest selectInputs() {
     List<Segment> segments = committed.segments;
+    List<Segment> ordered = new ArrayList<>(segments);
+    ordered.sort(Comparator.comparingLong(s -> s.first));
+    Segment prior = null;
+    for (Segment s : ordered) {
+      if (!s.tombstones.isEmpty() || prior != null && prior.last >= s.first)
+        return pick(segments, false);
+      prior = s;
+    }
+    Manifest adjacent = pick(ordered, true);
+    if (adjacent != null) return adjacent;
+    // Sparse workloads may never produce adjacent keys. Bound the wait for a suitable run.
+    if (segments.size() >= BACKLOG / 2 || ordered.equals(segments)) return pick(segments, false);
+    Collections.reverse(ordered);
+    return ordered.equals(segments) ? pick(segments, false) : null;
+  }
+
+  private Manifest pick(List<Segment> segments, boolean adjacent) {
     int best = -1, count = 1;
     long bestCost = Long.MAX_VALUE;
     for (int i = 0; i < segments.size() - 1; i++) {
       long bytes = 0, smallest = Long.MAX_VALUE, largest = 0;
       for (int j = i; j < Math.min(segments.size(), i + FAN_IN); j++) {
         Segment s = segments.get(j);
+        if (adjacent && j > i) {
+          long last = segments.get(j - 1).last;
+          if (last == Long.MAX_VALUE || last + 1 != s.first) break;
+        }
         long size = s.data.size;
         for (Manifest.FileRef delta : s.tombstones) size += delta.size;
         if (size > MERGE_BYTES - bytes) break;
@@ -236,7 +263,8 @@ public final class OneTierDB implements Closeable {
     }
     if (best < 0) return null;
     Manifest batch = new Manifest(committed.unit, committed.format, committed.sequence);
-    batch.segments.addAll(segments.subList(best, best + count));
+    List<Segment> selected = segments.subList(best, best + count);
+    for (Segment s : committed.segments) if (selected.contains(s)) batch.segments.add(s);
     return batch;
   }
 
@@ -253,9 +281,63 @@ public final class OneTierDB implements Closeable {
             || batch.segments.stream()
                 .anyMatch(s -> s.data.size > SMALL_SEGMENT_BYTES || !s.tombstones.isEmpty())))
       return;
+    if (closing) {
+      long cost = 0;
+      for (Segment s : batch.segments) {
+        cost += s.data.size;
+        for (Manifest.FileRef file : s.tombstones) cost += file.size;
+      }
+      if (cost > closeBytes || closeRounds == 0) return;
+      closeRounds--;
+      closeBytes -= cost;
+    }
+    startMerge(batch);
+  }
+
+  // One last bounded pass for fragmented narrow micro-batches. Keep the previous
+  // manifest and all of its inputs. Never compact a whole wide table just to close.
+  private void finishSmallRun() {
+    int n = committed.segments.size();
+    if (config == null || n < 6 || n > FAN_IN || closeRounds == 0) return;
+    Field field = committed.segments.get(0).columns.get(0).field();
+    long bytes = 0, rows = 0;
+    for (Segment s : committed.segments) {
+      if (s.columns.size() != 1
+          || !field.equals(s.columns.get(0).field())
+          || !s.tombstones.isEmpty()
+          || s.data.size > SMALL_SEGMENT_BYTES) return;
+      bytes += s.data.size;
+      rows += s.rows;
+      if (rows > 4096 || bytes > 65536 || bytes > closeBytes) return;
+    }
+    Manifest batch = new Manifest(committed.unit, committed.format, committed.sequence);
+    batch.segments.addAll(committed.segments);
+    startMerge(batch);
+  }
+
+  private void startMerge(Manifest batch) {
     compacting = true;
     store.pin();
     MERGES.execute(() -> compact(batch));
+  }
+
+  // The writer may have appended new generations or replaced an input with a
+  // deletion snapshot. Match in publication order by identity, never by filename.
+  private Manifest replaceInputs(Manifest batch, Segment merged) {
+    int found = 0;
+    Manifest next = new Manifest(committed.unit, committed.format, committed.sequence);
+    for (Segment candidate : committed.segments) {
+      if (found < batch.segments.size() && candidate == batch.segments.get(found)) {
+        if (found++ == 0) next.segments.add(merged);
+      } else {
+        if (found > 0
+            && found < batch.segments.size()
+            && candidate.first <= merged.last
+            && candidate.last >= merged.first) return null;
+        next.segments.add(candidate);
+      }
+    }
+    return found == batch.segments.size() ? next : null;
   }
 
   private void compact(Manifest batch) {
@@ -267,16 +349,13 @@ public final class OneTierDB implements Closeable {
       ScanExecutor rows = new ScanExecutor(fields, fields, null, true, () -> {});
       for (Segment s : batch.segments)
         rows.add(s.first, () -> tombstones.apply(s, s.liveFields(), null, false));
-      Segment merged = new SegmentIO(staging, batch.format).write(batch.sequence, rows);
+      long rowBound = batch.segments.stream().mapToLong(s -> s.rows).sum();
+      Segment merged = io.write(staging, batch.sequence, rows, rowBound);
       synchronized (this) {
         // Deletes replace affected segment objects. A different object (including
         // different tombstones) invalidates this merge. Concurrent appends survive.
-        int start = Collections.indexOfSubList(committed.segments, batch.segments);
-        if (start >= 0) {
-          Manifest next = new Manifest(committed.unit, committed.format, committed.sequence);
-          next.segments.addAll(committed.segments);
-          next.segments.subList(start, start + batch.segments.size()).clear();
-          next.segments.add(start, merged);
+        Manifest next = replaceInputs(batch, merged);
+        if (next != null) {
           try {
             store.publishCompaction(staging, committed, next);
           } catch (IOException | RuntimeException error) {
@@ -457,9 +536,18 @@ public final class OneTierDB implements Closeable {
     while (closing) awaitMerge();
     if (closed) return;
     closing = true;
+    closeBytes = 4L << 20;
+    // Budget one pass per full run of pending inputs, plus the final tiny run.
+    // A fast producer can fill the backlog while the very first merge is still writing.
+    // The byte cap also applies to these passes. Never cancel a merge already started.
+    closeRounds = 1 + Math.min(BACKLOG, committed.segments.size() + 1) / (FAN_IN - 1);
     try {
       flush();
       while (compacting) awaitMerge();
+      if (dirty) {
+        finishSmallRun();
+        while (compacting) awaitMerge();
+      }
       if (timer != null) timer.shutdown();
       synchronized (snapshots) {
         closed = true;

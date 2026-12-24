@@ -22,14 +22,19 @@ package cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsmConfig.Format;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.Manifest.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import java.io.*;
 import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.CRC32;
 import java.util.zip.CheckedOutputStream;
 import org.slf4j.LoggerFactory;
@@ -59,7 +64,16 @@ public final class ManifestStore {
 
   private final Faults faults;
   private final Set<String> garbage = new HashSet<>();
-  private int readers;
+  // A stream may outlive its writer. Keep pins shared across reopen within this JVM.
+  private static final Cache<Path, AtomicInteger> PINS = Caffeine.newBuilder().weakValues().build();
+  private AtomicInteger readers = new AtomicInteger();
+  private final Set<String> liveDirectories = new HashSet<>();
+  private Manifest recover;
+  private Path unitPath;
+  private static volatile boolean defaultStreamUnsupported;
+  private static final java.util.regex.Pattern DIRECT =
+      java.util.regex.Pattern.compile(
+          "d1-[a-f0-9]{12}4[a-f0-9]{3}[89ab][a-f0-9]{15}\\.(parquet|arrow|tombstone)");
   private FileChannel writer;
   private final Set<String> staged = new HashSet<>();
   private boolean publishing;
@@ -139,7 +153,9 @@ public final class ManifestStore {
 
   /** Independent staging list for output produced while foreground commits proceed. */
   public ManifestStore compactionStage() {
-    return new ManifestStore(root, faults);
+    ManifestStore stage = new ManifestStore(root, faults);
+    stage.unitPath = unitPath;
+    return stage;
   }
 
   /**
@@ -157,10 +173,14 @@ public final class ManifestStore {
     return path(ref, root.toRealPath());
   }
 
-  private Path path(FileRef ref, Path realRoot) throws IOException {
+  private Path resolve(FileRef ref) throws IOException {
     if (ref == null || ref.name == null || !SEGMENT_PATH.matcher(ref.name).matches())
       throw new IOException("Invalid segment path in " + root);
-    Path path = root.resolve(ref.name);
+    return root.resolve(ref.name);
+  }
+
+  private Path path(FileRef ref, Path realRoot) throws IOException {
+    Path path = resolve(ref);
     BasicFileAttributes attributes =
         Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
     if (!attributes.isRegularFile()
@@ -248,6 +268,8 @@ public final class ManifestStore {
       writeAtomic(LAYOUT, MAGIC, false);
       Manifest empty = new Manifest(root.getFileName().toString(), expected, 0);
       writeAtomic(CURRENT, encode(empty), false);
+      unitPath = root.toRealPath();
+      readers = PINS.get(unitPath, key -> new AtomicInteger());
       return empty;
     }
     if (!Arrays.equals(readMetadata(LAYOUT), MAGIC))
@@ -261,24 +283,28 @@ public final class ManifestStore {
             "Cannot change fileFormat from " + manifest.format + " to " + expected + " in " + root);
       // Reuse only within this open. Even equal-size replacements must pass the full CRC.
       Path realRoot = root.toRealPath();
-      byte[] buffer = new byte[65536];
+      unitPath = realRoot;
+      readers = PINS.get(realRoot, key -> new AtomicInteger());
+      List<FileRef> refs = new ArrayList<>();
       for (Segment segment : manifest.segments) {
         if (segment.rows <= 0
             || segment.first > segment.last
             || segment.columns.isEmpty()
             || !segment.data.name.endsWith(manifest.format == Format.ARROW ? ".arrow" : ".parquet"))
           throw new IOException("Malformed FileLsm segment in " + root);
-        verify(segment.data, realRoot, buffer);
+        refs.add(segment.data);
         for (Column c : segment.columns) {
           if (c.count < 0 || c.count > segment.rows || c.tags == null)
             throw new IOException("Invalid column metadata in " + root);
           c.field();
         }
-        for (FileRef ref : segment.tombstones) verify(ref, realRoot, buffer);
+        refs.addAll(segment.tombstones);
       }
+      verifyFiles(refs, realRoot);
       if (expected != null && Files.exists(root.resolve(PREVIOUS)))
         previous = decode(readMetadata(PREVIOUS));
       if (expected == null) mountedManifest = encoded;
+      else recover = manifest;
       return manifest;
     } catch (IOException | RuntimeException e) {
       throw new IOException("Cannot open FileLsm unit " + root + ": " + e.getMessage(), e);
@@ -311,17 +337,129 @@ public final class ManifestStore {
     return JSON.readValue(bytes, 8, bytes.length - 8, Manifest.class);
   }
 
-  private static long checksum(Path file, byte[] buffer) throws IOException {
+  private static long checksum(InputStream stream, byte[] buffer) throws IOException {
     CRC32 crc = new CRC32();
-    try (InputStream in = Files.newInputStream(file)) {
+    try (InputStream in = stream) {
       int n;
       while ((n = in.read(buffer)) != -1) {
         if (Thread.currentThread().isInterrupted())
-          throw new InterruptedIOException("Interrupted while checking " + file);
+          throw new InterruptedIOException("Interrupted while checking FileLsm data");
         crc.update(buffer, 0, n);
       }
     }
     return crc.getValue();
+  }
+
+  // Read-only opens keep their per-file permission checks in the calling context. A writer
+  // can anchor a shared table to a handle on providers with secure relative operations.
+  private void verifyFiles(List<FileRef> refs, Path realRoot) throws IOException {
+    if (refs.isEmpty()) return;
+    boolean defaultFs = realRoot.getFileSystem() == FileSystems.getDefault();
+    if (readAccess == null && refs.size() > 1 && !(defaultFs && defaultStreamUnsupported)) {
+      Path table = resolve(refs.get(0)).getParent();
+      boolean same = true;
+      for (FileRef ref : refs)
+        if (!resolve(ref).getParent().equals(table)) {
+          same = false;
+          break;
+        }
+      if (same) {
+        try (DirectoryStream<Path> base = Files.newDirectoryStream(realRoot)) {
+          if (base instanceof SecureDirectoryStream) {
+            try (SecureDirectoryStream<Path> files =
+                ((SecureDirectoryStream<Path>) base)
+                    .newDirectoryStream(table.getFileName(), LinkOption.NOFOLLOW_LINKS)) {
+              verifyAll(refs, realRoot, files);
+              return;
+            }
+          }
+          if (defaultFs) defaultStreamUnsupported = true;
+        }
+      }
+    }
+    verifyAll(refs, realRoot, null);
+  }
+
+  private static final Executor CHECKS =
+      new ThreadPoolExecutor(
+          0,
+          4,
+          30,
+          TimeUnit.SECONDS,
+          new SynchronousQueue<>(),
+          r -> {
+            Thread thread = new Thread(r, "FileLsm verification");
+            thread.setDaemon(true);
+            return thread;
+          },
+          new ThreadPoolExecutor.CallerRunsPolicy());
+
+  private void verifyAll(List<FileRef> refs, Path realRoot, SecureDirectoryStream<Path> files)
+      throws IOException {
+    int lanes =
+        readAccess == null && refs.size() >= 4
+            ? Math.min(Math.min(4, refs.size() / 2), Runtime.getRuntime().availableProcessors())
+            : 1;
+    if (lanes == 1) {
+      verifyLane(refs, realRoot, files, 0, 1);
+      return;
+    }
+    // No queued work. When all workers are busy the opener checks its own files.
+    // Always join every lane before closing the shared handle or releasing the writer lock.
+    List<CompletableFuture<Void>> checks = new ArrayList<>();
+    try {
+      for (int i = 1; i < lanes; i++) {
+        int lane = i;
+        checks.add(
+            CompletableFuture.runAsync(
+                () -> {
+                  try {
+                    verifyLane(refs, realRoot, files, lane, lanes);
+                  } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                  }
+                },
+                CHECKS));
+      }
+      verifyLane(refs, realRoot, files, 0, lanes);
+    } finally {
+      try {
+        CompletableFuture.allOf(checks.toArray(new CompletableFuture<?>[0])).join();
+      } catch (CompletionException e) {
+        throw new IOException("Cannot verify FileLsm files at " + root, e.getCause());
+      }
+    }
+    if (Thread.currentThread().isInterrupted())
+      throw new InterruptedIOException("Open interrupted");
+  }
+
+  private void verifyLane(
+      List<FileRef> refs, Path realRoot, SecureDirectoryStream<Path> files, int start, int stride)
+      throws IOException {
+    byte[] buffer = new byte[65536];
+    for (int index = start; index < refs.size(); index += stride) {
+      FileRef ref = refs.get(index);
+      if (files == null) {
+        verify(ref, realRoot, buffer);
+        continue;
+      }
+      Path leaf = resolve(ref).getFileName();
+      BasicFileAttributes attributes =
+          files
+              .getFileAttributeView(leaf, BasicFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
+              .readAttributes();
+      if (!attributes.isRegularFile() || attributes.size() != ref.size)
+        throw new IOException("Missing or incomplete FileLsm segment " + ref.name);
+      try (java.nio.channels.SeekableByteChannel channel =
+          files.newByteChannel(
+              leaf,
+              new HashSet<OpenOption>(
+                  Arrays.asList(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)))) {
+        if (channel.size() != ref.size
+            || checksum(Channels.newInputStream(channel), buffer) != ref.checksum)
+          throw new IOException("FileLsm checksum mismatch: " + ref.name);
+      }
+    }
   }
 
   public Path verify(FileRef ref) throws IOException {
@@ -330,12 +468,13 @@ public final class ManifestStore {
 
   private Path verify(FileRef ref, Path realRoot, byte[] buffer) throws IOException {
     Path file = path(ref, realRoot);
-    if (checksum(file, buffer) != ref.checksum)
+    if (checksum(Files.newInputStream(file), buffer) != ref.checksum)
       throw new IOException("FileLsm checksum mismatch: " + file);
     return file;
   }
 
   public FileRef stage(long sequence, String suffix, Writer writer) throws IOException {
+    recoverUnpublished();
     // Share a table directory across a bounded run of commits. UUIDs remain unique across
     // retries, compaction and concurrent staging. Old per-sequence paths remain valid.
     long bucket = sequence - (sequence - 1) % 256;
@@ -345,17 +484,19 @@ public final class ManifestStore {
       if (Files.isSymbolicLink(dir)) throw new IOException("Refusing linked table " + dir);
       Files.createDirectories(dir);
     }
-    String name = table + "/" + UUID.randomUUID() + "." + suffix;
-    Path temp = dir.resolve("segment-" + UUID.randomUUID() + ".tmp");
+    // Reserve a recognizable subset of the layout-1 filename grammar for crash recovery.
+    // Only MANIFEST can make this exclusive, immutable file visible to a reader.
+    String name = table + "/d1-" + UUID.randomUUID().toString().replace("-", "") + "." + suffix;
+    Path outputPath = root.resolve(name);
     boolean created = false;
     try {
       FileRef ref;
-      try (FileChannel channel = openStaged(temp)) {
+      try (FileChannel channel = openStaged(outputPath)) {
         created = true;
         faults.check(Stage.WRITE);
         CRC32 crc = new CRC32();
         // Format writers may close their stream. The store alone owns the descriptor
-        // and must still sync it before the rename, even when a writer calls close.
+        // and must still sync it before publication, even when a writer calls close.
         OutputStream output =
             new BufferedOutputStream(
                 new CheckedOutputStream(Channels.newOutputStream(channel), crc), 32768) {
@@ -371,14 +512,14 @@ public final class ManifestStore {
         ref = new FileRef(name, channel.position(), crc.getValue());
       }
       if (ref.size == 0) throw new IOException("Empty segment " + name);
+      // Preserve the legacy failure point between file sync and registering the new ref.
       faults.check(Stage.RENAME);
-      Files.move(temp, root.resolve(name), StandardCopyOption.ATOMIC_MOVE);
       created = false;
       staged.add(name);
       forceDirectory(dir);
       return ref;
     } finally {
-      if (created) Files.deleteIfExists(temp);
+      if (created) Files.deleteIfExists(outputPath);
     }
   }
 
@@ -456,46 +597,110 @@ public final class ManifestStore {
   }
 
   public void publish(Manifest old, Manifest next) throws IOException {
+    recoverUnpublished();
     preserveCurrent(old);
     writeAtomic(CURRENT, encode(next), true);
     synchronized (this) {
       publishing = false;
       staged.clear();
       if (previous != null) garbage.addAll(previous.files());
-      garbage.removeAll(old.files());
-      garbage.removeAll(next.files());
+      liveDirectories.clear();
+      retain(old);
+      retain(next);
       previous = old;
       collect();
     }
   }
 
   public synchronized void pin() {
-    readers++;
+    readers.incrementAndGet();
   }
 
   public synchronized void release() {
-    readers--;
+    readers.decrementAndGet();
     collect();
   }
 
+  private void retain(Manifest manifest) {
+    for (String name : manifest.files()) {
+      garbage.remove(name);
+      liveDirectories.add(name.substring(0, name.indexOf('/')));
+    }
+  }
+
+  // Only the locked writer may reconcile its own files, before the first mutation of
+  // an existing unit. No foreground or background staging can have started yet.
+  private void recoverUnpublished() throws IOException {
+    if (recover == null || writer == null || !writer.isOpen()) return;
+    Manifest current = recover;
+    recover = null;
+    if (readers.get() != 0) return;
+    Set<String> keep = current.files();
+    if (previous != null) keep.addAll(previous.files());
+    Set<String> stale = new HashSet<>();
+    // Bound recovery work per open. A skipped orphan is harmless and never visible.
+    int remaining = 4096;
+    try (DirectoryStream<Path> tables = Files.newDirectoryStream(root, "table*")) {
+      scan:
+      for (Path table : tables) {
+        if (--remaining < 0) break;
+        String prefix = table.getFileName().toString();
+        if (!prefix.matches("table[0-9]{19}")
+            || !Files.isDirectory(table, LinkOption.NOFOLLOW_LINKS)
+            || !table.toRealPath().equals(unitPath.resolve(prefix))) continue;
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(table, "d1-*")) {
+          for (Path file : files) {
+            if (--remaining < 0) break scan;
+            String leaf = file.getFileName().toString();
+            String name = prefix + "/" + leaf;
+            if (DIRECT.matcher(leaf).matches()
+                && !keep.contains(name)
+                && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) stale.add(name);
+          }
+        }
+      }
+    } catch (IOException | DirectoryIteratorException e) {
+      LoggerFactory.getLogger(ManifestStore.class)
+          .warn("Could not enumerate unreferenced files at {}", root, e);
+    }
+    synchronized (this) {
+      garbage.addAll(stale);
+    }
+  }
+
   private void collect() {
-    if (readers != 0) return;
+    if (readers.get() != 0 || garbage.isEmpty()) return;
+    Set<Path> checked = new HashSet<>();
+    Set<Path> directories = new HashSet<>();
     garbage.removeIf(
         name -> {
           try {
             if (!SEGMENT_PATH.matcher(name).matches()) return false;
             Path file = root.resolve(name);
-            if (Files.isSymbolicLink(file.getParent())) return false;
-            Files.deleteIfExists(file);
-            try {
-              Files.deleteIfExists(file.getParent());
-            } catch (DirectoryNotEmptyException ignored) {
+            Path dir = file.getParent();
+            if (!checked.contains(dir)) {
+              if (unitPath == null
+                  || Files.isSymbolicLink(dir)
+                  || !dir.toRealPath().equals(unitPath.resolve(dir.getFileName()))) return false;
+              checked.add(dir);
             }
+            Files.deleteIfExists(file);
+            if (!liveDirectories.contains(dir.getFileName().toString())) directories.add(dir);
             return true;
           } catch (IOException e) {
             LoggerFactory.getLogger(ManifestStore.class).warn("Cannot collect {}", name, e);
             return false;
           }
         });
+    for (Path dir : directories) {
+      try {
+        Files.deleteIfExists(dir);
+      } catch (DirectoryNotEmptyException ignored) {
+        // Another staged file can share this bucket.
+      } catch (IOException e) {
+        LoggerFactory.getLogger(ManifestStore.class)
+            .debug("Could not remove empty directory {}", dir, e);
+      }
+    }
   }
 }

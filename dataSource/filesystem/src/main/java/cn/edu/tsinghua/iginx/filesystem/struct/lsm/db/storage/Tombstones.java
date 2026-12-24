@@ -162,7 +162,16 @@ public final class Tombstones {
       Map<Integer, RangeSet<Long>> delta,
       Segment result) {
     if (!ranges.contains(key) || (hidden.containsKey(id) && hidden.get(id).contains(key))) return;
-    add(delta, id, key, key);
+    // A gap in this immutable segment cannot acquire a new cell. Store the requested
+    // interval once, clipped to this segment, but count only actual, newly hidden cells.
+    RangeSet<Long> changes = delta.computeIfAbsent(id, ignored -> TreeRangeSet.create());
+    if (!changes.contains(key)) {
+      changes.add(
+          ranges
+              .rangeContaining(key)
+              .intersection(Range.closed(result.first, result.last))
+              .canonical(DiscreteDomain.longs()));
+    }
     result.columns.get(id).count--;
   }
 
@@ -186,6 +195,58 @@ public final class Tombstones {
     // Small segments retain compact per-column positions across repeated deletes.
     // Build all missing projections together with one sequential pass.
     Map<Integer, RangeSet<Long>> hidden = load(old);
+    if (hidden.isEmpty()
+        && ids.size() > 1
+        && ranges.asRanges().size() == 1
+        && ids.stream().allMatch(id -> old.columns.get(id).count == old.rows)) {
+      // All affected columns have the same non-null positions. Read at most one projection.
+      Range<Long> hit =
+          ranges
+              .span()
+              .intersection(Range.closed(old.first, old.last))
+              .canonical(DiscreteDomain.longs());
+      long removed = denseCount(old, fields.get(0), hit);
+      if (removed == 0) return old;
+      for (int id : ids) {
+        result.columns.get(id).count -= removed;
+        delta.put(id, ImmutableRangeSet.of(hit));
+      }
+    } else {
+      markSparse(old, ranges, ids, fields, hidden, delta, result);
+    }
+    if (delta.isEmpty()) return old;
+    if (result.liveFields().isEmpty()) return null;
+    return append(old, result, version, hidden, delta);
+  }
+
+  private long denseCount(Segment old, Field field, Range<Long> hit) throws IOException {
+    if (hit.isEmpty()) return 0;
+    if (old.last - old.first == old.rows - 1) {
+      long end = hit.hasUpperBound() ? hit.upperEndpoint() - 1 : Long.MAX_VALUE;
+      return end - hit.lowerEndpoint() + 1;
+    }
+    long removed = 0;
+    try (RowStream rows = io.read(old, Collections.singletonList(field), null, false)) {
+      while (rows.hasNext()) {
+        if (Thread.currentThread().isInterrupted())
+          throw new InterruptedIOException("Delete interrupted");
+        if (hit.contains(rows.next().getKey())) removed++;
+      }
+    } catch (PhysicalException e) {
+      throw new IOException(e);
+    }
+    return removed;
+  }
+
+  private void markSparse(
+      Segment old,
+      RangeSet<Long> ranges,
+      List<Integer> ids,
+      List<Field> fields,
+      Map<Integer, RangeSet<Long>> hidden,
+      Map<Integer, RangeSet<Long>> delta,
+      Segment result)
+      throws IOException {
     boolean cacheKeys =
         old.rows <= Math.max(4096, (16L << 20) / 8 / Long.BYTES)
             && old.rows * ids.size() <= (16L << 20) / Long.BYTES;
@@ -233,8 +294,15 @@ public final class Tombstones {
           keyCache.put(old.data.name + ":" + id, Arrays.copyOf(positions.get(id), counts[j]));
         }
     }
-    if (delta.isEmpty()) return old;
-    if (result.liveFields().isEmpty()) return null;
+  }
+
+  private Segment append(
+      Segment old,
+      Segment result,
+      long version,
+      Map<Integer, RangeSet<Long>> hidden,
+      Map<Integer, RangeSet<Long>> delta)
+      throws IOException {
     long appended = old.tombstones.stream().skip(1).mapToLong(f -> f.size).sum();
     long bytes = 4 + 20L * delta.values().stream().mapToInt(v -> v.asRanges().size()).sum();
     Map<Integer, RangeSet<Long>> combined = new HashMap<>(hidden);

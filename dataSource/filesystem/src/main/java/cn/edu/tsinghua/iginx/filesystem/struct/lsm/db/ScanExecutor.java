@@ -88,6 +88,9 @@ public final class ScanExecutor implements RowStream {
   private final int[] outputIndexes;
   private final Runnable release;
   private final boolean dropEmpty;
+  // Once a sorted source leads the next pending range, keep consuming it without
+  // polling and reinserting it for each row. Equal keys still use the source-order heap.
+  private Source leading;
   private Row next;
   private int sequence;
   private boolean closed;
@@ -104,6 +107,10 @@ public final class ScanExecutor implements RowStream {
   }
 
   public void add(long first, Opener opener) {
+    if (leading != null) {
+      heap.add(leading);
+      leading = null;
+    }
     Source s = new Source();
     s.first = first;
     s.order = sequence++;
@@ -114,15 +121,27 @@ public final class ScanExecutor implements RowStream {
   private void advance(Source s) throws PhysicalException {
     if (s.rows.hasNext()) {
       s.current = s.rows.next();
-      heap.add(s);
+      if (heap.isEmpty() || s.key() < heap.peek().key()) leading = s;
+      else heap.add(s);
     } else {
       s.rows.close();
       active.remove(s.rows);
     }
   }
 
+  private Source first() {
+    return leading == null ? heap.peek() : leading;
+  }
+
+  private Source take() {
+    if (leading == null) return heap.remove();
+    Source s = leading;
+    leading = null;
+    return s;
+  }
+
   private void openPending() throws PhysicalException, IOException {
-    while (!heap.isEmpty() && heap.peek().current == null) {
+    while (leading == null && !heap.isEmpty() && heap.peek().current == null) {
       Source s = heap.remove();
       s.rows = s.opener.open();
       active.add(s.rows);
@@ -143,19 +162,19 @@ public final class ScanExecutor implements RowStream {
   }
 
   private Row fetch() throws IOException, PhysicalException {
-    while (!heap.isEmpty()) {
+    while (first() != null) {
       if (Thread.currentThread().isInterrupted()) throw new IOException("FileLsm scan interrupted");
       openPending();
-      if (heap.isEmpty()) break;
-      long key = heap.peek().key();
+      if (first() == null) break;
+      long key = first().key();
       Object[] values = null;
       boolean borrowed = false;
-      while (!heap.isEmpty() && heap.peek().key() == key) {
-        if (heap.peek().current == null) {
+      while (first() != null && first().key() == key) {
+        if (first().current == null) {
           openPending();
           continue;
         }
-        Source s = heap.remove();
+        Source s = take();
         Object[] cells = s.current.getValues();
         if (values == null && s.identity) {
           // A single aligned source already has the requested layout. Never write through it.
@@ -217,6 +236,7 @@ public final class ScanExecutor implements RowStream {
     if (closed) return;
     closed = true;
     heap.clear();
+    leading = null;
     next = null;
     try {
       RowStreams.close(active);
