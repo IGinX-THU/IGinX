@@ -108,7 +108,7 @@ public class ExprUtils {
     if (index == -1) {
       return calculateFuncExprNative(row, funcExpr);
     }
-    return new Value(row.getValues()[index]);
+    return new Value(row.getType(index), row.getValues()[index]);
   }
 
   private static Value calculateFuncExprNative(Row row, FuncExpression funcExpr)
@@ -116,7 +116,8 @@ public class ExprUtils {
     initFunctionManager();
     Function function = functionManager.getFunction(funcExpr.getFuncName());
     if (!function.getMappingType().equals(MappingType.RowMapping)) {
-      throw new InvalidOperatorParameterException("only row mapping function can be used in expr");
+      throw new InvalidOperatorParameterException(
+          "only row mapping function can be used in expr: " + funcExpr.getColumnName());
     }
     RowMappingFunction rowMappingFunction = (RowMappingFunction) function;
     FunctionParams params =
@@ -131,7 +132,7 @@ public class ExprUtils {
     int retValueSize = ret.getValues().length;
     if (retValueSize != 1) {
       throw new InvalidOperatorParameterException(
-          "the func in the expr can only have one return value");
+          "the func in the expr can only have one return value: " + funcExpr.getColumnName());
     }
     return ret.getAsValue(0);
   }
@@ -148,7 +149,7 @@ public class ExprUtils {
     Operator operator = unaryExpr.getOperator();
 
     Value value = calculateExpr(row, expr);
-    if (operator.equals(Operator.PLUS)) { // positive
+    if (operator.equals(Operator.PLUS) || value.isNull()) { // positive or NULL
       return value;
     }
 

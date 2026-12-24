@@ -60,6 +60,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -887,17 +888,27 @@ public class RowUtils {
       ForkJoinPool pool = null;
       try {
         pool = poolQueue.take();
-        return rows.parallelStream()
-            .filter(
-                row -> {
-                  try {
-                    return FilterUtils.validate(filter, row);
-                  } catch (PhysicalException e) {
-                    LOGGER.error("execute parallel filter error, cause by: ", e);
-                    return false;
-                  }
-                })
-            .collect(Collectors.toList());
+        // lambda中不能抛出受检异常，因此记下第一个异常，过滤结束后再抛出
+        AtomicReference<PhysicalException> error = new AtomicReference<>();
+        List<Row> result =
+            rows.parallelStream()
+                .filter(
+                    row -> {
+                      if (error.get() != null) {
+                        return false;
+                      }
+                      try {
+                        return FilterUtils.validate(filter, row);
+                      } catch (PhysicalException e) {
+                        error.compareAndSet(null, e);
+                        return false;
+                      }
+                    })
+                .collect(Collectors.toList());
+        if (error.get() != null) {
+          throw error.get();
+        }
+        return result;
       } catch (InterruptedException e) {
         throw new PhysicalException("parallel filter failed");
       } finally {
@@ -906,17 +917,13 @@ public class RowUtils {
         }
       }
     } else {
-      return rows.stream()
-          .filter(
-              row -> {
-                try {
-                  return FilterUtils.validate(filter, row);
-                } catch (PhysicalException e) {
-                  LOGGER.error("execute sequence filter error, cause by: ", e);
-                  return false;
-                }
-              })
-          .collect(Collectors.toList());
+      List<Row> result = new ArrayList<>();
+      for (Row row : rows) {
+        if (FilterUtils.validate(filter, row)) {
+          result.add(row);
+        }
+      }
+      return result;
     }
   }
 
