@@ -1,6 +1,8 @@
 name: FileLsm acceptance
 on:
     pull_request:
+        # Like tests.yml: a push to an open PR does not rerun the suite, reopen the PR instead.
+        types: [opened, reopened]
         paths:
             - ".github/workflows/file-lsm.yml"
             - ".github/scripts/dataSources/startup/filesystem.sh"
