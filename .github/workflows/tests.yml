@@ -22,6 +22,7 @@ jobs:
             required: ${{ steps.plan.outputs.required }}
             metadata: ${{ steps.plan.outputs.metadata }}
             verify_stack: ${{ steps.plan.outputs.verify_stack }}
+            file_lsm: ${{ steps.plan.outputs.file_lsm }}
         steps:
             - uses: actions/checkout@v5
               with:
@@ -252,6 +253,118 @@ jobs:
         needs: test-plan
         if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/restart-test.yml
+    # FileLsm acceptance. test-plan selects these jobs when the PR changes the filesystem
+    # engine, its startup script or its expansion tests.
+    file-lsm-smoke:
+        name: FileLsm on ${{ matrix.os }}
+        needs: test-plan
+        if: needs.test-plan.outputs.file_lsm == 'true'
+        runs-on: ${{ matrix.os }}
+        timeout-minutes: 35
+        strategy:
+            fail-fast: false
+            matrix:
+                os: [ubuntu-latest, macos-latest, windows-latest]
+        steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * 35))" >> "$GITHUB_ENV"
+            - uses: actions/checkout@v5
+            - uses: actions/setup-python@v5
+              with:
+                  python-version: "3.11"
+            - uses: actions/setup-java@v5
+              with:
+                  java-version: 8
+                  # Temurin has no JDK 8 for the arm64 macOS runner. Same choice as actions/dependence.
+                  distribution: ${{ runner.os == 'macOS' && 'liberica' || 'temurin' }}
+                  cache: maven
+            - name: Verify both file formats and prepare the benchmark classpath
+              shell: bash
+              run: |
+                  python .github/scripts/test/run_bounded.py --timeout 1400 --label filesystem-storage --retry-downloads 2 -- mvn -B -ntp -P-format -pl dependency,dataSource/filesystem -am test -Dtest=FileLsmTest -DfailIfNoTests=false -Dmaven.test.failure.ignore=false -Duser.timezone=Asia/Shanghai dependency:build-classpath -Dmdep.outputFile=target/lab.classpath
+                  python .github/scripts/test/assert_test_reports.py "dataSource/filesystem/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsmTest.xml:48"
+            - uses: actions/setup-java@v5
+              with:
+                  java-version: 21
+                  distribution: temurin
+            - name: Compare synchronous FileLsm and LegacyParquet on the same filesystem
+              run: python dataSource/filesystem/benchmarks/smoke.py target/file-lsm-smoke
+            - uses: actions/upload-artifact@v4
+              if: always()
+              with:
+                  name: file-lsm-${{ matrix.os }}
+                  path: |
+                      target/file-lsm-smoke/*.csv
+                      target/file-lsm-smoke/*.log
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()
+    file-lsm-history:
+        needs: test-plan
+        if: needs.test-plan.outputs.file_lsm == 'true'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 30
+        steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * 30))" >> "$GITHUB_ENV"
+            - uses: actions/checkout@v5
+            - uses: actions/setup-java@v5
+              with:
+                  java-version: 8
+                  distribution: temurin
+                  cache: maven
+            - name: Verify crash recovery and SQL remounts in separate JVMs
+              run: |
+                  python .github/scripts/test/run_bounded.py --timeout 1400 --label filesystem-remount --retry-downloads 2 -- mvn -B -P-format -pl dependency,dataSource/filesystem -am test -Dtest=FileLsmHistoryIT,FsEngineAuthIT,FileLsmLinksIT,FileLsmReliabilityTest,ExternalFixturesTest -DfailIfNoTests=false -Dmaven.test.failure.ignore=false -Duser.timezone=Asia/Shanghai
+                  fs=dataSource/filesystem/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.filesystem
+                  python .github/scripts/test/assert_test_reports.py "$fs.security.FileLsmHistoryIT.xml:5" "$fs.security.FsEngineAuthIT.xml:2" "$fs.struct.lsm.FileLsmLinksIT.xml:1" "$fs.struct.lsm.FileLsmReliabilityTest.xml:16" "$fs.format.ExternalFixturesTest.xml:4"
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()
+    # db-ce already runs SQLSessionIT on the DEFAULT history layout, so only the explicit
+    # layouts are added here.
+    file-lsm-expansion:
+        needs: test-plan
+        if: needs.test-plan.outputs.file_lsm == 'true'
+        strategy:
+            fail-fast: false
+            matrix:
+                history: [PARQUET, ARROW, MIXED]
+        uses: ./.github/workflows/DB-CE.yml
+        with:
+            db-matrix: '["FileSystem"]'
+            metadata-matrix: '["zookeeper"]'
+            os-matrix: '["ubuntu-latest", "macos-latest", "windows-latest"]'
+            test-way-matrix: '["oriHasDataExpHasData"]'
+            filesystem-history: ${{ matrix.history }}
+            functest: "SQLSessionIT"
+    # BinaryMixedIT includes destructive DELETE statements. Run it on two writable
+    # nodes so the expected read-only rejection cannot mask the result.
+    file-lsm-binary:
+        needs: test-plan
+        if: needs.test-plan.outputs.file_lsm == 'true'
+        strategy:
+            fail-fast: false
+            matrix:
+                format: [PARQUET, ARROW]
+        uses: ./.github/workflows/DB-CE.yml
+        with:
+            db-matrix: '["FileSystem"]'
+            metadata-matrix: '["zookeeper"]'
+            os-matrix: '["ubuntu-latest"]'
+            test-way-matrix: '["oriNoDataExpNoData"]'
+            filesystem-history: ${{ matrix.format }}
+            functest: "BinaryMixedIT"
+    # security-test uses the new default structure. Keep an explicit legacy control here.
+    # The existing suites in security mode do not depend on the structure and already run
+    # in security-test, so they are not repeated.
+    file-lsm-security:
+        needs: test-plan
+        if: needs.test-plan.outputs.file_lsm == 'true'
+        uses: ./.github/workflows/security-test.yml
+        with:
+            filesystem-structure: LegacyParquet
+            full-regression: false
     analyze-required-test-check:
         if: ${{ !cancelled() }}
         needs:
@@ -284,6 +397,11 @@ jobs:
             - tpc-h-test
             - cluster-test
             - restart-test
+            - file-lsm-smoke
+            - file-lsm-history
+            - file-lsm-expansion
+            - file-lsm-binary
+            - file-lsm-security
         runs-on: ubuntu-24.04
         steps:
             - uses: actions/checkout@v5

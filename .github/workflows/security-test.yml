@@ -13,8 +13,10 @@ on:
                 default: true
     workflow_dispatch:
 
+# tests.yml calls this workflow once per filesystem structure in the same run. Keep the two
+# calls in separate concurrency groups and give their artifacts different names.
 concurrency:
-    group: security-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+    group: security-${{ github.workflow }}-${{ inputs.filesystem-structure || 'default' }}-${{ github.event.pull_request.number || github.ref }}
     cancel-in-progress: true
 
 jobs:
@@ -81,7 +83,7 @@ jobs:
               if: always()
               uses: actions/upload-artifact@v4
               with:
-                  name: security-${{ matrix.os }}-${{ matrix.group }}
+                  name: security-${{ matrix.os }}-${{ matrix.group }}${{ inputs.filesystem-structure && format('-{0}', inputs.filesystem-structure) || '' }}
                   path: target/ci-artifacts/evidence.zip
     etcd:
         env:
@@ -114,7 +116,7 @@ jobs:
             - uses: actions/upload-artifact@v4
               if: always()
               with:
-                  name: security-etcd
+                  name: security-etcd${{ inputs.filesystem-structure && format('-{0}', inputs.filesystem-structure) || '' }}
                   path: target/ci-artifacts/evidence.zip
     baseline:
         needs: scope
@@ -156,7 +158,7 @@ jobs:
             - uses: actions/upload-artifact@v4
               if: always()
               with:
-                  name: security-baseline
+                  name: security-baseline${{ inputs.filesystem-structure && format('-{0}', inputs.filesystem-structure) || '' }}
                   path: target/ci-artifacts/evidence.zip
     existing-metadata-jupiter:
         needs: scope
@@ -191,7 +193,7 @@ jobs:
             - uses: actions/upload-artifact@v4
               if: always()
               with:
-                  name: security-metadata-jupiter
+                  name: security-metadata-jupiter${{ inputs.filesystem-structure && format('-{0}', inputs.filesystem-structure) || '' }}
                   path: target/ci-artifacts/evidence.zip
             - uses: ./.github/actions/testDiagnostics
               if: failure() || cancelled()
@@ -218,7 +220,7 @@ jobs:
             - uses: actions/upload-artifact@v4
               if: always()
               with:
-                  name: security-filesystem-jupiter
+                  name: security-filesystem-jupiter${{ inputs.filesystem-structure && format('-{0}', inputs.filesystem-structure) || '' }}
                   path: target/ci-artifacts/evidence.zip
     existing-suite-in-security-mode:
         needs: scope

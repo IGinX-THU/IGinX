@@ -41,9 +41,35 @@ FULL_JOBS = [
     "standalone-test-no-optimizer-vectordb", "db-ce-vectordb", "db-ce-no-optimizer-vectordb",
     "remote-test", "assembly-test", "free-thread-test", "tpc-h-test", "cluster-test", "restart-test",
 ]
+# Selected only when the PR changes the filesystem engine; see touches_file_lsm.
+FILE_LSM_JOBS = [
+    "file-lsm-smoke", "file-lsm-history", "file-lsm-expansion", "file-lsm-binary", "file-lsm-security",
+]
 
 
-def plan(stage, number, head, head_repo, repository):
+def touches_file_lsm(paths):
+    return any(
+        path == ".github/scripts/dataSources/startup/filesystem.sh"
+        or path.startswith("dataSource/filesystem/")
+        or path.startswith("test/src/test/java/") and "/expansion/filesystem/" in path
+        for path in paths)
+
+
+def changed_paths(head, root=ROOT):
+    """Files the PR changes against its base, or None when HEAD is not the PR merge commit."""
+    try:
+        parents = subprocess.check_output(
+            ["git", "rev-list", "--parents", "-n", "1", "HEAD"], cwd=root, text=True, timeout=120).split()[1:]
+        if len(parents) != 2 or parents[1] != head:
+            return None
+        names = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", parents[0], "HEAD"], cwd=root, timeout=120)
+        return [name for name in names.decode("utf-8", "replace").split("\0") if name]
+    except (subprocess.SubprocessError, OSError):
+        return None
+
+
+def plan(stage, number, head, head_repo, repository, paths=None):
     if stage not in range(9):
         raise ValueError("Unknown security patch stage")
     scoped = (
@@ -56,8 +82,12 @@ def plan(stage, number, head, head_repo, repository):
     required = ["test-plan"] + (FULL_JOBS if full else ["unit-test", "focused-regression"])
     if stage:
         required = required + ["security-test"]
+    # Unknown changes select the FileLsm jobs. Never drop them on a failed diff.
+    file_lsm = full and (paths is None or touches_file_lsm(paths))
+    if file_lsm:
+        required = required + FILE_LSM_JOBS
     return {
-        "stage": stage, "full": full, "required": required,
+        "stage": stage, "full": full, "required": required, "file_lsm": file_lsm,
         "verify_stack": scoped and stage == 8,
         "metadata": ["zookeeper", "etcd"] if stage >= 6 else ["zookeeper"],
         "classes": [] if full else REGRESSIONS[stage],
@@ -73,8 +103,11 @@ def check_results(results, required, full=False):
     failures.update({job: data.get("result") for job, data in results.items()
                      if data.get("result") not in ("success", "skipped")})
     if full:
+        # The plan leaves the FileLsm jobs out when the PR does not change the filesystem engine.
+        unselected = set(FILE_LSM_JOBS) - set(required)
         failures.update({job: data.get("result") for job, data in results.items()
-                         if data.get("result") != "success"})
+                         if data.get("result") != "success"
+                         and not (job in unselected and data.get("result") == "skipped")})
     if failures:
         raise ValueError("Required checks did not pass: " + json.dumps(failures, sort_keys=True))
 
@@ -113,7 +146,8 @@ def main():
     stage_path = ROOT / "docs/quickStarts/security-patch-stage.json"
     stage = json.loads(stage_path.read_text(encoding="utf-8"))["stage"] if stage_path.exists() else 0
     result = plan(stage, int(os.environ.get("PR_NUMBER") or 0), os.environ.get("PR_HEAD", ""),
-                  os.environ.get("PR_HEAD_REPO", ""), os.environ.get("GITHUB_REPOSITORY", ""))
+                  os.environ.get("PR_HEAD_REPO", ""), os.environ.get("GITHUB_REPOSITORY", ""),
+                  changed_paths(os.environ.get("PR_HEAD_SHA", "")))
     evidence = ROOT / "target/security-evidence"
     evidence.mkdir(parents=True, exist_ok=True)
     if result["verify_stack"]:
@@ -121,12 +155,13 @@ def main():
         (evidence / "stack.json").write_text(json.dumps(stack, indent=2) + "\n", encoding="utf-8")
     (evidence / "ci-plan.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-        for key in ("stage", "full", "required", "metadata", "verify_stack"):
+        for key in ("stage", "full", "required", "metadata", "verify_stack", "file_lsm"):
             out.write(key + "=" + json.dumps(result[key]) + "\n")
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
         summary.write("## " + ("Complete regression" if result["full"] else "Focused PR regression") + "\n\n")
         summary.write("Stage: " + str(stage) + "; tested SHA: `" + os.environ.get("GITHUB_SHA", "") + "`\n\n")
         summary.write("Required jobs: " + ", ".join(result["required"]) + "\n\n")
+        summary.write("FileLsm acceptance: " + ("selected" if result["file_lsm"] else "not selected") + "\n\n")
         if result["classes"]:
             summary.write("Existing regression classes: " + ", ".join(result["classes"]) + "\n\n")
         summary.write("Security acceptance remains cumulative for all implemented stages.\n")
