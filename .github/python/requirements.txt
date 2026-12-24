@@ -5,6 +5,7 @@ pandas==2.3.1
 numpy==2.3.2
 pemjax==0.2.4
 thrift==0.22.0
+pyyaml==6.0.3
 fastparquet==2024.11.0
 tqdm==4.67.1
 requests==2.32.4
