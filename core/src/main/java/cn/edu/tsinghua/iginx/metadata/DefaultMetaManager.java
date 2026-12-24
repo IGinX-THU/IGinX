@@ -276,6 +276,7 @@ public class DefaultMetaManager implements IMetaManager {
     IginxMeta iginx = new IginxMeta(0L, config.getIp(), config.getPort(), new HashMap<>());
     iginx = storage.registerIginx(iginx);
     id = iginx.getId();
+    cache.addIginx(iginx);
     SnowFlakeUtils.init(id);
     storage.refreshAchievableIginx(iginx);
     cache.refreshIginxConnectivity(storage.refreshClusterIginxConnectivity());
