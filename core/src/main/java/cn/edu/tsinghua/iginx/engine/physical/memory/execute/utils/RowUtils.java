@@ -1329,10 +1329,10 @@ public class RowUtils {
     }
     // 重置table的迭代器，以便下次使用
     table.reset();
-    if (rows.isEmpty()) {
-      return Table.EMPTY_TABLE;
-    }
-    Header header = rows.get(0).getHeader();
+    Header header =
+        rows.isEmpty()
+            ? HeaderUtils.inferRowTransformHeader(table.getHeader(), functionCallList)
+            : rows.get(0).getHeader();
     return new Table(header, rows);
   }
 

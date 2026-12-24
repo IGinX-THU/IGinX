@@ -30,6 +30,7 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.FuncExpression;
 import cn.edu.tsinghua.iginx.engine.shared.function.manager.FunctionManager;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.ArithmeticExpr;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.First;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Last;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUtils;
@@ -372,12 +373,11 @@ public class FunctionUtils {
   }
 
   public static List<FunctionCall> getArithFunctionCalls(List<Expression> expressions) {
-    initFunctionManager();
     List<FunctionCall> list = new ArrayList<>(expressions.size());
     for (Expression expression : expressions) {
       list.add(
           new FunctionCall(
-              functionManager.getFunction(ARITHMETIC_EXPR),
+              ArithmeticExpr.getInstance(),
               new FunctionParams(new ArrayList<>(Collections.singletonList(expression)))));
     }
     return list;

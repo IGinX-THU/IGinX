@@ -68,7 +68,8 @@ public class ReorderLazyStream extends UnaryLazyStream {
   private Row calculateNext() throws PhysicalException {
     Header header = getHeader();
     List<Field> targetFields = header.getFields();
-    if (stream.hasNext()) {
+    // 要输出的列都不存在时，结果没有行
+    if (!targetFields.isEmpty() && stream.hasNext()) {
       Row row = stream.next();
       Object[] values = new Object[targetFields.size()];
       for (int i = 0; i < values.length; i++) {

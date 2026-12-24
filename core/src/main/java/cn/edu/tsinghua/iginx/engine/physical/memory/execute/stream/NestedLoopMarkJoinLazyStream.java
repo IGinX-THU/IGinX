@@ -112,7 +112,7 @@ public class NestedLoopMarkJoinLazyStream extends BinaryLazyStream {
     if (streamA.hasNext()) {
       return true;
     } else {
-      if (curStreamBIndex < streamBCache.size()) {
+      if (curStreamBIndex < streamBCache.size() || nextA != null && streamB.hasNext()) {
         return true;
       } else {
         if (nextA != null && !curNextAHasMatched) {
@@ -126,6 +126,10 @@ public class NestedLoopMarkJoinLazyStream extends BinaryLazyStream {
 
   private Row tryMatch() throws PhysicalException {
     if (!hasMoreRows()) {
+      return null;
+    }
+    if (streamBCache.isEmpty() && !streamB.hasNext()) { // 右表没有数据
+      unmatchedStreamARows.add(streamA.next());
       return null;
     }
     if (nextA == null && streamA.hasNext()) {

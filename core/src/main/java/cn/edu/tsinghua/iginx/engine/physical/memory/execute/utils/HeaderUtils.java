@@ -19,6 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils;
 
+import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_END_COL;
+import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_START_COL;
 import static cn.edu.tsinghua.iginx.engine.shared.function.system.ArithmeticExpr.ARITHMETIC_EXPR;
 import static cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUtils.isNumericType;
 import static cn.edu.tsinghua.iginx.sql.SQLConstant.DOT;
@@ -33,6 +35,7 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
+import cn.edu.tsinghua.iginx.engine.shared.expr.FuncExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.KeyExpression;
 import cn.edu.tsinghua.iginx.engine.shared.function.Function;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
@@ -41,6 +44,8 @@ import cn.edu.tsinghua.iginx.engine.shared.function.FunctionType;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
 import cn.edu.tsinghua.iginx.engine.shared.function.SetMappingFunction;
 import cn.edu.tsinghua.iginx.engine.shared.function.manager.FunctionManager;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.ArithmeticExpr;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Downsample;
 import cn.edu.tsinghua.iginx.engine.shared.operator.GroupBy;
 import cn.edu.tsinghua.iginx.engine.shared.operator.RowTransform;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Sort;
@@ -398,9 +403,63 @@ public class HeaderUtils {
         addInferredField(inputFields, header, expression);
       }
     }
-    Header inputHeader = new Header(inputFields);
+    addInferredFields(fields, new Header(inputFields), groupBy.getFunctionCallList());
+    return new Header(fields);
+  }
 
-    for (FunctionCall functionCall : groupBy.getFunctionCallList()) {
+  /**
+   * 推断Downsample没有输入行时的输出表头，规则与{@link #inferGroupByHeader}相同
+   *
+   * @param header Downsample的输入表头
+   * @param downsample Downsample操作符
+   * @return 由窗口起止列和聚合列组成的表头
+   */
+  public static Header inferDownsampleHeader(Header header, Downsample downsample) {
+    List<Field> fields = new ArrayList<>();
+    fields.add(new Field(WINDOW_START_COL, DataType.LONG));
+    fields.add(new Field(WINDOW_END_COL, DataType.LONG));
+    addInferredFields(fields, header, downsample.getFunctionCallList());
+    return new Header(Field.KEY, fields);
+  }
+
+  /**
+   * 推断RowTransform没有输入行时的输出表头
+   *
+   * <p>表达式引用的列不在输入中时推断不出类型，按DOUBLE处理。与{@link #inferGroupByHeader}相同，结果不含Python UDF的列
+   *
+   * @param header RowTransform的输入表头
+   * @param functionCallList RowTransform的FunctionCall列表
+   * @return 由各个函数的结果列组成的表头
+   */
+  public static Header inferRowTransformHeader(Header header, List<FunctionCall> functionCallList) {
+    List<Field> fields = new ArrayList<>();
+    boolean remainKey = header.hasKey();
+    for (FunctionCall functionCall : functionCallList) {
+      Function function = functionCall.getFunction();
+      FunctionParams params = functionCall.getParams();
+      // 若有KeyExpression，则key列已降级为普通列，结果没有key列
+      remainKey &= params.getExpressions().stream().noneMatch(KeyExpression.class::isInstance);
+      if (function.getFunctionType() == FunctionType.UDF) {
+        continue;
+      }
+      Expression expression =
+          function instanceof ArithmeticExpr
+              ? params.getExpression(0)
+              : new FuncExpression(
+                  function.getIdentifier(),
+                  params.getExpressions(),
+                  params.getArgs(),
+                  params.getKwargs(),
+                  params.isDistinct());
+      DataType type = ExprUtils.inferType(header, expression);
+      fields.add(new Field(expression.getColumnName(), type == null ? DataType.DOUBLE : type));
+    }
+    return new Header(remainKey ? Field.KEY : null, fields);
+  }
+
+  private static void addInferredFields(
+      List<Field> fields, Header inputHeader, List<FunctionCall> functionCallList) {
+    for (FunctionCall functionCall : functionCallList) {
       SetMappingFunction function = (SetMappingFunction) functionCall.getFunction();
       if (function.getFunctionType() == FunctionType.UDF) {
         continue;
@@ -417,7 +476,6 @@ public class HeaderUtils {
       Table emptyTable = new Table(paramHeader, Collections.emptyList());
       fields.addAll(FunctionUtils.getFieldAndIndices(emptyTable, params, function).k);
     }
-    return new Header(fields);
   }
 
   private static void addInferredField(List<Field> fields, Header header, Expression expression) {
