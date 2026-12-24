@@ -20,6 +20,8 @@
 package cn.edu.tsinghua.iginx.relational.query.entity;
 
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.DOT;
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils.validate;
 import static cn.edu.tsinghua.iginx.relational.tools.Constants.*;
 import static cn.edu.tsinghua.iginx.relational.tools.HashUtils.toHash;
@@ -329,12 +331,24 @@ public class RelationQueryRowStream implements RowStream {
         endIndex += resultSetSizes[i];
         if (!gotNext[i]) {
           boolean tempHasNext = resultSet.next();
+          // Full native scans omit the two unselective SQL bounds. Never feed a reserved
+          // key into the merge (Long.MAX_VALUE also marks an exhausted cursor).
+          if (!isDummy && !isAgg) {
+            while (tempHasNext) {
+              long physicalKey = resultSet.getLong(1);
+              // An unmatched side of a pushed-down FULL JOIN can have a NULL key.
+              // JDBC getLong reports zero for NULL as well as for a real zero.
+              if (!resultSet.wasNull() && physicalKey >= KEY_MIN_VAL && physicalKey < KEY_MAX_VAL) {
+                cachedKeys[i] = physicalKey;
+                break;
+              }
+              tempHasNext = resultSet.next();
+            }
+          }
           hasNext |= tempHasNext;
           gotNext[i] = true;
 
           if (tempHasNext) {
-            long tempKey;
-
             Set<String> tableNameSet = new HashSet<>();
 
             for (int j = 0; j < resultSetSizes[i]; j++) {
@@ -354,18 +368,13 @@ public class RelationQueryRowStream implements RowStream {
               DataType type = rawFields.get(startIndex + j).getType();
               cachedValues[startIndex + j] = convertToIginxValue(value, type);
             }
-            if (!isAgg) {
-              if (isDummy) {
-                // 在Dummy查询的Join操作中，key列的值是由多个Join表的所有列的值拼接而成的，但实际上的Key列仅由一个表的所有列的值拼接而成
-                // 所以在这里需要将key列的值截断为一个表的所有列的值，因为能合并在一行里的不同表的数据一定是key相同的
-                // 所以查询出来的KEY值一定是（我们需要的KEY值 * 表的数量），因此只需要裁剪取第一个表的key列的值即可
-                String keyString = resultSet.getString(1);
-                keyString = keyString.substring(0, keyString.length() / tableNameSet.size());
-                tempKey = toHash(keyString);
-              } else {
-                tempKey = resultSet.getLong(1);
-              }
-              cachedKeys[i] = tempKey;
+            if (!isAgg && isDummy) {
+              // 在Dummy查询的Join操作中，key列的值是由多个Join表的所有列的值拼接而成的，但实际上的Key列仅由一个表的所有列的值拼接而成
+              // 所以在这里需要将key列的值截断为一个表的所有列的值，因为能合并在一行里的不同表的数据一定是key相同的
+              // 所以查询出来的KEY值一定是（我们需要的KEY值 * 表的数量），因此只需要裁剪取第一个表的key列的值即可
+              String keyString = resultSet.getString(1);
+              keyString = keyString.substring(0, keyString.length() / tableNameSet.size());
+              cachedKeys[i] = toHash(keyString);
             }
 
           } else {

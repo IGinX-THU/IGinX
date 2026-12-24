@@ -256,6 +256,105 @@ public class KeyProjectionIT {
   }
 
   @Test
+  public void legacySessionReadsMaterializedJoinWithNoNullRows() {
+    Config config = ConfigDescriptor.getInstance().getConfig();
+    OpenSessionResp legacy =
+        worker.openSession(
+            new OpenSessionReq()
+                .setUsername(config.getUsername())
+                .setPassword(config.getPassword()));
+    assertOk(legacy.getStatus());
+    try {
+      ExecuteSqlResp response =
+          worker.executeSql(new ExecuteSqlReq(legacy.getSessionId(), "SELECT * FROM a, b;"));
+      assertOk(response.getStatus());
+      assertFalse(response.isHasRowKey());
+      assertEquals(5, response.getPathsSize());
+      assertEquals(16, response.getQueryDataSet().getValuesListSize());
+    } finally {
+      assertOk(worker.closeSession(new CloseSessionReq(legacy.getSessionId())));
+    }
+  }
+
+  @Test
+  public void rpcReordersOneAxisWithoutLosingSparseValuesAcrossBitmapBytes() {
+    List<String> paths =
+        asList(
+            "rpcsort.z",
+            "rpcsort.a",
+            "rpcsort.b",
+            "rpcsort.c",
+            "rpcsort.d",
+            "rpcsort.e",
+            "rpcsort.f",
+            "rpcsort.g",
+            "rpcsort.h");
+    List<DataType> types = nCopies(paths.size(), DataType.LONG);
+    assertOk(
+        worker.insertNonAlignedRowRecords(
+            new InsertNonAlignedRowRecordsReq(
+                    session,
+                    paths,
+                    ByteUtils.getByteBufferFromLongArray(row(-1L)),
+                    asList(ByteBuffer.allocate(16).putLong(0, 90).putLong(8, 80)),
+                    asList(ByteBuffer.wrap(new byte[] {1, 1})),
+                    types)
+                .setTimePrecision(TimePrecision.NS)));
+    assertQuery(
+        "SELECT h,z FROM rpcsort;",
+        asList("rpcsort.h", "rpcsort.z"),
+        asList(ROW_KEY, VALUE, VALUE),
+        new long[] {-1},
+        row(80L, 90L));
+    assertOk(
+        worker.insertNonAlignedColumnRecords(
+            new InsertNonAlignedColumnRecordsReq(
+                    session,
+                    asList("rpcsort.h"),
+                    ByteUtils.getByteBufferFromLongArray(row(2L, -2L, 1L)),
+                    asList(ByteBuffer.allocate(16).putLong(0, 20).putLong(8, 10)),
+                    asList(ByteBuffer.wrap(new byte[] {5})),
+                    asList(DataType.LONG))
+                .setTimePrecision(TimePrecision.NS)));
+    assertQuery(
+        "SELECT h FROM rpcsort;",
+        asList("rpcsort.h"),
+        asList(ROW_KEY, VALUE),
+        new long[] {-1, 1, 2},
+        row(80L),
+        row(10L),
+        row(20L));
+  }
+
+  @Test
+  public void rpcDownsampleUsesFirstSampleOnlyWhenTheIntervalIsOmitted() throws Exception {
+    sql("INSERT INTO rpcwin(KEY,v) VALUES (-2,1),(-1,2),(0,3),(1,4);");
+    DownsampleQueryReq request =
+        new DownsampleQueryReq(
+                session,
+                asList("rpcwin.v"),
+                Long.MIN_VALUE + 1,
+                Long.MAX_VALUE,
+                AggregateType.SUM,
+                2)
+            .setTimePrecision(TimePrecision.NS);
+    DownsampleQueryResp result = worker.downsampleQuery(request);
+    assertOk(result.getStatus());
+    assertArrayEquals(
+        new long[] {-2, 0},
+        ByteUtils.getLongArrayFromByteArray(result.getQueryDataSet().getKeys()));
+    result = worker.downsampleQuery(request.setStartKey(-3).setEndKey(3));
+    assertOk(result.getStatus());
+    assertArrayEquals(
+        new long[] {-3, -1, 1},
+        ByteUtils.getLongArrayFromByteArray(result.getQueryDataSet().getKeys()));
+    result = worker.downsampleQuery(request.setStartKey(0));
+    assertOk(result.getStatus());
+    assertArrayEquals(
+        new long[] {0}, ByteUtils.getLongArrayFromByteArray(result.getQueryDataSet().getKeys()));
+  }
+
+  @Test
   public void implicitAndExplicitKeysHaveTheSameSparseDomain() {
     sql("INSERT INTO sparse(KEY,x,y) VALUES (1,10,NULL),(2,20,30),(3,NULL,40);");
     for (String projection : asList("x", "KEY,x", "kEy,x")) {

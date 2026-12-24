@@ -54,6 +54,20 @@ import org.junit.Test;
 
 public class RelationalKeyLayoutTest {
   @Test
+  public void nativeFullScanOmitsOnlySyntheticBounds() {
+    DataArea full = new DataArea("unit1", KeyInterval.getDefaultKeyInterval());
+    assertTrue(((BoolFilter) RelationalStorage.managedScanFilter(full, null)).isTrue());
+    Filter explicit = new KeyFilter(Op.GE, -1);
+    Filter copy = RelationalStorage.managedScanFilter(full, explicit);
+    assertNotSame(explicit, copy);
+    assertEquals(explicit, copy);
+    DataArea left = new DataArea("unit1", new KeyInterval(Long.MIN_VALUE + 1, 0));
+    assertEquals(
+        Collections.singletonList(new KeyRange(-1, 0)),
+        DeleteKeyRanges.fromFilter(RelationalStorage.managedScanFilter(left, explicit)).matches());
+  }
+
+  @Test
   public void selectRestrictsBothAlternativesToThePhysicalFragment() {
     Filter predicate = new OrFilter(Arrays.asList(new KeyFilter(Op.E, -1), new KeyFilter(Op.E, 0)));
     for (long start : new long[] {-1, 0}) {
@@ -137,7 +151,14 @@ public class RelationalKeyLayoutTest {
     for (int i = 1; i <= labels.length; i++) {
       rs.updateLong(i, 10L * i);
     }
+    rs.updateLong(1, 0L);
     rs.insertRow();
+    rs.updateNull(1);
+    rs.insertRow();
+    for (long reserved : new long[] {Long.MIN_VALUE, Long.MAX_VALUE}) {
+      rs.updateLong(1, reserved);
+      rs.insertRow();
+    }
     rs.moveToCurrentRow();
     rs.beforeFirst();
     try (RelationQueryRowStream rows =
@@ -150,11 +171,12 @@ public class RelationalKeyLayoutTest {
             Collections.emptyList(),
             meta)) {
       Row row = rows.next();
-      assertEquals(10L, row.getKey());
+      assertEquals(0L, row.getKey());
       assertArrayEquals(new Object[] {20L, 30L, 40L, 50L}, row.getValues());
       for (int i = 1; i < labels.length; i++) {
         assertEquals("a." + labels[i], row.getHeader().getFields().get(i - 1).getName());
       }
+      assertFalse(rows.hasNext());
     }
   }
 }

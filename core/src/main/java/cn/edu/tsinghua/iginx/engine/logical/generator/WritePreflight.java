@@ -19,7 +19,9 @@
  */
 package cn.edu.tsinghua.iginx.engine.logical.generator;
 
+import cn.edu.tsinghua.iginx.engine.physical.storage.utils.InfluxDBDelete;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
+import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageUnitMeta;
@@ -51,11 +53,17 @@ final class WritePreflight {
         });
   }
 
-  void delete(FragmentMeta fragment, List<KeyRange> ranges) {
+  void delete(
+      FragmentMeta fragment, List<KeyRange> ranges, List<String> paths, TagFilter tagFilter) {
     checkTargets(
         fragment,
         engine -> {
           if (engine.getStorageEngine() != StorageEngineType.influxdb) return;
+          try {
+            InfluxDBDelete.measurements(paths, tagFilter);
+          } catch (IllegalArgumentException e) {
+            throw new SQLParserException(e.getMessage());
+          }
           // As in InfluxDBStorage, a broad interval may start at L. A request for L alone
           // (including a fragment intersection reduced to that point) cannot be executed.
           for (KeyRange range : ranges) {

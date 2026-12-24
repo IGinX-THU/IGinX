@@ -47,6 +47,23 @@ public class FilterUtils {
     return result;
   }
 
+  // Only the primary key is common to all collections. VectorDBQueryRowStream evaluates
+  // the original predicate (including IN on a different collection) after assembling rows.
+  public static String numericKeyFilter(String field, Filter filter) {
+    List<Pair<Long, Long>> ranges = keyRangesFrom(filter);
+    if (ranges == null) {
+      return field + ">=" + KEY_MIN_VAL;
+    }
+    if (ranges.isEmpty()) {
+      return field + " > " + Long.MAX_VALUE;
+    }
+    StringJoiner terms = new StringJoiner(" or ");
+    for (Pair<Long, Long> range : ranges) {
+      terms.add("(" + field + " >= " + range.k + " and " + field + " <= " + range.v + ")");
+    }
+    return terms.toString();
+  }
+
   private static List<Pair<Long, Long>> analyzeKeyRanges(Filter filter) {
     switch (filter.getType()) {
       case Key:

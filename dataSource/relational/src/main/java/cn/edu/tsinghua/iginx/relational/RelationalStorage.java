@@ -632,9 +632,19 @@ public class RelationalStorage implements IStorage {
     return new AndFilter(terms);
   }
 
+  // A full-domain range on the physical primary key can force an index scan (notably
+  // on Dameng). Native row scans discard reserved keys when reading the JDBC cursor.
+  // Dummy data and pushed-down aggregates still need their original fragment filters.
+  static Filter managedScanFilter(DataArea area, Filter predicate) {
+    if (KeyInterval.getDefaultKeyInterval().equals(area.getKeyInterval())) {
+      return predicate == null ? new BoolFilter(true) : predicate.copy();
+    }
+    return fragmentFilter(area, predicate);
+  }
+
   @Override
   public TaskExecuteResult executeProject(Project project, DataArea dataArea) {
-    return executeProjectWithFilter(project, fragmentFilter(dataArea, null), dataArea);
+    return executeProjectWithFilter(project, managedScanFilter(dataArea, null), dataArea);
   }
 
   @Override
@@ -651,7 +661,7 @@ public class RelationalStorage implements IStorage {
   public TaskExecuteResult executeProjectWithSelect(
       Project project, Select select, DataArea dataArea) {
     return executeProjectWithFilter(
-        project, fragmentFilter(dataArea, select.getFilter()), dataArea);
+        project, managedScanFilter(dataArea, select.getFilter()), dataArea);
   }
 
   // TODO: getProjectWithFilterSQL 存在bug，多表 full-join 时，key可能为 null，造成结果不完整

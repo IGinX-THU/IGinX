@@ -124,7 +124,7 @@ public class DeleteGenerator extends AbstractGenerator {
             throw new SQLParserException("DELETE exceeds the routed key range limit.");
           }
         }
-        preflight.delete(fragment, ranges);
+        preflight.delete(fragment, ranges, targets, tagFilter);
         Delete delete =
             new Delete(
                 new FragmentSource(fragment),

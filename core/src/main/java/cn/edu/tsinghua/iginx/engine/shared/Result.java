@@ -185,7 +185,7 @@ public class Result {
     }
   }
 
-  private Status layoutError(SqlLayout layout, Header header) {
+  private Status layoutError(SqlLayout layout, Header header, boolean streaming) {
     if (exportByteStreamDir != null && header.getFieldSize() == 0) {
       return RpcUtils.status(
           StatusCode.STATEMENT_EXECUTION_ERROR, "AS STREAM requires a non-row-key column.");
@@ -194,7 +194,14 @@ public class Result {
     // and assume that the first column of a byte stream is always the row key.
     if (!supportsOrderedProjection
         && (layout.requiresOrderedProjection()
-            || (layout.retainAllNullRows && header.getFieldSize() > 0)
+            // executeSql has already serialized every row. A non-null value always takes
+            // at least one byte (even empty BINARY has a length prefix). For a cursor we
+            // cannot rule out a later all-null row before returning the first page.
+            || (layout.retainAllNullRows
+                && header.getFieldSize() > 0
+                && (streaming
+                    || (valuesList != null
+                        && valuesList.stream().anyMatch(v -> !v.hasRemaining()))))
             || (exportByteStreamDir != null && !layout.hasRowKey))) {
       return RpcUtils.status(
           StatusCode.STATEMENT_EXECUTION_ERROR,
@@ -284,7 +291,7 @@ public class Result {
 
     if (queryHeader != null) {
       SqlLayout layout = new SqlLayout(queryHeader, false);
-      Status error = layoutError(layout, queryHeader);
+      Status error = layoutError(layout, queryHeader, false);
       if (error != null) {
         return new ExecuteSqlResp(error, sqlType).setParseErrorMsg(error.getMessage());
       }
@@ -345,7 +352,7 @@ public class Result {
     try {
       Header header = resultStream.getHeader();
       streamLayout = new SqlLayout(header, true);
-      Status error = layoutError(streamLayout, header);
+      Status error = layoutError(streamLayout, header, true);
       if (error != null) {
         status = error;
         resultStream.close();

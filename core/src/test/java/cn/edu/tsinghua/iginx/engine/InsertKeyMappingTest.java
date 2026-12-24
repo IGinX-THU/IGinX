@@ -35,6 +35,7 @@ import cn.edu.tsinghua.iginx.sql.statement.InsertFromSelectStatement;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
 import cn.edu.tsinghua.iginx.sql.statement.Statement;
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.utils.Bitmap;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collections;
@@ -66,6 +67,41 @@ public class InsertKeyMappingTest {
     InsertStatement target = new InsertStatement(RawDataType.NonAlignedRow);
     target.setPrefixPath("dst");
     return target;
+  }
+
+  @Test
+  public void rpcOrderingPermutesCompactedValuesWithKeysColumnsAndTags() {
+    for (RawDataType type :
+        Arrays.asList(
+            RawDataType.Row,
+            RawDataType.NonAlignedRow,
+            RawDataType.Column,
+            RawDataType.NonAlignedColumn)) {
+      boolean row = type == RawDataType.Row || type == RawDataType.NonAlignedRow;
+      // Input columns z,a; key 4 -> (40,41), key -1 -> (null,11).
+      InsertStatement insert =
+          new InsertStatement(
+              type,
+              Arrays.asList("z", "a"),
+              Arrays.asList(4L, -1L),
+              row ? new Object[][] {{40L, 41}, {11}} : new Object[][] {{40L}, {41, 11}},
+              Arrays.asList(DataType.LONG, DataType.INTEGER),
+              Arrays.asList(
+                  new Bitmap(2, new byte[] {(byte) (row ? 3 : 1)}),
+                  new Bitmap(2, new byte[] {(byte) (row ? 2 : 3)})),
+              Arrays.asList(null, Collections.singletonMap("host", "a")));
+      insert.normalizeRpcOrder();
+      assertEquals(Arrays.asList("a", "z"), insert.getPaths());
+      assertEquals(Arrays.asList(-1L, 4L), insert.getKeys());
+      assertEquals(Arrays.asList(DataType.INTEGER, DataType.LONG), insert.getTypes());
+      assertEquals("a", insert.getTagsList().get(0).get("host"));
+      assertArrayEquals(
+          row ? new Object[] {11} : new Object[] {11, 41}, (Object[]) insert.getValues()[0]);
+      assertArrayEquals(
+          row ? new Object[] {41, 40L} : new Object[] {40L}, (Object[]) insert.getValues()[1]);
+      assertFalse(insert.getBitmaps().get(row ? 0 : 1).get(row ? 1 : 0));
+      assertTrue(insert.getBitmaps().get(1).get(1));
+    }
   }
 
   @Test

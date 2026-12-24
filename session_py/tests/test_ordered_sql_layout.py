@@ -22,6 +22,7 @@ import csv
 import struct
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -158,6 +159,24 @@ class OrderedSqlLayoutTest(unittest.TestCase):
         self.assertEqual(data.next_row_as_bytes(True), [b""])
         self.assertEqual(data.next_row_as_bytes(True), [struct.pack(">q", 12)])
         self.assertFalse(data.has_more())
+
+    def test_display_export_and_reloadable_csv_preserve_column_roles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "out.csv"
+            session = Session("localhost", 0)
+            for options, expected in [({}, [datetime.fromtimestamp(0).strftime("%Y-%m-%d %H:%M:%S"), "0", "None"]),
+                                      ({"lossless": True}, ["0", "0", "null"])]:
+                data = Mock()
+                data.get_export_stream_dir.return_value = None
+                data.get_export_csv.return_value = rpc.ExportCSV(str(path), True, ",", False, 0, 0, "\n")
+                data.columns.return_value = ["key", "a.key", "a.x"]
+                data.column_roles.return_value = [rpc.ColumnRole.ROW_KEY, rpc.ColumnRole.VALUE, rpc.ColumnRole.VALUE]
+                data.has_more.side_effect = [True, False]
+                data.next.return_value = [0, 0, None]
+                session.execute_statement = Mock(return_value=data)
+                session.export_to_file("select * from a into outfile ...", **options)
+                self.assertEqual(path.read_text().splitlines(), ["key,a.key,a.x", ",".join(expected)])
+                data.close.assert_called_once()
 
     def test_keyless_csv_and_indexed_import(self):
         with tempfile.TemporaryDirectory() as tmp:
