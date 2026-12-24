@@ -27,6 +27,9 @@ import cn.edu.tsinghua.iginx.utils.RpcUtils;
 import java.nio.ByteBuffer;
 import java.sql.ResultSet;
 import java.sql.Types;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Collections;
 import org.junit.Test;
@@ -78,19 +81,101 @@ public class OrderedSqlResultSetTest {
         new SessionExecuteSqlResult(
             SqlType.Query,
             new long[] {1L},
-            Arrays.asList("a.`key`", "a.`KEY`", "a.`KeY`", "a.`KEY`", "a.v"),
+            Arrays.asList("a.key", "a.KEY", "a.KeY", "a.KEY", "a.v"),
             Collections.singletonList(Arrays.asList(4L, 41L, 401L, 42L, 10L)),
             Collections.nCopies(5, DataType.LONG));
     try (ResultSet rows = new IginXResultSet(null, result)) {
       assertTrue(rows.next());
       assertEquals(1L, rows.getLong("key"));
-      assertEquals(4L, rows.getLong("a.`key`"));
-      assertEquals(41L, rows.getLong("a.`KEY`"));
-      assertEquals(401L, rows.getLong("a.`KeY`"));
-      assertEquals(3, rows.findColumn("a.`KEY`"));
+      assertEquals(4L, rows.getLong("a.key"));
+      assertEquals(41L, rows.getLong("a.KEY"));
+      assertEquals(401L, rows.getLong("a.KeY"));
+      assertEquals(3, rows.findColumn("a.KEY"));
       assertEquals(42L, rows.getLong(5));
       assertEquals(10L, rows.getLong("A.V"));
     }
+  }
+
+  @Test
+  public void ordinaryJoinKeepsRealKeyFieldsAndAllNullRowsWithoutAKey() throws Exception {
+    ExecuteSqlResp resp =
+        new ExecuteSqlResp(RpcUtils.SUCCESS, SqlType.Query)
+            .setHasRowKey(false)
+            .setColumnRoles(Arrays.asList(VALUE, VALUE, VALUE))
+            .setRetainAllNullRows(true)
+            .setPaths(Arrays.asList("a.key", "a.`KEY`", "KeY"))
+            .setDataTypeList(Collections.nCopies(3, DataType.LONG))
+            .setQueryDataSet(
+                new QueryDataSet(
+                    ByteBuffer.allocate(0),
+                    Arrays.asList(
+                        ByteBuffer.allocate(24).putLong(0, -1).putLong(8, 0).putLong(16, 3),
+                        ByteBuffer.allocate(0)),
+                    Arrays.asList(ByteBuffer.wrap(new byte[] {7}), ByteBuffer.allocate(1))));
+    SessionExecuteSqlResult result = new SessionExecuteSqlResult(resp);
+    assertFalse(result.hasRowKey());
+    assertEquals(Arrays.asList("a.key", "a.KEY", "KeY"), result.getPaths());
+    assertEquals(Arrays.asList("a.key", "a.KEY", "`KeY`"), result.getColumnList());
+    assertEquals(3, result.getResultInList(true, "", "ns").size());
+    try (ResultSet rows = new IginXResultSet(null, result)) {
+      assertEquals(3, rows.getMetaData().getColumnCount());
+      assertEquals(Types.BIGINT, rows.getMetaData().getColumnType(1));
+      assertTrue(rows.next());
+      assertEquals(-1L, rows.getLong("a.key"));
+      assertEquals(0L, rows.getLong("a.KEY"));
+      assertEquals(3L, rows.getLong("`KeY`"));
+      assertTrue(rows.next());
+      assertNull(rows.getObject(1));
+      assertTrue(rows.wasNull());
+      assertFalse(rows.next());
+    }
+  }
+
+  @Test
+  public void rowKeyTimestampUsesNanosecondsOnBothSidesOfEpoch() throws Exception {
+    long[] keys = {Long.MIN_VALUE + 1, -1, 0, 1, Long.MAX_VALUE - 1};
+    SessionExecuteSqlResult result =
+        new SessionExecuteSqlResult(
+            SqlType.Query,
+            keys,
+            Collections.emptyList(),
+            Collections.nCopies(keys.length, Collections.emptyList()),
+            Collections.emptyList());
+    try (ResultSet rows = new IginXResultSet(null, result)) {
+      for (long key : keys) {
+        assertTrue(rows.next());
+        assertEquals(Instant.ofEpochSecond(0, key), rows.getTimestamp(1).toInstant());
+        assertEquals(key, rows.getLong(1));
+      }
+    }
+  }
+
+  @Test
+  public void displayTimeNeverChangesTheStoredKeyOrOrdinaryColumn() {
+    ByteBuffer keys = ByteBuffer.allocate(8).putLong(0, -1L);
+    SessionExecuteSqlResult result =
+        new SessionExecuteSqlResult(
+            new ExecuteSqlResp(RpcUtils.SUCCESS, SqlType.Query)
+                .setHasRowKey(true)
+                .setColumnRoles(Arrays.asList(VALUE, ROW_KEY))
+                .setPaths(Collections.singletonList("a.key"))
+                .setDataTypeList(Collections.singletonList(DataType.LONG))
+                .setKeys(keys)
+                .setQueryDataSet(
+                    new QueryDataSet(
+                        keys,
+                        Collections.singletonList(ByteBuffer.allocate(8).putLong(0, -1L)),
+                        Collections.singletonList(ByteBuffer.wrap(new byte[] {1})))));
+    String pattern = "yyyy-MM-dd HH:mm:ss.SSSSSSSSS";
+    DateTimeFormatter formatter =
+        DateTimeFormatter.ofPattern(pattern).withZone(ZoneId.systemDefault());
+    assertEquals(
+        Arrays.asList("-1", formatter.format(Instant.EPOCH.minusNanos(1))),
+        result.getResultInList(true, pattern, "ns").get(1));
+    assertEquals(
+        Arrays.asList("-1", formatter.format(Instant.EPOCH.minusMillis(1))),
+        result.getResultInList(true, pattern, "ms").get(1));
+    assertEquals(Arrays.asList("-1", "-1"), result.getResultInList(false, "", "").get(1));
   }
 
   @Test

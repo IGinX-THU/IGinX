@@ -33,6 +33,105 @@ from iginx_pyclient.thrift.rpc import ttypes as rpc
 
 
 class OrderedSqlLayoutTest(unittest.TestCase):
+    def test_keyless_join_keeps_real_key_columns_and_null_rows(self):
+        names = ["a.key", "a.`KEY`", "KeY", "b.v"]
+        labels = ["a.key", "a.KEY", "`KeY`", "b.v"]
+        types = [rpc.DataType.LONG] * 4
+        roles = [rpc.ColumnRole.VALUE] * 4
+        values = [struct.pack(">qqqq", 2**63 - 2, -1, 0, 10), b""]
+        bitmaps = [b"\x0f", b"\x00"]
+        resp = rpc.ExecuteSqlResp(type=rpc.SqlType.Query, paths=names, dataTypeList=types, hasRowKey=False,
+                                  columnRoles=roles, retainAllNullRows=True,
+                                  queryDataSet=rpc.QueryDataSet(b"", values, bitmaps))
+        data = QueryDataSet.from_sql_response(resp)
+        self.assertFalse(data.has_row_key())
+        self.assertEqual(data.columns(), labels)
+        self.assertEqual(list(data.rows()), [[2**63 - 2, -1, 0, 10], [None] * 4])
+        self.assertEqual(data.to_df().iloc[0, 0], 2**63 - 2)
+        client = Mock()
+        client._fetch.return_value = False, rpc.QueryDataSetV2(values[1:], bitmaps[1:])
+        stream = StatementExecuteDataSet(client, 1, names, types, 1, values[:1], bitmaps[:1],
+                                         column_roles=roles, has_row_key=False, retain_all_null_rows=True)
+        self.assertEqual(stream.columns(), labels)
+        self.assertEqual(stream.next(), [2**63 - 2, -1, 0, 10])
+        self.assertEqual(stream.next(), [None] * 4)
+        self.assertFalse(stream.has_more())
+
+    def test_signed_last_query_defaults_and_explicit_precision(self):
+        session = Session("localhost", 0)
+        client = Mock()
+        session._Session__client = client
+        client.lastQuery.return_value = rpc.LastQueryResp(
+            status=rpc.Status(200), paths=["t.v"], dataTypeList=[rpc.DataType.INTEGER],
+            queryDataSet=rpc.QueryDataSet(struct.pack(">q", -1), [struct.pack(">i", 3)], [b"\x01"]))
+        for args, start, unit in [
+                ((), -(2**63) + 1, rpc.TimePrecision.NS),
+                ((0,), 0, None),
+                ((-1, "ms"), -1, rpc.TimePrecision.MS),
+                ((-1, rpc.TimePrecision.NS), -1, rpc.TimePrecision.NS)]:
+            self.assertEqual(session.last_query(["t.v"], *args).get_timestamps(), [-1])
+            req = client.lastQuery.call_args[0][0]
+            self.assertEqual((req.startKey, req.timePrecision), (start, unit))
+
+    def test_signed_insert_keeps_units_order_and_limits(self):
+        session = Session("localhost", 0)
+        client = Mock()
+        session._Session__client = client
+        client.insertColumnRecords.return_value = client.insertRowRecords.return_value = rpc.Status(200)
+        frame = pd.DataFrame({"t.key": [3, 2, 1], "KeY": [0, -1, -(2**63) + 1]})
+        session.insert_df(frame)
+        self.assertIsNone(client.insertColumnRecords.call_args[0][0].timePrecision)
+        session.insert_df(frame, timePrecision=rpc.TimePrecision.NS)
+        req = client.insertColumnRecords.call_args[0][0]
+        self.assertEqual(req.paths, ["t.key"])
+        self.assertEqual(req.timePrecision, rpc.TimePrecision.NS)
+        self.assertEqual(req.keys, struct.pack(">qqq", -(2**63) + 1, -1, 0))
+        self.assertEqual(req.valuesList, [struct.pack(">qqq", 1, 2, 3)])
+        for unit in (None, rpc.TimePrecision.MS, rpc.TimePrecision.NS):
+            session.insert_row_records(["t.v"], [-1], [[2**63 - 1]], [rpc.DataType.LONG], timePrecision=unit)
+            req = client.insertRowRecords.call_args[0][0]
+            self.assertEqual((req.keys, req.timePrecision), (struct.pack(">q", -1), unit))
+        for key in (-(2**63), 2**63 - 1, 2**63):
+            with self.assertRaises(ValueError):
+                session.insert_row_records(["t.v"], [key], [[1]], [rpc.DataType.LONG])
+        self.assertEqual(client.insertRowRecords.call_count, 3)
+
+    def test_column_retry_applies_row_and_path_orders_once(self):
+        session = Session("localhost", 0)
+        client = Mock()
+        session._Session__client = client
+        paths = ["t.key", "t.KEY", "t.KeY"]
+        keys = [0, 1, -1]
+        types = [rpc.DataType.INTEGER, rpc.DataType.LONG, rpc.DataType.DOUBLE]
+        tags = [{"host": "a"}, {"host": "b"}, {"host": "c"}]
+        for insert, send in [(session.insert_column_records, client.insertColumnRecords),
+                             (session.insert_non_aligned_column_records, client.insertNonAlignedColumnRecords)]:
+            send.return_value = rpc.Status(200)
+            values = [[10, 11, 9], [None, 21, 19], [30, None, 29]]
+            for _ in range(2):
+                insert(paths, keys, values, types, tags, rpc.TimePrecision.NS)
+                req = send.call_args[0][0]
+                self.assertEqual(req.keys, struct.pack(">qqq", -1, 0, 1))
+                self.assertEqual(req.timePrecision, rpc.TimePrecision.NS)
+                self.assertEqual(req.paths, ["t.KEY", "t.KeY", "t.key"])
+                self.assertEqual(req.dataTypeList, [rpc.DataType.LONG, rpc.DataType.DOUBLE, rpc.DataType.INTEGER])
+                self.assertEqual(req.tagsList, [tags[1], tags[2], tags[0]])
+                self.assertEqual(req.valuesList, [struct.pack(">qq", 19, 21), struct.pack(">dd", 29, 30),
+                                                  struct.pack(">iii", 9, 10, 11)])
+                self.assertEqual(req.bitmapList, [b"\x05", b"\x03", b"\x07"])
+                self.assertEqual(keys, [0, 1, -1])
+                self.assertEqual(values, [[10, 11, 9], [None, 21, 19], [30, None, 29]])
+
+    def test_delete_preserves_server_default_and_explicit_units(self):
+        session = Session("localhost", 0)
+        client = Mock()
+        session._Session__client = client
+        client.deleteDataInColumns.return_value = rpc.Status(200)
+        for args, unit in [((), None), (("ms",), rpc.TimePrecision.MS), ((rpc.TimePrecision.NS,), rpc.TimePrecision.NS)]:
+            session.delete_data("t.key", -1, 1, *args)
+            req = client.deleteDataInColumns.call_args[0][0]
+            self.assertEqual((req.startKey, req.endKey, req.timePrecision), (-1, 1, unit))
+
     def test_split_keys_and_empty_metadata(self):
         roles = [rpc.ColumnRole.VALUE, rpc.ColumnRole.ROW_KEY] * 2
         resp = rpc.ExecuteSqlResp(type=rpc.SqlType.Query, paths=["`key`"] * 2,

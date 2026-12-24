@@ -31,7 +31,9 @@ import cn.edu.tsinghua.iginx.thrift.*;
 import cn.edu.tsinghua.iginx.utils.*;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -225,9 +227,14 @@ public class WriteClientImpl extends AbstractFunctionClient implements WriteClie
   public void writeTable(Table table, TimePrecision timePrecision) {
     long[] timestamps = new long[table.getLength()];
     Object[][] valuesList = new Object[table.getLength()][];
+    Integer[] order = new Integer[table.getLength()];
     for (int i = 0; i < table.getLength(); i++) {
-      timestamps[i] = table.getKey(i);
-      valuesList[i] = table.getValues(i);
+      order[i] = i;
+    }
+    Arrays.sort(order, Comparator.comparingLong(table::getKey));
+    for (int i = 0; i < order.length; i++) {
+      timestamps[i] = table.getKey(order[i]);
+      valuesList[i] = table.getValues(order[i]);
     }
     List<String> measurements = table.getMeasurements();
     List<Map<String, String>> tagsList = table.getTagsList();

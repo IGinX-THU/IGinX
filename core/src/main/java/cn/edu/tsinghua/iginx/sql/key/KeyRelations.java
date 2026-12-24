@@ -35,7 +35,7 @@ import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Frame;
 import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Plan;
 import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Slot;
 import cn.edu.tsinghua.iginx.thrift.DataType;
-import cn.edu.tsinghua.iginx.utils.TagKVUtils;
+import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -62,6 +62,7 @@ final class KeyRelations {
     boolean keepRight = kind != null && (kind.RIGHT() != null || kind.FULL() != null);
     List<Using> using = bindUsing(left.slots(), right.slots(), ctx);
     JoinLayout layout = new JoinLayout(left.slots(), right.slots(), using, keepRight && !keepLeft);
+    int[] origins = layout.origins(left, right);
     // ON can narrow the candidate set, but only USING/NATURAL may merge output slots.
     List<ColumnPair> keys = new ArrayList<>(using);
     Expr on;
@@ -83,10 +84,16 @@ final class KeyRelations {
       }
 
       @Override
+      public int[] sourceKeys() {
+        return origins;
+      }
+
+      @Override
       public Data run(Frame parent) {
         List<Object[]> a = left.run(parent).rows;
         List<Object[]> b = right.run(parent).rows;
         List<Object[]> rows = new ArrayList<>();
+        List<Object[]> unmatchedLeft = keepLeft ? new ArrayList<>() : Collections.emptyList();
         boolean[] matchedRight = keepRight ? new boolean[b.size()] : null;
         Map<Object, List<Integer>> index = new HashMap<>();
         if (!keys.isEmpty() && !a.isEmpty()) {
@@ -120,8 +127,13 @@ final class KeyRelations {
             }
           }
           if (keepLeft && !matched) {
-            rows.add(layout.row(l, null));
+            unmatchedLeft.add(l);
           }
+        }
+        // Preserve the legacy outer JOIN order: matches, left padding, right padding.
+        for (Object[] l : unmatchedLeft) {
+          checkCancelled();
+          rows.add(layout.row(l, null));
         }
         if (keepRight) {
           for (int i = 0; i < b.size(); i++) {
@@ -242,16 +254,16 @@ final class KeyRelations {
       }
       return items;
     }
-    Map<String, Integer> a = columns(left, natural, names);
-    Map<String, Integer> b = columns(right, natural, names);
+    Map<Pair<String, Map<String, String>>, Integer> a = columns(left, natural, names);
+    Map<Pair<String, Map<String, String>>, Integer> b = columns(right, natural, names);
     if (!natural && !a.keySet().equals(b.keySet())) {
       throw error("USING columns must have matching paths and tags: " + names);
     }
-    for (Map.Entry<String, Integer> entry : a.entrySet()) {
+    for (Map.Entry<Pair<String, Map<String, String>>, Integer> entry : a.entrySet()) {
       Integer r = b.get(entry.getKey());
       if (r != null) {
         if (entry.getValue() < 0 || r < 0) {
-          throw error("Join column '" + entry.getKey() + "' is ambiguous.");
+          throw error("Join column '" + entry.getKey().k + "' is ambiguous.");
         }
         items.add(new Using(entry.getValue(), r));
       }
@@ -269,9 +281,9 @@ final class KeyRelations {
     throw error("USING KEY requires a row key on both sides.");
   }
 
-  private static Map<String, Integer> columns(
+  private static Map<Pair<String, Map<String, String>>, Integer> columns(
       List<Slot> slots, boolean natural, Set<String> names) {
-    Map<String, Integer> columns = new LinkedHashMap<>();
+    Map<Pair<String, Map<String, String>>, Integer> columns = new LinkedHashMap<>();
     Set<String> missing = new LinkedHashSet<>(names);
     for (int i = 0; i < slots.size(); i++) {
       Slot s = slots.get(i);
@@ -279,7 +291,8 @@ final class KeyRelations {
         continue;
       }
       missing.remove(s.name);
-      columns.merge(TagKVUtils.toFullName(s.name, s.field.getTags()), i, (a, b) -> -1);
+      // A quoted alias can literally contain the text used to display a tag set.
+      columns.merge(new Pair<>(s.name, s.field.getTags()), i, (a, b) -> -1);
     }
     if (!missing.isEmpty()) {
       throw error("The following USING columns are missing: " + missing + ".");
@@ -314,13 +327,23 @@ final class KeyRelations {
     JoinLayout(List<Slot> a, List<Slot> b, List<Using> items, boolean favorRight) {
       this.items = items;
       boolean commonKey = !items.isEmpty() && a.get(items.get(0).left).key();
-      left = addSide(a, b, true, !favorRight, commonKey);
-      right = addSide(b, a, false, favorRight, commonKey);
+      left = addSide(a, b, true, !favorRight);
+      right = addSide(b, a, false, favorRight);
       commonKeyIndex = commonKey ? items.get(0).output : -1;
     }
 
-    private int[] addSide(
-        List<Slot> side, List<Slot> other, boolean isLeft, boolean favor, boolean commonKey) {
+    private int[] origins(Plan a, Plan b) {
+      // A merged key is one source for the next JOIN, not its two nullable operands.
+      if (commonKeyIndex >= 0) return new int[] {commonKeyIndex};
+      int[] x = a.sourceKeys();
+      int[] y = b.sourceKeys();
+      int[] result = new int[x.length + y.length];
+      for (int i = 0; i < x.length; i++) result[i] = x[i] < 0 ? -1 : left[x[i]];
+      for (int i = 0; i < y.length; i++) result[x.length + i] = y[i] < 0 ? -1 : right[y[i]];
+      return result;
+    }
+
+    private int[] addSide(List<Slot> side, List<Slot> other, boolean isLeft, boolean favor) {
       int[] positions = new int[side.size()];
       Map<Integer, Using> merged = new HashMap<>();
       for (Using item : items) {
@@ -338,15 +361,8 @@ final class KeyRelations {
         }
         positions[i] = slots.size();
         if (s.key()) {
-          String name = s.source == null || s.source.isEmpty() ? "key" : s.source + ".key";
-          slots.add(
-              new Slot(
-                  s.source,
-                  "key",
-                  new Field(name, DataType.LONG),
-                  SOURCE_KEY,
-                  commonKey || s.hidden,
-                  true));
+          // Internal, positional only. Never manufacture a path that can shadow a real column.
+          slots.add(new Slot(s.source, "key", Field.KEY, SOURCE_KEY, true, false));
         } else if (item != null) {
           slots.add(new Slot(s.source, s.name, s.field, s.role, true, s.explicit));
         } else {

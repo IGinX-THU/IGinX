@@ -43,6 +43,7 @@ import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.SnowFlakeUtils;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -51,7 +52,7 @@ import org.antlr.v4.runtime.CommonTokenStream;
 import org.antlr.v4.runtime.misc.ParseCancellationException;
 import org.junit.Test;
 
-/** SELECT contract from the KEY design, sections 8.1–8.8, without a storage engine. */
+/** SELECT contract from the KEY design, sections 8.1–8.10, without a storage engine. */
 public class KeyQueryTest {
   private static final String[] SPELLINGS = {
     "key", "keY", "kEy", "kEY", "Key", "KeY", "KEy", "KEY"
@@ -68,6 +69,7 @@ public class KeyQueryTest {
     for (String sql :
         Arrays.asList(
             "SELECT KEY FROM a WHERE KEY IN (SELECT v FROM b;",
+            "SELECT KEY(ja) FROM ja JOIN jb;",
             "SELECT KEY FROM a; SELECT `key` FROM b;",
             "SELECT KEY FROM a WHERE KEY > 1 AND < 3 AND v = \\'bad\\';",
             "WITH t AS (SELECT KEY FROM a) SELECT KEY FROM t WHERE KEY > ;")) {
@@ -130,6 +132,39 @@ public class KeyQueryTest {
             path, "key p g", row(2, 1, 1, 1), row(4, 4, 7, 9), row(6, 7, 7, 2), row(8, 8, 9, 2));
       case "plain":
         return table(path, "v", row(1, 10), row(2, 10), row(4, 20), row(7, 10));
+      case "nested":
+        return table(path, "key KEY t.key", row(1, 4, 41, 99));
+      case "ja":
+        return table(path, "key KEY v", row(50, 9, 500, 100), row(150, 8, 50, 200));
+      case "jb":
+        return table(path, "v", row(150, 200), row(250, 300));
+      case "jb_shift":
+        return table(path, "v", row(151, 200), row(250, 300));
+      case "jc":
+        return table(path, "v", row(20, 100), row(300, 300));
+      case "jd":
+        return table(path, "_KEY __KEY _key v", row(-1, 10, 20, 30, 100));
+      case "jtag":
+        Header tagged =
+            new Header(
+                Field.KEY,
+                Arrays.asList(
+                    new Field("jtag.___KEY", DataType.LONG, Collections.singletonMap("site", "A")),
+                    new Field("jtag.v", DataType.LONG)));
+        return new Table(new Row(tagged, -1L, row(40, 100)));
+      case "nk":
+        return table(
+            path,
+            "v key",
+            row(-2, 10, 11),
+            row(-1, 20, 12),
+            row(0, 30, 13),
+            row(1, 40, 14),
+            row(2, 50, 15));
+      case "nh":
+        return table(path, "v", row(-1, 20), row(0, 30), row(2, 50));
+      case "nj":
+        return table(path, "v", row(-3, 40), row(-1, 20), row(3, 10));
       case "us.d1":
         return table(path, "s1 s2", row(0, 0, 1), row(1, 1, 2));
       case "test.a":
@@ -199,7 +234,7 @@ public class KeyQueryTest {
     return query.execute((path, tagFilter) -> scan(path));
   }
 
-  // K: independent key. S:name: nullable source key. Bare labels (even "key"): ordinary fields.
+  // K: independent key. S:name: old key explicitly kept during rekeying. Other labels: values.
   private static List<List<Object>> result(String sql, String layout) throws Exception {
     Table table;
     try {
@@ -290,7 +325,6 @@ public class KeyQueryTest {
     for (String sql :
         Arrays.asList(
             "SELECT AVG(s1)+SUM(s2) FROM us.d1 WHERE KEY < 10;",
-            "EXPLAIN SELECT s1 FROM us.d1 JOIN us.d2 WHERE key < 100;",
             "SELECT x FROM (SELECT x FROM (SELECT s1 AS x FROM us.d1)) WHERE KEY > 0;",
             "EXPLAIN SELECT avg(bb) FROM (SELECT a AS aa,b AS bb FROM us.d2) WHERE KeY > 2 GROUP BY aa;")) {
       assertFalse(sql, TestUtils.buildStatement(sql) instanceof KeyQuery);
@@ -298,6 +332,11 @@ public class KeyQueryTest {
     for (String sql :
         Arrays.asList(
             "SELECT KEY,s1 FROM us.d1 WHERE key < 10;",
+            "EXPLAIN SELECT s1 FROM us.d1 JOIN us.d2 WHERE key < 100;",
+            "SELECT us.d1.s1 FROM us.d1 JOIN us.d2 WHERE key < 100;",
+            "SELECT ja.v FROM ja CROSS JOIN jb WHERE (key)<100;",
+            "SELECT ja.v FROM ja,jb WHERE KEY<100;",
+            "SELECT a.key FROM a;",
             "SELECT MAX(`keY`) FROM us.d1 WHERE KEY < 10;",
             "SELECT s1 FROM us.d1 WHERE KEY < 10 AND `KEY` = 1;",
             "SELECT s1 FROM us.d1 WHERE KeY IN (SELECT s2 FROM us.d2);")) {
@@ -328,7 +367,8 @@ public class KeyQueryTest {
 
   @Test
   public void defaultLabelsPreserveReferenceRoles() throws Exception {
-    check("SELECT MIN(keY),MAX(`KEY`) FROM a", "min(KEY) max(a.`KEY`)", row(1, 47));
+    check("SELECT MIN(keY),MAX(`KEY`) FROM a", "min(KEY) max(a.KEY)", row(1, 47));
+    check("SELECT MAX(a.KEY),MAX(a.key) FROM a", "max(a.KEY) max(a.key)", row(47, 7));
     check("SELECT kEy+1 FROM a WHERE KEY=1", "K KEY+1", row(1, 2));
   }
 
@@ -354,16 +394,23 @@ public class KeyQueryTest {
         row(2, 7),
         row(4, 1),
         row(7, 2));
-    rejected("SELECT a.v,b.p FROM a CROSS JOIN b WHERE KEY=1");
-    rejected("SELECT a.v,b.p FROM a CROSS JOIN b WHERE (KEY)=1");
-    check("SELECT s.KEY FROM (SELECT KEY,v AS KEY FROM a WHERE KEY=1) AS s", "K", row(10));
+    check("SELECT a.v,b.p FROM a CROSS JOIN b WHERE KEY=1", "a.v b.p");
+    check("SELECT a.v,b.p FROM a CROSS JOIN b WHERE (KEY)=1", "a.v b.p");
+    check("SELECT KEY FROM (SELECT KEY,v AS KEY FROM a WHERE KEY=1) AS s", "K", row(10));
+    rejected("SELECT s.KEY FROM (SELECT KEY,v AS KEY FROM a WHERE KEY=1) AS s");
   }
 
   @Test
   public void keySpellingsAreIndependentOfColumnPresenceAndProjectionOrder() throws Exception {
-    for (String first : SPELLINGS) {
+    for (int i = 0; i < SPELLINGS.length; i++) {
+      String first = SPELLINGS[i];
       keys("SELECT " + first + " FROM plain", 1, 2, 4, 7);
-      keys("SELECT ((a." + first + ")) FROM a WHERE KEY=1", 1);
+      long value = 100L * (i + 1) + 1;
+      check(
+          "SELECT ((a." + first + ")),a.`" + first + "` FROM wide AS a WHERE KEY=1",
+          "K a." + first + " a." + first,
+          row(1, value, value));
+      rejected("SELECT plain." + first + " FROM plain WHERE KEY<0");
       keys("SELECT KEY FROM ka WHERE " + first + "=1", 1);
       for (String second : SPELLINGS) {
         check(
@@ -376,6 +423,14 @@ public class KeyQueryTest {
     check("SELECT key,v FROM a WHERE KEY=1", "K a.v", row(1, 10));
     check("SELECT v,v,(KeY) FROM a WHERE KEY=1", "a.v a.v K", row(10, 10, 1));
     check("SELECT `key`,`KEY`,`KeY` FROM a WHERE KEY=1", "K a.key a.KEY a.KeY", row(1, 4, 41, 401));
+    check(
+        "SELECT a.key,a.`key`,a.KEY,a.KeY FROM a WHERE KEY=1",
+        "K a.key a.key a.KEY a.KeY",
+        row(1, 4, 4, 41, 401));
+    check("SELECT a.key AS KEY,a.KEY FROM a WHERE KEY=1", "K a.KEY", row(4, 41));
+    check("SELECT KEY AS `key`,a.key,a.KEY FROM a WHERE KEY=1", "key a.key a.KEY", row(1, 4, 41));
+    check(
+        "SELECT t.key,t.KEY,t.t.key FROM nested AS t", "K t.key t.KEY t.t.key", row(1, 4, 41, 99));
     check("SELECT `key`,key,`key`,KEY FROM a WHERE KEY<0", "a.key K a.key K");
     check(
         "SELECT key,KEY,keY,`key`,`keY`,`KEY`,`KeY` FROM ka WHERE KeY=1",
@@ -435,7 +490,7 @@ public class KeyQueryTest {
   public void directKeysAndHiddenSortSlotsDoNotWidenSparseValueProjections() throws Exception {
     sortedKeys("SELECT KEY FROM sparse ORDER BY KEY", 1, 2, 3);
     ordered("SELECT KEY,KeY FROM sparse ORDER BY KEY", "K K", row(1, 1), row(2, 2), row(3, 3));
-    for (String items : Arrays.asList("x", "KEY,x", "((sparse.KeY)),x")) {
+    for (String items : Arrays.asList("x", "KEY,x", "((KeY)),x")) {
       ordered(
           "SELECT " + items + " FROM sparse ORDER BY KEY", "K sparse.x", row(1, 10), row(2, 20));
     }
@@ -456,15 +511,22 @@ public class KeyQueryTest {
 
   @Test
   public void quotedPredicateOperandsPreserveCaseAcrossExpressionForms() throws Exception {
-    String[] refs = {"key", "`key`", "`keY`", "`KEY`", "`KeY`"};
+    String[][] refs = {
+      {"key"},
+      {"t.key", "t.`key`"},
+      {"t.keY", "t.`keY`"},
+      {"t.KEY", "t.`KEY`"},
+      {"t.KeY", "t.`KeY`"}
+    };
+    String select = "SELECT KEY FROM ka AS t WHERE ";
     for (int i = 0; i < refs.length; i++) {
-      String ref = "t." + refs[i];
-      String select = "SELECT t.KEY FROM ka AS t WHERE ";
-      keys(select + ref + "=1", i + 1);
-      keys(select + "1=((" + ref + "))", i + 1);
-      keys(select + ref + "+0=1", i + 1);
-      keys(select + ref + " IN (1)", i + 1);
-      keys(select + "NOT (" + ref + "<>1)", i + 1);
+      for (String ref : refs[i]) {
+        keys(select + ref + "=1", i + 1);
+        keys(select + "1=((" + ref + "))", i + 1);
+        keys(select + ref + "+0=1", i + 1);
+        keys(select + ref + " IN (1)", i + 1);
+        keys(select + "NOT (" + ref + "<>1)", i + 1);
+      }
     }
     for (int i = 0; i < SPELLINGS.length; i++) {
       String ref = "`" + SPELLINGS[i] + "`";
@@ -577,7 +639,9 @@ public class KeyQueryTest {
     sortedKeys("SELECT KEY FROM a ORDER BY g DESC,KEY,v DESC", 4, 7, 1, 2);
     sortedKeys("SELECT KEY FROM a ORDER BY KEY%3,KEY DESC,KEY", 7, 4, 1, 2);
     sortedKeys("SELECT KEY FROM sparse ORDER BY x DESC,KEY", 3, 2, 1);
-    sortedKeys("SELECT KEY FROM a LEFT JOIN b USING KEY ORDER BY b.KEY,KEY", 2, 4, 1, 7);
+    sortedKeys("SELECT KEY FROM a LEFT JOIN b USING KEY ORDER BY b.key,KEY", 2, 4, 1, 7);
+    sortedKeys("SELECT KEY FROM a ORDER BY a.key,KEY", 4, 7, 1, 2);
+    rejected("SELECT KEY FROM a LEFT JOIN b USING KEY ORDER BY b.KEY,KEY");
     ordered(
         "SELECT KEY AS k,v FROM a ORDER BY v,KeY DESC LIMIT 2 OFFSET 1",
         "k a.v",
@@ -692,22 +756,30 @@ public class KeyQueryTest {
 
   @Test
   public void correlatedSubqueriesBindEachOuterFrameBeforeOrderingAndLimiting() throws Exception {
-    String outer = "SELECT x.KEY FROM a AS x WHERE ";
-    keys(outer + "EXISTS (SELECT y.KEY FROM b AS y WHERE y.KEY=x.KEY)", 2, 4);
-    keys(outer + "NOT EXISTS (SELECT y.KEY FROM b AS y WHERE y.KEY=x.KEY)", 1, 7);
-    keys(outer + "x.KEY IN (SELECT y.p FROM b AS y WHERE y.g=x.g AND y.KEY>x.KEY)", 1);
-    keys(outer + "x.KEY IN (SELECT y.p FROM b AS y WHERE y.g=x.g ORDER BY y.KEY LIMIT 1)", 1, 7);
+    String source = " FROM (SELECT KEY,KEY AS ak,g AS g FROM a) AS x";
+    String outer = "SELECT KEY" + source + " WHERE ";
+    keys(outer + "EXISTS (SELECT KEY FROM b AS y WHERE KEY=x.ak)", 2, 4);
+    keys(outer + "NOT EXISTS (SELECT KEY FROM b AS y WHERE KEY=x.ak)", 1, 7);
+    keys(outer + "KEY IN (SELECT y.p FROM b AS y WHERE y.g=x.g AND KEY>x.ak)", 1);
+    keys(outer + "KEY IN (SELECT y.p FROM b AS y WHERE y.g=x.g ORDER BY KEY LIMIT 1)", 1, 7);
     ordered(
-        "SELECT x.KEY,(SELECT y.KEY FROM b AS y WHERE y.KEY>x.KEY ORDER BY y.KEY LIMIT 1)"
-            + " AS next_k FROM a AS x ORDER BY x.KEY",
+        "SELECT KEY,(SELECT KEY FROM b AS y WHERE KEY>x.ak ORDER BY KEY LIMIT 1)"
+            + " AS next_k"
+            + source
+            + " ORDER BY KEY",
         "K next_k",
         row(1, 2),
         row(2, 4),
         row(4, 6),
         row(7, 8));
-    String exists = "SELECT x.KEY FROM ka AS x WHERE EXISTS (SELECT y.KEY FROM kb AS y WHERE ";
-    keys(exists + "y.`keY`=x.KEY)", 5);
-    keys(exists + "y.KEY=x.`keY`)", 2, 4);
+    keys(
+        "SELECT KEY FROM (SELECT KEY,KEY AS ak FROM ka) AS x"
+            + " WHERE EXISTS (SELECT KEY FROM kb AS y WHERE y.keY=x.ak)",
+        5);
+    String exists = "SELECT KEY FROM ka AS x WHERE EXISTS (SELECT KEY FROM kb AS y WHERE ";
+    keys(exists + "KEY=x.`keY`)", 2, 4);
+    keys(exists + "y.KEY=x.KEY)", 1, 2, 3);
+    rejected("SELECT KEY FROM ka AS x WHERE EXISTS (SELECT KEY FROM kb AS x WHERE x.kEY=1)");
   }
 
   @Test
@@ -777,22 +849,32 @@ public class KeyQueryTest {
   }
 
   @Test
-  public void ordinaryJoinsExposeNullableSourceKeysNotAnIndependentKey() throws Exception {
-    String select = "SELECT a.KEY,b.KEY FROM a JOIN b ";
-    check(select + "USING `key`", "S:a.key S:b.key", row(4, 2), row(1, 4), row(2, 6));
-    check(select + "ON a.KEY=b.KEY", "S:a.key S:b.key", row(2, 2), row(4, 4));
-    check(select + "ON a.KEY=b.p", "S:a.key S:b.key", row(1, 2), row(7, 4), row(7, 6));
+  public void ordinaryJoinsRequireExplicitConversionToCompareOriginalKeys() throws Exception {
+    String select =
+        "SELECT x.id,y.id FROM (SELECT KEY AS id,`key` AS `key` FROM a) AS x"
+            + " JOIN (SELECT KEY AS id,`key` AS `key`,p AS p FROM b) AS y ";
+    check(select + "USING `key`", "x.id y.id", row(4, 2), row(1, 4), row(2, 6));
+    check(select + "ON x.id=y.id", "x.id y.id", row(2, 2), row(4, 4));
+    check(select + "ON x.id=y.p", "x.id y.id", row(1, 2), row(7, 4), row(7, 6));
     check(
-        "SELECT a.KEY,a.`key`,b.KEY FROM a JOIN b ON a.KEY=b.KEY",
-        "S:a.key a.key S:b.key",
+        "SELECT x.id,x.key,y.id FROM (SELECT KEY AS id,`key` AS `key` FROM a) AS x"
+            + " JOIN (SELECT KEY AS id FROM b) AS y ON x.id=y.id",
+        "x.id x.key y.id",
         row(2, 7, 2),
         row(4, 1, 4));
-    String on = "SELECT x.KEY,y.KEY FROM ka AS x JOIN kb AS y ON ";
-    check(on + "x.KEY=y.`keY`", "S:x.key S:y.key", row(5, 6));
-    check(on + "x.`keY`=y.KEY", "S:x.key S:y.key", row(2, 6), row(4, 6));
-    check(on + "x.`keY`=y.`KEY`", "S:x.key S:y.key", row(1, 6));
-    check(on + "x.`KEY`=y.`keY`", "S:x.key S:y.key");
-    rejected("SELECT KEY FROM a JOIN b ON a.KEY=b.KEY");
+    String on =
+        "SELECT x.id,y.id FROM (SELECT KEY AS id,* FROM ka) AS x"
+            + " JOIN (SELECT KEY AS id,* FROM kb) AS y ON ";
+    check(on + "x.id=y.`keY`", "x.id y.id", row(5, 6));
+    check(on + "x.`keY`=y.id", "x.id y.id", row(2, 6), row(4, 6));
+    check(on + "x.`keY`=y.`KEY`", "x.id y.id", row(1, 6));
+    check(on + "x.`KEY`=y.`keY`", "x.id y.id");
+    String ordinary = "SELECT x.key,y.key FROM ka AS x JOIN kb AS y ON ";
+    check(ordinary + "x.keY=y.KEY", "x.key y.key", row(2, 4));
+    check(ordinary + "x.KEY=y.keY", "x.key y.key");
+    check(ordinary + "x.KEY=y.KEY", "x.key y.key", row(2, 11), row(1, 2), row(11, 2));
+    rejected("SELECT KEY FROM a JOIN b ON a.g=b.g");
+    rejected("SELECT a.v FROM a JOIN b ON a.KEY=b.KEY");
   }
 
   @Test
@@ -800,13 +882,13 @@ public class KeyQueryTest {
     for (String spelling : SPELLINGS) {
       keys("SELECT KEY FROM ka JOIN kb USING " + spelling, 2, 4);
     }
-    String select = "SELECT ka.KEY,kb.KEY FROM ka JOIN kb USING ";
-    String layout = "S:ka.key S:kb.key";
-    check(select + "`key`", layout, row(1, 2), row(3, 4));
-    check(select + "`keY`", layout, row(2, 2), row(2, 4), row(4, 2), row(4, 4));
-    check(select + "`KEY`", layout, row(1, 4), row(2, 2), row(3, 2));
-    check(select + "`KeY`", layout, row(1, 2), row(3, 4), row(5, 6));
-    check(select + "(`keY`,`KEY`)", layout, row(2, 2));
+    String select = "SELECT ka.key,kb.key FROM ka JOIN kb USING ";
+    String layout = "ka.key kb.key";
+    check(select + "`key`", layout, row(2, 2), row(11, 11));
+    check(select + "`keY`", layout, row(1, 2), row(1, 11), row(14, 2), row(14, 11));
+    check(select + "`KEY`", layout, row(2, 11), row(1, 2), row(11, 2));
+    check(select + "`KeY`", layout, row(2, 2), row(11, 11), row(15, 4));
+    check(select + "(`keY`,`KEY`)", layout, row(1, 2));
     String merged = "SELECT KEY FROM ka JOIN kb USING ";
     keys(merged + "(keY,`keY`)", 2, 4);
     keys(merged + "keY,`keY`", 2, 4);
@@ -834,18 +916,31 @@ public class KeyQueryTest {
         int i = refs.get(lhs);
         int j = refs.get(rhs);
         String join =
-            "SELECT wide.KEY,shifted.KEY FROM wide JOIN shifted ON wide." + lhs + "=shifted." + rhs;
+            "SELECT x.left_id,y.right_id FROM (SELECT "
+                + (i == 0 ? lhs : "KEY")
+                + " AS left_id,* FROM wide) AS x JOIN (SELECT "
+                + (j == 0 ? rhs : "KEY")
+                + " AS right_id,* FROM shifted) AS y ON x."
+                + (i == 0 ? "left_id" : lhs)
+                + "=y."
+                + (j == 0 ? "right_id" : rhs);
         String in = "SELECT KEY FROM wide WHERE " + lhs + " IN (SELECT " + rhs + " FROM shifted)";
+        Object[][] pairs;
         if (i == j) {
-          Object[][] pairs = new Object[9][];
+          pairs = new Object[9][];
           for (int left = 1; left <= 9; left++) {
             pairs[left - 1] = row(left, 1 + Math.floorMod(left - 1 - 2 * i, 9));
           }
-          check(join, "S:wide.key S:shifted.key", pairs);
           keys(in, 1, 2, 3, 4, 5, 6, 7, 8, 9);
         } else {
-          check(join, "S:wide.key S:shifted.key", row(i + 1, j == 0 ? 1 : 10 - j));
+          pairs = new Object[][] {row(i + 1, j == 0 ? 1 : 10 - j)};
           keys(in, i + 1);
+        }
+        check(join, "x.left_id y.right_id", pairs);
+        if (i != 0 && j != 0) {
+          check(join.replace("`", ""), "x.left_id y.right_id", pairs);
+          check(join.replace(lhs + "=", SPELLINGS[i - 1] + "="), "x.left_id y.right_id", pairs);
+          check(join.replace("y." + rhs, "y." + SPELLINGS[j - 1]), "x.left_id y.right_id", pairs);
         }
       }
     }
@@ -853,16 +948,17 @@ public class KeyQueryTest {
 
   @Test
   public void onlyMergedKeysDefaultToStableAscendingOrder() throws Exception {
-    String from = " FROM (SELECT KEY,g FROM a ORDER BY KEY DESC) AS x ";
+    String from = " FROM (SELECT KEY,KEY AS id,g FROM a ORDER BY KEY DESC) AS x ";
     String select = "SELECT KEY" + from;
     sortedKeys(select + "INNER JOIN b USING KEY", 2, 4);
     sortedKeys(select + "LEFT JOIN b USING KEY", 1, 2, 4, 7);
     sortedKeys(select + "RIGHT JOIN b USING KEY", 2, 4, 6, 8);
     sortedKeys(select + "FULL JOIN b USING KEY", 1, 2, 4, 6, 7, 8);
     sortedKeys(select + "FULL JOIN b USING KEY ORDER BY KEY DESC LIMIT 3", 8, 7, 6);
-    ordered(
-        "SELECT KEY,x.KEY,b.KEY" + from + "FULL JOIN b USING (g,KEY)",
-        "K S:x.key S:b.key",
+    String right = "(SELECT KEY,KEY AS id,g FROM b) AS y ";
+    check(
+        "SELECT KEY,x.id,y.id" + from + "FULL JOIN " + right + "USING (g,KEY)",
+        "K x.id y.id",
         row(1, 1, null),
         row(2, 2, 2),
         row(4, 4, null),
@@ -871,40 +967,325 @@ public class KeyQueryTest {
         row(7, 7, null),
         row(8, null, 8));
     ordered(
-        "SELECT x.KEY,b.KEY" + from + "JOIN b USING g LIMIT 2",
-        "S:x.key S:b.key",
+        "SELECT x.id,y.id" + from + "JOIN " + right + "USING g ORDER BY x.id DESC,y.id LIMIT 2",
+        "x.id y.id",
         row(7, 6),
         row(7, 8));
   }
 
   @Test
-  public void outerJoinsKeepCommonAndOriginalKeysEvenForUnmatchedRows() throws Exception {
-    check(
-        "SELECT KEY,a.KEY,b.KEY FROM a FULL JOIN b USING KEY",
-        "K S:a.key S:b.key",
+  public void outerJoinsKeepOneCommonKeyAndNullableOrdinaryCopies() throws Exception {
+    ordered(
+        "SELECT KEY,x.id,y.id FROM (SELECT KEY,KEY AS id FROM a) AS x"
+            + " FULL JOIN (SELECT KEY,KEY AS id FROM b) AS y USING KEY",
+        "K x.id y.id",
         row(1, 1, null),
         row(2, 2, 2),
         row(4, 4, 4),
         row(6, null, 6),
         row(7, 7, null),
         row(8, null, 8));
-    keys("SELECT KEY FROM a FULL JOIN b USING (KEY,g)", 1, 2, 4, 4, 6, 7, 8);
-    keys("SELECT KEY FROM a LEFT JOIN b USING KEY WHERE b.KEY>2", 4);
+    sortedKeys("SELECT KEY FROM a FULL JOIN b USING (KEY,g)", 1, 2, 4, 4, 6, 7, 8);
+    sortedKeys("SELECT KEY FROM a LEFT JOIN b USING KEY WHERE b.key>2", 4);
+    sortedKeys("SELECT KEY FROM a LEFT JOIN b USING KEY WHERE KEY>2", 4, 7);
+    sortedKeys("SELECT KEY FROM a FULL JOIN b USING KEY WHERE KEY<3", 1, 2);
     ordered(
         "SELECT KEY,ka.KEY,kb.KEY FROM ka LEFT JOIN kb USING (KEY,`KEY`) ORDER BY key",
-        "K S:ka.key S:kb.key",
-        row(1, 1, null),
-        row(2, 2, 2),
-        row(3, 3, null),
-        row(4, 4, null),
-        row(5, 5, null));
+        "K ka.KEY kb.KEY",
+        row(1, 8, null),
+        row(2, 7, 7),
+        row(3, 7, null),
+        row(4, 1, null),
+        row(5, 17, null));
     keys("SELECT KEY FROM ka LEFT JOIN kb USING KEY WHERE kb.`keY`=6", 2, 4);
     keys("SELECT KEY FROM ka LEFT JOIN kb USING KEY WHERE kb.`KEY`=7", 2);
-    keys("SELECT KEY FROM ka LEFT JOIN kb USING KEY WHERE kb.key=4", 4);
+    keys("SELECT KEY FROM ka LEFT JOIN kb USING KEY WHERE kb.key=4");
+    keys("SELECT KEY FROM ka LEFT JOIN kb USING KEY WHERE KEY=4", 4);
     check(
-        "SELECT COUNT(KEY) AS n,COUNT(b.KEY) AS nb FROM a LEFT JOIN b USING KEY",
+        "SELECT COUNT(KEY) AS n,COUNT(y.id) AS nb FROM a"
+            + " LEFT JOIN (SELECT KEY,KEY AS id FROM b) AS y USING KEY",
         "n nb",
         row(4, 2));
+  }
+
+  @Test
+  public void joinWhereAppliesTheWholePredicateToEachLocalKey() throws Exception {
+    String pairs = "SELECT ja.v,jb.v FROM ja JOIN jb WHERE ";
+    check(
+        "SELECT ja.v,jb.v,ja.key,ja.KEY FROM ja JOIN jb WHERE KEY<100 OR KEY>200",
+        "ja.v jb.v ja.key ja.KEY",
+        row(100, 300, 9, 500));
+    check(pairs + "NOT (KEY=150)", "ja.v jb.v", row(100, 300));
+    check(pairs + "KEY<200", "ja.v jb.v", row(100, 200), row(200, 200));
+    check(pairs + "ja.KEY<100", "ja.v jb.v", row(200, 200), row(200, 300));
+    check(pairs + "KEY+KEY=100 OR KEY+KEY=500", "ja.v jb.v", row(100, 300));
+    check("SELECT ja.v FROM ja JOIN jb WHERE KeY<100", "ja.v");
+    check(
+        "SELECT ja.v FROM ja JOIN jb WHERE (key)<300",
+        "ja.v",
+        row(100),
+        row(100),
+        row(200),
+        row(200));
+    check("SELECT ja.v FROM ja JOIN jb WHERE 200>((kEy))", "ja.v", row(100), row(200));
+    check(
+        "SELECT ja.v,jb.v FROM ja CROSS JOIN jb WHERE KEY IN (SELECT KEY FROM ja)",
+        "ja.v jb.v",
+        row(100, 200),
+        row(200, 200));
+    check(pairs + "ja.KEY IN (SELECT KEY FROM ja)", "ja.v jb.v", row(200, 200), row(200, 300));
+    check("SELECT x.v,y.v FROM ja AS x JOIN ja AS y WHERE KEY<100", "x.v y.v", row(100, 100));
+    check("SELECT ja.v FROM ja,jb WHERE KEY<200", "ja.v", row(100), row(200));
+  }
+
+  @Test
+  public void outerJoinTestsEverySourceAfterPaddingNulls() throws Exception {
+    String left = " FROM ja LEFT JOIN jb ON ja.v=jb.v WHERE ";
+    String pairs = "SELECT ja.v,jb.v" + left;
+    check(pairs + "KEY<100", "ja.v jb.v");
+    check(pairs + "KEY<100 OR ja.v=100", "ja.v jb.v", row(100, null));
+    check(pairs + "NOT (KEY=100)", "ja.v jb.v", row(200, 200));
+    check("SELECT jb.v" + left + "ja.v=100", "jb.v", row((Object) null));
+    check(
+        "SELECT ja.v,jb.v FROM ja RIGHT JOIN jb ON ja.v=jb.v WHERE KEY>200 OR jb.v=300",
+        "ja.v jb.v",
+        row(null, 300));
+    check(
+        "SELECT ja.v,jb.v FROM ja FULL JOIN jb ON ja.v=jb.v WHERE KEY<300",
+        "ja.v jb.v",
+        row(200, 200));
+    sortedKeys("SELECT KEY FROM ja LEFT JOIN jb USING KEY WHERE KEY<100", 50);
+  }
+
+  @Test
+  public void onlyCurrentJoinSourcesParticipateInAllKeys() throws Exception {
+    check(
+        "SELECT ja.v,jb.v,jc.v FROM ja JOIN jb JOIN jc WHERE KEY<200",
+        "ja.v jb.v jc.v",
+        row(100, 200, 100),
+        row(200, 200, 100));
+    check(
+        "SELECT ja.v,jc.v FROM ja LEFT JOIN jb USING KEY JOIN jc ON ja.v=jc.v WHERE KEY<100",
+        "ja.v jc.v",
+        row(100, 100));
+    check(
+        "SELECT ab.id,jc.v FROM (SELECT KEY,KEY AS id,ja.v AS v FROM ja LEFT JOIN jb USING KEY) AS ab"
+            + " JOIN jc ON ab.v=jc.v WHERE KEY<100",
+        "ab.id jc.v",
+        row(50, 100));
+    sortedKeys(
+        "SELECT KEY FROM ja FULL JOIN jb USING KEY FULL JOIN jc USING KEY", 20, 50, 150, 250, 300);
+    rejected("SELECT KEY FROM ja JOIN jb JOIN jc USING KEY");
+    rejected("SELECT KEY FROM (SELECT ja.v AS av FROM ja JOIN jb) AS s");
+    rejected("SELECT s.av FROM (SELECT ja.v AS av FROM ja JOIN jb) AS s WHERE KEY<100");
+  }
+
+  @Test
+  public void aKeylessInputIsNotAnUnmatchedKeyedInput() throws Exception {
+    String totals = " JOIN (SELECT SUM(v) AS total FROM jb) AS t";
+    rejected("SELECT ja.v FROM ja" + totals + " WHERE KEY<100", "row key");
+    rejected(
+        "SELECT ja.v FROM ja JOIN (SELECT KEY AS id FROM jb WHERE KEY<0) AS t WHERE KEY<100",
+        "row key");
+    rejected("SELECT ja.v FROM ja" + totals + " USING KEY", "row key");
+    check(
+        "SELECT x.v,t.total FROM (SELECT v AS v FROM ja WHERE KEY<100) AS x" + totals,
+        "x.v t.total",
+        row(100, 500));
+    check(
+        "SELECT ja.v,t.total FROM ja" + totals + " WHERE ja.KEY IN (SELECT KEY FROM ja)",
+        "ja.v t.total",
+        row(200, 500));
+  }
+
+  @Test
+  public void joinNamesAndWildcardsNeverExposeSyntheticKeys() throws Exception {
+    check(
+        "SELECT d._KEY,d.__KEY,d._key,e.v FROM jd AS d JOIN jc AS e ON d.v=e.v WHERE KEY<100",
+        "d._KEY d.__KEY d._key e.v",
+        row(10, 20, 30, 100));
+    rejected("SELECT d.___KEY FROM jd AS d JOIN jc AS e ON d.v=e.v");
+    rejected("SELECT jb.key FROM ja JOIN jb");
+    rejected("SELECT ja._KEY FROM ja JOIN jb");
+    String from = " FROM ja JOIN jb ON ja.v=jb.v";
+    check(
+        "SELECT ja.KEY,ja.`KEY`,ja.key,ja.`key`" + from,
+        "ja.KEY ja.KEY ja.key ja.key",
+        row(50, 50, 8, 8));
+    check("SELECT *" + from, "ja.key ja.KEY ja.v jb.v", row(8, 50, 200, 200));
+    check("SELECT *.KEY" + from, "ja.KEY", row(50));
+    check("SELECT ja.*,jb.v FROM ja JOIN jb WHERE KEY<0", "ja.key ja.KEY ja.v jb.v");
+    check(
+        "SELECT * FROM ja JOIN jb USING KEY",
+        "K ja.key ja.KEY ja.v jb.v",
+        row(150, 8, 50, 200, 200));
+    check(
+        "SELECT *,KEY FROM ja JOIN jb USING KEY",
+        "ja.key ja.KEY ja.v jb.v K",
+        row(8, 50, 200, 200, 150));
+
+    Table tagged = query("SELECT d.___KEY FROM jtag AS d JOIN jc AS e ON d.v=e.v WHERE KEY<100");
+    assertFalse(tagged.getHeader().hasKey());
+    assertEquals(Collections.singletonList(VALUE), tagged.getHeader().getColumnRoles());
+    assertEquals(
+        new Field("d.___KEY", DataType.LONG, Collections.singletonMap("site", "A")),
+        tagged.getHeader().getField(0));
+    assertEquals(1, tagged.getRowSize());
+    assertEquals(40L, tagged.getRow(0).getValue(0));
+  }
+
+  @Test
+  public void convertedKeysAreValuesAndAnExplicitKeyCanCoexist() throws Exception {
+    String converted = " FROM (SELECT KEY AS id FROM ja) AS x JOIN ";
+    String retained = " FROM (SELECT KEY,KEY AS id FROM ja) AS x JOIN ";
+    check(
+        "SELECT x.id,y.id" + converted + "(SELECT KEY AS id FROM jb) AS y ON x.id<y.id",
+        "x.id y.id",
+        row(50, 150),
+        row(50, 250),
+        row(150, 250));
+    rejected("SELECT x.id" + converted + "jb WHERE KEY<200", "row key");
+    check(
+        "SELECT x.id,x.id,jb.v" + retained + "jb WHERE KEY<200",
+        "x.id x.id jb.v",
+        row(50, 50, 200),
+        row(150, 150, 200));
+    check(
+        "SELECT x.id,jb.v" + converted + "jb WHERE x.id<100",
+        "x.id jb.v",
+        row(50, 200),
+        row(50, 300));
+    check("SELECT KEY,x.id" + retained + "jb USING KEY", "K x.id", row(150, 150));
+    check("SELECT DISTINCT ja.v FROM ja JOIN jb", "ja.v", row(100), row(200));
+    check(
+        "SELECT COUNT(y.id) AS n FROM ja LEFT JOIN (SELECT KEY AS id,v AS v FROM jb) AS y ON ja.v=y.v",
+        "n",
+        row(1));
+    rejected("SELECT x.id AS KEY,jb.v" + converted + "jb", "duplicated key");
+    keys("SELECT KEY FROM (SELECT ja.v AS KEY FROM ja JOIN jb ON ja.v=jb.v) AS s", 200);
+  }
+
+  @Test
+  public void keyOnlyInputsContributeMultiplicityButCannotFillAnEmptyStar() throws Exception {
+    String product = " FROM (SELECT KEY FROM ja) AS x CROSS JOIN (SELECT KEY FROM jb) AS y";
+    check("SELECT 1" + product, "1", row(1), row(1), row(1), row(1));
+    check("SELECT 1" + product + " WHERE KEY<200", "1", row(1), row(1));
+    rejected("SELECT *" + product);
+    keys("SELECT * FROM (SELECT KEY FROM ja) AS x JOIN (SELECT KEY FROM jb) AS y USING KEY", 150);
+    check(
+        "SELECT * FROM (SELECT KEY AS id FROM ja) AS x JOIN (SELECT KEY AS id FROM jb) AS y USING id",
+        "x.id",
+        row(150));
+  }
+
+  @Test
+  public void ordinaryJoinHasNoScalarKeyOutsideItsOwnWhere() throws Exception {
+    for (String sql :
+        Arrays.asList(
+            "SELECT KEY FROM ja JOIN jb",
+            "SELECT KEY+1 FROM ja JOIN jb",
+            "SELECT SUM(KEY) FROM ja JOIN jb",
+            "SELECT COUNT(ja.v) FROM ja JOIN jb GROUP BY KEY",
+            "SELECT ja.v FROM ja JOIN jb GROUP BY ja.v HAVING MAX(KEY)>0",
+            "SELECT ja.v FROM ja JOIN jb ORDER BY KEY",
+            "SELECT ja.v FROM ja JOIN jb ON KEY=1",
+            "SELECT SUM(ja.v) FROM ja JOIN jb OVER WINDOW (SIZE 10)")) {
+      rejected(sql, "row key");
+    }
+    check(
+        "SELECT x.id,SUM(x.id) AS s FROM (SELECT KEY AS id FROM ja) AS x JOIN jb"
+            + " GROUP BY x.id HAVING MAX(x.id)>0",
+        "x.id s",
+        row(50, 100),
+        row(150, 300));
+  }
+
+  @Test
+  public void joinWidthIsStableAcrossPagingCtesAndSets() throws Exception {
+    String select =
+        "SELECT x.id,jb.v FROM (SELECT KEY,KEY AS id FROM ja) AS x JOIN jb WHERE KEY<200";
+    ordered(select + " ORDER BY x.id LIMIT 1 OFFSET 1", "x.id jb.v", row(150, 200));
+    check(
+        "WITH c(i,j) AS (" + select + ") SELECT c.i,c.j FROM c",
+        "c.i c.j",
+        row(50, 200),
+        row(150, 200));
+    rejected("WITH c(i,j,k) AS (" + select + ") SELECT * FROM c");
+    check(
+        select + " UNION ALL " + select,
+        "x.id jb.v",
+        row(50, 200),
+        row(150, 200),
+        row(50, 200),
+        row(150, 200));
+  }
+
+  @Test
+  public void naturalJoinComparesOnlyCommonOrdinaryColumns() throws Exception {
+    check(
+        "SELECT x.id FROM (SELECT KEY AS id,v AS `___KEY{site=A}` FROM ja) AS x NATURAL JOIN jtag",
+        "x.id",
+        row(50),
+        row(150));
+    for (String right : Arrays.asList("jb", "jb_shift")) {
+      check("SELECT ja.v FROM ja NATURAL JOIN " + right, "ja.v", row(200));
+    }
+    String from = " FROM (SELECT KEY AS id,v AS v FROM ja) AS x NATURAL JOIN ";
+    check("SELECT x.id" + from + "(SELECT KEY AS id,v AS v FROM jb_shift) AS y", "x.id");
+    check(
+        "SELECT x.id,y.rid" + from + "(SELECT KEY AS rid,v AS v FROM jb_shift) AS y",
+        "x.id y.rid",
+        row(150, 151));
+  }
+
+  @Test
+  public void signedKeysWorkAcrossZeroForJoinsAggregatesAndWindows() throws Exception {
+    ordered(
+        "SELECT KEY,nk.key FROM nk ORDER BY KEY",
+        "K nk.key",
+        row(-2, 11),
+        row(-1, 12),
+        row(0, 13),
+        row(1, 14),
+        row(2, 15));
+    sortedKeys("SELECT KEY FROM nk WHERE KEY>=-1 AND KEY<1 ORDER BY KEY", -1, 0);
+    keys("SELECT KEY FROM nk WHERE KEY IN (SELECT KEY FROM nh)", -1, 0, 2);
+    sortedKeys("SELECT KEY FROM nk JOIN nh USING KEY", -1, 0, 2);
+    check(
+        "SELECT x.id,y.id FROM (SELECT KEY,KEY AS id,v AS v FROM nk) AS x"
+            + " JOIN (SELECT KEY,KEY AS id,v AS v FROM nh) AS y ON x.v=y.v WHERE KEY<0",
+        "x.id y.id",
+        row(-1, -1));
+    check("SELECT nk.v,nj.v FROM nk JOIN nj ON nk.v=nj.v WHERE KEY<0", "nk.v nj.v", row(20, 20));
+    check(
+        "SELECT MIN(KEY) AS lo,MAX(KEY) AS hi,SUM(KEY) AS s FROM nk WHERE KEY<0",
+        "lo hi s",
+        row(-2, -1, -3));
+    sortedKeys("SELECT -KEY AS KEY FROM nk ORDER BY KEY", 2, 1, 0, -1, -2);
+    check(
+        "SELECT KEY,SUM(v) AS s FROM nk OVER WINDOW (SIZE 2 IN [-2,2))",
+        "K window_start window_end s",
+        row(-2, -2, -1, 30),
+        row(0, 0, 1, 70));
+  }
+
+  @Test
+  public void reservedBoundsAreComparableButNotReplacementKeys() throws Exception {
+    keys("SELECT KEY FROM big WHERE KEY<=-9223372036854775808");
+    keys("SELECT KEY FROM big WHERE KEY>=9223372036854775807");
+    keys(
+        "SELECT KEY FROM big WHERE KEY=-9223372036854775807 OR KEY=9223372036854775806",
+        Long.MIN_VALUE + 1,
+        Long.MAX_VALUE - 1);
+    keys(
+        "SELECT KEY FROM big WHERE KEY>-9223372036854775808 AND KEY<9223372036854775807",
+        Long.MIN_VALUE + 1,
+        0,
+        9007199254740992L,
+        9007199254740993L,
+        Long.MAX_VALUE - 1);
+    rejected("SELECT KEY-1 AS KEY FROM big WHERE KEY<0");
+    rejected("SELECT KEY+1 AS KEY FROM big WHERE KEY=9223372036854775806");
   }
 
   @Test
@@ -917,8 +1298,9 @@ public class KeyQueryTest {
     String twice = "(SELECT KEY FROM a UNION ALL SELECT KEY FROM a)";
     keys(twice + " INTERSECT ALL SELECT KEY FROM b", 2, 2, 4, 4);
     keys(twice + " EXCEPT ALL SELECT KEY FROM b", 1, 1, 7, 7);
-    String nullable = "SELECT b.KEY FROM a LEFT JOIN b ON a.KEY=b.KEY";
-    check(nullable + " UNION " + nullable, "S:b.key", row((Object) null), row(2), row(4));
+    String cte = "WITH x AS (SELECT KEY AS id FROM a), y AS (SELECT KEY AS id FROM b) ";
+    String nullable = "SELECT y.id FROM x LEFT JOIN y ON x.id=y.id";
+    check(cte + nullable + " UNION " + nullable, "y.id", row((Object) null), row(2), row(4));
   }
 
   @Test
@@ -954,16 +1336,11 @@ public class KeyQueryTest {
   }
 
   @Test
-  public void anonymousDerivedStarsPreserveDuplicateLabelsAndSourceKeys() throws Exception {
+  public void anonymousDerivedStarsPreserveDuplicateLabelsWithoutSourceKeys() throws Exception {
     String from =
         " FROM (SELECT s1 AS s FROM us.d1 WHERE KEY<2), (SELECT s2 AS s FROM us.d1 WHERE KEY<2)";
-    ordered(
-        "SELECT *" + from,
-        "s s S:us.d1.key S:us.d1.key",
-        row(0, 1, 0, 0),
-        row(0, 2, 0, 1),
-        row(1, 1, 1, 0),
-        row(1, 2, 1, 1));
+    check("SELECT *" + from, "s s", row(0, 1), row(0, 2), row(1, 1), row(1, 2));
+    check("SELECT *" + from + " WHERE KEY=1", "s s", row(1, 2));
     rejected("SELECT s" + from, "Column 's' is ambiguous.");
   }
 
@@ -987,30 +1364,34 @@ public class KeyQueryTest {
   @Test
   public void derivedTablesAndCtesOnlyExposeTheirExportedRoles() throws Exception {
     check(
-        "SELECT s.a.KEY,s.a.`key` FROM (SELECT a.KEY,a.`key` FROM a JOIN b ON a.KEY=b.KEY) AS s WHERE s.a.`key`=7",
-        "S:s.a.key s.a.key",
-        row(2, 7));
-    keys("WITH c AS (SELECT KEY FROM a) SELECT c.KEY FROM c", 1, 2, 4, 7);
+        "SELECT s.a.KEY,s.a.`key` FROM (SELECT a.KEY,a.key FROM a JOIN b ON a.key=b.p) AS s"
+            + " WHERE s.a.key=7",
+        "s.a.KEY s.a.key",
+        row(42, 7),
+        row(42, 7));
+    String renamed = " FROM (SELECT a.key AS ak FROM a JOIN b ON a.key=b.p) AS s";
+    check("SELECT s.ak" + renamed, "s.ak", row(1), row(7), row(7));
+    rejected("SELECT s.a.key" + renamed);
+    keys("WITH c AS (SELECT KEY FROM a) SELECT KEY FROM c", 1, 2, 4, 7);
+    rejected("WITH c AS (SELECT KEY FROM a) SELECT c.KEY FROM c");
     check(
         "WITH c(`keY`,`KEY`) AS (SELECT KEY,`keY` FROM ka)"
             + " SELECT `keY` AS x,`KEY` AS y FROM c WHERE `KEY`=1",
         "x y",
         row(3, 1));
     check(
-        "SELECT t.KEY,t.`KEY` AS v FROM (SELECT `keY` AS `KEY` FROM ka) AS t WHERE t.`KEY`=1",
-        "K v",
-        row(3, 1));
+        "SELECT KEY,t.KEY,t.`KEY` FROM (SELECT `keY` AS `KEY` FROM ka) AS t WHERE t.KEY=1",
+        "K t.KEY t.KEY",
+        row(3, 1, 1));
     check(
-        "SELECT t.KEY,t.`keY` AS v FROM (SELECT `key` AS KEY,`keY` FROM ka) AS t WHERE t.KEY=1",
+        "SELECT KEY,t.`keY` AS v FROM (SELECT `key` AS KEY,`keY` FROM ka) AS t WHERE KEY=1",
         "K v",
         row(1, 6));
-    keys(
-        "SELECT t.KEY FROM (SELECT `key` AS KEY FROM a) AS t WHERE t.KEY IN (SELECT p FROM b)",
-        1,
-        7);
+    keys("SELECT KEY FROM (SELECT `key` AS KEY FROM a) AS t WHERE KEY IN (SELECT p FROM b)", 1, 7);
     rejected("SELECT KEY");
     rejected("SELECT KEY FROM (SELECT KEY AS `key` FROM a) AS t");
     rejected("WITH c(k) AS (SELECT KEY FROM a) SELECT c.KEY FROM c");
+    rejected("WITH c(k) AS (SELECT KEY FROM a) SELECT KEY FROM c");
     rejected("SELECT bad.KEY FROM a");
   }
 }

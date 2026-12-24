@@ -22,14 +22,47 @@ package cn.edu.tsinghua.iginx.session;
 import cn.edu.tsinghua.iginx.constant.GlobalConstant;
 import cn.edu.tsinghua.iginx.thrift.*;
 import cn.edu.tsinghua.iginx.utils.FormatUtils;
+import cn.edu.tsinghua.iginx.utils.TimeUtils;
 import java.nio.ByteBuffer;
+import java.time.DateTimeException;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.regex.Pattern;
 
 public class SessionExecuteSqlResult {
 
-  // SQL quotes only the final KEY node, before any {tag=value} suffix.
+  // Older ordered responses also quoted the last node of a qualified path.
   private static final Pattern QUOTED_KEY = Pattern.compile("(?i)^([^{}]*\\.)?`(key)`(?=\\{|$)");
+  private static final Pattern BARE_KEY = Pattern.compile("(?i)^(key)(?=\\{|$)");
+
+  static String displayLabel(String label, ColumnRole role) {
+    if (role != ColumnRole.VALUE) {
+      return role == ColumnRole.ROW_KEY ? GlobalConstant.KEY_NAME : label;
+    }
+    String path = label.indexOf('`') < 0 ? label : QUOTED_KEY.matcher(label).replaceFirst("$1$2");
+    return BARE_KEY.matcher(path).replaceFirst("`$1`");
+  }
+
+  /** Interpret a raw key in the requested display unit, without changing its stored value. */
+  public static String formatRowKey(long key, String pattern, String precision) {
+    long scale = TimeUtils.getTimeInNs(1, TimeUtils.strToTimePrecision(precision));
+    try {
+      Instant instant;
+      if (scale <= 1_000_000_000L) {
+        long perSecond = 1_000_000_000L / scale;
+        instant =
+            Instant.ofEpochSecond(
+                Math.floorDiv(key, perSecond), Math.floorMod(key, perSecond) * scale);
+      } else {
+        instant = Instant.ofEpochSecond(Math.multiplyExact(key, scale / 1_000_000_000L));
+      }
+      return DateTimeFormatter.ofPattern(pattern).withZone(ZoneId.systemDefault()).format(instant);
+    } catch (ArithmeticException | DateTimeException e) {
+      return Long.toString(key); // A valid LONG may be outside the calendar's range.
+    }
+  }
 
   private SqlType sqlType;
   private long[] keys;
@@ -158,15 +191,16 @@ public class SessionExecuteSqlResult {
       }
       keyed = keyCount > 0;
 
-      // The wire carries SQL labels. Preserve them verbatim for display and JDBC, but
-      // expose unquoted VALUE paths in the same positional order as getValues().
-      displayPaths = paths;
-      paths = new ArrayList<>(displayPaths.size());
+      // The path API exposes physical names; only SQL labels disambiguate bare VALUE names.
+      List<String> labels = paths;
+      displayPaths = new ArrayList<>(labels.size());
+      paths = new ArrayList<>(labels.size());
       for (ColumnRole role : columnRoles) {
         if (role == ColumnRole.ROW_KEY) {
           continue;
         }
-        String label = displayPaths.get(paths.size());
+        String label = displayLabel(labels.get(paths.size()), role);
+        displayPaths.add(label);
         paths.add(
             role == ColumnRole.VALUE && label.indexOf('`') >= 0
                 ? QUOTED_KEY.matcher(label).replaceFirst("$1$2")
@@ -342,10 +376,16 @@ public class SessionExecuteSqlResult {
       List<Object> row = getDisplayRow(i);
       List<String> rowCache = new ArrayList<>(roles.size());
       for (int j = 0; j < roles.size(); j++) {
-        rowCache.add(
-            needFormatTime && roles.get(j) == ColumnRole.ROW_KEY
-                ? FormatUtils.formatTime((Long) row.get(j), timeFormat, timePrecision)
-                : FormatUtils.valueToString(row.get(j)));
+        if (needFormatTime && roles.get(j) == ColumnRole.ROW_KEY) {
+          long key = (Long) row.get(j);
+          // Pre-layout results retain their legacy timestamp presentation.
+          rowCache.add(
+              columnRoles == null
+                  ? FormatUtils.formatTime(key, timeFormat, timePrecision)
+                  : formatRowKey(key, timeFormat, timePrecision));
+        } else {
+          rowCache.add(FormatUtils.valueToString(row.get(j)));
+        }
       }
       cache.add(rowCache);
     }

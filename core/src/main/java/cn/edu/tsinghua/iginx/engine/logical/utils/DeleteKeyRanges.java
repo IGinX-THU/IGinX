@@ -149,17 +149,6 @@ public final class DeleteKeyRanges {
 
   /** Convert arbitrary endpoint inclusivity to the routing convention before merging. */
   public static List<KeyRange> normalize(List<KeyRange> ranges) {
-    return normalize(ranges, KEY_MIN_VAL);
-  }
-
-  /**
-   * Only SQL DELETE predicates are restricted to nonnegative keys, not reads or explicit ranges.
-   */
-  public static List<KeyRange> normalizePredicate(List<KeyRange> ranges) {
-    return normalize(ranges, 0);
-  }
-
-  private static List<KeyRange> normalize(List<KeyRange> ranges, long minKey) {
     if (ranges == null) {
       throw new IllegalArgumentException("Missing DELETE key ranges.");
     }
@@ -170,7 +159,7 @@ public final class DeleteKeyRanges {
       }
       long start = range.getBeginKey();
       long end = range.getEndKey();
-      start = Math.max(minKey, range.isIncludeBeginKey() ? start : successor(start));
+      start = Math.max(KEY_MIN_VAL, range.isIncludeBeginKey() ? start : successor(start));
       if (range.isIncludeEndKey()) {
         end = successor(end);
       }

@@ -34,14 +34,29 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.antlr.v4.runtime.tree.ParseTree;
 
 /** Prove source separation before the first read. The reader must still bind and authorize it. */
-final class DeleteReadGuard {
+public final class DeleteReadGuard {
   private final List<String> targets = new ArrayList<>();
   private final Set<String> targetNames = new HashSet<>();
   private ParseTree clockOwner;
+
+  /** Lazy scans can discover incomplete data while advancing or closing a subquery stream. */
+  public static List<Object> readComplete(Function<List<Supplier<String>>, List<Object>> read) {
+    List<Supplier<String>> warnings = new ArrayList<>();
+    List<Object> values = read.apply(warnings);
+    for (Supplier<String> source : warnings) {
+      String warning = source.get();
+      if (warning != null) {
+        throw new SQLParserException("Incomplete DELETE source: " + warning);
+      }
+    }
+    return values;
+  }
 
   DeleteReadGuard(List<String> paths) {
     if (paths.isEmpty()) {
@@ -57,7 +72,7 @@ final class DeleteReadGuard {
     }
   }
 
-  static String decode(NodeNameContext node) {
+  private static String decode(NodeNameContext node) {
     return node.getStart().getType() == SqlParser.BACK_QUOTE_STRING_LITERAL_NOT_EMPTY
         ? unescapeStringLiteral(node.getText())
         : node.getText();
@@ -175,7 +190,9 @@ final class DeleteReadGuard {
         || local.stream().anyMatch(name -> qualifier.startsWith(name + "."))) {
       return; // A local alias can shadow the deletion target.
     }
-    if (targetNames.contains(qualifier) || nodes.get(last).getStart().getType() == SqlParser.KEY) {
+    // A relative path such as part.KEY can bind to a physical field of a local source.
+    // The independent query binder (without a DELETE outer scope) must resolve it before use.
+    if (targetNames.contains(qualifier)) {
       throw new SQLParserException(
           "Correlated or unbound DELETE subquery reference: " + reference.getText());
     }

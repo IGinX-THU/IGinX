@@ -19,6 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.metadata.utils;
 
+import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.metadata.entity.ColumnsInterval;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
@@ -26,6 +27,16 @@ import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.*;
 
 public class FragmentUtils {
+
+  /** Scan pruning uses normalized half-open ranges. An empty estimate cannot prune a scan. */
+  public static boolean mayMatchKeys(FragmentMeta fragment, List<KeyRange> ranges) {
+    KeyInterval interval = fragment.getKeyInterval();
+    if (ranges.isEmpty()) return true;
+    for (KeyRange range : ranges) {
+      if (interval.overlaps(range.getBeginKey(), range.getEndKey())) return true;
+    }
+    return false;
+  }
 
   public static Pair<Map<KeyInterval, List<FragmentMeta>>, List<FragmentMeta>>
       keyFromColumnsIntervalToKeyInterval(

@@ -64,7 +64,7 @@ public class KeyExpressionsTest implements KeyExpressions.PathExpansion {
 
   @Override
   public Expr path(PathContext ctx) {
-    return ctx.getStop().getType() == SqlParser.KEY ? KEY : VALUE;
+    return KeyNames.isKey(ctx) ? KEY : VALUE;
   }
 
   @Override
@@ -146,6 +146,8 @@ public class KeyExpressionsTest implements KeyExpressions.PathExpansion {
   @Test
   public void arithmeticUsesBoundTypesAndOnlyBracketsPreserveSlots() {
     assertEquals(0, expression("((KeY))").direct);
+    assertEquals(1, expression("((a.KeY))").direct);
+    assertEquals(1, expression("a.`KeY`").direct);
     assertEquals(-1, expression("+KEY").direct);
     assertEquals(-1L, expression("-(KEY*3-1)%4").get(ROW));
     assertEquals(0.5, expression("KEY/4").get(ROW));
@@ -161,6 +163,8 @@ public class KeyExpressionsTest implements KeyExpressions.PathExpansion {
   @Test
   public void conditionModeIncludesSiblingBranchesButNotSourceNames() {
     assertEquals(true, predicate("NOT (`KEY`=1)").get(ROW));
+    assertEquals(true, predicate("NOT (a.KEY=1)").get(ROW));
+    assertNull(predicate("NOT (a.KEY=1) AND KEY=2").get(ROW));
     assertNull(predicate("NOT (`KEY`=1) AND KEY=2").get(ROW));
     assertEquals(true, predicate("!(`KEY`=1) || KEY=2").get(ROW));
     assertEquals(false, predicate("KEY=3 && `KEY`=1").get(ROW));

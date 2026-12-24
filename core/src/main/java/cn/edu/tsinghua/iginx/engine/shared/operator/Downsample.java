@@ -19,9 +19,6 @@
  */
 package cn.edu.tsinghua.iginx.engine.shared.operator;
 
-import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
-import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
-
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
 import cn.edu.tsinghua.iginx.engine.shared.function.MappingType;
@@ -40,12 +37,24 @@ public class Downsample extends AbstractUnaryOperator {
 
   private final KeyRange keyRange;
 
+  private final boolean implicitInterval;
+
   public Downsample(
       Source source,
       long precision,
       long slideDistance,
       List<FunctionCall> functionCallList,
       KeyRange keyRange) {
+    this(source, precision, slideDistance, functionCallList, keyRange, false);
+  }
+
+  public Downsample(
+      Source source,
+      long precision,
+      long slideDistance,
+      List<FunctionCall> functionCallList,
+      KeyRange keyRange,
+      boolean implicitInterval) {
     super(OperatorType.Downsample, source);
     if (precision <= 0) {
       throw new IllegalArgumentException("precision should be greater than zero");
@@ -60,6 +69,7 @@ public class Downsample extends AbstractUnaryOperator {
     this.precision = precision;
     this.slideDistance = slideDistance;
     this.keyRange = keyRange;
+    this.implicitInterval = implicitInterval;
 
     for (FunctionCall functionCall : functionCallList) {
       if (functionCall == null || functionCall.getFunction() == null) {
@@ -90,18 +100,18 @@ public class Downsample extends AbstractUnaryOperator {
 
   @Override
   public Operator copy() {
-    return new Downsample(
-        getSource().copy(),
-        precision,
-        slideDistance,
-        new ArrayList<>(functionCallList),
-        keyRange.copy());
+    return copyWithSource(getSource().copy());
   }
 
   @Override
   public UnaryOperator copyWithSource(Source source) {
     return new Downsample(
-        source, precision, slideDistance, new ArrayList<>(functionCallList), keyRange.copy());
+        source,
+        precision,
+        slideDistance,
+        new ArrayList<>(functionCallList),
+        keyRange.copy(),
+        implicitInterval);
   }
 
   @Override
@@ -141,11 +151,12 @@ public class Downsample extends AbstractUnaryOperator {
     Downsample that = (Downsample) object;
     return precision == that.precision
         && slideDistance == that.slideDistance
+        && implicitInterval == that.implicitInterval
         && functionCallList.equals(that.functionCallList)
         && keyRange.equals(that.keyRange);
   }
 
   public boolean notSetInterval() {
-    return getKeyRange().getBeginKey() == KEY_MIN_VAL && getKeyRange().getEndKey() == KEY_MAX_VAL;
+    return implicitInterval;
   }
 }

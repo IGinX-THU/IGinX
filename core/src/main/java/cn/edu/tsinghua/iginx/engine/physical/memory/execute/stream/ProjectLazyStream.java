@@ -50,7 +50,7 @@ public class ProjectLazyStream extends UnaryLazyStream {
       projection = input.projectedHeader(project.getPatterns(), project.isRemainKey());
       // A full scan must not discard a row that the storage stream already chose to return.
       retainEmptyRows =
-          input.isRetainAllNullRows()
+          projection.k.isRetainAllNullRows()
               || (input.hasKey() && input.getFields().equals(projection.k.getFields()));
     }
     return projection.k;

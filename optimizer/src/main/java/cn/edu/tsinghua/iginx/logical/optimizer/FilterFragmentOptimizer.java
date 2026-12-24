@@ -137,7 +137,7 @@ public class FilterFragmentOptimizer implements Optimizer {
           List<Operator> joinList = new ArrayList<>();
           v.forEach(
               meta -> {
-                if (hasTimeRangeOverlap(meta, keyRanges)) {
+                if (meta.isValid() && FragmentUtils.mayMatchKeys(meta, keyRanges)) {
                   joinList.add(
                       new Project(
                           new FragmentSource(meta), pathList, selectOperator.getTagFilter()));
@@ -154,7 +154,7 @@ public class FilterFragmentOptimizer implements Optimizer {
       List<Operator> joinList = new ArrayList<>();
       dummyFragments.forEach(
           meta -> {
-            if (meta.isValid() && hasTimeRangeOverlap(meta, keyRanges)) {
+            if (meta.isValid() && FragmentUtils.mayMatchKeys(meta, keyRanges)) {
               joinList.add(
                   new Project(new FragmentSource(meta), pathList, selectOperator.getTagFilter()));
             }
@@ -167,19 +167,6 @@ public class FilterFragmentOptimizer implements Optimizer {
     if (root != null) {
       selectOperator.setSource(new OperatorSource(root));
     }
-  }
-
-  private boolean hasTimeRangeOverlap(FragmentMeta meta, List<KeyRange> keyRanges) {
-    KeyInterval interval = meta.getKeyInterval();
-    for (KeyRange range : keyRanges) {
-      if (interval.getStartKey() > range.getEndKey()
-          || interval.getEndKey() < range.getBeginKey()) {
-        // continue
-      } else {
-        return true;
-      }
-    }
-    return false;
   }
 
   /** 判断子树中是否含有非Project、Join(ByKey)、Union、PathUnion节点 */

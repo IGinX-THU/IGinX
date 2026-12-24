@@ -91,6 +91,11 @@ public class TimeLiteralOverflowTest {
     DeleteStatement valid = delete("1ns");
     resolve(valid);
     assertEquals(Collections.singletonList(new KeyRange(1, 2)), valid.getKeyRanges());
+    DeleteStatement negative = delete("-9007199254740993");
+    resolve(negative);
+    assertEquals(
+        Collections.singletonList(new KeyRange(-9007199254740993L, -9007199254740992L)),
+        negative.getKeyRanges());
   }
 
   @Test
@@ -134,7 +139,8 @@ public class TimeLiteralOverflowTest {
   public void windowBoundsCannotWrapDuringHalfOpenNormalization() {
     String prefix = "SELECT AVG(v) FROM a OVER WINDOW (SIZE ";
     for (String window :
-        Arrays.asList(WRAPPED_ONE, "1ns IN (9223372036854775807,5)", "1ns IN [0,INF]")) {
+        Arrays.asList(
+            WRAPPED_ONE, "1ns IN (9223372036854775807,5)", "1ns IN [0,9223372036854775808]")) {
       assertThrows(
           window, SQLParserException.class, () -> TestUtils.buildStatement(prefix + window + ");"));
     }
@@ -143,5 +149,13 @@ public class TimeLiteralOverflowTest {
             TestUtils.buildStatement(prefix + "1ns IN (0,9223372036854775806]);");
     assertEquals(1L, valid.getStartKey());
     assertEquals(Long.MAX_VALUE, valid.getEndKey());
+    UnarySelectStatement signed =
+        (UnarySelectStatement) TestUtils.buildStatement(prefix + "1ns IN (-2,0]);");
+    assertEquals(-1L, signed.getStartKey());
+    assertEquals(1L, signed.getEndKey());
+    UnarySelectStatement unbounded =
+        (UnarySelectStatement) TestUtils.buildStatement(prefix + "1ns IN [-INF,INF]);");
+    assertEquals(Long.MIN_VALUE + 1, unbounded.getStartKey());
+    assertEquals(Long.MAX_VALUE, unbounded.getEndKey());
   }
 }

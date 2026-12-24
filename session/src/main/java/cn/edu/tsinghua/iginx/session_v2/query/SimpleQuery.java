@@ -19,6 +19,9 @@
  */
 package cn.edu.tsinghua.iginx.session_v2.query;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
+
 import cn.edu.tsinghua.iginx.session_v2.Arguments;
 import java.util.*;
 
@@ -84,8 +87,8 @@ public class SimpleQuery extends Query {
     private Builder() {
       this.measurements = new HashSet<>();
       this.tagsList = new ArrayList<>();
-      this.startKey = 0L;
-      this.endKey = Long.MAX_VALUE;
+      this.startKey = KEY_MIN_VAL;
+      this.endKey = KEY_MAX_VAL;
       this.timePrecision = null;
     }
 
@@ -113,9 +116,6 @@ public class SimpleQuery extends Query {
     }
 
     public SimpleQuery.Builder startKey(long startKey) {
-      if (startKey < 0) {
-        throw new IllegalArgumentException("startKey must greater than zero.");
-      }
       if (startKey >= endKey) {
         throw new IllegalArgumentException("startKey must less than endKey.");
       }
@@ -124,9 +124,6 @@ public class SimpleQuery extends Query {
     }
 
     public SimpleQuery.Builder endKey(long endKey) {
-      if (endKey < 0) {
-        throw new IllegalArgumentException("endKey mush greater than zero.");
-      }
       if (endKey <= startKey) {
         throw new IllegalArgumentException("endKey must greater than startKey.");
       }

@@ -72,7 +72,7 @@ public class IginxClient {
   private static int MAX_GETDATA_NUM = 100;
   private static String timestampPrecision = "";
   private static final Set<String> legalTimeUnitSet =
-      new HashSet<>(Arrays.asList("week", "day", "hour", "min", "s", "ns", "us", "ns"));
+      new HashSet<>(Arrays.asList("week", "day", "hour", "min", "s", "ms", "us", "ns"));
 
   private static CommandLine commandLine;
   private static Session session;
@@ -329,7 +329,7 @@ public class IginxClient {
     String[] args = sql.split(" ");
     if (args.length != 5 || !legalTimeUnitSet.contains(args[4])) {
       System.out.println(
-          "Legal clause: set time unit in xx, " + "xx can be week, day, hour, min, s, ns, us, ns");
+          "Legal clause: set time unit in xx, " + "xx can be week, day, hour, min, s, ms, us, ns");
       return;
     }
     timestampPrecision = args[4];
@@ -471,7 +471,7 @@ public class IginxClient {
         for (int i = 0; i < nextRow.length; i++) {
           strRow.add(
               roles.get(i) == ColumnRole.ROW_KEY && isSetTimeUnit()
-                  ? FormatUtils.formatTime(
+                  ? SessionExecuteSqlResult.formatRowKey(
                       (Long) nextRow[i], FormatUtils.DEFAULT_TIME_FORMAT, timestampPrecision)
                   : FormatUtils.valueToString(nextRow[i]));
         }

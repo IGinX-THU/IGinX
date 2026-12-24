@@ -76,6 +76,7 @@ final class KeyProjection {
   private final boolean groupByKey;
   private final boolean distinct;
   private final boolean tagged;
+  private final boolean multiSource;
   private final boolean anonymousProduct;
   private final boolean prune;
   private final List<Slot> slots = new ArrayList<>();
@@ -119,9 +120,9 @@ final class KeyProjection {
     SelectContext select =
         ctx.getParent() instanceof SelectContext ? (SelectContext) ctx.getParent() : null;
     FromClauseContext from = select == null ? null : select.fromClause();
+    multiSource = from != null && !from.joinPart().isEmpty();
     anonymousProduct =
-        from != null
-            && !from.joinPart().isEmpty()
+        multiSource
             && anonymous(from.tableReference())
             && from.joinPart().stream()
                 .allMatch(j -> j.join() == null && anonymous(j.tableReference()));
@@ -330,7 +331,15 @@ final class KeyProjection {
       } else if (key) {
         slot = new Slot(source.source, Field.KEY.getName(), Field.KEY, SOURCE_KEY, false, true);
       } else {
-        slot = new Slot(source.source, source.name, source.field, source.role, false, true);
+        // A derived JOIN exports the full ordinary path, even if only one side was selected.
+        slot =
+            new Slot(
+                multiSource ? null : source.source,
+                multiSource ? source.field.getName() : source.name,
+                source.field,
+                source.role,
+                false,
+                true);
       }
       insert(slots.size(), slot, expr);
       if (asKey) {
@@ -387,13 +396,16 @@ final class KeyProjection {
     String origin = null;
     for (int i = 0; i < input.size(); i++) {
       Slot slot = input.get(i);
-      if (slot.key() || (slot.role == SOURCE_KEY && (slot.hidden || function || !star))) {
+      if (slot.role != VALUE) {
         continue;
       }
       if (source == null ? slot.hidden : !source.equals(slot.source)) {
         continue;
       }
-      if (star ? !pattern.matcher(slot.name).matches() : !relative.equals(slot.name)) {
+      if (star
+          ? !pattern.matcher(slot.name).matches()
+              && (source != null || !pattern.matcher(slot.field.getName()).matches())
+          : !relative.equals(slot.name)) {
         continue;
       }
       // Only distinct tag instances of one path expand. Same-name slots stay ambiguous.
@@ -410,11 +422,14 @@ final class KeyProjection {
               KeyNames.argument(slot),
               slot.field.getType(),
               false,
-              slot.role == SOURCE_KEY,
+              false,
               index,
               f -> f.row[index]));
     }
     if (star && fields.isEmpty()) {
+      if (!function && "*".equals(name) && input.stream().anyMatch(s -> s.key() && !s.hidden)) {
+        return fields;
+      }
       throw error("No columns match '" + path.getText() + "'.");
     }
     if (anonymousProduct && star && !function && "*".equals(name)) {
@@ -812,7 +827,7 @@ final class KeyProjection {
     } else {
       throw error("The value " + value + " is not valid for AS KEY.");
     }
-    if (key == Row.NON_EXISTED_KEY) {
+    if (key == Row.NON_EXISTED_KEY || key == Long.MAX_VALUE) {
       throw error("The value " + key + " is reserved and cannot be used as a row key.");
     }
     return key;

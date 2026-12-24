@@ -19,6 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.vectordb.tools;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
 import static cn.edu.tsinghua.iginx.vectordb.tools.Constants.*;
 import static cn.edu.tsinghua.iginx.vectordb.tools.Constants.MILVUS_VECTOR_FIELD_NAME;
 import static cn.edu.tsinghua.iginx.vectordb.tools.DataTransformer.objToDeterminedType;
@@ -128,7 +129,7 @@ public class MilvusClientUtils {
             == io.milvus.v2.common.DataType.VarChar) {
           filter = resp.getPrimaryFieldName() + ">=''";
         } else {
-          filter = resp.getPrimaryFieldName() + ">=0";
+          filter = resp.getPrimaryFieldName() + ">=" + KEY_MIN_VAL;
         }
         QueryResp queryResp =
             client.query(
@@ -646,23 +647,22 @@ public class MilvusClientUtils {
             topK);
 
     if (pathToMap == null) {
-      if (isDummy(databaseName) || keyRanges == null || keyRanges.size() < 1) {
-        if (describeCollectionResp != null
-            && describeCollectionResp.getCollectionSchema().getField(primaryFieldName).getDataType()
-                == io.milvus.v2.common.DataType.VarChar) {
-          expr = primaryFieldName + ">=''";
-        } else {
-          expr = primaryFieldName + ">=0";
-        }
+      if (describeCollectionResp != null
+          && describeCollectionResp.getCollectionSchema().getField(primaryFieldName).getDataType()
+              == io.milvus.v2.common.DataType.VarChar) {
+        // String IDs are hashed into row keys by the client.
+        expr = primaryFieldName + ">=''";
+      } else if (isDummy(databaseName)
+          || keyRanges == null
+          || keyRanges.isEmpty()
+          || FilterUtils.filterContainsType(
+              Arrays.asList(FilterType.Value, FilterType.Path), filter)) {
+        // Even when the value predicate is evaluated locally, keep the numeric fragment bounds.
+        expr = numericKeyFilter(primaryFieldName, keyRanges);
       } else {
-        if (!FilterUtils.filterContainsType(
-            Arrays.asList(FilterType.Value, FilterType.Path), filter)) {
-          expr =
-              new FilterTransformer(primaryFieldName)
-                  .toString(FilterUtils.expandFilter(filter, primaryFieldName));
-        } else {
-          expr = primaryFieldName + ">=0";
-        }
+        expr =
+            new FilterTransformer(primaryFieldName)
+                .toString(FilterUtils.expandFilter(filter.copy(), primaryFieldName));
       }
 
       QueryIteratorReq.QueryIteratorReqBuilder queryIteratorReqBuilder =
@@ -708,6 +708,20 @@ public class MilvusClientUtils {
     return columns;
   }
 
+  private static String numericKeyFilter(String field, List<Pair<Long, Long>> ranges) {
+    if (ranges == null) {
+      return field + ">=" + KEY_MIN_VAL;
+    }
+    if (ranges.isEmpty()) {
+      return field + " > " + Long.MAX_VALUE;
+    }
+    StringJoiner terms = new StringJoiner(" or ");
+    for (Pair<Long, Long> range : ranges) {
+      terms.add("(" + field + " >= " + range.k + " and " + field + " <= " + range.v + ")");
+    }
+    return terms.toString();
+  }
+
   public static Map<String, Map<Long, Object>> vectorSearch(
       MilvusClientV2 client,
       String databaseName,
@@ -747,9 +761,18 @@ public class MilvusClientUtils {
                 continue;
               }
               FloatVec queryVector = new FloatVec(JsonUtils.stringToArray(value));
+              String keyFilter =
+                  describeCollectionResp
+                              .getCollectionSchema()
+                              .getField(primaryFieldName)
+                              .getDataType()
+                          == io.milvus.v2.common.DataType.VarChar
+                      ? ""
+                      : numericKeyFilter(primaryFieldName, FilterUtils.keyRangesFrom(filter));
               SearchReq searchReq =
                   SearchReq.builder()
                       .collectionName(collectionNameEscaped)
+                      .filter(keyFilter)
                       .data(Collections.singletonList(queryVector))
                       .outputFields(fieldsEscaped)
                       .topK(topK)

@@ -38,11 +38,10 @@ import java.util.Objects;
 
 public class Delete extends AbstractUnaryOperator {
 
-  /** PENDING, EMPTY and OUTSIDE_DOMAIN are statement-only states. */
+  /** PENDING and EMPTY are statement-only states. */
   public enum State {
     PENDING,
     EMPTY,
-    OUTSIDE_DOMAIN,
     EXACT,
     DELETE_ALL_DATA,
     DROP_COLUMNS
@@ -82,9 +81,6 @@ public class Delete extends AbstractUnaryOperator {
     this.keyRanges = DeleteKeyRanges.normalize(keyRanges);
     if (isDropColumns() ? !keyRanges.isEmpty() : this.keyRanges.isEmpty()) {
       throw new IllegalArgumentException("Only DROP_COLUMNS may have empty DELETE ranges.");
-    }
-    if (state == State.DELETE_ALL_DATA && this.keyRanges.get(0).getBeginKey() < 0) {
-      throw new IllegalArgumentException("Unconditional DELETE cannot include negative keys.");
     }
     this.patterns = Collections.unmodifiableList(new ArrayList<>(patterns));
     this.tagFilter = tagFilter;

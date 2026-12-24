@@ -21,7 +21,6 @@
 import csv
 import tempfile
 import unittest
-from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -30,23 +29,23 @@ from iginx_pyclient.thrift.rpc.ttypes import ColumnRole, ExportCSV
 
 
 class CsvNullEncodingTest(unittest.TestCase):
-    def test_only_row_keys_use_local_time_in_projection_order(self):
+    def test_csv_preserves_raw_signed_keys_in_projection_order(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "out.csv"
             data = Mock()
             data.get_export_csv.return_value = ExportCSV(str(path), True, ",", False, 0, ord("\\"), "\n")
-            data.columns.return_value = ["key", "key", "src.key", "key", "`key`", "v"]
+            data.columns.return_value = ["a.key", "key", "src.key", "key", "`key`", "v"]
             data.column_roles.return_value = [
                 ColumnRole.VALUE, ColumnRole.ROW_KEY, ColumnRole.SOURCE_KEY,
                 ColumnRole.ROW_KEY, ColumnRole.VALUE, ColumnRole.VALUE,
             ]
-            data.has_more.side_effect = [True, False]
-            data.next.return_value = [0, 1, 2, 1, b"key", None]
+            keys = [-(2**63) + 1, -1, 0, 1, 2**63 - 2]
+            data.has_more.side_effect = [True] * len(keys) + [False]
+            data.next.side_effect = [[0, k, 2, k, b"key", None] for k in keys]
             Session("localhost", 0).export_csv(data)
-            timestamp = datetime.fromtimestamp(1).strftime("%Y-%m-%d %H:%M:%S")
             self.assertEqual(path.read_text(encoding="utf-8").splitlines(), [
-                "key,key,src.key,key,`key`,v",
-                f"0,{timestamp},2,{timestamp},key,None",
+                "a.key,key,src.key,key,`key`,v",
+                *[f"0,{k},2,{k},key,null" for k in keys],
             ])
 
     def test_literal_null_and_long_keys_in_both_dialects(self):
@@ -62,6 +61,6 @@ class CsvNullEncodingTest(unittest.TestCase):
                 Session("localhost", 0).export_csv(data)
                 with path.open(encoding="utf-8", newline="") as stream:
                     self.assertEqual(list(csv.reader(stream)), [[
-                        "None", "NULL" if quote else "~iginx~NULL", str(key), "~iginx~null",
+                        "null", "NULL" if quote else "~iginx~NULL", str(key), "~iginx~null",
                         "~iginx~NuLl", "~iginx~", "~iginx~~iginx~NULL", str(key)
                     ]])

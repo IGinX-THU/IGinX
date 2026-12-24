@@ -28,6 +28,10 @@ public class IginxClientCsvTest {
   @Test
   public void csvUsesRawLongsAndEscapesOnlyAmbiguousText() {
     for (boolean quoted : new boolean[] {false, true}) {
+      assertEquals("-9223372036854775807", IginxClient.csvValue(Long.MIN_VALUE + 1, quoted));
+      assertEquals("-1", IginxClient.csvValue(-1L, quoted));
+      assertEquals("0", IginxClient.csvValue(0L, quoted));
+      assertEquals("1", IginxClient.csvValue(1L, quoted));
       assertEquals("9223372036854775806", IginxClient.csvValue(Long.MAX_VALUE - 1, quoted));
       assertEquals("null", IginxClient.csvValue(null, quoted));
       assertEquals(

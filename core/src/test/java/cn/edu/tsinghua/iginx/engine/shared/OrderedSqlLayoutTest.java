@@ -55,7 +55,7 @@ public class OrderedSqlLayoutTest {
                 new Row(header, 2, new Object[] {3, null}),
                 new Row(header, 7, new Object[] {null, 5L}))));
     ExecuteStatementResp first = result.getExecuteStatementResp(1);
-    assertEquals(Arrays.asList("a.`KeY`", "key", "a.key", "key"), first.getColumns());
+    assertEquals(Arrays.asList("a.KeY", "key", "a.key", "key"), first.getColumns());
     assertEquals(header.getColumnRoles(), first.getColumnRoles());
     assertTrue(first.isHasRowKey());
     assertTrue(first.isRetainAllNullRows());
@@ -87,7 +87,7 @@ public class OrderedSqlLayoutTest {
     result.setValuesList(Collections.emptyList());
     result.setBitmapList(Collections.emptyList());
     ExecuteSqlResp sql = result.getExecuteSqlResp();
-    assertEquals(Arrays.asList("a.`KeY`", "a.key"), sql.getPaths());
+    assertEquals(Arrays.asList("a.KeY", "a.key"), sql.getPaths());
     assertEquals(header.getColumnRoles(), sql.getColumnRoles());
     assertTrue(sql.isHasRowKey());
     assertEquals(0, sql.getKeys().length);
@@ -134,19 +134,19 @@ public class OrderedSqlLayoutTest {
     assertEquals(Arrays.asList(1L, 2L, 3L, 4L, 5L, 6L), session.getValues().get(0));
     List<String> labels =
         Arrays.asList(
-            "transform.`key`",
+            "transform.key",
             "key",
             "transform.key",
             "`KEY`",
-            "a.`KeY`{site=a.b}",
+            "a.KeY{site=a.b}",
             "key",
-            "transform.`key`",
+            "transform.key",
             "avg(a.`key`)");
     assertEquals(labels, session.getColumnList());
     assertEquals(labels, session.getResultInList(false, "", "").get(0));
     assertTrue(session.getResultInString(false, "").contains("|" + String.join("|", labels) + "|"));
     assertEquals(Arrays.asList(1L, 7L, 2L, 3L, 4L, 7L, 5L, 6L), session.getDisplayRow(0));
-    assertEquals("transform.`key`", sql.getPaths().get(0));
+    assertEquals("transform.key", sql.getPaths().get(0));
   }
 
   @Test

@@ -85,6 +85,13 @@ public class FileSystemManager {
       for (KeyRange keyRange : keyRanges) {
         long startKey = keyRange.getActualBeginKey();
         long endKey = keyRange.getActualEndKey();
+        if (isDummy) {
+          // Raw files use byte offsets, unlike signed keys in .iginx records.
+          startKey = Math.max(0L, startKey);
+          if (startKey > endKey) {
+            continue;
+          }
+        }
         // 能直接添加的依据是，keyRange是递增的
         records.addAll(readSingleFile(f, startKey, endKey, isDummy)); // do readSingleFile here
       }

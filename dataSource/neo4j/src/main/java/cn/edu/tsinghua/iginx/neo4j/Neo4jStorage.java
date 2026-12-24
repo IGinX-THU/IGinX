@@ -126,26 +126,25 @@ public class Neo4jStorage implements IStorage {
     return false;
   }
 
+  private static Filter fragmentFilter(DataArea dataArea, Filter predicate) {
+    KeyInterval interval = dataArea.getKeyInterval();
+    List<Filter> terms = new ArrayList<>(3);
+    terms.add(new KeyFilter(Op.GE, interval.getStartKey()));
+    terms.add(new KeyFilter(Op.L, interval.getEndKey()));
+    if (predicate != null) {
+      terms.add(predicate.copy());
+    }
+    return new AndFilter(terms);
+  }
+
   @Override
   public TaskExecuteResult executeProject(Project project, DataArea dataArea) {
-    KeyInterval keyInterval = dataArea.getKeyInterval();
-    Filter filter =
-        new AndFilter(
-            Arrays.asList(
-                new KeyFilter(Op.GE, keyInterval.getStartKey()),
-                new KeyFilter(Op.L, keyInterval.getEndKey())));
-    return executeProjectWithFilter(project, filter, dataArea);
+    return executeProjectWithFilter(project, fragmentFilter(dataArea, null), dataArea);
   }
 
   @Override
   public TaskExecuteResult executeProjectDummy(Project project, DataArea dataArea) {
-    KeyInterval keyInterval = dataArea.getKeyInterval();
-    Filter filter =
-        new AndFilter(
-            Arrays.asList(
-                new KeyFilter(Op.GE, keyInterval.getStartKey()),
-                new KeyFilter(Op.L, keyInterval.getEndKey())));
-    return executeProjectDummyWithFilter(project, filter);
+    return executeProjectDummyWithFilter(project, fragmentFilter(dataArea, null));
   }
 
   private TaskExecuteResult executeProjectWithFilter(
@@ -214,13 +213,14 @@ public class Neo4jStorage implements IStorage {
   @Override
   public TaskExecuteResult executeProjectWithSelect(
       Project project, Select select, DataArea dataArea) {
-    return executeProjectWithFilter(project, select.getFilter(), dataArea);
+    return executeProjectWithFilter(
+        project, fragmentFilter(dataArea, select.getFilter()), dataArea);
   }
 
   @Override
   public TaskExecuteResult executeProjectDummyWithSelect(
       Project project, Select select, DataArea dataArea) {
-    return executeProjectDummyWithFilter(project, select.getFilter());
+    return executeProjectDummyWithFilter(project, fragmentFilter(dataArea, select.getFilter()));
   }
 
   @Override

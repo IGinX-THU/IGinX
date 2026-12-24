@@ -51,13 +51,22 @@ public class KeyRelationPrecisionTest {
 
   @Test
   public void unionMustNotRoundAProjectedKeyToItsNeighbor() {
-    for (long key : new long[] {9007199254740993L, -9007199254740993L, Long.MAX_VALUE}) {
+    for (long key :
+        new long[] {
+          9007199254740993L, -9007199254740993L, Long.MIN_VALUE + 1, Long.MAX_VALUE - 1
+        }) {
       SQLParserException error =
           assertThrows(
               SQLParserException.class,
               () -> query("SELECT KEY AS k FROM b UNION ALL SELECT 0.5", key));
       assertTrue(error.getMessage(), error.getMessage().contains(Long.toString(key)));
     }
+    // MAX is reserved as a row key, but remains a valid ordinary LONG.
+    SQLParserException error =
+        assertThrows(
+            SQLParserException.class,
+            () -> query("SELECT 9223372036854775807 UNION ALL SELECT 0.5", 0));
+    assertTrue(error.getMessage(), error.getMessage().contains(Long.toString(Long.MAX_VALUE)));
   }
 
   @Test

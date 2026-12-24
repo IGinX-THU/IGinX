@@ -183,15 +183,7 @@ final class KeyMapping {
 
   private static Operation firstLast(
       List<Slot> slots, Binder binder, List<Expr> args, MappingFunction function) {
-    // An ON join has no common key. When the argument is a qualified source key, its own
-    // non-null samples still carry the original key; do not select an unrelated join side.
-    Expr key =
-        slots.stream().noneMatch(Slot::key)
-                && args.size() == 1
-                && args.get(0).direct >= 0
-                && args.get(0).usesKey
-            ? args.get(0)
-            : binder.key();
+    Expr key = binder.key();
     List<Field> fields = new ArrayList<>();
     for (Expr arg : args) {
       if (arg.direct >= 0) {
@@ -240,7 +232,8 @@ final class KeyMapping {
       while (output.hasNext()) {
         checkCancelled();
         Row row = output.next();
-        if (header.hasKey() && row.getKey() == Row.NON_EXISTED_KEY) {
+        if (header.hasKey()
+            && (row.getKey() == Row.NON_EXISTED_KEY || row.getKey() == Long.MAX_VALUE)) {
           throw error("The mapping function returned a row without a key.");
         }
         rows.add(new Row(header, row.getKey(), row.getValues()));

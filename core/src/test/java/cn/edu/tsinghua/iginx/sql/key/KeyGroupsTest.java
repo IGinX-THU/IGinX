@@ -61,6 +61,7 @@ public class KeyGroupsTest implements KeyPlan.Binder {
     }
     switch (KeyNames.path(ctx)) {
       case "KEY":
+      case "a.KEY":
         return new Expr("KEY", DataType.BINARY, false, false, 0, f -> f.row[0]);
       case "v":
         return new Expr("v", DataType.LONG, false, false, 2, f -> f.row[2]);
@@ -113,7 +114,7 @@ public class KeyGroupsTest implements KeyPlan.Binder {
     assertSame(parent, result.get(0).parent);
     assertTrue(result.get(0).group.isEmpty());
     assertEquals(INPUT.size(), result.get(0).row.length);
-    KeyGroups keyed = groups("SELECT KEY AS k, SUM(v) FROM a GROUP BY ((a.KeY))");
+    KeyGroups keyed = groups("SELECT KEY AS k, SUM(v) FROM a GROUP BY ((KeY))");
     assertTrue(keyed.grouped());
     assertTrue(keyed.groupByKey());
     assertTrue(keyed.apply(empty, parent, true).isEmpty());
@@ -124,6 +125,7 @@ public class KeyGroupsTest implements KeyPlan.Binder {
   public void compositeGroupsCompareBinaryContentAndNulls() {
     KeyGroups groups = groups("SELECT `KEY`, v FROM a GROUP BY `KEY`, v");
     assertFalse(groups.groupByKey());
+    assertFalse(groups("SELECT `KEY`, v FROM a GROUP BY a.KEY, v").groupByKey());
     Frame a = row(1);
     Frame b = row(2);
     Frame c = row(3);
@@ -138,7 +140,7 @@ public class KeyGroupsTest implements KeyPlan.Binder {
   public void groupedSubtreesUseBoundSlotsAndRetainAliases() {
     KeyGroups groups =
         groups(
-            "SELECT ((KEY)%2)+1 AS r, SUM(v) AS s FROM a GROUP BY (a.KeY%(2))"
+            "SELECT ((KEY)%2)+1 AS r, SUM(v) AS s FROM a GROUP BY (KeY%(2))"
                 + " HAVING MAX(KEY) IN (1,2) ORDER BY r, s DESC");
     assertFalse(groups.groupByKey());
     Frame a = row(1);
@@ -162,6 +164,7 @@ public class KeyGroupsTest implements KeyPlan.Binder {
             "SELECT KEY%2 FROM a GROUP BY KEY%3",
             "SELECT (KEY+1)*2 FROM a GROUP BY KEY+1*2",
             "SELECT `KEY` FROM a GROUP BY KEY",
+            "SELECT KEY FROM a GROUP BY a.KEY",
             "SELECT v FROM a GROUP BY SUM(KEY)",
             "SELECT KEY AS v FROM a GROUP BY v",
             "SELECT SUM(KEY) AS v FROM a GROUP BY KEY HAVING v>1",
@@ -208,15 +211,33 @@ public class KeyGroupsTest implements KeyPlan.Binder {
   }
 
   @Test
+  public void explicitFullDomainKeepsItsOwnWindowOrigin() {
+    Frame a = row(-2);
+    Frame b = row(-1);
+    a.row[2] = 10L;
+    b.row[2] = 20L;
+    List<Frame> input = Arrays.asList(a, b);
+    String sql = "SELECT KEY, AVG(v) FROM a OVER WINDOW (SIZE 2";
+    KeyGroups explicit = groups(sql + " IN [-9223372036854775807,9223372036854775807))");
+    List<Frame> result = explicit.apply(input, null, true);
+    assertEquals(2, result.size());
+    window(result.get(0), -3, -2, a);
+    window(result.get(1), -1, 0, b);
+    result = groups(sql + ")").apply(input, null, true);
+    assertEquals(1, result.size());
+    window(result.get(0), -2, -1, a, b);
+  }
+
+  @Test
   public void inferredRangeSpansLongDomainWithoutEnumeratingEmptyWindows() {
     KeyGroups groups = groups("SELECT MAX(KEY) FROM a OVER WINDOW (SIZE 1)");
     Frame low = row(Long.MIN_VALUE + 1);
-    Frame high = row(Long.MAX_VALUE);
+    Frame high = row(Long.MAX_VALUE - 1);
     List<Frame> result = groups.apply(Arrays.asList(high, low), null, true);
     assertEquals(2, result.size());
     window(result.get(0), Long.MIN_VALUE + 1, Long.MIN_VALUE + 1, low);
-    window(result.get(1), Long.MAX_VALUE, Long.MAX_VALUE, high);
-    KeyGroups overflow = groups("SELECT MAX(KEY) FROM a OVER WINDOW (SIZE 2)");
+    window(result.get(1), Long.MAX_VALUE - 1, Long.MAX_VALUE - 1, high);
+    KeyGroups overflow = groups("SELECT MAX(KEY) FROM a OVER WINDOW (SIZE 3)");
     assertThrows(
         SQLParserException.class,
         () -> overflow.apply(Collections.singletonList(high), null, true));

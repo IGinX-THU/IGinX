@@ -24,12 +24,13 @@ import static cn.edu.tsinghua.iginx.thrift.ColumnRole.SOURCE_KEY;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.VALUE;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.sql.SqlLexer;
 import cn.edu.tsinghua.iginx.sql.SqlParser;
+import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Data;
 import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Frame;
 import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Plan;
@@ -54,7 +55,13 @@ public class KeyOnJoinTest {
           Arrays.asList(
               new Slot(source, "key", Field.KEY, ROW_KEY, false, false),
               new Slot(source, "p", new Field("p", DataType.LONG), VALUE, false, true),
-              new Slot(source, quoted, new Field(quoted, DataType.LONG), VALUE, false, true));
+              new Slot(source, quoted, new Field(quoted, DataType.LONG), VALUE, false, true),
+              new Slot(source, "id", new Field("id", DataType.LONG), VALUE, false, true));
+    }
+
+    // Simulate a derived table projecting KEY, p, `key` (or `KEY`), KEY AS id.
+    void sample(long key, Long p, long value) {
+      add(new Object[] {key, p, value, key});
     }
 
     @Override
@@ -90,73 +97,87 @@ public class KeyOnJoinTest {
   @Test
   public void directEqualitiesIndexOnlyMatchingRowsWithoutMergingSlots() {
     for (long i = 1; i <= 64; i++) {
-      a.add(new Object[] {i, null, i + 100});
-      b.add(new Object[] {i, 65 - i, 101 + i % 64});
+      a.sample(i, null, i + 100);
+      b.sample(i, 65 - i, 101 + i % 64);
     }
-    checkDirect("a.KEY=b.KEY", i -> i + 1);
-    checkDirect("a.KEY=b.p", i -> 64 - i);
+    checkDirect("a.id=b.id", i -> i + 1);
+    checkDirect("a.id=b.p", i -> 64 - i);
+    checkDirect("a.key=b.KEY", i -> i == 0 ? 64 : i);
     checkDirect("a.`key`=b.`KEY`", i -> i == 0 ? 64 : i);
+  }
+
+  @Test
+  public void onCannotReadHiddenKeysEvenWhenInputsAreEmpty() {
+    for (String on : Arrays.asList("KEY=b.id", "a.KEY=b.KEY", "a.key=b.key", "a._KEY=b.id")) {
+      assertThrows(on, SQLParserException.class, () -> join("JOIN b ON " + on));
+    }
+    assertEquals(0, b.reads);
   }
 
   private void checkDirect(String on, IntToLongFunction rightKey) {
     Data result = join("JOIN b ON " + on);
     assertTrue(on, b.reads <= 2 * b.size());
     assertEquals(on, a.size(), result.rows.size());
-    assertEquals(6, result.slots.size());
+    assertEquals(-1, result.keyIndex());
+    assertEquals(Arrays.asList(1, 2, 3, 5, 6, 7), result.explicitIndices());
+    assertEquals(8, result.slots.size());
     for (int i = 0; i < result.slots.size(); i++) {
       Slot slot = result.slots.get(i);
-      assertEquals(i % 3 == 0 ? SOURCE_KEY : VALUE, slot.role);
-      assertFalse(slot.hidden);
+      assertEquals(i % 4 == 0 ? SOURCE_KEY : VALUE, slot.role);
+      assertEquals(i % 4 == 0, slot.hidden);
     }
     for (int i = 0; i < a.size(); i++) {
-      assertEquals(on, rightKey.applyAsLong(i), result.rows.get(i)[3]);
+      Object[] row = result.rows.get(i);
+      assertEquals(on, i + 1L, row[0]);
+      assertEquals(on, rightKey.applyAsLong(i), row[4]);
+      assertEquals(on, row[0], row[3]);
+      assertEquals(on, row[4], row[7]);
     }
   }
 
   @Test
   public void nestedConjunctsUseBothComponentsButNotTheDisjunction() {
     for (long i = 0; i < 64; i++) {
-      a.add(new Object[] {i, i / 8, i % 8});
-      b.add(new Object[] {i + 100, i / 8, i % 8});
+      a.sample(i, i / 8, i % 8);
+      b.sample(i + 100, i / 8, i % 8);
     }
-    Data result =
-        join("JOIN b ON a.p=b.p AND ((b.`KEY`)=(a.`key`) AND (a.KEY=b.KEY OR a.KEY<b.KEY))");
+    Data result = join("JOIN b ON a.p=b.p AND ((b.`KEY`)=(a.`key`) AND (a.id=b.id OR a.id<b.id))");
     assertEquals(64, result.rows.size());
     assertTrue(b.reads <= 2 * b.size());
   }
 
   @Test
   public void fullJoinCountsDuplicatesAndPadsBothSidesAfterResidualRejection() {
-    a.add(new Object[] {1L, 1L, 10L});
-    a.add(new Object[] {2L, 1L, 20L});
-    a.add(new Object[] {3L, 2L, 30L});
-    a.add(new Object[] {4L, null, 40L});
-    b.add(new Object[] {11L, 1L, 25L});
-    b.add(new Object[] {12L, 1L, 35L});
-    b.add(new Object[] {13L, 2L, 30L});
-    b.add(new Object[] {14L, null, 45L});
-    Data result = join("FULL JOIN b ON b.p=a.p AND (a.`key`<b.`KEY` OR a.KEY=b.KEY)");
+    a.sample(1L, 1L, 10L);
+    a.sample(2L, 1L, 20L);
+    a.sample(3L, 2L, 30L);
+    a.sample(4L, null, 40L);
+    b.sample(11L, 1L, 25L);
+    b.sample(12L, 1L, 35L);
+    b.sample(13L, 2L, 30L);
+    b.sample(14L, null, 45L);
+    Data result = join("FULL JOIN b ON b.p=a.p AND (a.`key`<b.`KEY` OR a.id=b.id)");
     assertEquals(8, result.rows.size());
-    assertArrayEquals(new Object[] {1L, 1L, 10L, 11L, 1L, 25L}, result.rows.get(0));
-    assertArrayEquals(new Object[] {1L, 1L, 10L, 12L, 1L, 35L}, result.rows.get(1));
-    assertArrayEquals(new Object[] {2L, 1L, 20L, 11L, 1L, 25L}, result.rows.get(2));
-    assertArrayEquals(new Object[] {2L, 1L, 20L, 12L, 1L, 35L}, result.rows.get(3));
-    assertArrayEquals(new Object[] {3L, 2L, 30L, null, null, null}, result.rows.get(4));
-    assertArrayEquals(new Object[] {4L, null, 40L, null, null, null}, result.rows.get(5));
-    assertArrayEquals(new Object[] {null, null, null, 13L, 2L, 30L}, result.rows.get(6));
-    assertArrayEquals(new Object[] {null, null, null, 14L, null, 45L}, result.rows.get(7));
+    assertArrayEquals(new Object[] {1L, 1L, 10L, 1L, 11L, 1L, 25L, 11L}, result.rows.get(0));
+    assertArrayEquals(new Object[] {1L, 1L, 10L, 1L, 12L, 1L, 35L, 12L}, result.rows.get(1));
+    assertArrayEquals(new Object[] {2L, 1L, 20L, 2L, 11L, 1L, 25L, 11L}, result.rows.get(2));
+    assertArrayEquals(new Object[] {2L, 1L, 20L, 2L, 12L, 1L, 35L, 12L}, result.rows.get(3));
+    assertArrayEquals(new Object[] {3L, 2L, 30L, 3L, null, null, null, null}, result.rows.get(4));
+    assertArrayEquals(new Object[] {4L, null, 40L, 4L, null, null, null, null}, result.rows.get(5));
+    assertArrayEquals(new Object[] {null, null, null, null, 13L, 2L, 30L, 13L}, result.rows.get(6));
+    assertArrayEquals(
+        new Object[] {null, null, null, null, 14L, null, 45L, 14L}, result.rows.get(7));
   }
 
   @Test
   public void disjunctionNegationAndComputedOperandsDoNotRequireEqualSlots() {
-    a.add(new Object[] {1L, 1L, 4L});
-    a.add(new Object[] {2L, 1L, 6L});
-    b.add(new Object[] {1L, 2L, 3L});
-    b.add(new Object[] {3L, 2L, 4L});
-    assertEquals(
-        3, join("JOIN b ON a.KEY=b.KEY OR (a.KEY=b.p AND NOT(a.`key`=b.`KEY`))").rows.size());
-    assertEquals(1, join("JOIN b ON NOT (a.KEY=b.KEY OR a.KEY=b.p)").rows.size());
-    assertEquals(1, join("JOIN b ON a.KEY=a.p AND !(a.KEY=b.KEY)").rows.size());
-    assertEquals(1, join("JOIN b ON a.KEY+a.p=b.KEY").rows.size());
+    a.sample(1L, 1L, 4L);
+    a.sample(2L, 1L, 6L);
+    b.sample(1L, 2L, 3L);
+    b.sample(3L, 2L, 4L);
+    assertEquals(3, join("JOIN b ON a.id=b.id OR (a.id=b.p AND NOT(a.`key`=b.`KEY`))").rows.size());
+    assertEquals(1, join("JOIN b ON NOT (a.id=b.id OR a.id=b.p)").rows.size());
+    assertEquals(1, join("JOIN b ON a.id=a.p AND !(a.id=b.id)").rows.size());
+    assertEquals(1, join("JOIN b ON a.id+a.p=b.id").rows.size());
   }
 }

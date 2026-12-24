@@ -94,11 +94,7 @@ public class DefaultFileOperator implements IFileOperator {
     flushAppendWriter(file);
     List<Record> res = new ArrayList<>();
     long key;
-    if (startKey == -1 && endKey == -1) {
-      startKey = 0;
-      endKey = Long.MAX_VALUE;
-    }
-    if (startKey < 0 || endKey < 0 || (startKey > endKey)) {
+    if (startKey > endKey) {
       throw new IllegalArgumentException(
           String.format(
               "readIginxFile %s failed with startKey:%d endKey:%d",
@@ -116,11 +112,7 @@ public class DefaultFileOperator implements IFileOperator {
         String[] kv = line.split(",", 2);
         key = Long.parseLong(kv[0]);
         if (key >= startKey && key <= endKey) {
-          res.add(
-              new Record(
-                  Long.parseLong(kv[0]),
-                  dataType,
-                  DataTypeUtils.parseStringByDataType(kv[1], dataType)));
+          res.add(new Record(key, dataType, DataTypeUtils.parseStringByDataType(kv[1], dataType)));
         }
       }
     }
@@ -138,12 +130,22 @@ public class DefaultFileOperator implements IFileOperator {
               "cannot write to file %s because it does not exist", file.getAbsolutePath()));
     }
 
-    // Check if records can be directly appended to the end of the file
-    if (file.exists() && file.length() > 0) {
-      long lastKey = getIginxFileMaxKey(file);
-      if (lastKey == -1L || lastKey < records.get(0).getKey()) {
-        appendRecordsToIginxFile(file, records, 0, records.size());
+    if (records.isEmpty()) {
+      return;
+    }
+    for (int i = 1; i < records.size(); i++) {
+      if (records.get(i).getKey() < records.get(i - 1).getKey()) {
+        records = new ArrayList<>(records);
+        records.sort(Comparator.comparingLong(Record::getKey));
+        break;
       }
+    }
+
+    OptionalLong lastKey = getIginxFileMaxKey(file);
+    if (!lastKey.isPresent() || lastKey.getAsLong() < records.get(0).getKey()) {
+      appendRecordsToIginxFile(file, records, 0, records.size());
+      closeAppendWriter(file);
+      return;
     }
 
     flushAppendWriter(file);
@@ -158,7 +160,6 @@ public class DefaultFileOperator implements IFileOperator {
 
       try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
         String line;
-        long key = -1L;
         while ((line = reader.readLine()) != null) {
           currentLine++;
           if (currentLine <= IGINX_FILE_META_INDEX) {
@@ -167,7 +168,7 @@ public class DefaultFileOperator implements IFileOperator {
             continue;
           }
           String[] kv = line.split(",", 2);
-          key = Long.parseLong(kv[0]);
+          long key = Long.parseLong(kv[0]);
           boolean isCovered = false;
           // 找到了需要插入的位置
           while (key >= minKey && recordIndex < maxLen) {
@@ -188,15 +189,12 @@ public class DefaultFileOperator implements IFileOperator {
             tempWriter.write("\n");
           }
         }
-        updateLastKey(file, minKey);
-        updateLastKey(file, key);
       }
 
       tempWriter.close();
 
       if (recordIndex < maxLen) {
         appendRecordsToIginxFile(tempFile, records, recordIndex, records.size());
-        updateLastKey(file, records.get(records.size() - 1).getKey());
       }
 
       replaceFile(file, tempFile);
@@ -243,7 +241,7 @@ public class DefaultFileOperator implements IFileOperator {
         writer.write(recordToString(records.get(i)));
         writer.write("\n");
       }
-      updateLastKey(file, records.get(end - 1).getKey());
+      lastKeyMap.put(file, records.get(end - 1).getKey());
     } catch (IOException e) {
       throw new IOException(
           String.format("append records to iginx file %s failure", file.getAbsolutePath()), e);
@@ -256,27 +254,24 @@ public class DefaultFileOperator implements IFileOperator {
         + transformObjectToStringByDataType(record.getRawData(), record.getDataType());
   }
 
-  // return -1表示空
-  private long getIginxFileMaxKey(File file) {
+  private OptionalLong getIginxFileMaxKey(File file) throws IOException {
     if (lastKeyMap.containsKey(file)) {
-      return lastKeyMap.get(file);
+      return OptionalLong.of(lastKeyMap.get(file));
     }
     try (ReversedLinesFileReader reversedLinesReader = new ReversedLinesFileReader(file, CHARSET)) {
       String lastLine = reversedLinesReader.readLine();
-      if (!lastLine.contains(",")) {
-        return -1L;
+      if (lastLine == null || !lastLine.contains(",")) {
+        return OptionalLong.empty();
       }
-      String line = lastLine.substring(0, lastLine.indexOf(",")); // 获取第一个逗号之前的字符串
       try {
-        long number = Long.parseLong(line); // 尝试将字符串解析为long类型
-        return number;
+        return OptionalLong.of(Long.parseLong(lastLine.substring(0, lastLine.indexOf(','))));
       } catch (NumberFormatException e) {
-        LOGGER.info("no data has been written to file {}", file.getAbsolutePath());
+        // The last metadata line can itself contain commas (JSON tags).
+        if (ifIginxFileEmpty(file)) {
+          return OptionalLong.empty();
+        }
+        throw new IOException("Invalid last record in " + file, e);
       }
-      return -1L;
-    } catch (IOException e) {
-      LOGGER.error("get max key of iginx file {} failure: ", file.getAbsolutePath(), e);
-      return -1L;
     }
   }
 
@@ -291,6 +286,8 @@ public class DefaultFileOperator implements IFileOperator {
     }
     try {
       moveFileWithLock(tempFile, file);
+      lastKeyMap.remove(tempFile);
+      lastKeyMap.remove(file);
     } catch (IOException e) {
       throw new IOException(
           String.format(
@@ -364,6 +361,7 @@ public class DefaultFileOperator implements IFileOperator {
     if (!file.delete()) {
       throw new IOException(String.format("cannot delete file %s", file.getAbsolutePath()));
     }
+    lastKeyMap.remove(file);
   }
 
   // 删除对应key范围内的数据
@@ -377,7 +375,6 @@ public class DefaultFileOperator implements IFileOperator {
 
       try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
         String line;
-        long lastKey = -1L;
         while ((line = reader.readLine()) != null) {
           currentLine++;
           if (currentLine <= IGINX_FILE_META_INDEX) {
@@ -390,12 +387,8 @@ public class DefaultFileOperator implements IFileOperator {
           if (key >= begin && key <= end) {
             continue;
           }
-          lastKey = key;
           tempWriter.write(line);
           tempWriter.write("\n");
-        }
-        if (lastKey != -1L) {
-          updateLastKey(file, lastKey);
         }
       }
 
@@ -495,14 +488,6 @@ public class DefaultFileOperator implements IFileOperator {
         throw new IOException(
             String.format("flush writer for file %s failure", file.getAbsolutePath()), e);
       }
-    }
-  }
-
-  private void updateLastKey(File file, long key) {
-    if (lastKeyMap.containsKey(file) && lastKeyMap.get(file) < key) {
-      lastKeyMap.put(file, key);
-    } else if (!lastKeyMap.containsKey(file)) {
-      lastKeyMap.put(file, key);
     }
   }
 }

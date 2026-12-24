@@ -404,16 +404,24 @@ final class KeyPredicates {
   // Plan slots alone cannot reveal KEY in a filter, CASE, correlated argument or discarded
   // projection. Inspect value positions in the query tree, never text or implicit output keys.
   private static boolean explicitKey(ParseTree tree) {
+    return referencesKey(tree, true);
+  }
+
+  static boolean localKey(ParseTree tree) {
+    return referencesKey(tree, false);
+  }
+
+  private static boolean referencesKey(ParseTree tree, boolean nested) {
+    if (!nested && tree instanceof SubqueryContext) return false;
     if (tree instanceof PathContext) {
       if (tree.getParent() instanceof TableReferenceContext
           || tree.getParent() instanceof ShowColumnsOptionsContext) return false;
-      List<NodeNameContext> nodes = ((PathContext) tree).nodeName();
-      return nodes.get(nodes.size() - 1).getStart().getType() == SqlParser.KEY;
+      return KeyNames.isKey((PathContext) tree);
     }
     if (tree instanceof NodeNameContext) return false;
     if (isKeyToken(tree)) return true;
     for (int i = 0; i < tree.getChildCount(); i++) {
-      if (explicitKey(tree.getChild(i))) return true;
+      if (referencesKey(tree.getChild(i), nested)) return true;
     }
     return false;
   }

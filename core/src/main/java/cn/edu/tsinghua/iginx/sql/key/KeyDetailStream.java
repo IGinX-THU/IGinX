@@ -84,7 +84,9 @@ final class KeyDetailStream implements RowStream {
     if (select.whereClause() != null) bounds.restrict(select.whereClause().orExpression());
     // Even an impossible WHERE needs a real schema for name binding and wildcard expansion.
     boolean empty = bounds.start >= bounds.end;
-    if (empty) bounds = new Bounds();
+    // A wildcard must expand against the whole source, including columns stored only
+    // on the other side of a key partition. The original WHERE still filters rows.
+    if (empty || (bounds.narrowed() && hasWildcard(select))) bounds = new Bounds();
     while (true) {
       checkCancelled();
       RowStream rows = scan.open(path, tags, bounds.start, bounds.end);
@@ -93,14 +95,14 @@ final class KeyDetailStream implements RowStream {
         checkCancelled();
         if (schema == null) {
           if (!bounds.narrowed()) throw new PhysicalException("Missing scan header for " + path);
-        } else if (!bounds.narrowed() || schema.getFieldSize() != 0 || !needsFields(select)) {
+        } else if (!bounds.narrowed() || coversFields(select, path, schema)) {
           return new KeyDetailStream(execution, rows, path, schema, select, limit, empty);
         }
       } catch (PhysicalException | RuntimeException | Error failure) {
         closeOnFailure(rows, failure);
         throw failure;
       }
-      // No fragment supplied a schema for this range. Retry once without the routing hint;
+      // The selected fragments did not supply all fields. Retry once without the routing hint;
       // never synthesize ordinary columns or consume a row to discover their types.
       rows.close();
       bounds = new Bounds();
@@ -119,14 +121,30 @@ final class KeyDetailStream implements RowStream {
     return true;
   }
 
-  private static boolean needsFields(SelectContext select) {
+  private static boolean hasWildcard(SelectContext select) {
     for (ParseTree node : Trees.findAllRuleNodes(select, SqlParser.RULE_path)) {
       if (!(node.getParent() instanceof TableReferenceContext)
-          && !KeyNames.isKey((PathContext) node)) {
+          && ((PathContext) node).nodeName().stream().anyMatch(n -> n.STAR() != null)) {
         return true;
       }
     }
     return false;
+  }
+
+  private static boolean coversFields(SelectContext select, String path, Header schema) {
+    AsClauseContext alias = select.fromClause().tableReference().asClause();
+    String source = alias == null ? path : KeyNames.identifier(alias.identifier());
+    for (ParseTree node : Trees.findAllRuleNodes(select, SqlParser.RULE_path)) {
+      PathContext ref = (PathContext) node;
+      if (node.getParent() instanceof TableReferenceContext || KeyNames.isKey(ref)) continue;
+      String name = KeyNames.path(ref);
+      String qualified =
+          name.startsWith(source + ".")
+              ? path + name.substring(source.length())
+              : path + "." + name;
+      if (schema.getFields().stream().noneMatch(f -> qualified.equals(f.getName()))) return false;
+    }
+    return true;
   }
 
   private KeyDetailStream(
@@ -192,7 +210,9 @@ final class KeyDetailStream implements RowStream {
         if (!available) break;
         Row row = input.next();
         checkCancelled();
-        if (!sourceHeader.hasKey() || row.getKey() == Row.NON_EXISTED_KEY) {
+        if (!sourceHeader.hasKey()
+            || row.getKey() == Row.NON_EXISTED_KEY
+            || row.getKey() == KEY_MAX_VAL) {
           throw KeyPlan.missingKey(path);
         }
         Object[] values = new Object[sourceHeader.getFieldSize() + 1];
@@ -263,7 +283,7 @@ final class KeyDetailStream implements RowStream {
   }
 
   /** Only positive conjuncts of direct KEY/integer comparisons imply a scan bound. */
-  private static final class Bounds {
+  static final class Bounds {
     long start = KEY_MIN_VAL;
     long end = KEY_MAX_VAL;
 

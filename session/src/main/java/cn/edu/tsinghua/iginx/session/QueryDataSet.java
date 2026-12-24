@@ -118,17 +118,18 @@ public class QueryDataSet implements AutoCloseable {
       boolean retainAllNullRows) {
     this.session = session;
     this.queryId = queryId;
-    this.columnList = columnList == null ? Collections.emptyList() : columnList;
+    List<String> labels = columnList == null ? Collections.emptyList() : columnList;
     this.dataTypeList = dataTypeList == null ? Collections.emptyList() : dataTypeList;
-    int width = this.columnList.size();
+    int width = labels.size();
     this.tagsList =
         tagsList == null ? Collections.nCopies(width, Collections.emptyMap()) : tagsList;
-    if (columnRoles == null) {
+    boolean ordered = columnRoles != null;
+    if (!ordered) {
       // A pre-layout server only indicated a streaming key by the first column's name.
       boolean keyed =
           hasRowKey != null
               ? hasRowKey
-              : width > 0 && GlobalConstant.KEY_NAME.equals(this.columnList.get(0));
+              : width > 0 && GlobalConstant.KEY_NAME.equals(labels.get(0));
       columnRoles = new ArrayList<>(Collections.nCopies(width, ColumnRole.VALUE));
       if (keyed && width > 0) {
         columnRoles.set(0, ColumnRole.ROW_KEY);
@@ -141,6 +142,15 @@ public class QueryDataSet implements AutoCloseable {
       throw new IllegalArgumentException("Inconsistent streaming SQL column layout");
     }
     this.columnRoles = Collections.unmodifiableList(new ArrayList<>(columnRoles));
+    if (ordered) {
+      this.columnList = new ArrayList<>(width);
+      for (int i = 0; i < width; i++) {
+        this.columnList.add(
+            SessionExecuteSqlResult.displayLabel(labels.get(i), columnRoles.get(i)));
+      }
+    } else {
+      this.columnList = labels;
+    }
     this.retainAllNullRows = retainAllNullRows;
     this.fetchSize = fetchSize;
     this.valuesList = valuesList;

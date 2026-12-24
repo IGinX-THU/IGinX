@@ -42,6 +42,7 @@ import cn.edu.tsinghua.iginx.utils.SortUtils;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -102,10 +103,16 @@ public class DeleteGenerator extends AbstractGenerator {
 
     TagFilter tagFilter = deleteStatement.getTagFilter();
 
+    WritePreflight preflight = new WritePreflight(metaManager::getStorageEngine);
     List<Source> sources = new ArrayList<>();
     int remainingRanges = MAX_ROUTED_RANGES;
     for (List<FragmentMeta> group : fragments.values()) {
       for (FragmentMeta fragment : group) {
+        List<String> targets =
+            pathList.stream()
+                .filter(fragment.getColumnsInterval()::isContain)
+                .collect(Collectors.toList());
+        if (targets.isEmpty()) continue;
         List<KeyRange> ranges = deleteStatement.getKeyRanges();
         if (!deleteStatement.isDeleteAll()) {
           ranges = getOverlapTimeRange(fragment.getKeyInterval(), ranges);
@@ -117,17 +124,12 @@ public class DeleteGenerator extends AbstractGenerator {
             throw new SQLParserException("DELETE exceeds the routed key range limit.");
           }
         }
-        StorageUnitMeta master = fragment.getMasterStorageUnit();
-        if (fragment.isDummyFragment() || master == null) {
-          throw new SQLParserException("Cannot delete from a historical or unresolved fragment.");
-        }
-        requireWritable(master);
-        master.getReplicas().forEach(DeleteGenerator::requireWritable);
+        preflight.delete(fragment, ranges);
         Delete delete =
             new Delete(
                 new FragmentSource(fragment),
                 ranges,
-                pathList,
+                targets,
                 tagFilter,
                 deleteStatement.getState());
         sources.add(new OperatorSource(delete));
@@ -137,13 +139,6 @@ public class DeleteGenerator extends AbstractGenerator {
       throw new SQLParserException(DeleteStatement.EMPTY_DELETE);
     }
     return new CombineNonQuery(sources);
-  }
-
-  private static void requireWritable(StorageUnitMeta unit) {
-    StorageEngineMeta engine = metaManager.getStorageEngine(unit.getStorageEngineId());
-    if (unit.isDummy() || engine == null || engine.isReadOnly()) {
-      throw new SQLParserException("Cannot delete from read-only or unresolved storage.");
-    }
   }
 
   private List<KeyRange> getOverlapTimeRange(KeyInterval interval, List<KeyRange> keyRanges) {

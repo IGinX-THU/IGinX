@@ -25,7 +25,7 @@ sqlStatement
 
 statement
    : INSERT INTO insertFullPathSpec VALUES insertValuesSpec # insertStatement
-   | LOAD DATA importFileClause INTO (path tagList? (SET KEY keyName = stringLiteral)? | insertFullPathSpec) (AT keyBase = INT)? # insertFromFileStatement
+   | LOAD DATA importFileClause INTO (path tagList? (SET KEY keyName = stringLiteral)? | insertFullPathSpec) (AT keyBase = signedInteger)? # insertFromFileStatement
    | DELETE FROM path (COMMA path)* whereClause? withClause? # deleteStatement
    | EXPLAIN? (LOGICAL | PHYSICAL)? cteClause? queryClause orderByClause? limitClause? exportFileClause? # selectStatement
    | COUNT POINTS # countPointsStatement
@@ -444,7 +444,7 @@ insertPath
 
 insertValuesSpec
    : (COMMA? insertMultiValue)*
-   | LR_BRACKET cteClause? queryClause orderByClause? limitClause? RR_BRACKET (TIME_OFFSET OPERATOR_EQ INT)?
+   | LR_BRACKET cteClause? queryClause orderByClause? limitClause? RR_BRACKET (TIME_OFFSET OPERATOR_EQ signedInteger)?
    ;
 
 insertMultiValue
@@ -467,10 +467,14 @@ storageEngineOptionKey
    : (ID | keyWords) (DOT (ID | keyWords))*
    ;
 
+signedInteger
+   : MINUS? INT
+   ;
+
 timeValue
    : dateFormat
    | dateExpression
-   | INT
+   | MINUS? INT
    | MINUS? INF
    ;
 

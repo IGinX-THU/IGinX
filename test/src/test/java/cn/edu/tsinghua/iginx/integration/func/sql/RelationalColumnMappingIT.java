@@ -71,8 +71,7 @@ public class RelationalColumnMappingIT {
     SessionExecuteSqlResult rows =
         sql("SELECT `keY`,KEY,`key`,`KEY`,kEy FROM %s WHERE key>0 ORDER BY `KEY`;");
     assertEquals(
-        asList(table + ".`keY`", "key", table + ".`key`", table + ".`KEY`", "key"),
-        rows.getColumnList());
+        asList(table + ".keY", "key", table + ".key", table + ".KEY", "key"), rows.getColumnList());
     assertEquals(asList(32L, 2L, 12L, 21L, 2L), rows.getDisplayRow(0));
     assertEquals(asList(31L, 1L, 11L, 22L, 1L), rows.getDisplayRow(1));
     assertArrayEquals(

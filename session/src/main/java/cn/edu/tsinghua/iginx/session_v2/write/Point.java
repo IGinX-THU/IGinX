@@ -41,6 +41,7 @@ public class Point {
 
   public Point(
       long key, Object value, DataType dataType, String measurement, Map<String, String> tags) {
+    Arguments.checkRowKey(key);
     this.key = key;
     this.value = value;
     this.dataType = dataType;
@@ -83,7 +84,8 @@ public class Point {
 
   public static class Builder {
 
-    private long key = -1;
+    private long key;
+    private boolean keySet;
 
     private Object value;
 
@@ -97,12 +99,12 @@ public class Point {
 
     public Point.Builder key(long key) {
       this.key = key;
+      this.keySet = true;
       return this;
     }
 
     public Point.Builder now() {
-      this.key = System.currentTimeMillis();
-      return this;
+      return key(System.currentTimeMillis());
     }
 
     public Point.Builder dataType(DataType dataType) {
@@ -169,8 +171,8 @@ public class Point {
       Arguments.checkNotNull(value, "value");
       Arguments.checkNotNull(dataType, "dataType");
       Arguments.checkDataType(value, dataType, "value");
-      if (key < 0) {
-        key = System.currentTimeMillis();
+      if (!keySet) {
+        now();
       }
       return new Point(this);
     }

@@ -63,6 +63,17 @@ final class CsvInsertReader {
     return name == null ? "NULL" : name;
   }
 
+  static String batchFailure(List<CSVRecord> records, long committed, String reason) {
+    return "CSV batch lines "
+        + records.get(0).getRecordNumber()
+        + "-"
+        + records.get(records.size() - 1).getRecordNumber()
+        + ": "
+        + reason
+        + " Previously committed rows: "
+        + committed;
+  }
+
   CsvInsertReader(InsertStatement target, CSVRecord header, String keyName)
       throws StatementExecutionException {
     this(target, header, keyName, CSVFormat.DEFAULT);
@@ -141,9 +152,11 @@ final class CsvInsertReader {
   boolean loadBatch(List<CSVRecord> records, long count, long keyBase)
       throws StatementExecutionException {
     List<Long> keys = new ArrayList<>(records.size());
+    List<Long> recordNumbers = new ArrayList<>(records.size());
     Object[][] values = new Object[records.size()][types.size()];
     for (int i = 0; i < records.size(); i++) {
       CSVRecord record = records.get(i);
+      recordNumbers.add(record.getRecordNumber());
       // An explicit list may intentionally consume only a prefix of the file.
       if (record.size() < fieldIndex.length) {
         throw new StatementExecutionException(
@@ -155,7 +168,12 @@ final class CsvInsertReader {
               "Missing CSV key at line: " + record.getRecordNumber());
         }
         long key = keyIndex < 0 ? Math.addExact(count, i) : tryParse2Key(record.get(keyIndex));
-        keys.add(InsertStatement.offsetKey(key, keyBase));
+        try {
+          keys.add(InsertStatement.offsetKey(key, keyBase));
+        } catch (StatementExecutionException e) {
+          throw new StatementExecutionException(
+              "Invalid CSV key at line: " + record.getRecordNumber() + ". " + e.getMessage(), e);
+        }
         for (int file = 0; file < fieldIndex.length; file++) {
           int field = fieldIndex[file];
           String value = record.get(file);
@@ -205,6 +223,7 @@ final class CsvInsertReader {
     target.setPaths(paths);
     target.setTagsList(tags);
     target.setKeys(keys);
+    target.setCsvRecordNumbers(recordNumbers);
     target.setValues(values);
     target.setTypes(types);
     target.sortRows(active.toArray(new Integer[0]), false);

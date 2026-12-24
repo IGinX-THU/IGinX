@@ -27,17 +27,26 @@ import static org.junit.Assert.*;
 
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.naive.NaiveOperatorMemoryExecutor;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.StreamOperatorMemoryExecutor;
+import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.ClearEmptyRowStreamWrapper;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.MergeFieldRowStreamWrapper;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
+import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
+import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
+import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.Avg;
 import cn.edu.tsinghua.iginx.engine.shared.operator.CrossJoin;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Downsample;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Join;
 import cn.edu.tsinghua.iginx.engine.shared.operator.PathUnion;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Project;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Reorder;
+import cn.edu.tsinghua.iginx.engine.shared.source.GlobalSource;
+import cn.edu.tsinghua.iginx.sql.TestUtils;
+import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -50,6 +59,107 @@ public class StorageKeyProjectionTest {
 
   private static Table input(Header header, long key, Object... values) {
     return new Table(new Row(header, key, values));
+  }
+
+  @Test
+  public void wildcardSkipsOnlyInternalJoinKeys() {
+    List<Field> fields = Arrays.asList(Field.sourceKey("a"), new Field("a.key", LONG));
+    Header joined = new Header(null, fields);
+    assertEquals(singletonList(1), joined.patternIndexOf("a.*"));
+    assertEquals(singletonList(1), joined.projectedHeader(singletonList("*"), false).v);
+    Header rekeyed = new Header(Field.KEY, fields);
+    assertEquals(Arrays.asList(0, 1), rekeyed.patternIndexOf("a.*"));
+    assertEquals(Arrays.asList(0, 1), rekeyed.projectedHeader(singletonList("*"), true).v);
+    assertEquals(singletonList(0), rekeyed.projectedHeader(singletonList("a.x"), true).v);
+    assertTrue(rekeyed.projectedHeader(singletonList("a.x"), false).v.isEmpty());
+    assertTrue(joined.projectedHeader(singletonList("a.x"), true).v.isEmpty());
+  }
+
+  @Test
+  public void explicitFullDomainAlignsToLowerBoundInsteadOfFirstSample() throws Exception {
+    assertFullDomainWindows(
+        " IN [-9223372036854775807,9223372036854775807)",
+        new Object[] {-3L, -2L, 10.0},
+        new Object[] {-1L, 0L, 20.0});
+    assertFullDomainWindows("", new Object[] {-2L, -1L, 15.0});
+  }
+
+  private void assertFullDomainWindows(String range, Object[]... expected) throws Exception {
+    Header header = new Header(Field.KEY, singletonList(new Field("a.v", LONG)));
+    FunctionCall avg =
+        new FunctionCall(Avg.getInstance(), new FunctionParams(new BaseExpression("a.v")));
+    UnarySelectStatement statement =
+        (UnarySelectStatement)
+            TestUtils.buildStatement("SELECT AVG(v) FROM a OVER WINDOW (SIZE 2" + range + ");");
+    Downsample op =
+        new Downsample(
+            new GlobalSource(),
+            statement.getPrecision(),
+            statement.getSlideDistance(),
+            singletonList(avg),
+            new KeyRange(statement.getStartKey(), statement.getEndKey()),
+            statement.isImplicitDownsampleInterval());
+    assertEquals(new KeyRange(Long.MIN_VALUE + 1, Long.MAX_VALUE), op.getKeyRange());
+    Downsample copy = (Downsample) op.copy();
+    assertEquals(range.isEmpty(), copy.notSetInterval());
+    Downsample rebound = (Downsample) copy.copyWithSource(EMPTY_SOURCE);
+    for (OperatorMemoryExecutor executor : executors) {
+      Table input =
+          new Table(
+              header,
+              Arrays.asList(
+                  new Row(header, -2, new Object[] {10L}),
+                  new Row(header, -1, new Object[] {20L})));
+      try (RowStream output = executor.executeUnaryOperator(rebound, input, null)) {
+        for (Object[] window : expected) {
+          Row row = output.next();
+          assertEquals(window[0], row.getKey());
+          assertArrayEquals(window, row.getValues());
+        }
+        assertFalse(output.hasNext());
+      }
+    }
+  }
+
+  @Test
+  public void signedWindowsOverlapAndSkipEmptySpansWithoutOverflow() throws Exception {
+    Header header = new Header(Field.KEY, singletonList(new Field("a.v", LONG)));
+    FunctionCall avg =
+        new FunctionCall(Avg.getInstance(), new FunctionParams(new BaseExpression("a.v")));
+    for (OperatorMemoryExecutor executor : executors) {
+      Downsample op = new Downsample(EMPTY_SOURCE, 3, 1, singletonList(avg), new KeyRange(-2, 3));
+      Table input =
+          new Table(
+              header,
+              Arrays.asList(
+                  new Row(header, 2, new Object[] {8L}),
+                  new Row(header, 0, new Object[] {4L}),
+                  new Row(header, -2, new Object[] {2L})));
+      try (RowStream output = executor.executeUnaryOperator(op, input, null)) {
+        for (long start = -2; start <= 0; start++) {
+          assertTrue(output.hasNext());
+          Row row = output.next();
+          assertEquals(start, row.getKey());
+          assertArrayEquals(
+              new Object[] {start, start + 2, start == -2 ? 3.0 : start == -1 ? 4.0 : 6.0},
+              row.getValues());
+        }
+        assertFalse(output.hasNext());
+      }
+      long lo = Long.MIN_VALUE + 1;
+      long hi = Long.MAX_VALUE - 1;
+      op = new Downsample(EMPTY_SOURCE, 1, 1, singletonList(avg), new KeyRange(lo, Long.MAX_VALUE));
+      input =
+          new Table(
+              header,
+              Arrays.asList(
+                  new Row(header, lo, new Object[] {1L}), new Row(header, hi, new Object[] {2L})));
+      try (RowStream output = executor.executeUnaryOperator(op, input, null)) {
+        assertEquals(lo, output.next().getKey());
+        assertEquals(hi, output.next().getKey());
+        assertFalse(output.hasNext());
+      }
+    }
   }
 
   @Test
@@ -83,7 +193,7 @@ public class StorageKeyProjectionTest {
   }
 
   @Test
-  public void onlyMaterializedJoinKeysAreImplicitlyRetained() throws Exception {
+  public void joinKeysNeverShadowOrdinaryColumnsOrEnterWildcardProjection() throws Exception {
     Header a =
         new Header(Field.KEY, Arrays.asList(new Field("a.key", LONG), new Field("a.monkey", LONG)));
     Header b = new Header(Field.KEY, singletonList(new Field("b.KEY", LONG)));
@@ -96,12 +206,10 @@ public class StorageKeyProjectionTest {
             new Project(EMPTY_SOURCE, singletonList(wildcard ? "*" : "b.KEY"), null, false, true);
         try (RowStream output = executor.executeUnaryOperator(project, joined, null)) {
           assertEquals(
-              wildcard
-                  ? Arrays.asList(SOURCE_KEY, VALUE, VALUE, SOURCE_KEY, VALUE)
-                  : Arrays.asList(SOURCE_KEY, SOURCE_KEY, VALUE),
+              wildcard ? Arrays.asList(VALUE, VALUE, VALUE) : singletonList(VALUE),
               output.getHeader().getColumnRoles());
           assertArrayEquals(
-              wildcard ? new Object[] {1L, 11L, 12L, 2L, 21L} : new Object[] {1L, 2L, 21L},
+              wildcard ? new Object[] {11L, 12L, 21L} : new Object[] {21L},
               output.next().getValues());
         }
       }

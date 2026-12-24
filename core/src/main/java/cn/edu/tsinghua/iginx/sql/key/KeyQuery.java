@@ -61,6 +61,11 @@ public final class KeyQuery extends UnarySelectStatement {
     }
 
     default void authorize(Collection<String> paths) {}
+
+    /** Live storage streams may each hold a connection for every fragment. */
+    default boolean holdsStorageConnections() {
+      return false;
+    }
   }
 
   private KeyQuery(
@@ -169,15 +174,8 @@ public final class KeyQuery extends UnarySelectStatement {
       return false;
     SelectContext select = (SelectContext) p.getParent();
     FromClauseContext from = select.fromClause();
-    if (from == null) return false;
-    // A simple WHERE range alone must not replace the existing aggregate, UDF, derived-table
-    // or plain JOIN plan. Other KEY references still trigger binding in requiresBinding().
-    for (JoinPartContext join : from.joinPart()) {
-      if (join.join() == null
-          || join.join().NATURAL() != null
-          || join.ON() != null
-          || join.USING() != null) return false;
-    }
+    // A plain JOIN has no row key. Even a single bound must use AllKeys.
+    if (from == null || !from.joinPart().isEmpty()) return false;
     if (!passesThroughRowKey(from.tableReference())) return false;
     ParseTree parent = select.getParent().getParent();
     return parent instanceof SelectStatementContext
@@ -326,6 +324,7 @@ public final class KeyQuery extends UnarySelectStatement {
     private final Scan scan;
     private final Map<String, Plan> definitions = new LinkedHashMap<>();
     private final Set<RowStream> cursors = Collections.newSetFromMap(new IdentityHashMap<>());
+    private Plan pendingScan;
     private List<String[]> trace;
 
     private void explainSlots(String stage, List<Slot> slots) {
@@ -452,13 +451,24 @@ public final class KeyQuery extends UnarySelectStatement {
       Plan input =
           from == null
               ? fixed(new Data(Collections.emptyList(), Collections.singletonList(new Object[0])))
-              : from(from, tags, outer);
+              : from(from, tags, outer, ctx.whereClause());
       KeyScope scope = new KeyScope(this, outer, input.slots());
       explainSlots("KeyDomain", input.slots());
-      Expr where =
-          ctx.whereClause() == null ? null : scope.condition(ctx.whereClause().orExpression());
-      if (trace != null && where != null)
-        trace.add(new String[] {"Residual", KeyNames.expression(ctx.whereClause().orExpression())});
+      OrExpressionContext filter =
+          ctx.whereClause() == null ? null : ctx.whereClause().orExpression();
+      int[] origins = input.sourceKeys();
+      Expr where = filter == null ? null : scope.where(filter, origins);
+      if (trace != null && where != null) {
+        if (origins.length > 1 && KeyPredicates.localKey(filter)) {
+          StringJoiner sources = new StringJoiner(", ");
+          for (int index : origins) {
+            Slot slot = input.slots().get(index);
+            sources.add((slot.source == null ? "input" : slot.source) + "#" + index);
+          }
+          trace.add(new String[] {"AllKeys", sources.toString()});
+        }
+        trace.add(new String[] {"Residual", KeyNames.expression(filter)});
+      }
       if (where != null && where.aggregate) throw error("Aggregates are not allowed in WHERE.");
       Plan mapping =
           KeyMapping.bind(
@@ -547,17 +557,50 @@ public final class KeyQuery extends UnarySelectStatement {
       return new ArrayList<>(selected);
     }
 
-    private Plan from(FromClauseContext ctx, TagFilter tags, KeyScope outer) {
-      Plan result = source(ctx.tableReference(), tags);
+    private Plan from(
+        FromClauseContext ctx, TagFilter tags, KeyScope outer, WhereClauseContext where) {
+      // Only direct conjunctive bounds on an all-inner product are necessary on each
+      // input. Never split OR, filter a nullable side or push across a merged key.
+      KeyDetailStream.Bounds bounds = new KeyDetailStream.Bounds();
+      if (where != null
+          && !ctx.joinPart().isEmpty()
+          && ctx.joinPart().stream()
+              .allMatch(
+                  part ->
+                      part.USING() == null
+                          && (part.join() == null
+                              || (part.join().LEFT() == null
+                                  && part.join().RIGHT() == null
+                                  && part.join().FULL() == null)))) {
+        bounds.restrict(where.orExpression());
+      }
+      Plan result = restrict(source(ctx.tableReference(), tags), bounds);
       for (JoinPartContext join : ctx.joinPart()) {
         result =
             KeyRelations.join(
                 result,
-                source(join.tableReference(), tags),
+                restrict(source(join.tableReference(), tags), bounds),
                 join,
                 slots -> new KeyScope(this, outer, slots));
       }
       return result;
+    }
+
+    private Plan restrict(Plan input, KeyDetailStream.Bounds bounds) {
+      if (!bounds.narrowed()) return input;
+      int key = input.sourceKeys()[0];
+      if (key < 0) return input;
+      return plan(
+          input.slots(),
+          parent -> {
+            List<Object[]> rows = new ArrayList<>();
+            for (Object[] row : input.run(parent).rows) {
+              checkCancelled();
+              long value = (Long) row[key];
+              if (value >= bounds.start && value < bounds.end) rows.add(row);
+            }
+            return new Data(input.slots(), rows);
+          });
     }
 
     private Plan source(TableReferenceContext ctx, TagFilter tags) {
@@ -571,23 +614,28 @@ public final class KeyQuery extends UnarySelectStatement {
         if (child == null) return scan(path, alias, tags);
       } else if (ctx.subquery() != null) child = subquery(ctx.subquery(), null);
       else child = metadata(ctx.showColumnsOptions());
-      boolean hasSources = child.slots().stream().anyMatch(s -> s.role == SOURCE_KEY);
       // Anonymous projections retain the qualifiers of exported columns. Renamed columns
       // already have no source, and an explicit table alias still replaces the qualifier.
-      if (alias == null && !hasSources) return child;
+      if (alias == null) return child;
       List<Slot> slots = new ArrayList<>();
       for (Slot s : child.slots()) {
-        String name = hasSources && !s.key() ? s.field.getName() : s.name;
+        String name = s.name;
         Field field =
-            alias == null || s.key()
-                ? s.field
-                : new Field(alias + "." + name, s.field.getType(), s.field.getTags());
+            s.key() ? s.field : new Field(alias + "." + name, s.field.getType(), s.field.getTags());
         slots.add(new Slot(alias, name, field, s.role, s.hidden, s.explicit));
       }
       return relabel(child, slots);
     }
 
+    private void finishPendingScan() {
+      if (pendingScan != null) {
+        pendingScan.run(null);
+        pendingScan = null;
+      }
+    }
+
     private Plan metadata(ShowColumnsOptionsContext ctx) {
+      finishPendingScan();
       List<Slot> slots = new ArrayList<>();
       List<Object[]> rows = new ArrayList<>();
       try (RowStream stream = scan.metadata(visitor.parseShowColumnsOptions(ctx))) {
@@ -606,40 +654,47 @@ public final class KeyQuery extends UnarySelectStatement {
 
     private Plan scan(String path, String source, TagFilter tags) {
       try {
+        // The materializing plan caches inputs anyway. Finish the preceding physical scan
+        // before requesting another one: a multi-fragment JOIN can exhaust a small pool
+        // during binding. Single-source detail queries still stream via KeyDetailStream.
+        finishPendingScan();
         RowStream stream = scan.open(path, tags);
         cursors.add(stream);
         Header header = stream.getHeader();
         List<Slot> slots = scanSlots(path, source, header);
-        // Bind against the schema now, but never drain an unused CASE arm or invalid JOIN.
-        return new Plan() {
-          private Data cached;
+        Plan plan =
+            new Plan() {
+              private Data cached;
 
-          public List<Slot> slots() {
-            return slots;
-          }
-
-          public Data run(Frame parent) {
-            if (cached != null) return cached;
-            List<Object[]> rows = new ArrayList<>();
-            cursors.remove(stream);
-            try (RowStream input = stream) {
-              while (input.hasNext()) {
-                checkCancelled();
-                Row row = input.next();
-                if (!header.hasKey() || row.getKey() == Row.NON_EXISTED_KEY)
-                  throw KeyPlan.missingKey(path);
-                Object[] values = new Object[slots.size()];
-                values[0] = row.getKey();
-                System.arraycopy(row.getValues(), 0, values, 1, values.length - 1);
-                rows.add(values);
+              public List<Slot> slots() {
+                return slots;
               }
-            } catch (PhysicalException e) {
-              throw new IllegalStateException("Cannot read " + path + ": " + e.getMessage(), e);
-            }
-            cached = new Data(slots, rows);
-            return cached;
-          }
-        };
+
+              public Data run(Frame parent) {
+                if (cached != null) return cached;
+                List<Object[]> rows = new ArrayList<>();
+                cursors.remove(stream);
+                try (RowStream input = stream) {
+                  while (input.hasNext()) {
+                    checkCancelled();
+                    Row row = input.next();
+                    if (!header.hasKey()
+                        || row.getKey() == Row.NON_EXISTED_KEY
+                        || row.getKey() == Long.MAX_VALUE) throw KeyPlan.missingKey(path);
+                    Object[] values = new Object[slots.size()];
+                    values[0] = row.getKey();
+                    System.arraycopy(row.getValues(), 0, values, 1, values.length - 1);
+                    rows.add(values);
+                  }
+                } catch (PhysicalException e) {
+                  throw new IllegalStateException("Cannot read " + path + ": " + e.getMessage(), e);
+                }
+                cached = new Data(slots, rows);
+                return cached;
+              }
+            };
+        if (scan.holdsStorageConnections()) pendingScan = plan;
+        return plan;
       } catch (PhysicalException e) {
         throw new IllegalStateException("Cannot read " + path + ": " + e.getMessage(), e);
       }

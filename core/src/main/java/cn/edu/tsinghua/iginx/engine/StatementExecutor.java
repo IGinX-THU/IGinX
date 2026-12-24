@@ -65,6 +65,7 @@ import cn.edu.tsinghua.iginx.metadata.IMetaManager;
 import cn.edu.tsinghua.iginx.resource.ResourceManager;
 import cn.edu.tsinghua.iginx.security.SecurityConfig;
 import cn.edu.tsinghua.iginx.sql.DeletePredicate;
+import cn.edu.tsinghua.iginx.sql.DeleteReadGuard;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.key.KeyQuery;
 import cn.edu.tsinghua.iginx.sql.statement.*;
@@ -83,6 +84,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.util.*;
+import java.util.function.Supplier;
 import org.antlr.v4.runtime.misc.ParseCancellationException;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVParser;
@@ -393,11 +395,6 @@ public class StatementExecutor {
     }
     if (ctx.getStatement() instanceof DeleteStatement) {
       DeleteStatement delete = (DeleteStatement) ctx.getStatement();
-      // Target authorization above still applies. Never plan an empty storage deletion.
-      if (delete.isOutsideDomain()) {
-        ctx.setResult(new Result(RpcUtils.SUCCESS));
-        return;
-      }
       if (delete.getPendingDelete() != null
           && SecurityConfig.getInstance().isEnabled()
           && !ctx.isInternal()
@@ -405,7 +402,10 @@ public class StatementExecutor {
         throw new SecurityException("DELETE subquery requires SELECT permission");
       }
       DeletePredicate.resolve(
-          delete, subquery -> KeyQuery.readDeleteValues(subquery, keyScan(ctx)));
+          delete,
+          subquery ->
+              DeleteReadGuard.readComplete(
+                  warnings -> KeyQuery.readDeleteValues(subquery, keyScan(ctx, warnings))));
     }
     StatementType type = ctx.getStatement().getType();
     List<LogicalGenerator> generatorList = generatorMap.get(type);
@@ -413,6 +413,11 @@ public class StatementExecutor {
       before(ctx, preLogicalProcessors);
       Operator root = new PathAuthorizer(ctx).rewrite(generator.generate(ctx));
       after(ctx, postLogicalProcessors);
+      if (root == null && generator instanceof InsertGenerator) {
+        // The insert planner has verified coverage; only a batch without any values has no plan.
+        ctx.setResult(new Result(RpcUtils.SUCCESS));
+        return;
+      }
       if (root == null && !metaManager.hasWritableStorageEngines()) {
         ctx.setResult(new Result(RpcUtils.SUCCESS));
         setResult(ctx, new EmptyRowStream());
@@ -447,7 +452,16 @@ public class StatementExecutor {
   }
 
   private KeyQuery.Scan keyScan(RequestContext parent) {
+    return keyScan(parent, null);
+  }
+
+  private KeyQuery.Scan keyScan(RequestContext parent, List<Supplier<String>> deleteWarnings) {
     return new KeyQuery.Scan() {
+      @Override
+      public boolean holdsStorageConnections() {
+        return config.isUseStreamExecutor();
+      }
+
       @Override
       public RowStream open(String path, TagFilter tags) throws PhysicalException {
         return open(path, tags, KEY_MIN_VAL, KEY_MAX_VAL);
@@ -500,6 +514,14 @@ public class StatementExecutor {
           throw new PhysicalException(e.getMessage());
         }
         RowStream rows = child.getResult().getResultStream();
+        if (deleteWarnings != null) {
+          deleteWarnings.add(child::getWarningMsg);
+          if (child.getResult().getStatus().code != RpcUtils.SUCCESS.code) {
+            if (rows != null) rows.close();
+            throw new PhysicalException(
+                "Incomplete DELETE source: " + child.getResult().getStatus().message);
+          }
+        }
         if (child.getWarningMsg() != null) {
           if (parent.getStatement() instanceof DeleteStatement) {
             if (rows != null) rows.close();
@@ -660,6 +682,7 @@ public class StatementExecutor {
                 .toFile()
             : new File(filepath);
     long count = 0;
+    long committed = 0;
     LOGGER.info("Begin to load data from csv file: {}", tmpCSV.getCanonicalPath());
     CSVFormat format = CsvInsertReader.inputFormat(importCsv);
     try (CSVParser parser =
@@ -694,20 +717,31 @@ public class StatementExecutor {
         for (int n = 0; n < BATCH_SIZE && iterator.hasNext(); n++) {
           records.add(iterator.next());
         }
-        if (!reader.loadBatch(records, count, keyBase)) {
-          // No typed columns yet. The file positions still count towards generated keys.
-          count += records.size();
-          continue;
-        }
-        LOGGER.info("Inserting {} rows, {} rows completed", records.size(), count);
-        RequestContext subInsertContext = ctx.child(insertStatement, false);
-        subInsertContext.inheritControl(ctx);
-        process(subInsertContext);
+        try {
+          if (!reader.loadBatch(records, count, keyBase)) {
+            // No typed columns yet. The file positions still count towards generated keys.
+            count += records.size();
+            continue;
+          }
+          LOGGER.info("Inserting {} rows, {} rows completed", records.size(), count);
+          RequestContext subInsertContext = ctx.child(insertStatement, false);
+          subInsertContext.inheritControl(ctx);
+          process(subInsertContext);
 
-        if (!subInsertContext.getResult().getStatus().equals(RpcUtils.SUCCESS)) {
-          ctx.setResult(subInsertContext.getResult());
-          return;
+          Status status = subInsertContext.getResult().getStatus();
+          if (status.code != RpcUtils.SUCCESS.code) {
+            ctx.setResult(
+                new Result(
+                    new Status(status)
+                        .setMessage(
+                            CsvInsertReader.batchFailure(records, committed, status.message))));
+            return;
+          }
+        } catch (StatementExecutionException | PhysicalException | SQLParserException e) {
+          throw new StatementExecutionException(
+              CsvInsertReader.batchFailure(records, committed, e.getMessage()), e);
         }
+        committed += records.size();
         count += records.size();
       }
       ctx.setResult(new Result(RpcUtils.SUCCESS));

@@ -151,10 +151,8 @@ public class Result {
 
     private static String displayName(Field field, ColumnRole role) {
       String name = field.getName();
-      int last = name.lastIndexOf('.') + 1;
-      String node = name.substring(last);
-      if (role == ColumnRole.VALUE && node.equalsIgnoreCase(Field.KEY.getName())) {
-        return TagKVUtils.toFullName(name.substring(0, last) + "`" + node + "`", field.getTags());
+      if (role == ColumnRole.VALUE && name.equalsIgnoreCase(Field.KEY.getName())) {
+        return TagKVUtils.toFullName("`" + name + "`", field.getTags());
       }
       return field.getFullName();
     }

@@ -189,6 +189,10 @@ public class LegacyParquetWrapper implements FileManager {
       RangeSet<Long> rangeSet = Filters.toRangeSet(target.getFilter());
       if (!rangeSet.encloses(Range.all())) {
         keyRanges = Ranges.toKeyRanges(rangeSet);
+        if (keyRanges.isEmpty()) {
+          // The legacy manager interprets an empty list as a column drop.
+          return;
+        }
       }
       List<String> patterns = target.getPatterns();
       if (Patterns.isAll(patterns)) {
