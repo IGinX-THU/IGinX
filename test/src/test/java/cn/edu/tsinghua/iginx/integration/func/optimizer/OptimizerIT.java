@@ -30,6 +30,7 @@ import cn.edu.tsinghua.iginx.integration.tool.*;
 import cn.edu.tsinghua.iginx.pool.IginxInfo;
 import cn.edu.tsinghua.iginx.pool.SessionPool;
 import cn.edu.tsinghua.iginx.session.Session;
+import cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.ArrayList;
@@ -679,6 +680,35 @@ public class OptimizerIT {
     }
   }
 
+  private void assertJoinKeyFilter() {
+    String query = "SELECT us.d1.s1 FROM us.d1 JOIN us.d2 WHERE key < 100;";
+    String plan = executor.execute("EXPLAIN " + query);
+    assertTrue(
+        plan,
+        Pattern.compile("\\| *AllKeys *\\| *us\\.d1#\\d+, us\\.d2#\\d+ *\\|").matcher(plan).find());
+    assertTrue(plan, Pattern.compile("\\| *Residual *\\| *KEY<100 *\\|").matcher(plan).find());
+    SessionException error =
+        assertThrows(
+            SessionException.class,
+            () -> session.executeSql("EXPLAIN SELECT s1 FROM us.d1 JOIN us.d2 WHERE key < 100;"));
+    assertTrue(error.getMessage(), error.getMessage().contains("Column 's1' is ambiguous."));
+
+    SessionExecuteSqlResult result = executor.getSessionExecuteSqlResult(query);
+    assertFalse(result.hasRowKey());
+    assertEquals(Arrays.asList("us.d1.s1"), result.getPaths());
+    assertEquals(10000, result.getValues().size());
+    int[] counts = new int[100];
+    for (List<Object> row : result.getValues()) {
+      assertEquals(1, row.size());
+      long value = (Long) row.get(0);
+      assertTrue(value >= 0 && value < counts.length);
+      counts[(int) value]++;
+    }
+    for (int count : counts) {
+      assertEquals(100, count);
+    }
+  }
+
   @Test
   public void testFilterFragmentOptimizer() {
     Assume.assumeFalse(isScaling);
@@ -707,36 +737,11 @@ public class OptimizerIT {
     // 开启filter_fragment
     String statement = "SET RULES FragmentPruningByFilterRule=ON;";
     executor.execute(statement);
+    assertJoinKeyFilter();
 
     // 这里的测例是包含了filter_fragment不能处理的节点，因此开不开filter_fragment都是一样的结果
     List<Pair<String, String>> statementsAndExpectResNoChange =
         Arrays.asList(
-            new Pair<>(
-                "EXPLAIN SELECT s1 FROM us.d1 JOIN us.d2 WHERE key < 100;",
-                "ResultSets:\n"
-                    + "+------------------------+-------------+------------------------------------------------+\n"
-                    + "|            Logical Tree|Operator Type|                                   Operator Info|\n"
-                    + "+------------------------+-------------+------------------------------------------------+\n"
-                    + "|Reorder                 |      Reorder|                                       Order: s1|\n"
-                    + "|  +--Project            |      Project|                                    Patterns: s1|\n"
-                    + "|    +--Select           |       Select|                               Filter: key < 100|\n"
-                    + "|      +--InnerJoin      |    InnerJoin|PrefixA: us.d1, PrefixB: us.d2, IsNatural: false|\n"
-                    + "|        +--PathUnion    |    PathUnion|                                                |\n"
-                    + "|          +--Join       |         Join|                                     JoinBy: key|\n"
-                    + "|            +--Join     |         Join|                                     JoinBy: key|\n"
-                    + "|              +--Project|      Project|    Patterns: us.d1.*, Target DU: unit0000000000|\n"
-                    + "|              +--Project|      Project|    Patterns: us.d1.*, Target DU: unit0000000002|\n"
-                    + "|            +--Project  |      Project|    Patterns: us.d1.*, Target DU: unit0000000004|\n"
-                    + "|          +--Join       |         Join|                                     JoinBy: key|\n"
-                    + "|            +--Join     |         Join|                                     JoinBy: key|\n"
-                    + "|              +--Project|      Project|    Patterns: us.d1.*, Target DU: unit0000000001|\n"
-                    + "|              +--Project|      Project|    Patterns: us.d1.*, Target DU: unit0000000003|\n"
-                    + "|            +--Project  |      Project|    Patterns: us.d1.*, Target DU: unit0000000005|\n"
-                    + "|        +--PathUnion    |    PathUnion|                                                |\n"
-                    + "|          +--Project    |      Project|    Patterns: us.d2.*, Target DU: unit0000000002|\n"
-                    + "|          +--Project    |      Project|    Patterns: us.d2.*, Target DU: unit0000000003|\n"
-                    + "+------------------------+-------------+------------------------------------------------+\n"
-                    + "Total line number = 18\n"),
             new Pair<>(
                 "EXPLAIN SELECT avg(bb) FROM (SELECT a as aa, b as bb FROM us.d2) WHERE key > 2 GROUP BY aa;",
                 "ResultSets:\n"
@@ -814,6 +819,7 @@ public class OptimizerIT {
     // 关闭filter_fragment
     statement = "SET RULES FragmentPruningByFilterRule=OFF;";
     executor.execute(statement);
+    assertJoinKeyFilter();
 
     List<Pair<String, String>> statementsAndExpectResBeforeOptimize =
         Arrays.asList(
