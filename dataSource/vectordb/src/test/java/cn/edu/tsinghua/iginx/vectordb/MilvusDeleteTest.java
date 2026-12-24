@@ -20,6 +20,7 @@
 package cn.edu.tsinghua.iginx.vectordb;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 
@@ -28,6 +29,7 @@ import cn.edu.tsinghua.iginx.engine.physical.storage.domain.DataArea;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.InFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.KeyFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.ValueFilter;
@@ -36,6 +38,8 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.tag.WithoutTagFilter;
 import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
+import cn.edu.tsinghua.iginx.vectordb.entity.Column;
+import cn.edu.tsinghua.iginx.vectordb.entity.VectorDBQueryRowStream;
 import cn.edu.tsinghua.iginx.vectordb.support.impl.MilvusPathSystem;
 import cn.edu.tsinghua.iginx.vectordb.tools.FilterUtils;
 import java.util.Arrays;
@@ -46,6 +50,25 @@ import java.util.concurrent.ExecutionException;
 import org.junit.Test;
 
 public class MilvusDeleteTest {
+
+  @Test
+  public void valueToMetaPushesOnlyTheFragmentBoundsForBinaryMembership() throws PhysicalException {
+    Filter membership =
+        new InFilter(
+            "prefix_test.type",
+            InFilter.InOp.IN_OR,
+            Arrays.asList(new Value("string"), new Value("long")));
+    Filter bounded =
+        MilvusStorage.fragmentFilter(new DataArea("unit1", new KeyInterval(-5, 21601)), membership);
+    assertEquals("(id >= -5 and id <= 21600)", FilterUtils.numericKeyFilter("id", bounded));
+    assertEquals(membership, ((AndFilter) bounded).getChildren().get(2));
+    Column suffix = new Column("prefix_test.suffix", Arrays.asList("a.a", "a.b", "b.a"));
+    Column type = new Column("prefix_test.type", Arrays.asList("string", "long", "double"));
+    VectorDBQueryRowStream rows = new VectorDBQueryRowStream(Arrays.asList(suffix, type), bounded);
+    assertEquals(0L, rows.next().getKey());
+    assertEquals(1L, rows.next().getKey());
+    assertFalse(rows.hasNext());
+  }
 
   @Test
   public void selectPreservesValueFilterAndIntersectsSignedFragments() {

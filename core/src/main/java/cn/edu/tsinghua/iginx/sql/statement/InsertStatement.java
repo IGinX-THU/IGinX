@@ -201,6 +201,60 @@ public class InsertStatement extends DataStatement {
     return result;
   }
 
+  private static <T extends Comparable<T>> boolean sorted(List<T> items) {
+    for (int i = 1; i < items.size(); i++) {
+      if (items.get(i - 1).compareTo(items.get(i)) > 0) return false;
+    }
+    return true;
+  }
+
+  /** RPC values are already compacted. Permute bitmap positions, not packed value indices. */
+  public void normalizeRpcOrder() {
+    boolean orderedColumns = sorted(paths);
+    boolean orderedRows = sorted(keys);
+    if (orderedColumns && orderedRows) return;
+    Integer[] columns = orderedColumns ? null : orderOf(paths);
+    Integer[] rows = orderedRows ? null : orderOf(keys);
+    if (columns != null) {
+      paths = reorder(paths, columns);
+      types = reorder(types, columns);
+      if (tagsList != null && !tagsList.isEmpty()) tagsList = reorder(tagsList, columns);
+    }
+    if (rows != null) keys = reorder(keys, rows);
+    boolean rowData = rawDataType == RawDataType.Row || rawDataType == RawDataType.NonAlignedRow;
+    Integer[] vectors = rowData ? rows : columns;
+    Integer[] positions = rowData ? columns : rows;
+    Object[] reordered = new Object[values.length];
+    List<Bitmap> masks = new ArrayList<>(values.length);
+    for (int i = 0; i < values.length; i++) {
+      int original = vectors == null ? i : vectors[i];
+      Bitmap mask = bitmaps.get(original);
+      Object[] packed = (Object[]) values[original];
+      if (positions == null) {
+        reordered[i] = packed;
+        masks.add(mask);
+        continue;
+      }
+      Object[] dense = new Object[positions.length];
+      int n = 0;
+      for (int j = 0; j < dense.length; j++) {
+        if (mask.get(j)) dense[j] = packed[n++];
+      }
+      Bitmap target = new Bitmap(positions.length);
+      n = 0;
+      for (int j = 0; j < positions.length; j++) {
+        if (mask.get(positions[j])) {
+          target.mark(j);
+          packed[n++] = dense[positions[j]];
+        }
+      }
+      reordered[i] = packed;
+      masks.add(target);
+    }
+    values = reordered;
+    bitmaps = masks;
+  }
+
   /** Sort target metadata once, retaining the original field positions for every CSV batch. */
   public Integer[] sortColumns() {
     Integer[] columns = orderOf(paths);

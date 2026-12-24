@@ -182,6 +182,7 @@ public class ContextBuilder {
 
     InsertStatement statement =
         new InsertStatement(rawDataType, paths, times, values, types, bitmaps, tagsList);
+    statement.normalizeRpcOrder();
     return new RequestContext(sessionId, statement);
   }
 
@@ -237,6 +238,10 @@ public class ContextBuilder {
             endpoint(req.getEndKey(), req.getTimePrecision()),
             req.getAggregateType(),
             width);
+    // The RPC has two required endpoints. All three clients encode an omitted interval
+    // with this pair. SQL has a separate syntax flag, even for an explicit full range.
+    statement.setImplicitDownsampleInterval(
+        req.getStartKey() == KEY_MIN_VAL && req.getEndKey() == KEY_MAX_VAL);
 
     if (req.isSetTagsList()) {
       statement.setTagFilter(constructTagFilterFromTagList(req.getTagsList(), req.getFilterType()));

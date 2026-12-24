@@ -202,6 +202,22 @@ public class OrderedSqlLayoutTest {
   }
 
   @Test
+  public void legacyMaterializedJoinCanRepresentRetainedRowsContainingValues() {
+    Header nullable =
+        new Header(null, Collections.singletonList(new Field("t.n", DataType.LONG)), null, true);
+    Result result = new Result(RpcUtils.SUCCESS);
+    result.setSqlType(SqlType.Query);
+    result.setSupportsOrderedProjection(false);
+    result.setQueryHeader(nullable);
+    result.setValuesList(Collections.singletonList(ByteBuffer.allocate(8).putLong(0, 0)));
+    result.setBitmapList(Collections.singletonList(ByteBuffer.wrap(new byte[] {1})));
+    ExecuteSqlResp response = result.getExecuteSqlResp();
+    assertEquals(RpcUtils.SUCCESS, response.getStatus());
+    assertFalse(response.isHasRowKey());
+    assertEquals(1, response.getQueryDataSet().getValuesListSize());
+  }
+
+  @Test
   public void legacyClientCannotPreserveAllNullFieldsEvenIfOnlyALaterPageContainsOne() {
     for (Field key : new Field[] {null, Field.KEY}) {
       Header nullable =

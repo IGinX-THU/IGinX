@@ -627,7 +627,6 @@ public class MilvusClientUtils {
     if (withBinaryField) {
       fieldsEscaped.add(MILVUS_DATA_BIN_FIELD_NAME);
     }
-    List<Pair<Long, Long>> keyRanges = FilterUtils.keyRangesFrom(filter);
     String expr;
     Map<String, DataType> pathToDataType = new HashMap<>();
 
@@ -652,17 +651,8 @@ public class MilvusClientUtils {
               == io.milvus.v2.common.DataType.VarChar) {
         // String IDs are hashed into row keys by the client.
         expr = primaryFieldName + ">=''";
-      } else if (isDummy(databaseName)
-          || keyRanges == null
-          || keyRanges.isEmpty()
-          || FilterUtils.filterContainsType(
-              Arrays.asList(FilterType.Value, FilterType.Path), filter)) {
-        // Even when the value predicate is evaluated locally, keep the numeric fragment bounds.
-        expr = numericKeyFilter(primaryFieldName, keyRanges);
       } else {
-        expr =
-            new FilterTransformer(primaryFieldName)
-                .toString(FilterUtils.expandFilter(filter.copy(), primaryFieldName));
+        expr = FilterUtils.numericKeyFilter(primaryFieldName, filter);
       }
 
       QueryIteratorReq.QueryIteratorReqBuilder queryIteratorReqBuilder =
@@ -706,20 +696,6 @@ public class MilvusClientUtils {
       columns.add(column);
     }
     return columns;
-  }
-
-  private static String numericKeyFilter(String field, List<Pair<Long, Long>> ranges) {
-    if (ranges == null) {
-      return field + ">=" + KEY_MIN_VAL;
-    }
-    if (ranges.isEmpty()) {
-      return field + " > " + Long.MAX_VALUE;
-    }
-    StringJoiner terms = new StringJoiner(" or ");
-    for (Pair<Long, Long> range : ranges) {
-      terms.add("(" + field + " >= " + range.k + " and " + field + " <= " + range.v + ")");
-    }
-    return terms.toString();
   }
 
   public static Map<String, Map<Long, Object>> vectorSearch(
@@ -768,7 +744,7 @@ public class MilvusClientUtils {
                               .getDataType()
                           == io.milvus.v2.common.DataType.VarChar
                       ? ""
-                      : numericKeyFilter(primaryFieldName, FilterUtils.keyRangesFrom(filter));
+                      : FilterUtils.numericKeyFilter(primaryFieldName, filter);
               SearchReq searchReq =
                   SearchReq.builder()
                       .collectionName(collectionNameEscaped)

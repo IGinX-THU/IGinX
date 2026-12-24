@@ -26,6 +26,7 @@ import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RawDataType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Insert;
+import cn.edu.tsinghua.iginx.engine.shared.operator.tag.BaseTagFilter;
 import cn.edu.tsinghua.iginx.engine.shared.source.OperatorSource;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
@@ -118,9 +119,27 @@ public class WritePreflightTest {
     assertThrows(SQLParserException.class, () -> plan(batch, high, low));
     assertThrows(
         SQLParserException.class,
-        () -> CHECK.delete(low, Arrays.asList(new KeyRange(L, L + 1), new KeyRange(-3, -2))));
-    CHECK.delete(low, singletonList(new KeyRange(L, -1)));
-    CHECK.delete(low, Collections.emptyList());
+        () ->
+            CHECK.delete(
+                low,
+                Arrays.asList(new KeyRange(L, L + 1), new KeyRange(-3, -2)),
+                singletonList("*"),
+                null));
+    CHECK.delete(low, singletonList(new KeyRange(L, -1)), singletonList("us.*"), null);
+    assertThrows(
+        SQLParserException.class,
+        () ->
+            CHECK.delete(
+                low,
+                singletonList(new KeyRange(L, -1)),
+                singletonList("us.*"),
+                new BaseTagFilter("k", "v")));
+    CHECK.delete(low, Collections.emptyList(), Arrays.asList("ms.d1.s1", "*"), null);
+    // A replica that cannot drop a field must veto the plan before us.* is dispatched.
+    assertThrows(
+        SQLParserException.class,
+        () -> CHECK.delete(low, Collections.emptyList(), singletonList("ms.d1.s1"), null));
+    CHECK.delete(high, Collections.emptyList(), singletonList("ms.d1.s1"), null);
     CHECK.insert(low, L + 1);
     CHECK.insert(high, U - 1);
   }

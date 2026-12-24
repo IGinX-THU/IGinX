@@ -553,13 +553,14 @@ class Session(object):
         self.insert_row_records(paths=[data_path], timestamps=[index], values_list=[[chunk]],
                                 data_type_list=[DataType.BINARY])
 
-    def export_to_file(self, statement):
+    def export_to_file(self, statement, *, lossless=False):
+        """Export display CSV by default. Use lossless=True for raw keys and reloadable NULLs."""
         resp = self.execute_statement(statement)
         try:
             if resp.get_export_stream_dir():
                 self.export_stream(resp)
             if resp.get_export_csv():
-                self.export_csv(resp)
+                self.export_csv(resp, lossless=lossless)
         finally:
             resp.close()
 
@@ -644,7 +645,8 @@ class Session(object):
         prefix = "~iginx~"
         return prefix + value if not value or value.lower() == "null" or value.startswith(prefix) else value
 
-    def export_csv(self, resp):
+    def export_csv(self, resp, *, lossless=True):
+        """Write a query dataset for re-import, or use the legacy time/None display format."""
         export_csv = resp.get_export_csv()
 
         path = export_csv.exportCsvPath
@@ -672,7 +674,8 @@ class Session(object):
             while resp.has_more():
                 if index % 1000 == 0:
                     print(f"Writing #{index // 1000 + 1} 1000 records into file: {os.path.abspath(path)}...")
-                writer.writerow(self._csv_value(value, quote is not None, role)
+                writer.writerow(self._csv_value(value, quote is not None, role) if lossless
+                                else self._format_value(value, role)
                                 for role, value in zip(roles, resp.next()))
                 index += 1
 
