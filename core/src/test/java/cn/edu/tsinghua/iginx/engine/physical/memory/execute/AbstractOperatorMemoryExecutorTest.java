@@ -35,15 +35,21 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
+import cn.edu.tsinghua.iginx.engine.shared.expr.BinaryExpression;
+import cn.edu.tsinghua.iginx.engine.shared.expr.ConstantExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.KeyExpression;
+import cn.edu.tsinghua.iginx.engine.shared.expr.Operator;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Avg;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.Count;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Last;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Max;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.Sum;
 import cn.edu.tsinghua.iginx.engine.shared.operator.CrossJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Downsample;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Except;
+import cn.edu.tsinghua.iginx.engine.shared.operator.GroupBy;
 import cn.edu.tsinghua.iginx.engine.shared.operator.InnerJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Intersect;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Limit;
@@ -2377,5 +2383,88 @@ public abstract class AbstractOperatorMemoryExecutorTest {
     assertEquals(sum * 1.0 / cnt, (double) targetRow.getValue(0), 0.01);
 
     assertFalse(stream.hasNext());
+  }
+
+  @Test
+  public void testGroupByWithEmptyInput() throws PhysicalException {
+    BaseExpression v = new BaseExpression("a.v");
+    List<FunctionCall> functionCalls =
+        Arrays.asList(
+            new FunctionCall(Sum.getInstance(), new FunctionParams(v)),
+            new FunctionCall(Avg.getInstance(), new FunctionParams(v)),
+            new FunctionCall(Count.getInstance(), new FunctionParams(new BaseExpression("a.name"))),
+            new FunctionCall(Max.getInstance(), new FunctionParams(new BaseExpression("a.name"))),
+            new FunctionCall(
+                Sum.getInstance(),
+                new FunctionParams(
+                    new BinaryExpression(v, new ConstantExpression(0.5D), Operator.STAR))),
+            new FunctionCall(
+                Count.getInstance(),
+                new FunctionParams(Collections.singletonList(v), null, null, true)));
+
+    RowStream result = executeGroupByWithEmptyInput(functionCalls);
+    assertFalse(result.getHeader().hasKey());
+    assertEquals(
+        Arrays.asList(
+            new Field("a.k", DataType.LONG),
+            new Field("sum(a.v)", DataType.LONG),
+            new Field("avg(a.v)", DataType.DOUBLE),
+            new Field("count(a.name)", DataType.LONG),
+            new Field("max(a.name)", DataType.BINARY),
+            new Field("sum(a.v × 0.50000)", DataType.DOUBLE),
+            new Field("count(distinct a.v)", DataType.LONG)),
+        result.getHeader().getFields());
+    assertFalse(result.hasNext());
+  }
+
+  @Test
+  public void testHashJoinWithEmptyGroupBy() throws PhysicalException {
+    RowStream groupByResult =
+        executeGroupByWithEmptyInput(
+            Collections.singletonList(
+                new FunctionCall(
+                    Sum.getInstance(), new FunctionParams(new BaseExpression("a.v")))));
+    Table table =
+        generateTableFromValues(
+            false,
+            Collections.singletonList(new Field("b.k", DataType.LONG)),
+            Collections.singletonList(Collections.singletonList(1L)));
+
+    InnerJoin innerJoin =
+        new InnerJoin(
+            EmptySource.EMPTY_SOURCE,
+            EmptySource.EMPTY_SOURCE,
+            null,
+            null,
+            new PathFilter("a.k", Op.E, "b.k"),
+            Collections.emptyList(),
+            false,
+            JoinAlgType.HashJoin);
+    RowStream result = getExecutor().executeBinaryOperator(innerJoin, groupByResult, table, null);
+    assertEquals(
+        Arrays.asList(
+            new Field("a.k", DataType.LONG),
+            new Field("sum(a.v)", DataType.LONG),
+            new Field("b.k", DataType.LONG)),
+        result.getHeader().getFields());
+    assertFalse(result.hasNext());
+  }
+
+  private RowStream executeGroupByWithEmptyInput(List<FunctionCall> functionCalls)
+      throws PhysicalException {
+    Table table =
+        generateTableFromValues(
+            true,
+            Arrays.asList(
+                new Field("a.k", DataType.LONG),
+                new Field("a.v", DataType.LONG),
+                new Field("a.name", DataType.BINARY)),
+            Collections.emptyList());
+    GroupBy groupBy =
+        new GroupBy(
+            EmptySource.EMPTY_SOURCE,
+            Collections.singletonList(new BaseExpression("a.k")),
+            functionCalls);
+    return getExecutor().executeUnaryOperator(groupBy, table, null);
   }
 }

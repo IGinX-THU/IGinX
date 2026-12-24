@@ -23,6 +23,7 @@ import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterE
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailureException;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.expr.*;
 import cn.edu.tsinghua.iginx.engine.shared.function.Function;
@@ -31,6 +32,9 @@ import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
 import cn.edu.tsinghua.iginx.engine.shared.function.MappingType;
 import cn.edu.tsinghua.iginx.engine.shared.function.RowMappingFunction;
 import cn.edu.tsinghua.iginx.engine.shared.function.manager.FunctionManager;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.Extract;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.Ratio;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.SubString;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUtils;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.thrift.DataType;
@@ -382,6 +386,92 @@ public class ExprUtils {
       default:
         return null;
     }
+  }
+
+  /**
+   * 不依赖数据推断表达式结果的类型，规则与calculateExpr一致
+   *
+   * @param header 表达式所用列的表头
+   * @param expr 表达式
+   * @return 结果的类型；如果无法推断（例如列不存在或使用了Python UDF），返回null
+   */
+  public static DataType inferType(Header header, Expression expr) {
+    switch (expr.getType()) {
+      case Constant:
+        return new Value(((ConstantExpression) expr).getValue()).getDataType();
+      case Key:
+        return DataType.LONG;
+      case Base:
+        return getColumnType(header, expr.getColumnName());
+      case Function:
+        DataType columnType = getColumnType(header, expr.getColumnName());
+        return columnType != null
+            ? columnType
+            : inferRowFunctionType(((FuncExpression) expr).getFuncName());
+      case Bracket:
+        return inferType(header, ((BracketExpression) expr).getExpression());
+      case Unary:
+        UnaryExpression unaryExpr = (UnaryExpression) expr;
+        DataType operandType = inferType(header, unaryExpr.getExpression());
+        return unaryExpr.getOperator() == Operator.PLUS || DataTypeUtils.isNumber(operandType)
+            ? operandType
+            : null;
+      case Binary:
+        BinaryExpression binaryExpr = (BinaryExpression) expr;
+        return inferArithmeticType(
+            inferType(header, binaryExpr.getLeftExpression()),
+            inferType(header, binaryExpr.getRightExpression()),
+            binaryExpr.getOp());
+      case Multiple:
+        MultipleExpression multipleExpr = (MultipleExpression) expr;
+        DataType type = inferType(header, multipleExpr.getChildren().get(0));
+        for (int i = 1; i < multipleExpr.getChildren().size(); i++) {
+          DataType childType = inferType(header, multipleExpr.getChildren().get(i));
+          type = inferArithmeticType(type, childType, multipleExpr.getOps().get(i));
+        }
+        return type;
+      case CaseWhen:
+        CaseWhenExpression caseWhenExpr = (CaseWhenExpression) expr;
+        List<Expression> results = new ArrayList<>(caseWhenExpr.getResults());
+        if (caseWhenExpr.getResultElse() != null) {
+          results.add(caseWhenExpr.getResultElse());
+        }
+        return results.stream()
+            .map(result -> inferType(header, result))
+            .filter(Objects::nonNull)
+            .findFirst()
+            .orElse(null);
+      default:
+        return null;
+    }
+  }
+
+  private static DataType getColumnType(Header header, String name) {
+    int index = header.indexOf(name);
+    return index == -1 ? null : header.getField(index).getType();
+  }
+
+  private static DataType inferRowFunctionType(String funcName) {
+    switch (funcName.toLowerCase()) {
+      case Extract.EXTRACT:
+        return DataType.INTEGER;
+      case SubString.SUB_STRING:
+        return DataType.BINARY;
+      case Ratio.RATIO:
+        return DataType.DOUBLE;
+      default:
+        return null;
+    }
+  }
+
+  private static DataType inferArithmeticType(DataType left, DataType right, Operator op) {
+    if (!DataTypeUtils.isNumber(left) || !DataTypeUtils.isNumber(right)) {
+      return null;
+    }
+    if (left != right || (op == Operator.DIV && DataTypeUtils.isWholeNumber(left))) {
+      return DataType.DOUBLE;
+    }
+    return left;
   }
 
   public static List<String> getPathFromExpr(Expression expr) {
