@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[3]
 GROUPS = {
     "entry": "MemTableQueueNotificationTest,SecurityPortTest,SecurityConfigTest,SessionManagerTest,ResultResponseTest,UserChangeTrackerTest,StatementAuthTableTest,UploadRegistryTest,SecurityConfigAcceptanceIT,SqlSecurityAcceptanceIT,PermissionMatrixIT,CodeRegistrationIT,ReservedPrefixAcceptanceIT,InternalRequestIT",
-    "gateways": "RestSecurityAcceptanceIT,RootPasswordIT,MqttSecurityAcceptanceIT,MqttLegacyIT",
+    "gateways": "RestSecurityAcceptanceIT,RestSessionAcceptanceIT,RootPasswordIT,MqttSecurityAcceptanceIT,MqttLegacyIT",
     "metadata": "ZkAclTest,ZooKeeperMembershipTest,ZkSecurityAcceptanceIT,ZkRollingMigrationIT,StartupScriptIT",
     "cluster": "PhysicalTaskCancellationTest,InFlightRevocationAcceptanceIT,NaivePolicyReplicaTest,InternalAuthTest,SessionRevokeAcceptanceIT,ClusterRegressionAcceptanceIT,ReplicaNumIT,FsEngineAuthIT",
     "etcd": "InFlightRevocationAcceptanceIT,EtcdAuthIT,EtcdClusterAuthIT,SessionRevokeAcceptanceIT,ClusterRegressionAcceptanceIT",

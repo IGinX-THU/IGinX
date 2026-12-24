@@ -221,6 +221,7 @@
       "pr": 4,
       "tests": [
         "RestSecurityAcceptanceIT#igt23_allDeclaredRoutesRejectMalformedCredentials",
+        "RestSessionAcceptanceIT#everyRouteRequiresCredentialsInBothModes",
         "PairedGatewayControlsIT#allRestRoutesAndMqttCredentialPermissionBoundaries"
       ],
       "design_steps": "安全模式，REST 只听 127.0.0.1。用反射列出 REST 资源类的全部方法与路径，对每一个分别不带 Authorization、带不存在的用户、带错误口令、Authorization 不是 Basic 方式、Basic 后面不是合法的 base64 或解码后没有冒号、带正确口令各发一次请求",
@@ -240,6 +241,7 @@
       "pr": 4,
       "tests": [
         "RestSecurityAcceptanceIT#igt25_fiveRolesEveryRestOperation",
+        "RestSessionAcceptanceIT#permissionsMatchTheRpcMatrix",
         "PairedGatewayControlsIT#allRestRoutesAndMqttCredentialPermissionBoundaries"
       ],
       "design_steps": "五个测试账户各用基本认证调用写入、查询、带 save_as 的查询、删除、删除指标、注解的增改查删与 Grafana 查询；再经会话接口做同样的事",

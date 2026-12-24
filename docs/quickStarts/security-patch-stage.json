@@ -15,6 +15,7 @@
     "ReplicaNumIT",
     "ReservedPrefixAcceptanceIT",
     "RestSecurityAcceptanceIT",
+    "RestSessionAcceptanceIT",
     "RootPasswordIT",
     "SecurityConfigAcceptanceIT",
     "SecurityPortTest",

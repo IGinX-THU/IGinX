@@ -38,25 +38,33 @@ public final class RestAuthenticationFilter
   public void filter(ContainerRequestContext request) {
     if (!SecurityConfig.getInstance().isEnabled()) return;
     try {
-      String header = request.getHeaderString("Authorization");
-      if (header == null || !header.regionMatches(true, 0, "Basic ", 0, 6))
-        throw new IllegalArgumentException();
-      String pair =
-          new String(
-              Base64.getDecoder().decode(header.substring(6).trim()), StandardCharsets.UTF_8);
-      int colon = pair.indexOf(':');
-      if (colon <= 0) throw new IllegalArgumentException();
-      RestRequest identity =
-          new RestRequest(
-              pair.substring(0, colon),
-              pair.substring(colon + 1),
-              request.getSecurityContext().isSecure());
-      request.setProperty(IDENTITY, identity);
-      request.setSecurityContext(identity);
+      authenticate(request);
     } catch (IllegalArgumentException | javax.ws.rs.NotAuthorizedException e) {
-      request.abortWith(
-          Response.status(401).header("WWW-Authenticate", "Basic realm=\"IGinX\"").build());
+      reject(request);
     }
+  }
+
+  /** Opens a session for the caller named by the Basic credentials and binds it to the request. */
+  static void authenticate(ContainerRequestContext request) {
+    String header = request.getHeaderString("Authorization");
+    if (header == null || !header.regionMatches(true, 0, "Basic ", 0, 6))
+      throw new IllegalArgumentException();
+    String pair =
+        new String(Base64.getDecoder().decode(header.substring(6).trim()), StandardCharsets.UTF_8);
+    int colon = pair.indexOf(':');
+    if (colon <= 0) throw new IllegalArgumentException();
+    RestRequest identity =
+        new RestRequest(
+            pair.substring(0, colon),
+            pair.substring(colon + 1),
+            request.getSecurityContext().isSecure());
+    request.setProperty(IDENTITY, identity);
+    request.setSecurityContext(identity);
+  }
+
+  static void reject(ContainerRequestContext request) {
+    request.abortWith(
+        Response.status(401).header("WWW-Authenticate", "Basic realm=\"IGinX\"").build());
   }
 
   public void filter(ContainerRequestContext request, ContainerResponseContext response) {
@@ -66,7 +74,7 @@ public final class RestAuthenticationFilter
         response.setStatus(403);
         response.setEntity("Access denied");
       }
-      identity.close();
+      if (!identity.isStreaming()) identity.close();
     }
   }
 }

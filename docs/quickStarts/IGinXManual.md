@@ -486,7 +486,7 @@ $ curl -XPOST -H'Content-Type: application/json' -d @query.json http://127.0.0.1
 }
 ```
 
-更多接口可以参考 [IGinX 官方手册](../pdf/userManualC.pdf) 。
+执行 SQL、管理用户与集群、导入 CSV、提交 Transform 任务等接口参考 [RESTful 会话接口](RestSession.md)，更多接口可以参考 [IGinX 官方手册](../pdf/userManualC.pdf) 。
 
 ### RPC 接口
 
