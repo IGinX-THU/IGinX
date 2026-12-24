@@ -98,7 +98,7 @@ public class DefaultMetaManager implements IMetaManager {
     switch (config.getMetaStorage()) {
       case Constants.ZOOKEEPER_META:
         LOGGER.info("use zookeeper as meta storage.");
-        storage = ZooKeeperMetaStorage.getInstance();
+        storage = connectZooKeeper();
         break;
       case Constants.FILE_META:
         LOGGER.error("file as meta storage has depreciated.");
@@ -135,6 +135,17 @@ public class DefaultMetaManager implements IMetaManager {
     } catch (MetaStorageException e) {
       LOGGER.error("init meta manager error: ", e);
       System.exit(-1);
+    }
+  }
+
+  private static IMetaStorage connectZooKeeper() {
+    try {
+      return ZooKeeperMetaStorage.getInstance();
+    } catch (IllegalStateException e) {
+      // The threads of the other services would keep a process alive that serves nothing.
+      LOGGER.error("init meta manager error: ", e);
+      System.exit(-1);
+      return null;
     }
   }
 

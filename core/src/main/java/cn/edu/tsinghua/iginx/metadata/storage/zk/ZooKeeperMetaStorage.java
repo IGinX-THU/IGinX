@@ -135,6 +135,9 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
   private TreeCache transformJobCache;
 
   public ZooKeeperMetaStorage() {
+    ZooKeeperRootPath.ensureExists(
+        ConfigDescriptor.getInstance().getConfig().getZookeeperConnectionString(),
+        cn.edu.tsinghua.iginx.security.SecurityConfig.getInstance());
     client =
         ZooKeeperSecurity.configure(
                 CuratorFrameworkFactory.builder(),
