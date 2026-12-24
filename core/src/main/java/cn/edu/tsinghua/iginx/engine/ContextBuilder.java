@@ -19,6 +19,9 @@
  */
 package cn.edu.tsinghua.iginx.engine;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
+
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
@@ -32,6 +35,7 @@ import cn.edu.tsinghua.iginx.thrift.TagFilterType;
 import cn.edu.tsinghua.iginx.utils.Bitmap;
 import cn.edu.tsinghua.iginx.utils.ByteUtils;
 import cn.edu.tsinghua.iginx.utils.TimeUtils;
+import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -55,9 +59,28 @@ public class ContextBuilder {
     return instance;
   }
 
+  private static long nanosPerUnit(TimePrecision precision) {
+    return TimeUtils.getTimeInNs(1L, precision == null ? config.getTimePrecision() : precision);
+  }
+
   public long getTimeWithPrecision(long time, TimePrecision timePrecision) {
-    if (timePrecision == null) timePrecision = config.getTimePrecision();
-    return TimeUtils.getTimeInNs(time, timePrecision);
+    return Math.multiplyExact(time, nanosPerUnit(timePrecision));
+  }
+
+  // Clamp each half-open endpoint independently. Disjoint ranges stay empty, even if both
+  // endpoints overflow in the same direction. Full-domain bounds are already in nanoseconds.
+  private static long endpoint(long value, TimePrecision precision) {
+    if (value <= KEY_MIN_VAL) {
+      return KEY_MIN_VAL;
+    }
+    if (value == KEY_MAX_VAL) {
+      return KEY_MAX_VAL;
+    }
+    return BigInteger.valueOf(value)
+        .multiply(BigInteger.valueOf(nanosPerUnit(precision)))
+        .max(BigInteger.valueOf(KEY_MIN_VAL))
+        .min(BigInteger.valueOf(KEY_MAX_VAL))
+        .longValueExact();
   }
 
   public RequestContext build(DeleteColumnsReq req) {
@@ -131,10 +154,14 @@ public class ContextBuilder {
       List<Map<String, String>> tagsList,
       TimePrecision timePrecision) {
     long[] timeArray = ByteUtils.getLongArrayFromByteArray(timestamps);
-    List<Long> times = new ArrayList<>();
-    if (timePrecision == null) timePrecision = config.getTimePrecision();
+    List<Long> times = new ArrayList<>(timeArray.length);
+    long scale = nanosPerUnit(timePrecision);
     for (long time : timeArray) {
-      times.add(TimeUtils.getTimeInNs(time, timePrecision));
+      long key = Math.multiplyExact(time, scale);
+      if (key < KEY_MIN_VAL || key >= KEY_MAX_VAL) {
+        throw new IllegalArgumentException("Reserved row key: " + key);
+      }
+      times.add(key);
     }
 
     List<Bitmap> bitmaps;
@@ -162,8 +189,8 @@ public class ContextBuilder {
     DeleteStatement statement =
         new DeleteStatement(
             req.getPaths(),
-            getTimeWithPrecision(req.getStartKey(), req.getTimePrecision()),
-            getTimeWithPrecision(req.getEndKey(), req.getTimePrecision()));
+            endpoint(req.getStartKey(), req.getTimePrecision()),
+            endpoint(req.getEndKey(), req.getTimePrecision()));
 
     if (req.isSetTagsList()) {
       statement.setTagFilter(constructTagFilterFromTagList(req.getTagsList(), req.getFilterType()));
@@ -175,8 +202,8 @@ public class ContextBuilder {
     UnarySelectStatement statement =
         new UnarySelectStatement(
             req.getPaths(),
-            getTimeWithPrecision(req.getStartKey(), req.getTimePrecision()),
-            getTimeWithPrecision(req.getEndKey(), req.getTimePrecision()));
+            endpoint(req.getStartKey(), req.getTimePrecision()),
+            endpoint(req.getEndKey(), req.getTimePrecision()));
 
     if (req.isSetTagsList()) {
       statement.setTagFilter(constructTagFilterFromTagList(req.getTagsList(), req.getFilterType()));
@@ -188,8 +215,8 @@ public class ContextBuilder {
     UnarySelectStatement statement =
         new UnarySelectStatement(
             req.getPaths(),
-            getTimeWithPrecision(req.getStartKey(), req.getTimePrecision()),
-            getTimeWithPrecision(req.getEndKey(), req.getTimePrecision()),
+            endpoint(req.getStartKey(), req.getTimePrecision()),
+            endpoint(req.getEndKey(), req.getTimePrecision()),
             req.getAggregateType());
 
     if (req.isSetTagsList()) {
@@ -199,13 +226,17 @@ public class ContextBuilder {
   }
 
   public RequestContext build(DownsampleQueryReq req) {
+    long width = getTimeWithPrecision(req.getPrecision(), req.getTimePrecision());
+    if (width <= 0) {
+      throw new IllegalArgumentException("Downsample precision must be positive.");
+    }
     UnarySelectStatement statement =
         new UnarySelectStatement(
             req.getPaths(),
-            getTimeWithPrecision(req.getStartKey(), req.getTimePrecision()),
-            getTimeWithPrecision(req.getEndKey(), req.getTimePrecision()),
+            endpoint(req.getStartKey(), req.getTimePrecision()),
+            endpoint(req.getEndKey(), req.getTimePrecision()),
             req.getAggregateType(),
-            getTimeWithPrecision(req.getPrecision(), req.getTimePrecision()));
+            width);
 
     if (req.isSetTagsList()) {
       statement.setTagFilter(constructTagFilterFromTagList(req.getTagsList(), req.getFilterType()));
@@ -241,8 +272,8 @@ public class ContextBuilder {
     UnarySelectStatement statement =
         new UnarySelectStatement(
             req.getPaths(),
-            getTimeWithPrecision(req.getStartKey(), req.getTimePrecision()),
-            Long.MAX_VALUE,
+            endpoint(req.getStartKey(), req.getTimePrecision()),
+            KEY_MAX_VAL,
             AggregateType.LAST);
 
     if (req.isSetTagsList()) {

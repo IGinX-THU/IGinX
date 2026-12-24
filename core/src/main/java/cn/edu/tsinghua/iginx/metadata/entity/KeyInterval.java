@@ -44,7 +44,8 @@ public final class KeyInterval {
   }
 
   public long getSpan() {
-    return endKey - startKey;
+    // A valid signed interval can be wider than Long.MAX_VALUE.
+    return startKey < 0 && endKey > Long.MAX_VALUE + startKey ? Long.MAX_VALUE : endKey - startKey;
   }
 
   public long getEndKey() {
@@ -73,9 +74,17 @@ public final class KeyInterval {
     return Objects.hash(startKey, endKey);
   }
 
-  // 这里以及下面两个函数传入的都是闭区间
+  /** Fragment ranges are half-open. Older metadata callers also use [k,k] for a point lookup. */
   public boolean isIntersect(KeyInterval keyInterval) {
-    return (keyInterval.startKey < endKey) && (keyInterval.endKey >= startKey);
+    if (keyInterval.startKey == keyInterval.endKey) {
+      return startKey <= keyInterval.startKey && keyInterval.startKey < endKey;
+    }
+    return overlaps(keyInterval.startKey, keyInterval.endKey);
+  }
+
+  /** Strict half-open overlap, including for an empty predicate range. */
+  public boolean overlaps(long begin, long end) {
+    return Math.max(startKey, begin) < Math.min(endKey, end);
   }
 
   public boolean isBefore(KeyInterval keyInterval) {
@@ -83,7 +92,9 @@ public final class KeyInterval {
   }
 
   public boolean isAfter(KeyInterval keyInterval) {
-    return startKey > keyInterval.endKey;
+    return keyInterval.startKey == keyInterval.endKey
+        ? startKey > keyInterval.endKey
+        : startKey >= keyInterval.endKey;
   }
 
   public KeyInterval getIntersectWithLCRO(KeyInterval keyInterval) {

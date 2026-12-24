@@ -24,13 +24,17 @@ import static java.util.Collections.singletonList;
 import static org.junit.Assert.*;
 
 import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
+import cn.edu.tsinghua.iginx.engine.logical.utils.LogicalFilterUtils;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
+import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Delete;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Delete.State;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.KeyFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.NotFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.OrFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.ValueFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.BaseTagFilter;
 import cn.edu.tsinghua.iginx.engine.shared.source.FragmentSource;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
@@ -42,6 +46,8 @@ import java.util.List;
 import org.junit.Test;
 
 public class DeleteKeyPredicateTest {
+  private static final long L = Long.MIN_VALUE + 1;
+
   private static DeleteStatement parse(String clause) {
     return (DeleteStatement) TestUtils.buildStatement("DELETE FROM a.v WHERE " + clause + ";");
   }
@@ -74,11 +80,14 @@ public class DeleteKeyPredicateTest {
         }
       }
     }
-    assertRanges("1 < ((a.KeY)) && KEY &<= 4", new KeyRange(2, 5));
+    assertRanges("1 < ((KeY)) && KEY &<= 4", new KeyRange(2, 5));
     for (String invalid :
         Arrays.asList(
             "`KEY`=1",
             "a.`key` IN (1)",
+            "a.KEY=1",
+            "1 < ((a.KeY))",
+            "a.key IN (-1,0)",
             "bad.KEY=1",
             "key=1 AND NOT (v=1)",
             "KEY IN ()",
@@ -86,7 +95,8 @@ public class DeleteKeyPredicateTest {
             "KEY=TRUE",
             "KEY LIKE '1%'",
             "KEY + 1 = 2",
-            "KEY=9223372036854775808")) {
+            "KEY=9223372036854775808",
+            "KEY=-9223372036854775809")) {
       assertThrows(invalid, SQLParserException.class, () -> parse(invalid));
     }
   }
@@ -99,7 +109,7 @@ public class DeleteKeyPredicateTest {
     assertRanges("NOT KEY &NOT \n IN (1,2,NULL)", new KeyRange(1, 3));
     assertRanges("key |IN (4) || KEY &IN (1)", new KeyRange(1, 2), new KeyRange(4, 5));
     assertRanges("key>=1 AND NOT KEY=2", new KeyRange(1, 2), new KeyRange(3, Long.MAX_VALUE));
-    assertRanges("key<2 OR key>4", new KeyRange(0, 2), new KeyRange(5, Long.MAX_VALUE));
+    assertRanges("key<2 OR key>4", new KeyRange(L, 2), new KeyRange(5, Long.MAX_VALUE));
     assertEmpty("KEY NOT IN (1,NULL)");
     assertEmpty("NOT (NULL=KEY OR KEY=7)");
     assertEmpty("KEY>0 AND KEY<=0");
@@ -111,24 +121,22 @@ public class DeleteKeyPredicateTest {
     DeleteStatement all = (DeleteStatement) TestUtils.buildStatement("DELETE FROM a.v;");
     assertEquals(State.DELETE_ALL_DATA, all.getState());
     assertFalse(all.isDeleteAll());
-    assertEquals(singletonList(new KeyRange(0, Long.MAX_VALUE)), all.getKeyRanges());
-    assertRanges("KEY < 61", new KeyRange(0, 61));
+    assertEquals(singletonList(new KeyRange(L, Long.MAX_VALUE)), all.getKeyRanges());
+    assertRanges("KEY < 61", new KeyRange(L, 61));
     assertRanges("KEY>=0", new KeyRange(0, Long.MAX_VALUE));
-    assertRanges("KEY!=105", new KeyRange(0, 105), new KeyRange(106, Long.MAX_VALUE));
-    assertRanges("KEY!=-1", new KeyRange(0, Long.MAX_VALUE));
-    assertRanges("KEY>-9223372036854775808", new KeyRange(0, Long.MAX_VALUE));
-    assertRanges("KEY<=9223372036854775807", new KeyRange(0, Long.MAX_VALUE));
+    assertRanges("KEY!=105", new KeyRange(L, 105), new KeyRange(106, Long.MAX_VALUE));
+    assertRanges("KEY!=-1", new KeyRange(L, -1), new KeyRange(0, Long.MAX_VALUE));
+    assertRanges("KEY>-9223372036854775808", new KeyRange(L, Long.MAX_VALUE));
+    assertRanges("KEY<=9223372036854775807", new KeyRange(L, Long.MAX_VALUE));
+    assertRanges("KEY=-9223372036854775807", new KeyRange(L, L + 1));
     assertRanges("KEY=9223372036854775806", new KeyRange(Long.MAX_VALUE - 1, Long.MAX_VALUE));
     assertRanges("KEY=9007199254740993", new KeyRange(9007199254740993L, 9007199254740994L));
-    assertRanges("-1.5 < KEY AND KEY < 0.5", new KeyRange(0, 1));
-    assertRanges("KEY IN (-1,0,2)", new KeyRange(0, 1), new KeyRange(2, 3));
-    for (String predicate : Arrays.asList("KEY < 0", "KeY = -1", "0 > key")) {
-      DeleteStatement outside = parse(predicate);
-      assertEquals(State.OUTSIDE_DOMAIN, outside.getState());
-      assertFalse(outside.isDeleteAll());
-      assertTrue(outside.getKeyRanges().isEmpty());
-      assertThrows(SQLParserException.class, outside::requireExecutable);
-    }
+    assertRanges("-1.5 < KEY AND KEY < 0.5", new KeyRange(-1, 1));
+    assertRanges("KEY IN (-1,0,2)", new KeyRange(-1, 1), new KeyRange(2, 3));
+    assertRanges("KEY < 0", new KeyRange(L, 0));
+    assertRanges("KeY = -1", new KeyRange(-1, 0));
+    assertRanges("0 > key", new KeyRange(L, 0));
+    assertRanges("KEY = 0ns - 1ns", new KeyRange(-1, 0));
     assertEmpty("KEY >= 9223372036854775807");
     assertEmpty("KEY <= -9223372036854775808");
     assertEmpty("KEY=1.5");
@@ -160,7 +168,13 @@ public class DeleteKeyPredicateTest {
     DeleteStatement stmt = new DeleteStatement();
     stmt.addPath("a.v");
     stmt.setKeyRangesByFilter(new KeyFilter(Op.L, 61));
-    assertEquals(singletonList(new KeyRange(0, 61)), stmt.getKeyRanges());
+    assertEquals(singletonList(new KeyRange(L, 61)), stmt.getKeyRanges());
+    assertEquals(
+        singletonList(new KeyRange(-2, 0)),
+        DeleteKeyRanges.overlap(new KeyInterval(-2, 0), stmt.getKeyRanges()));
+    assertEquals(
+        singletonList(new KeyRange(0, 61)),
+        new DeleteStatement(singletonList("a.v"), 0, 61).getKeyRanges());
     stmt.setKeyRangesByFilter(
         new AndFilter(
             Arrays.asList(new KeyFilter(Op.GE, 1), new NotFilter(new KeyFilter(Op.E, 2)))));
@@ -177,8 +191,32 @@ public class DeleteKeyPredicateTest {
   }
 
   @Test
+  public void queryPruningUsesTheSameSignedEndpointsAndKeepsResiduals() {
+    assertEquals(
+        singletonList(new KeyRange(L, Long.MAX_VALUE)),
+        LogicalFilterUtils.getKeyRangesFromFilter(new KeyFilter(Op.LE, Long.MAX_VALUE)));
+    assertEquals(
+        Arrays.asList(new KeyRange(L, L + 1), new KeyRange(Long.MAX_VALUE - 1, Long.MAX_VALUE)),
+        LogicalFilterUtils.getKeyRangesFromFilter(
+            new OrFilter(
+                Arrays.asList(new KeyFilter(Op.E, Long.MAX_VALUE - 1), new KeyFilter(Op.E, L)))));
+    assertEquals(
+        Arrays.asList(new KeyRange(L, -1), new KeyRange(0, 1)),
+        LogicalFilterUtils.getKeyRangesFromFilter(
+            new AndFilter(
+                Arrays.asList(new KeyFilter(Op.L, 1), new NotFilter(new KeyFilter(Op.E, -1))))));
+    assertTrue(
+        LogicalFilterUtils.getKeyRangesFromFilter(
+                new NotFilter(
+                    new AndFilter(
+                        Arrays.asList(
+                            new KeyFilter(Op.E, -1), new ValueFilter("v", Op.E, new Value(2L))))))
+            .isEmpty());
+  }
+
+  @Test
   public void copiesAndAuthorizationKeepTheDeleteKind() {
-    FragmentSource source = new FragmentSource(new FragmentMeta("a", "b", 0, Long.MAX_VALUE));
+    FragmentSource source = new FragmentSource(new FragmentMeta("a", "b", L, Long.MAX_VALUE));
     List<String> paths = singletonList("a.v");
     BaseTagFilter tag = new BaseTagFilter("zone", "west");
     Delete drop = Delete.dropColumns(source, paths, tag);
@@ -186,7 +224,7 @@ public class DeleteKeyPredicateTest {
     assertTrue(drop.getKeyRanges().isEmpty());
     assertEquals(drop, drop.copy());
     assertTrue(drop.withPatterns(singletonList("a.x")).isDropColumns());
-    List<KeyRange> ranges = singletonList(new KeyRange(0, Long.MAX_VALUE));
+    List<KeyRange> ranges = singletonList(new KeyRange(L, Long.MAX_VALUE));
     Delete exact = new Delete(source, ranges, paths, null);
     Delete all = new Delete(source, ranges, paths, null, State.DELETE_ALL_DATA);
     assertEquals(exact, exact.copyWithSource(source));

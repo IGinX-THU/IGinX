@@ -31,6 +31,7 @@ import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils;
 import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
@@ -68,6 +69,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.ValueToSelectedPath;
 import cn.edu.tsinghua.iginx.engine.shared.source.ConstantSource;
 import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -233,6 +235,15 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
   private RowStream executeSetTransform(SetTransform setTransform, RowStream stream)
       throws PhysicalException {
+    Header header = stream.getHeader();
+    if (header.getFields().stream().anyMatch(header::isJoinKey)) {
+      // Set functions consume a Table. Strip internal JOIN slots before expanding
+      // wildcard arguments, materializing only the visible columns once for all calls.
+      Project visible = new Project(EmptySource.EMPTY_SOURCE, Collections.singletonList("*"), null);
+      return NaiveOperatorMemoryExecutor.getInstance()
+          .executeUnaryOperator(
+              setTransform, new ProjectLazyStream(visible, stream), stream.getContext());
+    }
     List<FunctionCall> functionCallList = setTransform.getFunctionCallList();
     Map<List<String>, RowStream> distinctStreamMap = new HashMap<>();
     Map<List<String>, RowStream> rowTransformStreamMap = new HashMap<>();

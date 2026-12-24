@@ -24,21 +24,28 @@ import static java.util.Collections.singletonList;
 import static org.junit.Assert.*;
 
 import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Delete.State;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
+import cn.edu.tsinghua.iginx.sql.key.KeyQuery;
 import cn.edu.tsinghua.iginx.sql.statement.DeleteStatement;
+import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.math.BigDecimal;
 import java.util.AbstractList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
 
 public class DeleteSubqueryTest {
   private static final String Q = "(SELECT p FROM b)";
-  private static final KeyRange DOMAIN = new KeyRange(0, Long.MAX_VALUE);
+  private static final long L = Long.MIN_VALUE + 1;
+  private static final KeyRange DOMAIN = new KeyRange(L, Long.MAX_VALUE);
 
   private static DeleteStatement pending(String sql) {
     DeleteStatement statement =
@@ -80,14 +87,15 @@ public class DeleteSubqueryTest {
   @Test
   public void membershipAndQuantifiedPredicates() {
     List<Object> values = Arrays.asList(4L, 1, 4.0, 3L, 2F, null, 8.5);
-    check("((a.KEY)) IN " + Q, values, new KeyRange(1, 5));
+    check("((KEY)) IN " + Q, values, new KeyRange(1, 5));
     check("KEY &NOT IN " + Q, values);
     check("NOT (KEY |IN " + Q + ") OR KEY=9", values, new KeyRange(9, 10));
     check("KEY = SOME " + Q, values, new KeyRange(1, 5));
-    check("KEY < ANY " + Q, values, new KeyRange(0, 9));
-    check("KEY IN " + Q, Arrays.asList(-2, -1, 0, 2), new KeyRange(0, 1), new KeyRange(2, 3));
-    check("KEY IN " + Q, singletonList(-1));
-    check("KEY NOT IN " + Q, singletonList(-1), DOMAIN);
+    check("KEY < ANY " + Q, values, new KeyRange(L, 9));
+    check("KEY IN " + Q, Arrays.asList(-2, -1, 0, 2), new KeyRange(-2, 1), new KeyRange(2, 3));
+    check("KEY IN " + Q, singletonList(-1), new KeyRange(-1, 0));
+    check(
+        "KEY NOT IN " + Q, singletonList(-1), new KeyRange(L, -1), new KeyRange(0, Long.MAX_VALUE));
     check("KEY <> ALL " + Q, values);
     check("KEY != ANY " + Q, values, DOMAIN);
     check("KEY >= ALL " + Q, Arrays.asList(0, 3.1, 2L), new KeyRange(4, Long.MAX_VALUE));
@@ -113,7 +121,10 @@ public class DeleteSubqueryTest {
 
   @Test
   public void scalarAndMembershipUseExactNumericValues() {
-    check("((SELECT MAX(p) FROM b)) < ((KEY))", singletonList(-1.5), DOMAIN);
+    check(
+        "((SELECT MAX(p) FROM b)) < ((KEY))",
+        singletonList(-1.5),
+        new KeyRange(-1, Long.MAX_VALUE));
     check("KEY = " + Q, singletonList(new BigDecimal("2.00001")));
     check(
         "KEY = " + Q,
@@ -121,7 +132,8 @@ public class DeleteSubqueryTest {
         new KeyRange(9007199254740993L, 9007199254740994L));
     check(
         "KEY IN " + Q,
-        Arrays.asList(Long.MIN_VALUE, Long.MAX_VALUE, 0x1p63, Long.MAX_VALUE - 1),
+        Arrays.asList(Long.MIN_VALUE, L, Long.MAX_VALUE, 0x1p63, Long.MAX_VALUE - 1),
+        new KeyRange(L, L + 1),
         new KeyRange(Long.MAX_VALUE - 1, Long.MAX_VALUE));
     check("KEY > " + Q, singletonList(0x1p63));
     check("KEY < " + Q, singletonList(0x1p63), DOMAIN);
@@ -134,6 +146,8 @@ public class DeleteSubqueryTest {
   public void preflightInspectsEverySourceBeforeReading() {
     for (String sql :
         Arrays.asList(
+            "a.v WHERE ((a.KEY)) IN (SELECT p FROM b)",
+            "a.v WHERE a.KEY = (SELECT p FROM b)",
             "a.v WHERE KEY IN (SELECT p FROM `a` AS x)",
             "a.v WHERE KEY IN (SELECT x.p FROM (SELECT p FROM a) x)",
             "a.v WHERE KEY IN (SELECT p FROM b UNION SELECT p FROM a)",
@@ -163,6 +177,39 @@ public class DeleteSubqueryTest {
       assertThrows(SQLParserException.class, stmt::requireExecutable);
     }
     check("KEY IN (SELECT a.KEY FROM aa AS a)", singletonList(3L), new KeyRange(3, 4));
+    check("KEY IN (SELECT part.key FROM b)", singletonList(-1L), new KeyRange(-1, 0));
+  }
+
+  @Test
+  public void lateScanWarningCannotTurnNotInIntoUnrestrictedDeletion() {
+    DeleteStatement stmt = pending("a.v WHERE KEY NOT IN " + Q);
+    AtomicReference<String> warning = new AtomicReference<>();
+    Header header = new Header(Field.KEY, singletonList(new Field("b.p", DataType.LONG)));
+    KeyQuery.Scan scan =
+        (path, tags) ->
+            new Table(header, emptyList()) {
+              @Override
+              public void close() {
+                warning.set("overlapped keys");
+              }
+            };
+    SQLParserException error =
+        assertThrows(
+            SQLParserException.class,
+            () ->
+                DeletePredicate.resolve(
+                    stmt,
+                    query ->
+                        DeleteReadGuard.readComplete(
+                            warnings -> {
+                              warnings.add(() -> null);
+                              warnings.add(warning::get);
+                              return KeyQuery.readDeleteValues(query, scan);
+                            })));
+    assertTrue(error.getMessage(), error.getMessage().contains("overlapped keys"));
+    assertEquals(State.PENDING, stmt.getState());
+    assertTrue(stmt.getKeyRanges().isEmpty());
+    assertThrows(SQLParserException.class, stmt::requireExecutable);
   }
 
   @Test
@@ -233,7 +280,6 @@ public class DeleteSubqueryTest {
                 Arrays.asList(-1, 2, 2),
                 Arrays.asList(-1, 2, null),
                 singletonList(0.5))) {
-          // Predicate reduction is signed; only the final DELETE statement clips negative keys.
           DeleteKeyRanges ranges = DeleteQueryValues.quantify(op, all, input);
           for (long key = -3; key <= 3; key++) {
             boolean unknown = false, decisive = false;

@@ -280,7 +280,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       for (Map.Entry<Long, List<Row>> entry : groups.entrySet()) {
         tmpHeader = functable.getHeader();
         long windowStartKey = entry.getKey();
-        long windowEndKey = windowStartKey + precision - 1;
+        long windowEndKey = Math.addExact(windowStartKey, precision - 1);
         List<Row> group = entry.getValue();
 
         if (params.isDistinct()) {
@@ -2202,7 +2202,11 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       while (index1 < tableA.getRowSize() && index2 < tableB.getRowSize()) {
         Row row1 = tableA.getRow(index1);
         Row row2 = tableB.getRow(index2);
-        if (row1.getKey() <= row2.getKey()) {
+        if (row1.getKey() == row2.getKey()) {
+          rows.add(RowUtils.mergePathUnionRows(row1, row2, targetHeader));
+          index1++;
+          index2++;
+        } else if (row1.getKey() < row2.getKey()) {
           rows.add(RowUtils.transform(row1, targetHeader));
           index1++;
         } else {

@@ -290,7 +290,7 @@ public class MongoDBStorage implements IStorage {
     for (Field field : fieldList) {
       String collName = NameUtils.getCollectionName(field);
       MongoCollection<BsonDocument> coll = db.getCollection(collName, BsonDocument.class);
-      if (ranges == null || ranges.isEmpty()) {
+      if (delete.isDropColumns()) {
         coll.drop();
       } else {
         Bson filter = FilterUtils.ranges(ranges);

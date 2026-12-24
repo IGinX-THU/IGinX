@@ -28,7 +28,10 @@ import cn.edu.tsinghua.iginx.engine.physical.storage.domain.DataArea;
 import cn.edu.tsinghua.iginx.engine.physical.task.TaskExecuteResult;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.operator.*;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.KeyFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.metadata.entity.ColumnsInterval;
 import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
@@ -45,6 +48,7 @@ import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.utils.StringUtils;
 import io.reactivex.rxjava3.core.Flowable;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -164,11 +168,24 @@ public class RedisStorage implements IStorage {
   @Override
   public TaskExecuteResult executeProjectWithSelect(
       Project project, Select select, DataArea dataArea) {
+    return executeProjectWithFilter(project, select.getFilter(), dataArea);
+  }
+
+  private TaskExecuteResult executeProjectWithFilter(
+      Project project, Filter filter, DataArea dataArea) {
     String storageUnit = dataArea.getStorageUnit();
     List<String> queryPaths =
         determinePathList(storageUnit, project.getPatterns(), project.getTagFilter());
 
-    Filter filter = select.getFilter();
+    KeyInterval interval = dataArea.getKeyInterval();
+    if (!interval.equals(KeyInterval.getDefaultKeyInterval())) {
+      Filter bounds =
+          new AndFilter(
+              Arrays.asList(
+                  new KeyFilter(Op.GE, interval.getStartKey()),
+                  new KeyFilter(Op.L, interval.getEndKey())));
+      filter = filter == null ? bounds : new AndFilter(Arrays.asList(bounds, filter));
+    }
     List<Pair<Long, Long>> keyRanges = FilterUtils.keyRangesFrom(filter);
 
     List<cn.edu.tsinghua.iginx.redis.entity.Column> columns = new ArrayList<>();
@@ -299,30 +316,7 @@ public class RedisStorage implements IStorage {
 
   @Override
   public TaskExecuteResult executeProject(Project project, DataArea dataArea) {
-    String storageUnit = dataArea.getStorageUnit();
-    List<String> queryPaths =
-        determinePathList(storageUnit, project.getPatterns(), project.getTagFilter());
-
-    List<cn.edu.tsinghua.iginx.redis.entity.Column> columns = new ArrayList<>();
-    try (Jedis jedis = getDataConnection()) {
-      for (String queryPath : queryPaths) {
-        DataType type = DataTransformer.fromStringDataType(jedis.hget(KEY_DATA_TYPE, queryPath));
-        if (type != null) {
-          byte[] hashKey =
-              DataCoder.encode(String.format(KEY_FORMAT_HASH_VALUES, storageUnit, queryPath));
-          Map<byte[], byte[]> allData = jedis.hgetAll(hashKey);
-          Map<Long, byte[]> colData =
-              allData.entrySet().stream()
-                  .collect(
-                      Collectors.toMap(
-                          e -> DataCoder.decodeToLong(e.getKey()), Map.Entry::getValue));
-          cn.edu.tsinghua.iginx.redis.entity.Column column =
-              new cn.edu.tsinghua.iginx.redis.entity.Column(queryPath, type, colData);
-          columns.add(column);
-        }
-      }
-    }
-    return new TaskExecuteResult(new RedisQueryRowStream(columns), null);
+    return executeProjectWithFilter(project, null, dataArea);
   }
 
   @Override

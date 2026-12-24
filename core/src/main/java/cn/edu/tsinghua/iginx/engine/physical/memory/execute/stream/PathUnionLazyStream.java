@@ -99,10 +99,13 @@ public class PathUnionLazyStream extends BinaryLazyStream {
       nextA = null;
       return RowUtils.transform(row, header);
     }
-    if (nextA.getKey() == nextB.getKey() && getContext() != null) {
-      getContext().setWarningMsg("The query results contain overlapped keys.");
+    if (nextA.getKey() == nextB.getKey()) {
+      Row row = RowUtils.mergePathUnionRows(nextA, nextB, header);
+      nextA = null;
+      nextB = null;
+      return row;
     }
-    if (nextA.getKey() <= nextB.getKey()) {
+    if (nextA.getKey() < nextB.getKey()) {
       Row row = nextA;
       nextA = null;
       return RowUtils.transform(row, header);

@@ -27,11 +27,9 @@ import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.sql.SqlParser.AndExpressionContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.ConstantContext;
-import cn.edu.tsinghua.iginx.sql.SqlParser.DateExpressionContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.DeleteStatementContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.ExpressionContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.InOperatorContext;
-import cn.edu.tsinghua.iginx.sql.SqlParser.NodeNameContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.OrExpressionContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.PathContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.PredicateContext;
@@ -39,42 +37,27 @@ import cn.edu.tsinghua.iginx.sql.SqlParser.PredicateWithSubqueryContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.SubqueryContext;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.statement.DeleteStatement;
-import cn.edu.tsinghua.iginx.utils.TimeUtils;
 import java.math.BigDecimal;
-import java.time.DateTimeException;
-import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.function.Function;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import org.antlr.v4.runtime.tree.ParseTree;
 import org.antlr.v4.runtime.tree.TerminalNode;
 import org.antlr.v4.runtime.tree.Trees;
 
 /** Exact DELETE predicates. The SQL visitor never executes reads; only resolve may do so. */
 public final class DeletePredicate {
-  private static final Pattern DURATION_PART = Pattern.compile("([0-9]+)([a-zA-Z]+)");
-
   private final DeleteStatementContext statement;
-  private final Function<NodeNameContext, String> decode;
   private final Function<SubqueryContext, List<Object>> read;
-  private final Instant now = Instant.now();
+  private final IginXSqlVisitor literals = new IginXSqlVisitor();
 
-  DeletePredicate(DeleteStatementContext statement, Function<NodeNameContext, String> decode) {
-    this(statement, decode, null);
+  DeletePredicate(DeleteStatementContext statement) {
+    this(statement, null);
   }
 
   private DeletePredicate(
-      DeleteStatementContext statement,
-      Function<NodeNameContext, String> decode,
-      Function<SubqueryContext, List<Object>> read) {
+      DeleteStatementContext statement, Function<SubqueryContext, List<Object>> read) {
     this.statement = statement;
-    this.decode = decode;
     this.read = read;
   }
 
@@ -100,8 +83,7 @@ public final class DeletePredicate {
     checkCancelled();
     List<String> targets = new ArrayList<>(statement.getPaths());
     new DeleteReadGuard(targets).check(condition.whereClause());
-    List<KeyRange> ranges =
-        new DeletePredicate(condition, DeleteReadGuard::decode, read).evaluate();
+    List<KeyRange> ranges = new DeletePredicate(condition, read).evaluate();
     checkCancelled();
     if (!targets.equals(statement.getPaths())) {
       throw new SQLParserException("DELETE targets changed during subquery evaluation.");
@@ -234,33 +216,13 @@ public final class DeletePredicate {
     return tree;
   }
 
-  private void requireKey(ParseTree tree) {
+  private static void requireKey(ParseTree tree) {
     if (tree instanceof TerminalNode
         && ((TerminalNode) tree).getSymbol().getType() == SqlParser.KEY) {
       return;
     }
-    if (!(tree instanceof PathContext)) {
+    if (!(tree instanceof PathContext) || !IginXSqlVisitor.isBareKey((PathContext) tree)) {
       throw new SQLParserException("delete clause can not use value or path filter.");
-    }
-    List<NodeNameContext> nodes = ((PathContext) tree).nodeName();
-    int last = nodes.size() - 1;
-    if (last < 0 || nodes.get(last).getStart().getType() != SqlParser.KEY) {
-      throw new SQLParserException("delete clause can not use value or path filter.");
-    }
-    if (last == 0) {
-      return;
-    }
-    // A qualified key must refer to the same source for every deletion target.
-    for (PathContext target : statement.path()) {
-      if (target.nodeName().size() != last + 1) {
-        throw new SQLParserException("Unknown DELETE key source: " + tree.getText());
-      }
-      for (int i = 0; i < last; i++) {
-        if (nodes.get(i).STAR() != null
-            || !decode.apply(nodes.get(i)).equals(decode.apply(target.nodeName(i)))) {
-          throw new SQLParserException("Unknown DELETE key source: " + tree.getText());
-        }
-      }
     }
   }
 
@@ -294,76 +256,18 @@ public final class DeletePredicate {
     if (ctx.NULL() != null) {
       return null;
     }
-    try {
-      if (ctx.INT() != null) {
-        return BigDecimal.valueOf(Long.parseLong(ctx.getText()));
+    if (ctx.INT() != null || ctx.dateExpression() != null) {
+      return BigDecimal.valueOf((Long) literals.parseValue(ctx));
+    }
+    if (ctx.realLiteral() != null) {
+      // Compare against the actual DOUBLE value without rounding the LONG key to DOUBLE.
+      try {
+        return new BigDecimal((Double) literals.parseValue(ctx));
+      } catch (NumberFormatException e) {
+        throw new SQLParserException("Invalid or out-of-range DELETE key: " + ctx.getText());
       }
-      if (ctx.realLiteral() != null) {
-        // Compare against the actual DOUBLE value without rounding the LONG key to DOUBLE.
-        return new BigDecimal(Double.parseDouble(ctx.getText()));
-      }
-      if (ctx.dateExpression() != null) {
-        return BigDecimal.valueOf(date(ctx.dateExpression()));
-      }
-    } catch (ArithmeticException | IllegalArgumentException | DateTimeException e) {
-      throw new SQLParserException("Invalid or out-of-range DELETE key: " + ctx.getText());
     }
     throw new SQLParserException(
         "DELETE KEY requires a numeric or date constant: " + ctx.getText());
-  }
-
-  private long date(DateExpressionContext ctx) {
-    SqlParser.DateFormatContext format = ctx.dateFormat();
-    long time;
-    if (format.TIME_WITH_UNIT() != null) {
-      time = duration(format.getText());
-    } else {
-      Instant instant = format.NOW() != null ? now : timestamp(format.getText());
-      time =
-          BigDecimal.valueOf(instant.getEpochSecond(), -9)
-              .add(BigDecimal.valueOf(instant.getNano()))
-              .longValueExact();
-    }
-    for (int i = 1; i < ctx.getChildCount(); i += 2) {
-      long delta = duration(ctx.getChild(i + 1).getText());
-      time =
-          "+".equals(ctx.getChild(i).getText())
-              ? Math.addExact(time, delta)
-              : Math.subtractExact(time, delta);
-    }
-    return time;
-  }
-
-  private static Instant timestamp(String text) {
-    // Use the SQL date formats but check the nanosecond conversion before narrowing to LONG.
-    for (DateTimeFormatter format :
-        new DateTimeFormatter[] {TimeUtils.formatter, TimeUtils.formatterU, TimeUtils.formatterN}) {
-      try {
-        return LocalDateTime.parse(text, format).atZone(ZoneId.systemDefault()).toInstant();
-      } catch (DateTimeException ignored) {
-        // Try the next supported precision.
-      }
-    }
-    throw new SQLParserException("Invalid DELETE timestamp: " + text);
-  }
-
-  private static long duration(String text) {
-    Matcher parts = DURATION_PART.matcher(text);
-    long total = 0;
-    int offset = 0;
-    while (parts.find()) {
-      String unit = parts.group(2).toLowerCase(Locale.ROOT);
-      if (parts.start() != offset || unit.equals("mo")) {
-        throw new SQLParserException("Unsupported DELETE duration: " + text);
-      }
-      long scale =
-          TimeUtils.convertTimeWithUnitStrToLong(0, 1, unit, TimeUtils.DEFAULT_TIMESTAMP_PRECISION);
-      total = Math.addExact(total, Math.multiplyExact(Long.parseLong(parts.group(1)), scale));
-      offset = parts.end();
-    }
-    if (offset != text.length()) {
-      throw new SQLParserException("Invalid DELETE duration: " + text);
-    }
-    return total;
   }
 }

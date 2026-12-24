@@ -96,6 +96,9 @@ final class KeyPlan {
     final List<Frame> group;
     final Long windowStart;
     final Long windowEnd;
+    // Set only while evaluating the whole WHERE predicate for one JOIN input.
+    int predicateKey = -1;
+    Map<KeyFunctions.Call, Object> predicateValues;
 
     Frame(Object[] row, Frame parent) {
       this(row, parent, null, null, null);
@@ -148,6 +151,16 @@ final class KeyPlan {
     List<Slot> slots();
 
     Data run(Frame parent);
+
+    // Each input relation contributes one key, even if projected repeatedly. A missing
+    // key is a schema error for AllKeys, unlike a NULL supplied by an outer join.
+    default int[] sourceKeys() {
+      List<Slot> fields = slots();
+      for (int i = 0; i < fields.size(); i++) {
+        if (fields.get(i).key() && !fields.get(i).hidden) return new int[] {i};
+      }
+      return new int[] {-1};
+    }
   }
 
   interface Binder {

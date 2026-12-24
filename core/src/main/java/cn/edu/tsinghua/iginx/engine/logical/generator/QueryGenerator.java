@@ -698,7 +698,8 @@ public class QueryGenerator extends AbstractGenerator {
         selectStatement.getPrecision(),
         selectStatement.getSlideDistance(),
         functionCallList,
-        new KeyRange(selectStatement.getStartKey(), selectStatement.getEndKey()));
+        new KeyRange(selectStatement.getStartKey(), selectStatement.getEndKey()),
+        selectStatement.isImplicitDownsampleInterval());
   }
 
   /**

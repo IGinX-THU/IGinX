@@ -1,0 +1,40 @@
+/*
+ * IGinX - the polystore system with high performance
+ * Copyright (C) Tsinghua University
+ * TSIGinX@gmail.com
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+ */
+package cn.edu.tsinghua.iginx.influxdb;
+
+import static cn.edu.tsinghua.iginx.influxdb.tools.TimeUtils.instantToNs;
+import static cn.edu.tsinghua.iginx.influxdb.tools.TimeUtils.nanoTimeToStr;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertThrows;
+
+import java.time.Instant;
+import org.junit.Test;
+
+public class SignedTimestampTest {
+  @Test
+  public void nanosecondConversionPreservesSignedKeys() {
+    assertEquals("1969-12-31T23:59:59.999999999Z", nanoTimeToStr(-1));
+    for (long key : new long[] {Long.MIN_VALUE + 2, -1_000_000_001, -1, 0, 1, Long.MAX_VALUE - 1}) {
+      assertEquals(key, instantToNs(Instant.parse(nanoTimeToStr(key))));
+    }
+    assertThrows(ArithmeticException.class, () -> instantToNs(Instant.MAX));
+    assertThrows(ArithmeticException.class, () -> instantToNs(Instant.MIN));
+  }
+}

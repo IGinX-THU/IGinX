@@ -36,7 +36,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -57,6 +56,7 @@ public class HistoricalPolicy extends AbstractPolicy implements IPolicy {
 
   @Override
   public void notify(DataStatement statement) {
+    super.notify(statement);
     List<String> pathList = Utils.getPathListFromStatement(statement);
     if (pathList != null && !pathList.isEmpty()) {
       sampler.updatePrefix(
@@ -102,7 +102,6 @@ public class HistoricalPolicy extends AbstractPolicy implements IPolicy {
     List<FragmentMeta> fragmentList = new ArrayList<>();
     List<StorageUnitMeta> storageUnitList = new ArrayList<>();
 
-    KeyInterval keyInterval = Utils.getKeyIntervalFromDataStatement(statement);
     List<StorageEngineMeta> storageEngineList = iMetaManager.getStorageEngineList();
     int storageEngineNum = storageEngineList.size();
     int replicaNum = config.getReplicaNum() + 1;
@@ -147,7 +146,9 @@ public class HistoricalPolicy extends AbstractPolicy implements IPolicy {
                 false));
       }
       storageUnitList.add(storageUnit);
-      fragmentList.add(new FragmentMeta(columnsIntervalList.get(i), keyInterval, masterId));
+      fragmentList.add(
+          new FragmentMeta(
+              columnsIntervalList.get(i), KeyInterval.getDefaultKeyInterval(), masterId));
     }
 
     return new Pair<>(fragmentList, storageUnitList);
@@ -158,10 +159,10 @@ public class HistoricalPolicy extends AbstractPolicy implements IPolicy {
       DataStatement statement) {
     long startKey;
     if (statement.getType() == StatementType.INSERT) {
-      startKey =
-          ((InsertStatement) statement).getEndKey()
-              + TimeUnit.SECONDS.toMillis(config.getDisorderMargin()) * 2
-              + 1;
+      startKey = nextSplitKey((InsertStatement) statement, config.getDisorderMargin());
+      if (startKey == Long.MAX_VALUE) {
+        return new Pair<>(Collections.emptyList(), Collections.emptyList());
+      }
     } else {
       throw new IllegalArgumentException(
           "function generateFragmentsAndStorageUnits only use insert statement for now.");

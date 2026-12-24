@@ -135,6 +135,9 @@ final class KeyFunctions {
       throw error(name + " cannot be used as a scalar expression");
     }
     Call call = new Call(b, ctx, args, function);
+    if (!system && !usesKey && !aggregate && !nested) {
+      return new Expr(label, call.type, false, false, -1, call::evaluateOncePerJoinedRow);
+    }
     return new Expr(label, call.type, aggregate || nested, usesKey, -1, call::evaluate);
   }
 
@@ -377,7 +380,7 @@ final class KeyFunctions {
 
     private static Expr optionalKey(Binder b) {
       try {
-        return b.key();
+        return b instanceof KeyScope ? ((KeyScope) b).currentKey() : b.key();
       } catch (SQLParserException absent) {
         // Keyless sources still have ordinary UDF inputs.
         return null;
@@ -451,6 +454,14 @@ final class KeyFunctions {
         args.add(argument(constant, frame));
       }
       return new FunctionParams(paths, args, named);
+    }
+
+    private Object evaluateOncePerJoinedRow(Frame frame) {
+      if (frame.predicateKey < 0) return evaluate(frame);
+      if (frame.predicateValues == null) frame.predicateValues = new java.util.IdentityHashMap<>();
+      if (!frame.predicateValues.containsKey(this))
+        frame.predicateValues.put(this, evaluate(frame));
+      return frame.predicateValues.get(this);
     }
 
     Object evaluate(Frame frame) {

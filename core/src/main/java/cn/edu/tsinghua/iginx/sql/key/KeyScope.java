@@ -23,6 +23,7 @@ import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.*;
 
 import cn.edu.tsinghua.iginx.sql.SqlParser.*;
 import cn.edu.tsinghua.iginx.thrift.ColumnRole;
+import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.*;
 import java.util.regex.Pattern;
 
@@ -34,6 +35,7 @@ final class KeyScope implements KeyExpressions.PathExpansion {
   private final Map<SubqueryContext, Plan> plans = new IdentityHashMap<>();
   private Map<String, Expr> aliases = Collections.emptyMap();
   private boolean having;
+  private boolean bindingAllKeys;
   java.util.function.IntConsumer validateCapture = i -> {};
   private int captures;
 
@@ -66,6 +68,43 @@ final class KeyScope implements KeyExpressions.PathExpansion {
     return KeyExpressions.condition(this, ctx);
   }
 
+  Expr where(OrExpressionContext ctx, int[] origins) {
+    if (origins.length < 2 || !KeyPredicates.localKey(ctx)) return condition(ctx);
+    for (int index : origins) {
+      if (index < 0) throw error("Every joined source must have a row key for WHERE KEY.");
+    }
+    // Bind once, including constants, subqueries and correlated references. Only the
+    // current block's bare KEY is a parameter; an inner SELECT owns a different scope.
+    Expr predicate;
+    bindingAllKeys = true;
+    try {
+      predicate = condition(ctx);
+    } finally {
+      bindingAllKeys = false;
+    }
+    return new Expr(
+        predicate.name,
+        DataType.BOOLEAN,
+        predicate.aggregate,
+        true,
+        -1,
+        frame -> {
+          boolean unknown = false;
+          try {
+            for (int index : origins) {
+              frame.predicateKey = index;
+              Object value = predicate.get(frame);
+              if (Boolean.FALSE.equals(value)) return false;
+              unknown |= value == null;
+            }
+            return unknown ? null : Boolean.TRUE;
+          } finally {
+            frame.predicateKey = -1;
+            frame.predicateValues = null;
+          }
+        });
+  }
+
   @Override
   public Object constant(ConstantContext ctx) {
     return execution.visitor.parseValue(ctx);
@@ -78,6 +117,14 @@ final class KeyScope implements KeyExpressions.PathExpansion {
 
   @Override
   public Expr key() {
+    if (bindingAllKeys) {
+      return new Expr("KEY", DataType.LONG, false, true, -1, f -> f.row[f.predicateKey]);
+    }
+    return currentKey();
+  }
+
+  // An AllKeys parameter is not an independent row key to pass implicitly to a UDF.
+  Expr currentKey() {
     for (int i = 0; i < slots.size(); i++) {
       if (slots.get(i).key()) return column(i, 0);
     }
@@ -116,12 +163,10 @@ final class KeyScope implements KeyExpressions.PathExpansion {
 
   @Override
   public List<Expr> expand(PathContext path) {
-    boolean key = KeyNames.isKey(path);
     List<NodeNameContext> nodes = path.nodeName();
-    if (key && nodes.size() == 1) return Collections.singletonList(key());
+    if (KeyNames.isKey(path)) return Collections.singletonList(key());
     String name = KeyNames.path(path);
     boolean wildcard = nodes.stream().anyMatch(n -> n.STAR() != null);
-    if (key && wildcard) throw error("A row key cannot use a wildcard source in '" + name + "'.");
     Expr alias = nodes.size() == 1 ? aliases.get(name) : null;
     if (alias != null && !having) return Collections.singletonList(alias);
     // Match whole nodes, longest qualifier first in the nearest scope. Never split quoted dots.
@@ -143,37 +188,26 @@ final class KeyScope implements KeyExpressions.PathExpansion {
           // An indirect capture also parameterizes every intervening subquery.
           for (KeyScope s = outer; s != scope; s = s.outer) s.captures++;
         }
-        return scope.lookup(
-            source, name.substring(source.length() + 1), key, wildcard, depth, null);
+        return scope.lookup(source, name.substring(source.length() + 1), wildcard, depth, null);
       }
     }
-    return lookup(null, name, key, wildcard, 0, alias);
+    return lookup(null, name, wildcard, 0, alias);
   }
 
   private List<Expr> lookup(
-      String source, String relative, boolean key, boolean wildcard, int depth, Expr alias) {
+      String source, String relative, boolean wildcard, int depth, Expr alias) {
     List<Expr> matches = new ArrayList<>();
     Pattern pattern =
         wildcard ? Pattern.compile(Pattern.quote(relative).replace("*", "\\E.*\\Q")) : null;
     for (int i = 0; i < slots.size(); i++) {
       Slot slot = slots.get(i);
       if (source == null ? slot.hidden : !source.equals(slot.source)) continue;
-      if (key != (slot.role != ColumnRole.VALUE)) continue;
-      boolean match;
-      if (key) {
-        int dot = relative.lastIndexOf('.');
-        match =
-            dot < 0
-                ? slot.name.equalsIgnoreCase("key")
-                    && (slot.key() || slots.stream().noneMatch(Slot::key) || slot.hidden)
-                : slot.role == ColumnRole.SOURCE_KEY
-                    && slot.name.equals(relative.substring(0, dot + 1) + "key");
-      } else {
-        match = pattern == null ? slot.name.equals(relative) : pattern.matcher(slot.name).matches();
-      }
-      if (match) {
+      if (slot.role != ColumnRole.VALUE) continue;
+      if (pattern == null
+          ? slot.name.equals(relative)
+          : pattern.matcher(slot.name).matches()
+              || (source == null && pattern.matcher(slot.field.getName()).matches())) {
         matches.add(column(i, depth));
-        if (slot.key()) break; // Repeated ROW_KEY positions have one identity.
       }
     }
     if (alias != null) {
@@ -184,7 +218,6 @@ final class KeyScope implements KeyExpressions.PathExpansion {
     }
     if (matches.isEmpty()) {
       String name = source == null ? relative : source + "." + relative;
-      if (key) throw missingKey(name);
       throw error("Column '" + name + "' does not exist.");
     }
     return matches;

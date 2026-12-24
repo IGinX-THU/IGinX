@@ -34,13 +34,14 @@ import cn.edu.tsinghua.iginx.sql.SqlParser;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.Arrays;
-import java.util.Collections;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
 import org.junit.Test;
 
 /** Grouping rules belong to the scope that owns each captured slot. */
 public class KeyGroupCaptureTest {
+  private static final String OUTER = " FROM (SELECT KEY,KEY AS id,g AS g FROM a) AS x";
+
   private static Table query(String sql) {
     SqlLexer lexer = new SqlLexer(CharStreams.fromString(sql + ";"));
     SqlParser parser = new SqlParser(new CommonTokenStream(lexer));
@@ -52,13 +53,16 @@ public class KeyGroupCaptureTest {
             (path, tags) -> {
               Header header =
                   new Header(
-                      Field.KEY, Collections.singletonList(new Field(path + ".g", DataType.LONG)));
+                      Field.KEY,
+                      Arrays.asList(
+                          new Field(path + ".g", DataType.LONG),
+                          new Field(path + ".KEY", DataType.LONG)));
               long first = path.equals("a") ? 1L : 7L;
               return new Table(
                   header,
                   Arrays.asList(
-                      new Row(header, first, new Object[] {5L}),
-                      new Row(header, first + 1, new Object[] {5L})));
+                      new Row(header, first, new Object[] {5L, first * 10}),
+                      new Row(header, first + 1, new Object[] {5L, (first + 1) * 10})));
             });
   }
 
@@ -73,19 +77,23 @@ public class KeyGroupCaptureTest {
   public void postGroupQueriesCannotReadAnArbitrarySample() {
     for (String sql :
         Arrays.asList(
-            "SELECT x.g,(SELECT x.KEY) AS k FROM a AS x GROUP BY x.g",
-            "SELECT (SELECT x.KEY) FROM a AS x GROUP BY x.KEY%2",
-            "SELECT MAX(KEY),(SELECT x.KEY) AS k FROM a AS x WHERE KEY<0",
-            "SELECT MAX(KEY),(SELECT MAX(x.KEY) FROM b) AS n FROM a AS x",
-            "SELECT x.g FROM a AS x GROUP BY x.g HAVING EXISTS (SELECT x.KEY)",
-            "SELECT x.g FROM a AS x GROUP BY x.g ORDER BY (SELECT x.KEY)",
-            "SELECT x.g,(SELECT (SELECT x.KEY)) AS k FROM a AS x GROUP BY x.g",
-            "SELECT SUM((SELECT x.KEY)),(SELECT x.KEY) AS k FROM a AS x")) {
+            "SELECT x.g,(SELECT x.id) AS k" + OUTER + " GROUP BY x.g",
+            "SELECT (SELECT x.id)" + OUTER + " GROUP BY x.id%2",
+            "SELECT MAX(KEY),(SELECT x.id) AS k" + OUTER + " WHERE KEY<0",
+            "SELECT MAX(KEY),(SELECT MAX(x.id) FROM b) AS n" + OUTER,
+            "SELECT x.g" + OUTER + " GROUP BY x.g HAVING EXISTS (SELECT x.id)",
+            "SELECT x.g" + OUTER + " GROUP BY x.g ORDER BY (SELECT x.id)",
+            "SELECT x.g,(SELECT (SELECT x.id)) AS k" + OUTER + " GROUP BY x.g",
+            "SELECT SUM((SELECT x.id)),(SELECT x.id) AS k" + OUTER,
+            "SELECT (SELECT x.id)" + OUTER + " GROUP BY KEY")) {
       SQLParserException error = assertThrows(sql, SQLParserException.class, () -> query(sql));
       assertTrue(
           sql + ": " + error.getMessage(),
-          error.getMessage().contains("KEY must be grouped or aggregated."));
+          error.getMessage().contains("GROUP BY does not include the expression x.id"));
     }
+    SQLParserException ungrouped =
+        assertThrows(SQLParserException.class, () -> query("SELECT KEY FROM a GROUP BY KEY%2"));
+    assertTrue(ungrouped.getMessage().contains("KEY must be grouped or aggregated."));
     assertThrows(
         SQLParserException.class, () -> query("SELECT MAX(KEY),(SELECT x.g) AS n FROM a AS x"));
   }
@@ -93,16 +101,20 @@ public class KeyGroupCaptureTest {
   @Test
   public void childKeysDoNotRequireAnOuterGroupingKey() {
     single("SELECT MAX(KEY),(SELECT MAX(KEY) FROM b) AS n FROM a", 2L, 8L);
-    single("SELECT MAX(KEY),(SELECT MAX(x.KEY) FROM b AS x)+1 AS n FROM a AS x", 2L, 9L);
+    single("SELECT MAX(KEY),(SELECT MAX(KEY) FROM b AS x)+1 AS n FROM a AS x", 2L, 9L);
+    single("SELECT MAX(KEY),(SELECT MAX(x.KEY) FROM b AS x)+1 AS n FROM a AS x", 2L, 81L);
+    assertThrows(SQLParserException.class, () -> query("SELECT KEY,(SELECT KEY) FROM a"));
     single("SELECT MAX(KEY),(SELECT MAX(KEY) FROM b) AS n FROM a WHERE KEY<0", null, 8L);
     single("SELECT x.g,(SELECT x.g) AS k FROM a AS x GROUP BY x.g", 5L, 5L);
-    single("SELECT (SELECT x.KEY) AS k FROM a AS x WHERE KEY=2 GROUP BY KEY", 2L);
+    single("SELECT (SELECT x.id) AS k" + OUTER + " WHERE KEY=2 GROUP BY x.id", 2L);
+    single("SELECT (SELECT x.KEY) AS k FROM a AS x WHERE KEY=2 GROUP BY x.`KEY`", 20L);
   }
 
   @Test
   public void filtersAndAggregateArgumentsCaptureSamplesBeforeGrouping() {
-    single("SELECT MAX(KEY) FROM a AS x WHERE EXISTS (SELECT x.KEY)", 2L);
-    single("SELECT x.g,SUM((SELECT x.KEY)) AS s FROM a AS x GROUP BY x.g", 5L, 3L);
-    single("SELECT SUM((SELECT KEY FROM b ORDER BY x.KEY, KEY LIMIT 1)) FROM a AS x", 14L);
+    single("SELECT MAX(KEY)" + OUTER + " WHERE EXISTS (SELECT x.id)", 2L);
+    single("SELECT x.g,SUM((SELECT x.id)) AS s" + OUTER + " GROUP BY x.g", 5L, 3L);
+    single("SELECT SUM((SELECT KEY FROM b ORDER BY x.id, KEY LIMIT 1))" + OUTER, 14L);
+    single("SELECT x.g,SUM((SELECT x.KEY)) AS s FROM a AS x GROUP BY x.g", 5L, 30L);
   }
 }

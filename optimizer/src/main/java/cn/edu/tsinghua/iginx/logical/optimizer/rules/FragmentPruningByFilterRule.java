@@ -140,7 +140,7 @@ public class FragmentPruningByFilterRule extends Rule {
               hasInvalidFragment[0] =
                   hasInvalidFragment[0]
                       || !fragmentMeta.isValid()
-                      || (!keyRanges.isEmpty() && !hasTimeRangeOverlap(fragmentMeta, keyRanges))
+                      || !FragmentUtils.mayMatchKeys(fragmentMeta, keyRanges)
                       || (finalColumnsInterval != null
                           && !fragmentMeta.getColumnsInterval().isIntersect(finalColumnsInterval));
             }
@@ -184,7 +184,7 @@ public class FragmentPruningByFilterRule extends Rule {
           List<Operator> joinList = new ArrayList<>();
           v.forEach(
               meta -> {
-                if (hasTimeRangeOverlap(meta, keyRanges)) {
+                if (meta.isValid() && FragmentUtils.mayMatchKeys(meta, keyRanges)) {
                   ColumnsInterval metaColumnsInterval = meta.getColumnsInterval();
                   List<String> validPaths = new ArrayList<>();
                   for (String path : pathList) {
@@ -209,7 +209,7 @@ public class FragmentPruningByFilterRule extends Rule {
       List<Operator> joinList = new ArrayList<>();
       dummyFragments.forEach(
           meta -> {
-            if (meta.isValid() && hasTimeRangeOverlap(meta, keyRanges)) {
+            if (meta.isValid() && FragmentUtils.mayMatchKeys(meta, keyRanges)) {
               joinList.add(
                   new Project(new FragmentSource(meta), pathList, selectOperator.getTagFilter()));
             }
@@ -224,19 +224,5 @@ public class FragmentPruningByFilterRule extends Rule {
           new Select(
               new OperatorSource(root), selectOperator.getFilter(), selectOperator.getTagFilter()));
     }
-  }
-
-  private boolean hasTimeRangeOverlap(FragmentMeta meta, List<KeyRange> keyRanges) {
-    KeyInterval interval = meta.getKeyInterval();
-    if (keyRanges.isEmpty()) return true;
-    for (KeyRange range : keyRanges) {
-      if (interval.getStartKey() > range.getEndKey()
-          || interval.getEndKey() < range.getBeginKey()) {
-        // continue
-      } else {
-        return true;
-      }
-    }
-    return false;
   }
 }

@@ -111,7 +111,7 @@ public class KeyMappingTest {
 
   @Test
   public void firstAndLastKeepOneRowPerSelectedPathEvenOnEqualKeys() {
-    Data first = bind("SELECT FIRST((ka.KeY)), FIRST(`keY`), FIRST(`KEY`) FROM ka").run(null);
+    Data first = bind("SELECT FIRST((KeY)), FIRST(`keY`), FIRST(`KEY`) FROM ka").run(null);
     assertEquals(3, first.rows.size());
     assertEquals(0, first.keyIndex());
     assertEquals(Arrays.asList(1, 2), first.explicitIndices());
@@ -120,6 +120,11 @@ public class KeyMappingTest {
     check(first.rows.get(0), 1, "KEY", "1");
     check(first.rows.get(1), 1, "ka.keY", "3");
     check(first.rows.get(2), 1, "ka.KEY", "8");
+    Data qualified = bind("SELECT FIRST(ka.keY), FIRST(ka.`KEY`) FROM ka").run(null);
+    assertEquals(2, qualified.rows.size());
+    check(qualified.rows.get(0), 1, "ka.keY", "3");
+    check(qualified.rows.get(1), 1, "ka.KEY", "8");
+    assertThrows(SQLParserException.class, () -> bind("SELECT FIRST(ka.KeY) FROM ka"));
     Data last = bind("SELECT LAST(key), LAST(`keY`), LAST(`KEY`) FROM ka").run(null);
     check(last.rows.get(0), 5, "KEY", "5");
     check(last.rows.get(1), 5, "ka.keY", "13");

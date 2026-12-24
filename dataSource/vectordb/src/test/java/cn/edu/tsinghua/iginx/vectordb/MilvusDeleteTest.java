@@ -24,10 +24,20 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.storage.domain.DataArea;
+import cn.edu.tsinghua.iginx.engine.shared.data.Value;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.KeyFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.ValueFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.BaseTagFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.WithoutTagFilter;
+import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.vectordb.support.impl.MilvusPathSystem;
+import cn.edu.tsinghua.iginx.vectordb.tools.FilterUtils;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
@@ -36,6 +46,22 @@ import java.util.concurrent.ExecutionException;
 import org.junit.Test;
 
 public class MilvusDeleteTest {
+
+  @Test
+  public void selectPreservesValueFilterAndIntersectsSignedFragments() {
+    ValueFilter value = new ValueFilter("a.v", Op.E, new Value(1L));
+    AndFilter predicate = new AndFilter(Arrays.asList(value, new KeyFilter(Op.GE, -1)));
+    Filter bounded =
+        MilvusStorage.fragmentFilter(new DataArea("unit1", new KeyInterval(-5, 0)), predicate);
+    assertEquals(
+        Collections.singletonList(new Pair<>(-1L, -1L)), FilterUtils.keyRangesFrom(bounded));
+    assertEquals(value, ((AndFilter) bounded).getChildren().get(2));
+    assertEquals(2, predicate.getChildren().size());
+    Filter disjoint =
+        MilvusStorage.fragmentFilter(
+            new DataArea("unit1", new KeyInterval(0, Long.MAX_VALUE)), new KeyFilter(Op.L, 0));
+    assertEquals(Collections.emptyList(), FilterUtils.keyRangesFrom(disjoint));
+  }
 
   @Test
   public void matchBeforeDeletingPhysicalCollections() {

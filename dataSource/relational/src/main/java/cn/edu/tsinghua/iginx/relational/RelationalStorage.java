@@ -621,26 +621,25 @@ public class RelationalStorage implements IStorage {
     }
   }
 
+  static Filter fragmentFilter(DataArea dataArea, Filter predicate) {
+    KeyInterval interval = dataArea.getKeyInterval();
+    List<Filter> terms = new ArrayList<>(3);
+    terms.add(new KeyFilter(Op.GE, interval.getStartKey()));
+    terms.add(new KeyFilter(Op.L, interval.getEndKey()));
+    if (predicate != null) {
+      terms.add(predicate.copy());
+    }
+    return new AndFilter(terms);
+  }
+
   @Override
   public TaskExecuteResult executeProject(Project project, DataArea dataArea) {
-    KeyInterval keyInterval = dataArea.getKeyInterval();
-    Filter filter =
-        new AndFilter(
-            Arrays.asList(
-                new KeyFilter(Op.GE, keyInterval.getStartKey()),
-                new KeyFilter(Op.L, keyInterval.getEndKey())));
-    return executeProjectWithFilter(project, filter, dataArea);
+    return executeProjectWithFilter(project, fragmentFilter(dataArea, null), dataArea);
   }
 
   @Override
   public TaskExecuteResult executeProjectDummy(Project project, DataArea dataArea) {
-    KeyInterval keyInterval = dataArea.getKeyInterval();
-    Filter filter =
-        new AndFilter(
-            Arrays.asList(
-                new KeyFilter(Op.GE, keyInterval.getStartKey()),
-                new KeyFilter(Op.L, keyInterval.getEndKey())));
-    return executeProjectDummyWithFilter(project, filter);
+    return executeProjectDummyWithFilter(project, fragmentFilter(dataArea, null));
   }
 
   @Override
@@ -651,7 +650,8 @@ public class RelationalStorage implements IStorage {
   @Override
   public TaskExecuteResult executeProjectWithSelect(
       Project project, Select select, DataArea dataArea) {
-    return executeProjectWithFilter(project, select.getFilter(), dataArea);
+    return executeProjectWithFilter(
+        project, fragmentFilter(dataArea, select.getFilter()), dataArea);
   }
 
   // TODO: getProjectWithFilterSQL 存在bug，多表 full-join 时，key可能为 null，造成结果不完整
@@ -1697,8 +1697,7 @@ public class RelationalStorage implements IStorage {
   @Override
   public TaskExecuteResult executeProjectDummyWithSelect(
       Project project, Select select, DataArea dataArea) {
-    Filter filter = select.getFilter();
-    return executeProjectDummyWithFilter(project, filter);
+    return executeProjectDummyWithFilter(project, fragmentFilter(dataArea, select.getFilter()));
   }
 
   @Override
@@ -1715,6 +1714,10 @@ public class RelationalStorage implements IStorage {
     }
 
     if (isDummy) {
+      // Synthetic keys are computed on the client, after SQL aggregation would have run.
+      if (!KeyInterval.getDefaultKeyInterval().equals(dataArea.getKeyInterval())) {
+        return false;
+      }
       Set<String> patterns = new HashSet<>();
       for (FunctionCall fc : functionCalls) {
         patterns.addAll(fc.getParams().getPaths());
@@ -1801,6 +1804,8 @@ public class RelationalStorage implements IStorage {
       Operator agg, Select select, DataArea dataArea, boolean isDummy) {
     return isSupportProjectWithAgg(agg, dataArea, isDummy)
         && isSupportProjectWithSelect()
+        && !(isDummy
+            && filterContainsType(Collections.singletonList(FilterType.Key), select.getFilter()))
         && !hasShadowColumn(
             new HashSet<>(FilterUtils.getAllPathsFromFilter(select.getFilter())),
             dataArea,
@@ -1863,7 +1868,10 @@ public class RelationalStorage implements IStorage {
 
       String statement =
           getProjectWithFilterSQL(
-              databaseName, select.getFilter().copy(), physicalTableToColumnNames, true);
+              databaseName,
+              fragmentFilter(dataArea, select.getFilter()),
+              physicalTableToColumnNames,
+              true);
       if (statement.endsWith(";")) {
         statement = statement.substring(0, statement.length() - 1); // 去掉最后的分号
       }
@@ -2466,7 +2474,7 @@ public class RelationalStorage implements IStorage {
       String columnName;
       List<String> tables;
 
-      if (delete.getKeyRanges() == null || delete.getKeyRanges().isEmpty()) {
+      if (delete.isDropColumns()) {
         if (paths.size() == 1 && paths.get(0).equals("*") && delete.getTagFilter() == null) {
           if (relationalMeta.isSupportCreateDatabase()) {
             // 删除整个数据库

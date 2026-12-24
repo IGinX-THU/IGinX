@@ -19,6 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.policy;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
+
 import cn.edu.tsinghua.iginx.conf.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
@@ -78,11 +80,18 @@ public class Utils {
       case INSERT:
         InsertStatement insertStatement = (InsertStatement) statement;
         List<Long> keys = insertStatement.getKeys();
-        return new KeyInterval(
-            Collections.min(keys), Collections.min(keys)); // interval should require coparison
+        long first = Collections.min(keys);
+        long last = Collections.max(keys);
+        if (first < KEY_MIN_VAL || last == Long.MAX_VALUE) {
+          throw new IllegalArgumentException("Reserved key cannot be used for fragment routing");
+        }
+        return new KeyInterval(first, last + 1);
       case SELECT:
         UnarySelectStatement selectStatement = (UnarySelectStatement) statement;
-        return new KeyInterval(selectStatement.getStartKey(), selectStatement.getEndKey());
+        long start = selectStatement.getStartKey();
+        return start < KEY_MIN_VAL || start == Long.MAX_VALUE
+            ? KeyInterval.getDefaultKeyInterval()
+            : new KeyInterval(start, selectStatement.getEndKey());
       case DELETE:
         DeleteStatement deleteStatement = (DeleteStatement) statement;
         List<KeyRange> keyRanges = deleteStatement.getKeyRanges();
@@ -95,11 +104,32 @@ public class Utils {
             endKey = keyRange.getEndKey();
           }
         }
-        startKey = startKey == Long.MAX_VALUE ? 0 : startKey;
+        startKey = startKey == Long.MAX_VALUE ? KEY_MIN_VAL : Math.max(KEY_MIN_VAL, startKey);
         endKey = endKey == Long.MIN_VALUE ? Long.MAX_VALUE : endKey;
         return new KeyInterval(startKey, endKey);
       default:
-        return new KeyInterval(0, Long.MAX_VALUE);
+        return KeyInterval.getDefaultKeyInterval();
     }
+  }
+
+  /**
+   * No further nonempty fragment fits when the proposed split reaches the exclusive upper bound.
+   */
+  public static long nextSplitKey(long lastKey, long disorderMarginSeconds) {
+    try {
+      long margin = Math.multiplyExact(Math.max(0, disorderMarginSeconds), 2000L);
+      return Math.addExact(Math.incrementExact(lastKey), margin);
+    } catch (ArithmeticException overflow) {
+      return Long.MAX_VALUE;
+    }
+  }
+
+  /** Periodic statistics can raise a known exclusive bound, but cannot prove absent writes. */
+  public static boolean canSplitAt(
+      long split, long observedEnd, long publishedEnd, boolean completeHistory) {
+    return completeHistory
+        && observedEnd != Long.MIN_VALUE
+        && split >= Math.max(observedEnd, publishedEnd)
+        && split < Long.MAX_VALUE;
   }
 }

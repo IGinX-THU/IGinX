@@ -202,6 +202,11 @@ public final class Header {
     return indexMap.getOrDefault(name, -1);
   }
 
+  /** Only explicit re-keying can retain an old key alongside a current row key. */
+  public boolean isJoinKey(Field field) {
+    return !hasKey() && field.getRole() == ColumnRole.SOURCE_KEY;
+  }
+
   public List<Integer> patternIndexOf(String pattern) {
     if (patternIndexCache.containsKey(pattern)) {
       return patternIndexCache.get(pattern);
@@ -209,7 +214,7 @@ public final class Header {
       List<Integer> indexList = new ArrayList<>();
       Predicate<String> matches = StringUtils.toColumnMatcher(pattern);
       for (int i = 0; i < fields.size(); i++) {
-        if (matches.test(fields.get(i).getName())) {
+        if (!isJoinKey(fields.get(i)) && matches.test(fields.get(i).getName())) {
           indexList.add(i);
         }
       }
@@ -260,6 +265,8 @@ public final class Header {
     }
     for (int i = 0; i < fields.size(); i++) {
       Field field = getField(i);
+      // Physical JOIN slots are not selectable, including by '*' and qualified paths.
+      if (isJoinKey(field)) continue;
       if (isRemainKey && field.getRole() == ColumnRole.SOURCE_KEY) {
         targetFields.add(field);
         indexList.add(i);
@@ -279,7 +286,10 @@ public final class Header {
     if (fields.equals(targetFields)) {
       return this;
     }
-    return new Header(key, targetFields, null, retainAllNullRows);
+    // Dropping internal JOIN slots must not drop a matched or NULL-padded result row.
+    boolean retain =
+        retainAllNullRows || (!hasKey() && columnRoles.contains(ColumnRole.SOURCE_KEY));
+    return new Header(key, targetFields, null, retain);
   }
 
   public Header withSchemaPrefix(String prefix) {
@@ -379,7 +389,10 @@ public final class Header {
     }
 
     Header newHeader;
-    if (!hasKey() && colIndex != -1) {
+    if (colIndex == -1) {
+      // Renaming does not move or collapse repeated ROW_KEY display positions.
+      newHeader = new Header(key, newFields, columnRoles, retainAllNullRows);
+    } else if (!hasKey()) {
       newHeader = new Header(Field.KEY, newFields);
     } else {
       newHeader = withFields(newFields);
@@ -431,7 +444,7 @@ public final class Header {
     // 保留关键字列
     for (int i = 0; i < fields.size(); i++) {
       Field field = getField(i);
-      if (RESERVED_COLS.contains(field.getName())) {
+      if (!isJoinKey(field) && RESERVED_COLS.contains(field.getName())) {
         reorderMap.put(targetFields.size(), i);
         targetFields.add(field);
       }
@@ -443,7 +456,7 @@ public final class Header {
       if (StringUtils.isPattern(pattern)) {
         for (int i = 0; i < fields.size(); i++) {
           Field field = getField(i);
-          if (StringUtils.match(field.getName(), pattern)) {
+          if (!isJoinKey(field) && StringUtils.match(field.getName(), pattern)) {
             matchedFields.add(new Pair<>(field, i));
           }
         }
@@ -451,7 +464,7 @@ public final class Header {
         Set<String> patternSet = new HashSet<>();
         for (int i = 0; i < fields.size(); i++) {
           Field field = getField(i);
-          if (pattern.equals(field.getName())) {
+          if (!isJoinKey(field) && pattern.equals(field.getName())) {
             if (patternSet.contains(field.getFullName())) {
               throw new PhysicalException(ambiguousColumnMessage(pattern));
             }

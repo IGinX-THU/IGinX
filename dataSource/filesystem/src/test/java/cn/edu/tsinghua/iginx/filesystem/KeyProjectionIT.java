@@ -198,6 +198,11 @@ public class KeyProjectionIT {
     return response;
   }
 
+  private static void rejected(String statement) {
+    ExecuteSqlResp response = worker.executeSql(new ExecuteSqlReq(session, statement));
+    assertNotEquals(statement, RpcUtils.SUCCESS.code, response.getStatus().code);
+  }
+
   private static Long[] row(Long... values) {
     return values;
   }
@@ -236,6 +241,20 @@ public class KeyProjectionIT {
         statement, Collections.emptyList(), asList(ROW_KEY), keys, new Long[keys.length][0]);
   }
 
+  private static void assertValues(String statement, List<String> paths, Long[]... rows) {
+    ExecuteSqlResp result = sql(statement);
+    assertTrue(statement, result.isSetHasRowKey());
+    assertFalse(statement, result.isHasRowKey());
+    assertFalse(statement, result.isSetKeys());
+    assertEquals(statement, paths, result.getPaths());
+    assertEquals(statement, nCopies(paths.size(), VALUE), result.getColumnRoles());
+    assertEquals(statement, nCopies(paths.size(), DataType.LONG), result.getDataTypeList());
+    assertEquals(statement, paths.size(), result.getTagsListSize());
+    QueryDataSet data = result.getQueryDataSet();
+    assertEquals(statement, 0, data.getKeys().length);
+    assertRows(result.getDataTypeList(), data.getValuesList(), data.getBitmapList(), rows);
+  }
+
   @Test
   public void implicitAndExplicitKeysHaveTheSameSparseDomain() {
     sql("INSERT INTO sparse(KEY,x,y) VALUES (1,10,NULL),(2,20,30),(3,NULL,40);");
@@ -271,10 +290,22 @@ public class KeyProjectionIT {
         row(2L));
     assertQuery(
         "SELECT `keY`,`KEY` AS key FROM a WHERE KEY=2;",
-        asList("a.`keY`"),
+        asList("a.keY"),
         asList(VALUE, ROW_KEY),
         new long[] {42},
         row(402L));
+    assertQuery(
+        "SELECT t.keY,t.`keY`,t.KEY,t.`KEY` FROM a AS t WHERE KEY=2;",
+        asList("t.keY", "t.keY", "t.KEY", "t.KEY"),
+        asList(ROW_KEY, VALUE, VALUE, VALUE, VALUE),
+        new long[] {2},
+        row(402L, 402L, 42L, 42L));
+    assertValues(
+        "SELECT KEY AS `KeY`,a.KEY FROM a WHERE a.keY=402;",
+        asList("`KeY`", "a.KEY"),
+        row(2L, 42L));
+    rejected("SELECT a.KeY FROM a WHERE KEY<0;");
+    rejected("SELECT b.key FROM b;");
   }
 
   @Test
@@ -306,9 +337,21 @@ public class KeyProjectionIT {
           plan.append(new String((byte[]) cell, java.nio.charset.StandardCharsets.UTF_8));
         }
       }
-      for (String expected : asList("CurrentKey#", "Column(a.`KEY`)#", "BuildOnce", "Residual")) {
+      for (String expected : asList("CurrentKey#", "Column(a.KEY)#", "BuildOnce", "Residual")) {
         assertTrue(plan.toString(), plan.toString().contains(expected));
       }
+      ExecuteSqlResp joined = sql("EXPLAIN " + mode + " SELECT a.v FROM a JOIN b WHERE KeY<4;");
+      QueryDataSet rows = joined.getQueryDataSet();
+      List<String> cells = new ArrayList<>();
+      for (List<Object> row :
+          ByteUtils.getValuesFromBufferAndBitmaps(
+              joined.getDataTypeList(), rows.getValuesList(), rows.getBitmapList())) {
+        for (Object cell : row) {
+          cells.add(new String((byte[]) cell, java.nio.charset.StandardCharsets.UTF_8));
+        }
+      }
+      assertTrue(cells.toString(), cells.contains("AllKeys"));
+      assertTrue(cells.toString(), cells.stream().anyMatch(s -> s.matches("a#\\d+, b#\\d+")));
     }
   }
 
@@ -316,7 +359,7 @@ public class KeyProjectionIT {
   public void metadataAndSubqueriesAreBoundThroughTheStatementVisitor() {
     assertQuery(
         "SELECT VALUE2META(SELECT 'KEY' FROM b WHERE KEY=2) FROM a ORDER BY KEY;",
-        asList("a.`KEY`"),
+        asList("a.KEY"),
         asList(ROW_KEY, VALUE),
         new long[] {1, 2, 4, 7},
         row(41L),
@@ -328,17 +371,115 @@ public class KeyProjectionIT {
     assertKeys("SELECT KEY FROM a WHERE KEY IN (SELECT KEY FROM b ORDER BY KEY LIMIT 1);", 2);
     assertQuery(
         "SELECT `KEY`, KEY, `KEY`, kEy FROM a WHERE KEY=2;",
-        asList("a.`KEY`", "a.`KEY`"),
+        asList("a.KEY", "a.KEY"),
         asList(VALUE, ROW_KEY, VALUE, ROW_KEY),
         new long[] {2},
         row(42L, 42L));
-    assertNotEquals(
-        RpcUtils.SUCCESS.code,
-        worker
-            .executeSql(
-                new ExecuteSqlReq(session, "SELECT a.v,b.p FROM a CROSS JOIN b WHERE KEY=1;"))
-            .getStatus()
-            .code);
+    assertValues("SELECT a.v,b.p FROM a CROSS JOIN b WHERE KEY=1;", asList("a.v", "b.p"));
+  }
+
+  @Test
+  public void starsDoNotLeakKeysWhenNothingElseInTheQueryMentionsKey() {
+    sql("INSERT INTO jl(KEY,v) VALUES (50,10),(150,10);");
+    sql("INSERT INTO jr(KEY,v) VALUES (250,10);");
+    for (String from :
+        asList("jl JOIN jr", "jl JOIN jr ON jl.v=jr.v", "jl CROSS JOIN jr", "jl,jr")) {
+      assertValues(
+          "SELECT * FROM " + from + ";", asList("jl.v", "jr.v"), row(10L, 10L), row(10L, 10L));
+    }
+    for (String from : asList("jl NATURAL JOIN jr", "jl JOIN jr USING v")) {
+      assertValues("SELECT * FROM " + from + ";", asList("jl.v"), row(10L), row(10L));
+    }
+    assertValues(
+        "SELECT DISTINCT * FROM jl JOIN jr ON jl.v=jr.v;", asList("jl.v", "jr.v"), row(10L, 10L));
+  }
+
+  @Test
+  public void ordinaryJoinsHideSourceKeysThroughRpcAndQueryWrites() {
+    sql("INSERT INTO ja(KEY,`key`,`KEY`,v) VALUES (50,9,500,100),(150,8,50,200);");
+    sql("INSERT INTO jb(KEY,v) VALUES (150,200),(250,300);");
+    assertValues(
+        "SELECT y.v FROM ja LEFT JOIN (SELECT v AS v FROM jb) AS y ON ja.v=y.v WHERE ja.v=100;",
+        asList("y.v"),
+        row((Long) null));
+    ExecuteSqlResp aggregate = sql("SELECT SUM(jb.*) FROM ja JOIN jb ON ja.v=jb.v;");
+    assertEquals(asList("sum(jb.v)"), aggregate.getPaths());
+    QueryDataSet sums = aggregate.getQueryDataSet();
+    List<List<Object>> values =
+        ByteUtils.getValuesFromBufferAndBitmaps(
+            aggregate.getDataTypeList(), sums.getValuesList(), sums.getBitmapList());
+    assertEquals(1, values.size());
+    assertEquals(200L, ((Number) values.get(0).get(0)).longValue());
+    assertValues(
+        "SELECT ja.v,jb.v,ja.key,ja.KEY FROM ja JOIN jb WHERE KEY<100 OR KEY>200;",
+        asList("ja.v", "jb.v", "ja.key", "ja.KEY"),
+        row(100L, 300L, 9L, 500L));
+    assertValues(
+        "SELECT ja.v FROM ja JOIN jb WHERE KEY<200 ORDER BY ja.v;",
+        asList("ja.v"),
+        row(100L),
+        row(200L));
+    assertValues(
+        "SELECT jb.v FROM ja LEFT JOIN jb ON ja.v=jb.v WHERE KEY<100 OR ja.v=100;",
+        asList("jb.v"),
+        row((Long) null));
+    rejected("SELECT KEY FROM ja JOIN jb;");
+    rejected("SELECT KEY(ja) FROM ja JOIN jb;");
+    rejected("SELECT ja._KEY FROM ja JOIN jb;");
+    rejected("SELECT x.id FROM (SELECT KEY AS id FROM ja) AS x JOIN jb WHERE KEY<200;");
+    assertQuery(
+        "SELECT KEY,x.id FROM (SELECT KEY,KEY AS id FROM ja) AS x JOIN jb USING KEY;",
+        asList("x.id"),
+        asList(ROW_KEY, VALUE),
+        new long[] {150},
+        row(150L));
+
+    String select =
+        "SELECT x.id,x.id,jb.v FROM (SELECT KEY,KEY AS id FROM ja) AS x"
+            + " JOIN jb WHERE KEY<200 ORDER BY x.id";
+    List<String> paths = asList("x.id", "x.id", "jb.v");
+    assertValues(select + ";", paths, row(50L, 50L, 200L), row(150L, 150L, 200L));
+    ExecuteStatementResp first =
+        worker.executeStatement(new ExecuteStatementReq(session, select + ";").setFetchSize(1));
+    assertOk(first.getStatus());
+    assertTrue(first.isSetQueryId());
+    long id = first.getQueryId();
+    try {
+      assertFalse(first.isHasRowKey());
+      assertEquals(paths, first.getColumns());
+      assertEquals(nCopies(3, VALUE), first.getColumnRoles());
+      assertEquals(nCopies(3, DataType.LONG), first.getDataTypeList());
+      assertEquals(3, first.getTagsListSize());
+      assertPage(first.getQueryDataSet(), row(50L, 50L, 200L));
+      FetchResultsResp last = worker.fetchResults(new FetchResultsReq(session, id).setFetchSize(2));
+      assertOk(last.getStatus());
+      assertFalse(last.isHasMoreResults());
+      assertPage(last.getQueryDataSet(), row(150L, 150L, 200L));
+    } finally {
+      assertOk(worker.closeStatement(new CloseStatementReq(session, id)));
+    }
+
+    sql("INSERT INTO jout(KEY,x,y,z) VALUES ((" + select + "));");
+    assertQuery(
+        "SELECT KEY,x,y,z FROM jout ORDER BY KEY;",
+        asList("jout.x", "jout.y", "jout.z"),
+        asList(ROW_KEY, VALUE, VALUE, VALUE),
+        new long[] {0, 1},
+        row(50L, 50L, 200L),
+        row(150L, 150L, 200L));
+  }
+
+  @Test
+  public void qualifiedInsertTargetsRemainOrdinaryAndDeletionFiltersRequireBareKeys() {
+    sql("INSERT INTO kw(KEY,part.key,part.KEY) VALUES (3,9,11);");
+    rejected("DELETE FROM kw.part.key WHERE kw.part.KEY=3;");
+    rejected("INSERT INTO kw(KEY,key) VALUES (4,12);");
+    assertQuery(
+        "SELECT KEY,part.key,part.`key`,part.KEY FROM kw ORDER BY KEY;",
+        asList("kw.part.key", "kw.part.key", "kw.part.KEY"),
+        asList(ROW_KEY, VALUE, VALUE, VALUE),
+        new long[] {3},
+        row(9L, 9L, 11L));
   }
 
   @Test
@@ -367,8 +508,10 @@ public class KeyProjectionIT {
   }
 
   @Test
-  public void deleteBelowZeroDoesNotDispatchOrRemoveData() {
+  public void deleteBelowZeroPreservesNonnegativeData() {
     sql("INSERT INTO lowerbound(KEY,v) VALUES (0,10),(1,20);");
+    sql("INSERT INTO lowerbound(KEY,v) VALUES (-2,30),(-1,40);");
+    assertKeys("SELECT KEY FROM lowerbound ORDER BY KEY;", -2, -1, 0, 1);
     sql("DELETE FROM lowerbound.v WHERE KeY < 0;");
     assertQuery(
         "SELECT KEY,v FROM lowerbound ORDER BY KEY;",
@@ -377,6 +520,144 @@ public class KeyProjectionIT {
         new long[] {0, 1},
         row(10L),
         row(20L));
+  }
+
+  @Test
+  public void signedKeysRoundTripThroughScansJoinsAndOffsets() {
+    sql("INSERT INTO nk(KEY,v,`key`) VALUES (1,40,14),(-2,10,11),(2,50,15),(0,30,13),(-1,20,12);");
+    sql("INSERT INTO nh(KEY,v) VALUES (-1,20),(0,30),(2,50);");
+    sql("INSERT INTO nj(KEY,v) VALUES (3,10),(-3,40),(-1,20);");
+    assertQuery(
+        "SELECT KEY,nk.key,v FROM nk ORDER BY KEY;",
+        asList("nk.key", "nk.v"),
+        asList(ROW_KEY, VALUE, VALUE),
+        new long[] {-2, -1, 0, 1, 2},
+        row(11L, 10L),
+        row(12L, 20L),
+        row(13L, 30L),
+        row(14L, 40L),
+        row(15L, 50L));
+    assertKeys("SELECT KEY FROM nk WHERE KEY>=-1 AND KEY<1 ORDER BY KEY;", -1, 0);
+    assertKeys("SELECT KEY FROM nk WHERE KEY IN (SELECT KEY FROM nh) ORDER BY KEY;", -1, 0, 2);
+    assertKeys("SELECT KEY FROM nk JOIN nh USING KEY;", -1, 0, 2);
+    assertValues(
+        "SELECT nk.v,nj.v FROM nk JOIN nj ON nk.v=nj.v WHERE KEY<0;",
+        asList("nk.v", "nj.v"),
+        row(20L, 20L));
+    assertValues(
+        "SELECT MIN(KEY) AS lo,MAX(KEY) AS hi,SUM(KEY) AS s FROM nk WHERE KEY<0;",
+        asList("lo", "hi", "s"),
+        row(-2L, -1L, -3L));
+    assertKeys("SELECT -KEY AS KEY FROM nk ORDER BY KEY;", 2, 1, 0, -1, -2);
+    sql(
+        "INSERT INTO ncopy(KEY,v) VALUES ((SELECT v,KEY FROM nk ORDER BY KEY DESC)) TIME_OFFSET = -1;");
+    assertQuery(
+        "SELECT KEY,v FROM ncopy ORDER BY KEY;",
+        asList("ncopy.v"),
+        asList(ROW_KEY, VALUE),
+        new long[] {-3, -2, -1, 0, 1},
+        row(10L),
+        row(20L),
+        row(30L),
+        row(40L),
+        row(50L));
+  }
+
+  @Test
+  public void negativeOnlyDataHasARealLastRecordAtMinusOne() {
+    sql("INSERT INTO negonly(KEY,v) VALUES (-2,10),(-1,20);");
+    assertKeys("SELECT KEY FROM negonly ORDER BY KEY;", -2, -1);
+    assertQuery(
+        "SELECT v FROM negonly WHERE KEY=-1;",
+        asList("negonly.v"),
+        asList(ROW_KEY, VALUE),
+        new long[] {-1},
+        row(20L));
+    assertValues(
+        "SELECT COUNT(v) AS n,MAX(KEY) AS k,LAST_VALUE(v) AS z FROM negonly;",
+        asList("n", "k", "z"),
+        row(2L, -1L, 20L));
+    assertKeys("SELECT KEY FROM negonly WHERE KEY>=0;");
+    assertValues(
+        "SELECT COUNT(v) AS n,MAX(KEY) AS k,LAST_VALUE(v) AS z FROM negonly WHERE KEY>=0;",
+        asList("n", "k", "z"),
+        row(0L, null, null));
+  }
+
+  @Test
+  public void signedDeletesOnlyRemoveMatchingPointsFromTheTargetColumn() {
+    sql("INSERT INTO nfilter(KEY,v) VALUES (-1,20),(0,30),(2,50);");
+    String[] filters = {
+      " WHERE KEY=-1",
+      " WHERE KEY<0",
+      " WHERE KEY>=-1 AND KEY<1",
+      " WHERE KEY IN (SELECT KEY FROM nfilter)",
+      ""
+    };
+    Long[][] remaining = {
+      {10L, null, 30L, 40L, 50L},
+      {null, null, 30L, 40L, 50L},
+      {10L, null, null, 40L, 50L},
+      {10L, null, null, 40L, null},
+      {null, null, null, null, null}
+    };
+    for (int i = 0; i < filters.length; i++) {
+      String path = "ndel" + i;
+      sql(
+          "INSERT INTO "
+              + path
+              + "(KEY,v,`key`) VALUES (1,40,14),(-2,10,11),(2,50,15),(0,30,13),(-1,20,12);");
+      sql("DELETE FROM " + path + ".v" + filters[i] + ";");
+      Long[][] expected = new Long[5][];
+      for (int j = 0; j < expected.length; j++) {
+        expected[j] = row(remaining[i][j], 11L + j);
+      }
+      assertQuery(
+          "SELECT KEY,v," + path + ".key FROM " + path + " ORDER BY KEY;",
+          asList(path + ".v", path + ".key"),
+          asList(ROW_KEY, VALUE, VALUE),
+          new long[] {-2, -1, 0, 1, 2},
+          expected);
+    }
+  }
+
+  @Test
+  public void extremePointOperationsDoNotWrapOrConfuseReservedKeysWithData() {
+    long[] keys = {Long.MIN_VALUE + 1, -1, 0, Long.MAX_VALUE - 1};
+    for (int i = 0; i < keys.length; i++) {
+      sql("INSERT INTO nedge(KEY,v,marker) VALUES (" + keys[i] + "," + (10 + i) + ",1);");
+      assertQuery(
+          "SELECT KEY,v FROM nedge WHERE KEY=" + keys[i] + ";",
+          asList("nedge.v"),
+          asList(ROW_KEY, VALUE),
+          new long[] {keys[i]},
+          row(10L + i));
+    }
+    for (String invalid :
+        asList(
+            "-9223372036854775809",
+            "-9223372036854775808",
+            "9223372036854775807",
+            "9223372036854775808")) {
+      rejected("INSERT INTO nedge(KEY,v) VALUES (1,99),(" + invalid + ",100);");
+      rejected("SELECT " + invalid + " AS KEY FROM nedge WHERE KEY=0;");
+    }
+    rejected(
+        "INSERT INTO nedge(KEY,v) VALUES (SELECT KEY,v FROM nedge WHERE KEY>0) TIME_OFFSET = 2;");
+    assertKeys("SELECT KEY FROM nedge ORDER BY KEY;", keys);
+    for (int i = 0; i < keys.length; i++) {
+      sql("DELETE FROM nedge.v WHERE KEY=" + keys[i] + ";");
+      Long[][] expected = new Long[keys.length][];
+      for (int j = 0; j < keys.length; j++) {
+        expected[j] = row(j <= i ? null : 10L + j, 1L);
+      }
+      assertQuery(
+          "SELECT KEY,v,marker FROM nedge ORDER BY KEY;",
+          asList("nedge.v", "nedge.marker"),
+          asList(ROW_KEY, VALUE, VALUE),
+          keys,
+          expected);
+    }
   }
 
   @Test
@@ -407,7 +688,7 @@ public class KeyProjectionIT {
     List<ColumnRole> roles = asList(VALUE, ROW_KEY, VALUE, VALUE, ROW_KEY);
     assertQuery(
         statement,
-        asList("a.v", "a.`keY`", "a.v"),
+        asList("a.v", "a.keY", "a.v"),
         roles,
         new long[] {1, 2, 4, 7},
         row(10L, 401L, 10L),
@@ -423,7 +704,7 @@ public class KeyProjectionIT {
     long id = first.getQueryId();
     try {
       assertTrue(first.isHasRowKey());
-      assertEquals(asList("a.v", "key", "a.`keY`", "a.v", "key"), first.getColumns());
+      assertEquals(asList("a.v", "key", "a.keY", "a.v", "key"), first.getColumns());
       assertEquals(roles, first.getColumnRoles());
       assertEquals(nCopies(5, DataType.LONG), first.getDataTypeList());
       assertEquals(5, first.getTagsListSize());
@@ -444,7 +725,8 @@ public class KeyProjectionIT {
   }
 
   private static void assertPage(QueryDataSetV2 page, Long[]... rows) {
-    assertRows(nCopies(5, DataType.LONG), page.getValuesList(), page.getBitmapList(), rows);
+    assertRows(
+        nCopies(rows[0].length, DataType.LONG), page.getValuesList(), page.getBitmapList(), rows);
   }
 
   @Test
@@ -454,7 +736,7 @@ public class KeyProjectionIT {
             + "(SELECT v,KEY,`KEY`,keY,`keY` FROM a ORDER BY KEY DESC) TIME_OFFSET = 100;");
     assertQuery(
         "SELECT x,`key`,z FROM dst ORDER BY KEY;",
-        asList("dst.x", "dst.`key`", "dst.z"),
+        asList("dst.x", "dst.key", "dst.z"),
         asList(ROW_KEY, VALUE, VALUE, VALUE),
         new long[] {101, 102, 104, 107},
         row(401L, 41L, 10L),
@@ -467,7 +749,7 @@ public class KeyProjectionIT {
   public void deleteTargetsOnlyTheLowercasePathAtMatchingRowKeys() {
     // No other test reads a.`key`, so this mutation is independent of JUnit method order.
     String statement = "SELECT KEY,`key`,`KEY`,`keY`,v FROM a ORDER BY KEY;";
-    List<String> paths = asList("a.`key`", "a.`KEY`", "a.`keY`", "a.v");
+    List<String> paths = asList("a.key", "a.KEY", "a.keY", "a.v");
     List<ColumnRole> roles = asList(ROW_KEY, VALUE, VALUE, VALUE, VALUE);
     long[] keys = {1, 2, 4, 7};
     assertQuery(
@@ -492,7 +774,7 @@ public class KeyProjectionIT {
         row(null, 47L, 407L, 70L));
     assertQuery(
         "SELECT `key`,KEY FROM a ORDER BY KEY;",
-        asList("a.`key`"),
+        asList("a.key"),
         asList(VALUE, ROW_KEY),
         new long[] {2, 4},
         row(7L),

@@ -314,12 +314,13 @@ public class IginXResultSet implements ResultSet {
 
   @Override
   public Timestamp getTimestamp(int columnIndex) throws SQLException {
-    checkAvailability(columnIndex, values.get(pos).size());
-
-    Object value = values.get(pos).get(columnIndex - 1);
+    Object value = getObject(columnIndex);
     if (value == null) return null;
     if (value instanceof Timestamp) return (Timestamp) value;
     if (value instanceof Long) {
+      if (columnRoles != null && columnRoles.get(columnIndex - 1) == ColumnRole.ROW_KEY) {
+        return Timestamp.from(Instant.ofEpochSecond(0L, (long) value));
+      }
       if (1_0000_0000_0000_0L > (long) value)
         return Timestamp.from(Instant.ofEpochMilli((long) value));
       long epochSec = (long) value / 1000_000L;
@@ -521,7 +522,7 @@ public class IginXResultSet implements ResultSet {
   @Override
   public int findColumn(String columnLabel) throws SQLException {
     checkClosed();
-    // Preserve distinct SQL labels such as a.`key` and a.`KEY` before JDBC's fallback.
+    // Preserve distinct SQL labels such as a.key and a.KEY before JDBC's fallback.
     int exact = columnNames.indexOf(columnLabel);
     if (exact >= 0) {
       return exact + 1;

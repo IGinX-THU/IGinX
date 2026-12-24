@@ -114,19 +114,24 @@ public class InfluxDBStorage implements IStorage {
 
   private static final String DELETE_ALL_MEASUREMENTS = "";
 
-  // InfluxDB 删除接口允许的纳秒时间戳范围，超出会被服务端拒绝；删除接口的 start、stop 都包含端点
-  private static final long MIN_DELETE_KEY = Long.MIN_VALUE + 2;
+  // InfluxDB reserves the two lowest timestamps. Its delete API uses inclusive endpoints.
+  private static final long MIN_INFLUX_KEY = Long.MIN_VALUE + 2;
 
-  private static final long MAX_DELETE_KEY = Long.MAX_VALUE - 1;
+  private static final long MAX_INFLUX_KEY = Long.MAX_VALUE - 1;
 
   // 列出 bucket 时每页的数量，100 是 InfluxDB bucket 接口允许的最大值，再大会返回 400 错误
   private static final int BUCKET_PAGE_SIZE = 100;
 
+  private static final String QUERY_FULL_RANGE =
+      String.format(QUERY_DATA, "%s", MIN_INFLUX_KEY, Long.MAX_VALUE);
+
   private static final String SHOW_TIME_SERIES =
-      "from(bucket:\"%s\") |> range(start: time(v: 0), stop: time(v: 9223372036854775807)) |> filter(fn: (r) => (r._measurement =~ /.*/ and r._field =~ /.+/)) |> first()";
+      QUERY_FULL_RANGE
+          + " |> filter(fn: (r) => (r._measurement =~ /.*/ and r._field =~ /.+/)) |> first()";
 
   private static final String SHOW_TIME_SERIES_BY_PATTERN =
-      "from(bucket:\"%s\") |> range(start: time(v: 0), stop: time(v: 9223372036854775807)) |> filter(fn: (r) => (r._measurement =~ /%s/ and r._field =~ /%s/)) |> first()";
+      QUERY_FULL_RANGE
+          + " |> filter(fn: (r) => (r._measurement =~ /%s/ and r._field =~ /%s/)) |> first()";
 
   private final StorageEngineMeta meta;
 
@@ -1215,10 +1220,8 @@ public class InfluxDBStorage implements IStorage {
   private Map<String, List<String>> getMeasurementToFields(String bucketName) {
     // 获取所有通配符对应的字段
     String getFirstRowStatement =
-        "from(bucket: \""
-            + bucketName
-            + "\") |> range(start: 0)"
-            + "|> filter(fn: (r) => r._measurement =~ /.+/) |> first() ";
+        String.format(QUERY_FULL_RANGE, FluxUtils.escapeStringLiteral(bucketName))
+            + " |> filter(fn: (r) => r._measurement =~ /.+/) |> first() ";
 
     List<FluxTable> firstTableList =
         client.getQueryApi().query(getFirstRowStatement, organization.getId());
@@ -1264,8 +1267,7 @@ public class InfluxDBStorage implements IStorage {
     List<String> bucketNames = new ArrayList<>();
     for (Map.Entry<String, String> entry : schemaFilters.entrySet()) {
       String statement =
-          String.format(
-                  QUERY_DATA, FluxUtils.escapeStringLiteral(entry.getKey()), 0L, Long.MAX_VALUE)
+          String.format(QUERY_FULL_RANGE, FluxUtils.escapeStringLiteral(entry.getKey()))
               + entry.getValue()
               + " |> first()";
       for (FluxTable table : client.getQueryApi().query(statement, organization.getId())) {
@@ -1293,7 +1295,7 @@ public class InfluxDBStorage implements IStorage {
         new InfluxDBQueryRowStream(tables, project, filter, bucketNames);
     boolean queriedAllData =
         filter == null
-            && keyInterval.getStartKey() <= 0
+            && keyInterval.getStartKey() <= MIN_INFLUX_KEY
             && keyInterval.getEndKey() == Long.MAX_VALUE;
     if (!queriedAllData && !containsAllPaths(dataStream.getHeader(), project.getPatterns())) {
       List<Field> schemaFields = querySchemaFields(project, schemaFilters, isDummy);
@@ -1318,6 +1320,13 @@ public class InfluxDBStorage implements IStorage {
   public TaskExecuteResult executeInsert(Insert insert, DataArea dataArea) {
     String storageUnit = dataArea.getStorageUnit();
     DataView dataView = insert.getData();
+    for (int i = 0; i < dataView.getKeySize(); i++) {
+      long key = dataView.getKey(i);
+      if (key < MIN_INFLUX_KEY || key > MAX_INFLUX_KEY) {
+        return new TaskExecuteResult(
+            new InfluxDBTaskExecuteFailureException("InfluxDB cannot store nanosecond key " + key));
+      }
+    }
     Exception e = null;
     switch (dataView.getRawDataType()) {
       case Row:
@@ -1576,6 +1585,16 @@ public class InfluxDBStorage implements IStorage {
   @Override
   public TaskExecuteResult executeDelete(Delete delete, DataArea dataArea) {
     String storageUnit = dataArea.getStorageUnit();
+    List<KeyRange> keyRanges = delete.getKeyRanges();
+    // Validate the entire request before deleting any measurement. A broad range may start
+    // at IGinX's lower bound, but a point below InfluxDB's minimum cannot be addressed.
+    for (KeyRange range : keyRanges) {
+      if (range.getActualEndKey() < MIN_INFLUX_KEY || range.getActualBeginKey() > MAX_INFLUX_KEY) {
+        return new TaskExecuteResult(
+            new InfluxDBTaskExecuteFailureException(
+                "InfluxDB cannot delete nanosecond range " + range));
+      }
+    }
     // 第一步：校验并解析删除路径。返回 null 表示删除全部 measurement，否则为要删除的 measurement 列表
     List<String> measurements;
     try {
@@ -1592,8 +1611,7 @@ public class InfluxDBStorage implements IStorage {
         // bucket 只在第一次写入时创建，不存在说明该存储单元没有数据，无需删除
         return new TaskExecuteResult(null, null);
       }
-      List<KeyRange> keyRanges = delete.getKeyRanges();
-      if (keyRanges == null || keyRanges.isEmpty()) {
+      if (delete.isDropColumns()) {
         // 第三步：没有 key 范围，表示删除对应路径下的全部数据（如 DELETE COLUMNS 或删除整个分片）
         if (measurements == null) {
           // 删除全部数据时直接删掉整个 bucket，同时清除缓存，之后再写入时会重新创建 bucket
@@ -1603,7 +1621,7 @@ public class InfluxDBStorage implements IStorage {
         }
         // 只删除部分 measurement 时，用 InfluxDB 允许的最大时间范围来覆盖全部数据
         keyRanges =
-            Collections.singletonList(new KeyRange(MIN_DELETE_KEY, true, MAX_DELETE_KEY, true));
+            Collections.singletonList(new KeyRange(MIN_INFLUX_KEY, true, MAX_INFLUX_KEY, true));
       }
 
       // 第四步：构造删除谓词。空谓词表示删除 bucket 内所有 measurement，
@@ -1623,8 +1641,8 @@ public class InfluxDBStorage implements IStorage {
         // 写入时 key 直接作为纳秒精度的时间戳，因此 key 范围就是纳秒时间范围。
         // getActualBeginKey/getActualEndKey 已把开闭区间换算成闭区间，与 InfluxDB 删除接口的 start、stop
         // 都包含端点的语义一致；再截断到 InfluxDB 允许的时间范围内，超出会被服务端拒绝
-        long begin = Math.max(keyRange.getActualBeginKey(), MIN_DELETE_KEY);
-        long end = Math.min(keyRange.getActualEndKey(), MAX_DELETE_KEY);
+        long begin = Math.max(keyRange.getActualBeginKey(), MIN_INFLUX_KEY);
+        long end = Math.min(keyRange.getActualEndKey(), MAX_INFLUX_KEY);
         if (begin > end) {
           // 截断后为空范围，没有可删除的数据
           continue;

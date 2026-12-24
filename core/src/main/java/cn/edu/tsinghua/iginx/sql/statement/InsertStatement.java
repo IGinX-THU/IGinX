@@ -39,6 +39,7 @@ public class InsertStatement extends DataStatement {
   private Map<String, String> globalTags;
   private List<Map<String, String>> tagsList;
   private List<Long> keys;
+  private transient List<Long> csvRecordNumbers;
   private Object[] values; // One vector per row or column, as specified by rawDataType.
   private List<DataType> types;
   private List<Bitmap> bitmaps;
@@ -123,6 +124,16 @@ public class InsertStatement extends DataStatement {
     this.keys = keys;
   }
 
+  public void setCsvRecordNumbers(List<Long> csvRecordNumbers) {
+    this.csvRecordNumbers = csvRecordNumbers;
+  }
+
+  public String describeKey(int row) {
+    return "key "
+        + keys.get(row)
+        + (csvRecordNumbers == null ? "" : " at CSV line: " + csvRecordNumbers.get(row));
+  }
+
   public Object[] getValues() {
     return values;
   }
@@ -155,9 +166,13 @@ public class InsertStatement extends DataStatement {
     return keys.get(keys.size() - 1);
   }
 
+  public static boolean isWritableKey(long key) {
+    return key >= KEY_MIN_VAL && key < KEY_MAX_VAL;
+  }
+
   public static long offsetKey(long key, long offset) throws StatementExecutionException {
-    if (key == Long.MIN_VALUE) {
-      throw new StatementExecutionException("Missing or reserved insert key.");
+    if (!isWritableKey(key)) {
+      throw new StatementExecutionException("Missing or reserved insert key: " + key);
     }
     long result;
     try {
@@ -165,7 +180,7 @@ public class InsertStatement extends DataStatement {
     } catch (ArithmeticException e) {
       throw new StatementExecutionException("Insert key offset overflow: " + key + " + " + offset);
     }
-    if (result < KEY_MIN_VAL || result >= KEY_MAX_VAL) {
+    if (!isWritableKey(result)) {
       throw new StatementExecutionException("Insert key outside the writable range: " + result);
     }
     return result;
@@ -208,6 +223,9 @@ public class InsertStatement extends DataStatement {
       throws StatementExecutionException {
     Integer[] rows = orderOf(keys);
     keys = reorder(keys, rows);
+    if (csvRecordNumbers != null) {
+      csvRecordNumbers = reorder(csvRecordNumbers, rows);
+    }
     if (rejectDuplicateKeys) {
       for (int i = 1; i < keys.size(); i++) {
         if (keys.get(i).equals(keys.get(i - 1))) {

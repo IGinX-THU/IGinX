@@ -31,6 +31,7 @@ import cn.edu.tsinghua.iginx.sql.SqlLexer;
 import cn.edu.tsinghua.iginx.sql.SqlParser;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.statement.InsertFromCsvStatement;
+import cn.edu.tsinghua.iginx.sql.statement.InsertFromSelectStatement;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
 import cn.edu.tsinghua.iginx.sql.statement.Statement;
 import cn.edu.tsinghua.iginx.thrift.DataType;
@@ -90,10 +91,72 @@ public class InsertKeyMappingTest {
       assertFalse(view.getBitmapView(2).get(0));
       assertTrue(view.getBitmapView(3).get(0));
       assertEquals(40L, view.getValue(3, 0));
+      InsertStatement qualified =
+          (InsertStatement) parse("INSERT INTO dst(KEY, part." + key + ") VALUES (-1,2);");
+      assertEquals(Collections.singletonList("dst.part." + key), qualified.getPaths());
       assertThrows(
-          SQLParserException.class,
-          () -> parse("INSERT INTO dst(KEY, a." + key + ") VALUES (1,2);"));
+          SQLParserException.class, () -> parse("INSERT INTO dst(KEY," + key + ") VALUES (1,2);"));
     }
+  }
+
+  @Test
+  public void signedLiteralKeysKeepExactValuesAndColumnAlignment() {
+    InsertStatement insert =
+        (InsertStatement)
+            parse(
+                "INSERT INTO dst(KEY,part.key) VALUES (0,30),(-1,10),(-2,20),"
+                    + "(9223372036854775806,9223372036854775807),"
+                    + "(-9223372036854775807,-9223372036854775808),(-9007199254740993,1);");
+    assertEquals(
+        Arrays.asList(Long.MIN_VALUE + 1, -9007199254740993L, -2L, -1L, 0L, Long.MAX_VALUE - 1),
+        insert.getKeys());
+    assertArrayEquals(
+        new Object[] {Long.MIN_VALUE, 1L, 20L, 10L, 30L, Long.MAX_VALUE},
+        (Object[]) insert.getValues()[0]);
+    for (String key :
+        Arrays.asList(
+            "-INF",
+            "INF",
+            "-9223372036854775809",
+            "-9223372036854775808",
+            "9223372036854775807",
+            "9223372036854775808")) {
+      assertThrows(
+          key,
+          SQLParserException.class,
+          () -> parse("INSERT INTO dst(KEY,v) VALUES (" + key + ",1);"));
+    }
+  }
+
+  @Test
+  public void signedOffsetsValidateInputsAndOutputsBeforeRouting() throws Exception {
+    String query = "INSERT INTO dst(KEY,v) VALUES (SELECT KEY,v FROM src) TIME_OFFSET = ";
+    assertEquals(-2L, ((InsertFromSelectStatement) parse(query + "-2;")).getKeyOffset());
+    assertThrows(SQLParserException.class, () -> parse(query + "-9223372036854775809;"));
+    String load = "LOAD DATA FROM INFILE 'a.csv' AS CSV INTO dst(KEY,part.key) AT ";
+    InsertFromCsvStatement csvLoad = (InsertFromCsvStatement) parse(load + "-1;");
+    assertEquals(-1L, csvLoad.getKeyBase());
+    assertThrows(SQLParserException.class, () -> parse(load + "9223372036854775808;"));
+    InsertStatement target = csvLoad.getSubInsertStatement();
+    assertEquals(Collections.singletonList("dst.part.key"), target.getPaths());
+    CsvInsertReader reader = new CsvInsertReader(target, null, null);
+    reader.loadBatch(csv("1,30\n-1,20\n0,10"), 0, csvLoad.getKeyBase());
+    assertEquals(Arrays.asList(-2L, -1L, 0L), target.getKeys());
+    assertEquals("key -2 at CSV line: 2", target.describeKey(0));
+    assertEquals("key 0 at CSV line: 1", target.describeKey(2));
+    assertArrayEquals(new Object[] {20}, (Object[]) target.getValues()[0]);
+    StatementExecutionException error =
+        assertThrows(
+            StatementExecutionException.class,
+            () -> reader.loadBatch(csv("2,4\n-9223372036854775807,5"), 3, -1));
+    assertTrue(error.getMessage(), error.getMessage().contains("line: 2"));
+    assertEquals(Arrays.asList(-2L, -1L, 0L), target.getKeys());
+    List<CSVRecord> records = csv("1,30\n-1,20\n0,10\n2,4\n-9223372036854775807,5");
+    String failure =
+        CsvInsertReader.batchFailure(records.subList(3, 5), 3, "InfluxDB cannot store key");
+    assertTrue(failure, failure.contains("CSV batch lines 4-5"));
+    assertTrue(failure, failure.contains("InfluxDB cannot store key"));
+    assertTrue(failure, failure.contains("Previously committed rows: 3"));
   }
 
   @Test
@@ -108,6 +171,9 @@ public class InsertKeyMappingTest {
         () -> parse("LOAD DATA FROM INFILE 'a.csv' AS CSV INTO dst(key,KeY);"));
     assertThrows(
         SQLParserException.class, () -> parse("INSERT INTO dst(KEY,v,`v`) VALUES (1,2,3);"));
+    assertThrows(
+        SQLParserException.class,
+        () -> parse("INSERT INTO dst(KEY,part.key,part.`key`) VALUES (1,2,3);"));
     assertThrows(
         SQLParserException.class, () -> parse("INSERT INTO dst(KEY,v) VALUES (1,2),(2,3,4);"));
     assertThrows(
@@ -200,6 +266,10 @@ public class InsertKeyMappingTest {
         StatementExecutionException.class, () -> insert.sortRows(insert.sortColumns(), true));
     assertThrows(
         StatementExecutionException.class, () -> InsertStatement.offsetKey(Long.MIN_VALUE, 1));
+    assertThrows(
+        StatementExecutionException.class, () -> InsertStatement.offsetKey(Long.MAX_VALUE, -1));
+    assertThrows(
+        StatementExecutionException.class, () -> InsertStatement.offsetKey(Long.MIN_VALUE + 1, -2));
     assertThrows(
         StatementExecutionException.class, () -> InsertStatement.offsetKey(Long.MAX_VALUE - 1, 1));
     assertThrows(

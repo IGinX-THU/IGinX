@@ -26,11 +26,11 @@ import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailureException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.WindowCursor;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
-import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStreamWrapper;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
 import cn.edu.tsinghua.iginx.engine.shared.function.SetMappingFunction;
@@ -41,9 +41,7 @@ import java.util.List;
 
 public class DownsampleLazyStream extends UnaryLazyStream {
 
-  private final RowStreamWrapper wrapper;
-
-  private final Downsample downsample;
+  private final WindowCursor windows;
 
   private final List<FunctionCall> functionCallList;
 
@@ -55,8 +53,7 @@ public class DownsampleLazyStream extends UnaryLazyStream {
 
   public DownsampleLazyStream(Downsample downsample, RowStream stream) {
     super(stream);
-    this.wrapper = new RowStreamWrapper(stream);
-    this.downsample = downsample;
+    this.windows = new WindowCursor(downsample, stream);
     this.functionCallList = downsample.getFunctionCallList();
   }
 
@@ -87,19 +84,8 @@ public class DownsampleLazyStream extends UnaryLazyStream {
       return nextTarget;
     }
     Row row = null;
-    long windowStartKey = 0;
-    long bias = downsample.getKeyRange().getActualBeginKey();
-    long endKey = downsample.getKeyRange().getActualEndKey();
-    long precision = downsample.getPrecision();
-    long slideDistance = downsample.getSlideDistance();
-    // startKey + (n - 1) * slideDistance + precision - 1 >= endKey
-    int n = (int) (Math.ceil((double) (endKey - bias - precision + 1) / slideDistance) + 1);
-    while (row == null && wrapper.hasNext()) {
-      windowStartKey = wrapper.nextTimestamp() - (wrapper.nextTimestamp() - bias) % precision;
-      List<Row> rows = new ArrayList<>();
-      while (wrapper.hasNext() && wrapper.nextTimestamp() < windowStartKey + precision) {
-        rows.add(wrapper.next());
-      }
+    List<Row> rows;
+    while (row == null && (rows = windows.advance()) != null) {
       Table table = new Table(rows.get(0).getHeader(), rows);
 
       List<Row> subRowList = new ArrayList<>();
@@ -119,14 +105,14 @@ public class DownsampleLazyStream extends UnaryLazyStream {
     if (row == null) {
       return null;
     } else {
-      List<Field> fields = row.getHeader().getFields();
+      List<Field> fields = new ArrayList<>(row.getHeader().getFields());
       fields.add(0, new Field(WINDOW_START_COL, DataType.LONG));
       fields.add(1, new Field(WINDOW_END_COL, DataType.LONG));
       Object[] values = new Object[row.getValues().length + 2];
-      values[0] = windowStartKey;
-      values[1] = windowStartKey + precision - 1;
+      values[0] = windows.start();
+      values[1] = windows.end();
       System.arraycopy(row.getValues(), 0, values, 2, row.getValues().length);
-      return new Row(new Header(Field.KEY, fields), windowStartKey, values);
+      return new Row(new Header(Field.KEY, fields), windows.start(), values);
     }
   }
 

@@ -149,11 +149,11 @@ public class KeyDetailStreamTest {
     Scan scan = new Scan(new Source());
     try (RowStream rows =
         open(
-            "SELECT t.`key`,t.KEY,t.*,KeY,t.`key` AS `KEY` FROM a AS t"
-                + " WHERE 2 < (t.KEY) AND (KEY<=4 AND t.`key`=2) WITHOUT TAG",
+            "SELECT t.`key`,KEY,t.*,KeY,t.key AS `KEY` FROM a AS t"
+                + " WHERE 2 < (KEY) AND (KEY<=4 AND t.key=2) WITHOUT TAG",
             scan)) {
       assertNotNull(scan.tags);
-      assertEquals(Collections.singletonList(new KeyRange(3, 5)), scan.ranges);
+      assertEquals(Collections.singletonList(FULL), scan.ranges);
       assertEquals(
           Arrays.asList(VALUE, ROW_KEY, VALUE, VALUE, ROW_KEY, VALUE),
           rows.getHeader().getColumnRoles());
@@ -191,14 +191,36 @@ public class KeyDetailStreamTest {
   }
 
   @Test
+  public void partialNegativeShardCannotHideAnOrdinaryColumn() throws Exception {
+    Source partial = new Source();
+    partial.schema =
+        new Header(Field.KEY, Collections.singletonList(new Field("a.key", DataType.LONG)));
+    Scan scan = new Scan(partial, new Source());
+    try (RowStream rows = open("SELECT KEY,x FROM a WHERE KEY<0", scan)) {
+      assertEquals(Arrays.asList(new KeyRange(KEY_MIN_VAL, 0), FULL), scan.ranges);
+      assertEquals(1, partial.closes);
+      assertEquals(0, partial.probes);
+      assertEquals("a.x", rows.getHeader().getField(0).getName());
+      assertFalse(rows.hasNext());
+    }
+  }
+
+  @Test
   public void onlyPrunesProvenIntegerConjunctsWithoutRoundingOrWrapping() throws Exception {
     checkRange("KEY=9007199254740993", new KeyRange(9007199254740993L, 9007199254740994L));
+    checkRange("KEY=-1", new KeyRange(-1, 0));
+    checkRange("KEY<0", new KeyRange(KEY_MIN_VAL, 0));
+    checkRange("KEY>=-1 AND KEY<1", new KeyRange(-1, 1));
+    checkRange("KEY=-9223372036854775807", new KeyRange(KEY_MIN_VAL, KEY_MIN_VAL + 1));
+    checkRange("KEY=9223372036854775806", new KeyRange(KEY_MAX_VAL - 1, KEY_MAX_VAL));
     checkRange("KEY>-3 AND KEY<9223372036854775807", new KeyRange(-2, KEY_MAX_VAL));
     checkRange("KEY<=9223372036854775807", FULL);
     checkRange("KEY>=1 AND (KEY<3 OR `key`=4)", new KeyRange(1, KEY_MAX_VAL));
     checkRange("KEY=1 OR x=20", FULL);
     checkRange("NOT (KEY>2)", FULL);
     checkRange("`key`=2", FULL);
+    checkRange("a.key=2", FULL);
+    checkRange("a.`key`=2", FULL);
     checkRange("KEY+1=2", FULL);
     checkRange("KEY<2.5", FULL);
   }
@@ -251,12 +273,14 @@ public class KeyDetailStreamTest {
     }
     assertEquals(1, absent.closes);
     // A known schema with no matching rows must still reject a misspelled column.
-    Source known = new Source();
-    assertThrows(
-        SQLParserException.class,
-        () -> open("SELECT KEY,unknown_col FROM a LIMIT 0", new Scan(known)));
-    assertEquals(0, known.probes);
-    assertEquals(1, known.closes);
+    for (String missingColumn : Arrays.asList("unknown_col", "a.KEY", "a.`KEY`")) {
+      Source known = new Source();
+      assertThrows(
+          SQLParserException.class,
+          () -> open("SELECT KEY," + missingColumn + " FROM a LIMIT 0", new Scan(known)));
+      assertEquals(0, known.probes);
+      assertEquals(1, known.closes);
+    }
   }
 
   @Test

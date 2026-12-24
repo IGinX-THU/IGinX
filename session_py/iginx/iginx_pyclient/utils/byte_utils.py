@@ -18,6 +18,7 @@
 # Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #
 
+import operator
 import struct
 
 from .bitmap import Bitmap
@@ -140,7 +141,11 @@ def bitmap_to_bytes(values):
 
 
 def timestamps_to_bytes(values):
-    return row_values_to_bytes(values, [DataType.LONG for i in range(len(values))])
+    # Row keys are never nullable. Do not silently skip a missing key like a sparse value.
+    keys = [operator.index(value) for value in values]
+    if any(not -(2**63) < key < 2**63 - 1 for key in keys):
+        raise ValueError("Row key outside the writable range")
+    return struct.pack(f">{len(keys)}q", *keys)
 
 
 class BytesParser(object):

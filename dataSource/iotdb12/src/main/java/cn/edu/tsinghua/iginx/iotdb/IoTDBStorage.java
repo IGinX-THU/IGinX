@@ -313,16 +313,21 @@ public class IoTDBStorage implements IStorage {
     }
   }
 
+  private static Filter fragmentFilter(DataArea dataArea, Filter predicate) {
+    KeyInterval interval = dataArea.getKeyInterval();
+    List<Filter> terms = new ArrayList<>(3);
+    terms.add(new KeyFilter(Op.GE, interval.getStartKey()));
+    terms.add(new KeyFilter(Op.L, interval.getEndKey()));
+    if (predicate != null) {
+      terms.add(predicate.copy());
+    }
+    return new AndFilter(terms);
+  }
+
   @Override
   public TaskExecuteResult executeProject(Project project, DataArea dataArea) {
-    String storageUnit = dataArea.getStorageUnit();
-    KeyInterval keyInterval = dataArea.getKeyInterval();
-    Filter filter =
-        new AndFilter(
-            Arrays.asList(
-                new KeyFilter(Op.GE, keyInterval.getStartKey()),
-                new KeyFilter(Op.L, keyInterval.getEndKey())));
-    return executeProjectWithFilter(project, filter, storageUnit);
+    return executeProjectWithFilter(
+        project, fragmentFilter(dataArea, null), dataArea.getStorageUnit());
   }
 
   @Override
@@ -333,9 +338,8 @@ public class IoTDBStorage implements IStorage {
   @Override
   public TaskExecuteResult executeProjectWithSelect(
       Project project, Select select, DataArea dataArea) {
-    String storageUnit = dataArea.getStorageUnit();
-    Filter filter = select.getFilter();
-    return executeProjectWithFilter(project, filter, storageUnit);
+    return executeProjectWithFilter(
+        project, fragmentFilter(dataArea, select.getFilter()), dataArea.getStorageUnit());
   }
 
   private boolean isContainWildcard(List<String> paths) {
@@ -377,7 +381,18 @@ public class IoTDBStorage implements IStorage {
           new ClearEmptyRowStreamWrapper(
               new IoTDBQueryRowStream(
                   sessionPool.executeQueryStatement(statement), true, project, filter));
-      return new TaskExecuteResult(rowStream);
+      // Empty historical fragments must not hold a session until all JOIN inputs are open.
+      // The wrapper caches the first visible row, so nonempty inputs remain streaming.
+      boolean handedOff = false;
+      try {
+        if (!rowStream.hasNext()) {
+          return new TaskExecuteResult(new EmptyRowStream(rowStream.getHeader()));
+        }
+        handedOff = true;
+        return new TaskExecuteResult(rowStream);
+      } finally {
+        if (!handedOff) rowStream.close();
+      }
     } catch (IoTDBConnectionException | StatementExecutionException | PhysicalException e) {
       return new TaskExecuteResult(
           new IoTDBTaskExecuteFailureException("execute project task in iotdb12 failure", e));
@@ -386,19 +401,13 @@ public class IoTDBStorage implements IStorage {
 
   @Override
   public TaskExecuteResult executeProjectDummy(Project project, DataArea dataArea) {
-    KeyInterval keyInterval = dataArea.getKeyInterval();
-    Filter filter =
-        new AndFilter(
-            Arrays.asList(
-                new KeyFilter(Op.GE, keyInterval.getStartKey()),
-                new KeyFilter(Op.L, keyInterval.getEndKey())));
-    return executeProjectDummyWithFilter(project, filter);
+    return executeProjectDummyWithFilter(project, fragmentFilter(dataArea, null));
   }
 
   @Override
   public TaskExecuteResult executeProjectDummyWithSelect(
       Project project, Select select, DataArea dataArea) {
-    return executeProjectDummyWithFilter(project, select.getFilter());
+    return executeProjectDummyWithFilter(project, fragmentFilter(dataArea, select.getFilter()));
   }
 
   @Override
@@ -811,7 +820,7 @@ public class IoTDBStorage implements IStorage {
   @Override
   public TaskExecuteResult executeDelete(Delete delete, DataArea dataArea) {
     String storageUnit = dataArea.getStorageUnit();
-    if (delete.getKeyRanges() == null || delete.getKeyRanges().size() == 0) { // 没有传任何 time range
+    if (delete.isDropColumns()) {
       List<String> paths = delete.getPatterns();
       if (paths.size() == 1 && paths.get(0).equals("*") && delete.getTagFilter() == null) {
         try {

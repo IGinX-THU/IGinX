@@ -105,10 +105,10 @@ public class Record {
 
     private final List<Map<String, String>> tagsList;
     private long key;
+    private boolean keySet;
     private String measurement;
 
     private Builder() {
-      this.key = -1;
       this.measurement = null;
       this.fields = new ArrayList<>();
       this.values = new ArrayList<>();
@@ -119,12 +119,12 @@ public class Record {
 
     public Record.Builder key(long key) {
       this.key = key;
+      this.keySet = true;
       return this;
     }
 
     public Record.Builder now() {
-      this.key = System.currentTimeMillis();
-      return this;
+      return key(System.currentTimeMillis());
     }
 
     public Record.Builder measurement(String measurement) {
@@ -260,9 +260,10 @@ public class Record {
     }
 
     public Record build() {
-      if (key < 0) {
-        key = System.currentTimeMillis();
+      if (!keySet) {
+        now();
       }
+      Arguments.checkRowKey(key);
       List<String> measurements = fields;
       if (measurement != null) {
         measurements = fields.stream().map(e -> measurement + "." + e).collect(Collectors.toList());

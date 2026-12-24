@@ -19,6 +19,11 @@
  */
 package cn.edu.tsinghua.iginx.redis.tools;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
+
+import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
+import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
@@ -26,7 +31,6 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.KeyFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.OrFilter;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
@@ -36,7 +40,7 @@ public class FilterUtils {
 
   private static final List<Pair<Long, Long>> EMPTY_RANGES = new ArrayList<>();
 
-  private static final Pair<Long, Long> FULL_RANGE = new Pair<>(Long.MIN_VALUE, Long.MAX_VALUE);
+  private static final Pair<Long, Long> FULL_RANGE = new Pair<>(KEY_MIN_VAL, KEY_MAX_VAL - 1);
 
   private static final List<Pair<Long, Long>> FULL_RANGES = Collections.singletonList(FULL_RANGE);
 
@@ -67,44 +71,11 @@ public class FilterUtils {
   }
 
   private static List<Pair<Long, Long>> analyzeKeyRanges(KeyFilter filter) {
-    long value = filter.getValue();
-    switch (filter.getOp()) {
-      case GE:
-      case GE_AND:
-        return Collections.singletonList(new Pair<>(value, Long.MAX_VALUE));
-      case G:
-      case G_AND:
-        if (value == Long.MAX_VALUE) {
-          return EMPTY_RANGES;
-        } else {
-          return Collections.singletonList(new Pair<>(value + 1, Long.MAX_VALUE));
-        }
-      case LE:
-      case LE_AND:
-        return Collections.singletonList(new Pair<>(Long.MIN_VALUE, value));
-      case L:
-      case L_AND:
-        if (value == Long.MIN_VALUE) {
-          return EMPTY_RANGES;
-        } else {
-          return Collections.singletonList(new Pair<>(Long.MIN_VALUE, value - 1));
-        }
-      case E:
-      case E_AND:
-        return Collections.singletonList(new Pair<>(value, value));
-      case NE:
-      case NE_AND:
-        if (value == Long.MIN_VALUE) {
-          return Collections.singletonList(new Pair<>(value + 1, Long.MAX_VALUE));
-        } else if (value == Long.MAX_VALUE) {
-          return Collections.singletonList(new Pair<>(Long.MIN_VALUE, value - 1));
-        } else {
-          return Arrays.asList(
-              new Pair<>(Long.MIN_VALUE, value - 1), new Pair<>(value, Long.MAX_VALUE));
-        }
-      default:
-        return FULL_RANGES;
+    List<Pair<Long, Long>> result = new ArrayList<>();
+    for (KeyRange range : DeleteKeyRanges.fromFilter(filter).matches()) {
+      result.add(new Pair<>(range.getActualBeginKey(), range.getActualEndKey()));
     }
+    return result;
   }
 
   private static List<Pair<Long, Long>> analyzeKeyRanges(BoolFilter filter) {

@@ -22,12 +22,18 @@ package cn.edu.tsinghua.iginx.relational;
 import static cn.edu.tsinghua.iginx.relational.tools.Constants.KEY_NAME;
 import static org.junit.Assert.*;
 
+import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
+import cn.edu.tsinghua.iginx.engine.physical.storage.domain.DataArea;
+import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.KeyFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.OrFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
+import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.relational.meta.JDBCMeta;
 import cn.edu.tsinghua.iginx.relational.query.entity.RelationQueryRowStream;
@@ -47,6 +53,18 @@ import javax.sql.rowset.RowSetProvider;
 import org.junit.Test;
 
 public class RelationalKeyLayoutTest {
+  @Test
+  public void selectRestrictsBothAlternativesToThePhysicalFragment() {
+    Filter predicate = new OrFilter(Arrays.asList(new KeyFilter(Op.E, -1), new KeyFilter(Op.E, 0)));
+    for (long start : new long[] {-1, 0}) {
+      DataArea area = new DataArea("unit1", new KeyInterval(start, start + 1));
+      Filter bounded = RelationalStorage.fragmentFilter(area, predicate);
+      assertEquals(
+          Collections.singletonList(new KeyRange(start, start + 1)),
+          DeleteKeyRanges.fromFilter(bounded).matches());
+    }
+  }
+
   @Test
   public void historicalTableExpandsBothOperandsWithoutFoldingKeyNames() {
     List<List<String>> columns = Collections.singletonList(Arrays.asList("t.key", "t.KEY", "t.v"));

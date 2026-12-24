@@ -86,6 +86,23 @@ public class RowUtils {
         : new Row(targetHeader, values);
   }
 
+  /** Different fragment intervals can contribute complementary columns at the same key. */
+  public static Row mergePathUnionRows(Row left, Row right, Header target)
+      throws PhysicalException {
+    Object[] values = new Object[target.getFieldSize()];
+    writeFragment(values, left, target);
+    for (int i = 0; i < right.getHeader().getFieldSize(); i++) {
+      if (right.getValue(i) == null) continue;
+      int index = target.matchingIndex(right.getHeader(), i);
+      if (index < 0 || values[index] != null) {
+        throw new PhysicalException(
+            "Ambiguous fragment value for " + right.getName(i) + " at key " + right.getKey());
+      }
+      values[index] = right.getValue(i);
+    }
+    return new Row(target, left.getKey(), values);
+  }
+
   public static void writeFragment(Object[] values, Row row, Header targetHeader) {
     Header source = row.getHeader();
     for (int i = 0; i < source.getFieldSize(); i++) {
@@ -576,43 +593,13 @@ public class RowUtils {
     return true;
   }
 
-  public static TreeMap<Long, List<Row>> computeDownsampleGroup(
-      Downsample downsample, Table table) {
-    List<Row> rows = table.getRows();
-    long bias = downsample.getKeyRange().getActualBeginKey();
-    long endKey = downsample.getKeyRange().getActualEndKey();
-    if (downsample.notSetInterval()) {
-      if (table.getRowSize() <= 0) {
-        return new TreeMap<>();
-      }
-      bias = table.getRow(0).getKey();
-      endKey = table.getRow(table.getRowSize() - 1).getKey();
-    }
-    long precision = downsample.getPrecision();
-    long slideDistance = downsample.getSlideDistance();
-    // startKey + (n - 1) * slideDistance + precision - 1 >= endKey
-    long n = (int) (Math.ceil((double) (endKey - bias - precision + 1) / slideDistance) + 1);
-
+  public static TreeMap<Long, List<Row>> computeDownsampleGroup(Downsample downsample, Table table)
+      throws PhysicalException {
+    WindowCursor windows = new WindowCursor(downsample, table);
     TreeMap<Long, List<Row>> groups = new TreeMap<>();
-    if (precision == slideDistance) {
-      for (Row row : rows) {
-        long timestamp = row.getKey() - (row.getKey() - bias) % precision;
-        groups.compute(timestamp, (k, v) -> v == null ? new ArrayList<>() : v).add(row);
-      }
-    } else {
-      HashMap<Long, Long> timestamps = new HashMap<>();
-      for (long i = 0; i < n; i++) {
-        timestamps.put(i, bias + i * slideDistance);
-      }
-      for (Row row : rows) {
-        long rowTimestamp = row.getKey();
-        for (long i = 0; i < n; i++) {
-          if (rowTimestamp - timestamps.get(i) >= 0
-              && rowTimestamp - timestamps.get(i) < precision) {
-            groups.compute(timestamps.get(i), (k, v) -> v == null ? new ArrayList<>() : v).add(row);
-          }
-        }
-      }
+    List<Row> window;
+    while ((window = windows.advance()) != null) {
+      groups.put(windows.start(), window);
     }
     return groups;
   }

@@ -19,6 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.policy.naive;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
+
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.metadata.IMetaManager;
@@ -32,7 +34,6 @@ import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
 import cn.edu.tsinghua.iginx.sql.statement.StatementType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.*;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.slf4j.Logger;
@@ -48,6 +49,7 @@ public class NaivePolicy extends AbstractPolicy implements IPolicy {
 
   @Override
   public void notify(DataStatement statement) {
+    super.notify(statement);
     List<String> pathList = Utils.getPathListFromStatement(statement);
     if (pathList != null && !pathList.isEmpty()) {
       sampler.updatePrefix(
@@ -86,7 +88,7 @@ public class NaivePolicy extends AbstractPolicy implements IPolicy {
     List<String> paths = Utils.getNonWildCardPaths(Utils.getPathListFromStatement(statement));
     KeyInterval keyInterval = Utils.getKeyIntervalFromDataStatement(statement);
 
-    if (config.getClients().indexOf(",") > 0) {
+    if (config.getClients().indexOf(",") > 0 && config.getInstancesNumPerClient() > 0) {
       Pair<Map<ColumnsInterval, List<FragmentMeta>>, List<StorageUnitMeta>> pair =
           generateInitialFragmentsAndStorageUnitsByClients(paths, keyInterval);
       return new Pair<>(
@@ -110,14 +112,17 @@ public class NaivePolicy extends AbstractPolicy implements IPolicy {
     Pair<FragmentMeta, StorageUnitMeta> pair;
     int index = 0;
 
-    // [0, startKey) & (-∞, +∞)
+    // A workload starting at the former lower bound already spans all original shards.
+    // Extend those shards downwards instead of adding an empty unit ahead of every column.
+    long startKey = keyInterval.getStartKey() == 0 ? KEY_MIN_VAL : keyInterval.getStartKey();
+    // [KEY_MIN_VAL, startKey) & (-∞, +∞)
     // 一般情况下该范围内几乎无数据，因此作为一个分片处理
     // TODO 考虑大规模插入历史数据的情况
-    if (keyInterval.getStartKey() != 0) {
+    if (startKey > KEY_MIN_VAL) {
       storageEngineIdList = generateStorageEngineIdList(index++, replicaNum);
       pair =
           generateFragmentAndStorageUnitByColumnsIntervalAndKeyInterval(
-              null, null, 0, keyInterval.getStartKey(), storageEngineIdList);
+              null, null, KEY_MIN_VAL, startKey, storageEngineIdList);
       fragmentList.add(pair.k);
       storageUnitList.add(pair.v);
     }
@@ -128,7 +133,7 @@ public class NaivePolicy extends AbstractPolicy implements IPolicy {
       storageEngineIdList = generateStorageEngineIdList(index++, replicaNum);
       pair =
           generateFragmentAndStorageUnitByColumnsIntervalAndKeyInterval(
-              null, null, keyInterval.getStartKey(), Long.MAX_VALUE, storageEngineIdList);
+              null, null, startKey, Long.MAX_VALUE, storageEngineIdList);
       fragmentList.add(pair.k);
       storageUnitList.add(pair.v);
       return new Pair<>(fragmentList, storageUnitList);
@@ -142,7 +147,7 @@ public class NaivePolicy extends AbstractPolicy implements IPolicy {
           generateFragmentAndStorageUnitByColumnsIntervalAndKeyInterval(
               paths.get(i * (paths.size() - 1) / splitNum),
               paths.get((i + 1) * (paths.size() - 1) / splitNum),
-              keyInterval.getStartKey(),
+              startKey,
               Long.MAX_VALUE,
               storageEngineIdList);
       fragmentList.add(pair.k);
@@ -153,11 +158,7 @@ public class NaivePolicy extends AbstractPolicy implements IPolicy {
     storageEngineIdList = generateStorageEngineIdList(index++, replicaNum);
     pair =
         generateFragmentAndStorageUnitByColumnsIntervalAndKeyInterval(
-            paths.get(paths.size() - 1),
-            null,
-            keyInterval.getStartKey(),
-            Long.MAX_VALUE,
-            storageEngineIdList);
+            paths.get(paths.size() - 1), null, startKey, Long.MAX_VALUE, storageEngineIdList);
     fragmentList.add(pair.k);
     storageUnitList.add(pair.v);
 
@@ -165,7 +166,7 @@ public class NaivePolicy extends AbstractPolicy implements IPolicy {
     storageEngineIdList = generateStorageEngineIdList(index, replicaNum);
     pair =
         generateFragmentAndStorageUnitByColumnsIntervalAndKeyInterval(
-            null, paths.get(0), keyInterval.getStartKey(), Long.MAX_VALUE, storageEngineIdList);
+            null, paths.get(0), startKey, Long.MAX_VALUE, storageEngineIdList);
     fragmentList.add(pair.k);
     storageUnitList.add(pair.v);
 
@@ -217,7 +218,8 @@ public class NaivePolicy extends AbstractPolicy implements IPolicy {
               false));
     }
     storageUnitList.add(storageUnit);
-    fragmentMetaList.add(new FragmentMeta(null, prefixes[1], 0, Long.MAX_VALUE, masterId));
+    fragmentMetaList.add(
+        new FragmentMeta(null, prefixes[1], KEY_MIN_VAL, Long.MAX_VALUE, masterId));
     fragmentMap.put(new ColumnsInterval(null, prefixes[1]), fragmentMetaList);
 
     for (int i = 1; i < clients.length * instancesNumPerClient - 1; i++) {
@@ -256,7 +258,7 @@ public class NaivePolicy extends AbstractPolicy implements IPolicy {
       }
       storageUnitList.add(storageUnit);
       fragmentMetaList.add(
-          new FragmentMeta(prefixes[i], prefixes[i + 1], 0, Long.MAX_VALUE, masterId));
+          new FragmentMeta(prefixes[i], prefixes[i + 1], KEY_MIN_VAL, Long.MAX_VALUE, masterId));
       fragmentMap.put(new ColumnsInterval(prefixes[i], prefixes[i + 1]), fragmentMetaList);
     }
 
@@ -279,7 +281,7 @@ public class NaivePolicy extends AbstractPolicy implements IPolicy {
         new FragmentMeta(
             prefixes[clients.length * instancesNumPerClient - 1],
             null,
-            0,
+            KEY_MIN_VAL,
             Long.MAX_VALUE,
             masterId));
     fragmentMap.put(
@@ -343,10 +345,10 @@ public class NaivePolicy extends AbstractPolicy implements IPolicy {
       DataStatement statement) {
     long startKey;
     if (statement.getType() == StatementType.INSERT) {
-      startKey =
-          ((InsertStatement) statement).getEndKey()
-              + TimeUnit.SECONDS.toMillis(config.getDisorderMargin()) * 2
-              + 1;
+      startKey = nextSplitKey((InsertStatement) statement, config.getDisorderMargin());
+      if (startKey == Long.MAX_VALUE) {
+        return new Pair<>(Collections.emptyList(), Collections.emptyList());
+      }
     } else {
       throw new IllegalArgumentException(
           "function generateFragmentsAndStorageUnits only use insert statement for now.");

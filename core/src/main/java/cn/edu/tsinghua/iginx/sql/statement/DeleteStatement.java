@@ -19,6 +19,9 @@
  */
 package cn.edu.tsinghua.iginx.sql.statement;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
+
 import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Delete.State;
@@ -81,27 +84,12 @@ public class DeleteStatement extends DataStatement {
 
   public void setKeyRanges(List<KeyRange> keyRanges) {
     reset();
-    setNormalizedKeyRanges(DeleteKeyRanges.normalizePredicate(keyRanges));
+    setNormalizedKeyRanges(DeleteKeyRanges.normalize(keyRanges));
   }
 
-  /**
-   * A valid static range entirely below zero (e.g. KEY < 0) is a successful no-op. Contradictions
-   * and UNKNOWN predicates still fail, as do unresolved or empty reads.
-   */
   public void setStaticPredicate(List<KeyRange> matches) {
     setKeyRanges(matches);
-    if (state == State.EMPTY
-        && !matches.isEmpty()
-        && !paths.isEmpty()
-        && matches.stream().allMatch(r -> r.getBeginKey() < r.getEndKey() && r.getEndKey() <= 0)) {
-      state = State.OUTSIDE_DOMAIN;
-      return;
-    }
     requireExecutable();
-  }
-
-  public boolean isOutsideDomain() {
-    return state == State.OUTSIDE_DOMAIN;
   }
 
   private void setNormalizedKeyRanges(List<KeyRange> normalized) {
@@ -150,15 +138,13 @@ public class DeleteStatement extends DataStatement {
     state = State.EMPTY;
   }
 
-  /**
-   * DELETE FROM without WHERE retains its historical nonnegative domain and never drops columns.
-   */
+  /** DELETE FROM without WHERE covers the whole signed domain but never drops columns. */
   public void setDeleteAllData() {
     if (state != State.EMPTY) {
       throw new IllegalStateException(
           "Cannot replace a DELETE predicate with an unrestricted delete.");
     }
-    keyRanges = Collections.singletonList(new KeyRange(0, Long.MAX_VALUE));
+    keyRanges = Collections.singletonList(new KeyRange(KEY_MIN_VAL, KEY_MAX_VAL));
     state = State.DELETE_ALL_DATA;
   }
 

@@ -33,7 +33,7 @@ final class KeyNames {
 
   static boolean isKey(PathContext path) {
     List<NodeNameContext> nodes = path.nodeName();
-    return nodes.get(nodes.size() - 1).getStart().getType() == SqlParser.KEY;
+    return nodes.size() == 1 && nodes.get(0).getStart().getType() == SqlParser.KEY;
   }
 
   static String identifier(IdentifierContext ctx) {
@@ -67,10 +67,7 @@ final class KeyNames {
   static String argument(KeyPlan.Slot slot) {
     if (slot.key()) return "KEY";
     String name = slot.field.getName();
-    int start = name.lastIndexOf('.') + 1;
-    String node = name.substring(start);
-    if (!node.equalsIgnoreCase("key")) return name;
-    return name.substring(0, start)
-        + (slot.role == cn.edu.tsinghua.iginx.thrift.ColumnRole.VALUE ? "`" + node + "`" : "KEY");
+    if (!name.equalsIgnoreCase("key")) return name;
+    return slot.role == cn.edu.tsinghua.iginx.thrift.ColumnRole.VALUE ? "`" + name + "`" : "KEY";
   }
 }
