@@ -2963,6 +2963,29 @@ public class SQLSessionIT {
             + "+-----------+------+\n"
             + "Total line number = 2\n";
     executor.executeAndCompare(query, expected);
+
+    // HAVING中的聚合函数没有出现在SELECT中
+    query = "select b, max(c) from test group by b having avg(a) > 2;";
+    expected =
+        "ResultSets:\n"
+            + "+------+-----------+\n"
+            + "|test.b|max(test.c)|\n"
+            + "+------+-----------+\n"
+            + "|     2|        5.1|\n"
+            + "+------+-----------+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(query, expected);
+
+    query = "select b, max(c) from test group by b having ratio(sum(a), count(a)) < 2;";
+    expected =
+        "ResultSets:\n"
+            + "+------+-----------+\n"
+            + "|test.b|max(test.c)|\n"
+            + "+------+-----------+\n"
+            + "|     3|        2.1|\n"
+            + "+------+-----------+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(query, expected);
   }
 
   @Test

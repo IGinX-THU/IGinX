@@ -19,16 +19,12 @@
  */
 package cn.edu.tsinghua.iginx.sql.statement.select.subclause;
 
-import cn.edu.tsinghua.iginx.engine.shared.expr.BinaryExpression;
-import cn.edu.tsinghua.iginx.engine.shared.expr.BracketExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.FuncExpression;
-import cn.edu.tsinghua.iginx.engine.shared.expr.MultipleExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.SequenceExpression;
-import cn.edu.tsinghua.iginx.engine.shared.expr.UnaryExpression;
-import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
 import cn.edu.tsinghua.iginx.engine.shared.function.MappingType;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.SubQueryFromPart;
+import cn.edu.tsinghua.iginx.sql.utils.ExpressionUtils;
 import java.util.*;
 
 public class SelectClause {
@@ -93,53 +89,7 @@ public class SelectClause {
   public List<FuncExpression> getTargetTypeFuncExprList(MappingType mappingType) {
     List<FuncExpression> ret = new ArrayList<>();
     for (Expression expression : expressions) {
-      ret.addAll(getTargetTypeFuncExprList(mappingType, expression));
-    }
-    return ret;
-  }
-
-  private List<FuncExpression> getTargetTypeFuncExprList(MappingType mappingType, Expression expr) {
-    List<FuncExpression> ret = new ArrayList<>();
-    switch (expr.getType()) {
-      case Unary:
-        UnaryExpression unaryExpr = (UnaryExpression) expr;
-        ret.addAll(getTargetTypeFuncExprList(mappingType, unaryExpr.getExpression()));
-        break;
-      case Bracket:
-        BracketExpression bracketExpr = (BracketExpression) expr;
-        ret.addAll(getTargetTypeFuncExprList(mappingType, bracketExpr.getExpression()));
-        break;
-      case Binary:
-        BinaryExpression binaryExpr = (BinaryExpression) expr;
-        ret.addAll(getTargetTypeFuncExprList(mappingType, binaryExpr.getLeftExpression()));
-        ret.addAll(getTargetTypeFuncExprList(mappingType, binaryExpr.getRightExpression()));
-        break;
-      case Multiple:
-        MultipleExpression multipleExpr = (MultipleExpression) expr;
-        for (Expression child : multipleExpr.getChildren()) {
-          ret.addAll(getTargetTypeFuncExprList(mappingType, child));
-        }
-        break;
-      case Function:
-        FuncExpression funcExpr = (FuncExpression) expr;
-        String funcName = funcExpr.getFuncName();
-        if (FunctionUtils.getFunctionMappingType(funcName) == mappingType) {
-          ret.add(funcExpr);
-        } else {
-          for (Expression expression : funcExpr.getExpressions()) {
-            ret.addAll(getTargetTypeFuncExprList(mappingType, expression));
-          }
-        }
-        break;
-      case Base:
-      case Constant:
-      case Key:
-      case Sequence:
-      case FromValue:
-      case CaseWhen:
-        break;
-      default:
-        throw new IllegalArgumentException(String.format("Unknown expr type: %s", expr.getType()));
+      ret.addAll(ExpressionUtils.getFuncExpressionList(expression, mappingType));
     }
     return ret;
   }

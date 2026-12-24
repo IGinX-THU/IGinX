@@ -1334,6 +1334,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
           parseOrExpression(ctx.havingClause().orExpression(), selectStatement, Pos.HavingClause);
       selectStatement.setHavingFilter(filterData.getFilter());
       filterData.getPathList().forEach(selectStatement::addHavingPath);
+      filterData.getExpressionList().forEach(selectStatement::addHavingExpression);
       filterData.getSubQueryFromPartList().forEach(selectStatement::addHavingSubQueryPart);
     }
   }
@@ -1752,12 +1753,12 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
     // deal with having filter with functions like having avg(a) > 3.
     // we need a instead of avg(a) to combine fragments' raw data.
+    FuncExpression funcExpression = null;
     if (ctx.functionName() != null) {
-      String funcName = ctx.functionName().getText();
-      if (FunctionUtils.isSysFunc(funcName)) {
-        funcName = funcName.toLowerCase();
-      }
-      path = funcName + "(" + path + ")";
+      funcExpression =
+          new FuncExpression(
+              ctx.functionName().getText(), Collections.singletonList(new BaseExpression(path)));
+      path = funcExpression.getColumnName();
     }
 
     for (ConstantContext constantContext : ctx.array().constant()) {
@@ -1768,7 +1769,14 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     FilterData filterData =
         new FilterData(
             new InFilter(path, InFilter.InOp.str2Op(inOperatorContext.getText()), values));
-    filterData.addPaths(getPathsFromPredicate(ctx, statement));
+    filterData.addPaths(
+        funcExpression == null
+            ? getPathsFromPredicate(ctx, statement)
+            : getPathsFromExpression(funcExpression, statement));
+    // InFilter可以用通配符匹配SELECT子句中函数的多个结果列，这时不需要另外计算
+    if (funcExpression != null && !path.contains("*")) {
+      filterData.addExpression(funcExpression);
+    }
     return filterData;
   }
 
@@ -1792,6 +1800,8 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     FilterData filterData = new FilterData(new ExprFilter(expressionA, op, expressionB));
     filterData.addPaths(getPathsFromExpression(expressionA, statement));
     filterData.addPaths(getPathsFromExpression(expressionB, statement));
+    filterData.addExpression(expressionA);
+    filterData.addExpression(expressionB);
     return filterData;
   }
 
@@ -1920,6 +1930,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
               : new ExprFilter(expr, Op.E, new BaseExpression(subQueryPath));
       subStatement.addFreeVariable(expr.getColumnName());
       filterData.addPaths(getPathsFromExpression(expr, statement));
+      filterData.addExpression(expr);
     }
 
     boolean isAntiJoin = ctx.inOperator().OPERATOR_NOT_IN() != null;
@@ -1973,6 +1984,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
               : new ExprFilter(expr, op, new BaseExpression(subQueryPath));
       subStatement.addFreeVariable(expr.getColumnName());
       filterData.addPaths(getPathsFromExpression(expr, statement));
+      filterData.addExpression(expr);
     }
 
     boolean isAntiJoin = ctx.quantifier().all() != null;
@@ -2024,6 +2036,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
         filterData.setFilter(new ExprFilter(expr, op, new BaseExpression(subQueryPath)));
       }
       filterData.addPaths(getPathsFromExpression(expr, statement));
+      filterData.addExpression(expr);
     }
 
     return filterData;
@@ -2290,8 +2303,11 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     List<BaseExpression> baseExpressions =
         ExpressionUtils.getBaseExpressionList(Collections.singletonList(expr), false);
     for (BaseExpression baseExpression : baseExpressions) {
-      String path = baseExpression.getPathName();
-      paths.addAll(transformPath(path, statement));
+      // 解析表达式时已经补全了前缀，这里不能再次添加
+      String originPath = statement.getOriginPath(baseExpression.getPathName());
+      if (originPath != null) {
+        paths.add(originPath);
+      }
     }
     return paths;
   }
@@ -2315,21 +2331,26 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
     private final List<SubQueryFromPart> subQueryFromPartList;
 
+    private final List<Expression> expressionList;
+
     public FilterData() {
       this.filter = null;
       this.pathList = new ArrayList<>();
       this.subQueryFromPartList = new ArrayList<>();
+      this.expressionList = new ArrayList<>();
     }
 
     public FilterData(Filter filter) {
       this.filter = filter;
       this.pathList = new ArrayList<>();
       this.subQueryFromPartList = new ArrayList<>();
+      this.expressionList = new ArrayList<>();
     }
 
     public FilterData(List<FilterData> filterDataList, FilterType filterType) {
       this.pathList = new ArrayList<>();
       this.subQueryFromPartList = new ArrayList<>();
+      this.expressionList = new ArrayList<>();
       addAll(filterDataList, filterType);
     }
 
@@ -2339,6 +2360,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       for (FilterData filterData : filterDataList) {
         this.pathList.addAll(filterData.getPathList());
         this.subQueryFromPartList.addAll(filterData.getSubQueryFromPartList());
+        this.expressionList.addAll(filterData.getExpressionList());
       }
 
       if (filterType == FilterType.And) {
@@ -2366,6 +2388,10 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       this.subQueryFromPartList.add(subQueryFromPart);
     }
 
+    public void addExpression(Expression expression) {
+      this.expressionList.add(expression);
+    }
+
     public Filter getFilter() {
       return filter;
     }
@@ -2376,6 +2402,10 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
     public List<SubQueryFromPart> getSubQueryFromPartList() {
       return subQueryFromPartList;
+    }
+
+    public List<Expression> getExpressionList() {
+      return expressionList;
     }
   }
 
