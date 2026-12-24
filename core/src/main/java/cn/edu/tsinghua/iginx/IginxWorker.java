@@ -46,6 +46,7 @@ import cn.edu.tsinghua.iginx.exception.StatusCode;
 import cn.edu.tsinghua.iginx.metadata.DefaultMetaManager;
 import cn.edu.tsinghua.iginx.metadata.IMetaManager;
 import cn.edu.tsinghua.iginx.metadata.entity.*;
+import cn.edu.tsinghua.iginx.metadata.utils.MetaStorageInfoUtils;
 import cn.edu.tsinghua.iginx.resource.QueryResourceManager;
 import cn.edu.tsinghua.iginx.security.SecurityConfig;
 import cn.edu.tsinghua.iginx.thrift.*;
@@ -859,9 +860,7 @@ public class IginxWorker implements IService.Iface {
       StorageEngineInfo info =
           new StorageEngineInfo(
               storageEngineMeta.getId(),
-              storageEngineMeta.getIp().equals("host.docker.internal")
-                  ? System.getenv("ip")
-                  : storageEngineMeta.getIp(),
+              toShownHost(storageEngineMeta.getIp()),
               storageEngineMeta.getPort(),
               storageEngineMeta.getStorageEngine(),
               connectable);
@@ -881,35 +880,11 @@ public class IginxWorker implements IService.Iface {
 
     switch (config.getMetaStorage()) {
       case Constants.ETCD_META:
-        metaStorageInfos = new ArrayList<>();
-        String[] endPoints = config.getEtcdEndpoints().split(",");
-        for (String endPoint : endPoints) {
-          if (endPoint.startsWith("http://")) {
-            endPoint = endPoint.substring(7);
-          } else if (endPoint.startsWith("https://")) {
-            endPoint = endPoint.substring(8);
-          }
-          String[] ipAndPort = endPoint.split(":", 2);
-          MetaStorageInfo metaStorageInfo =
-              new MetaStorageInfo(
-                  ipAndPort[0].equals("host.docker.internal") ? System.getenv("ip") : ipAndPort[0],
-                  Integer.parseInt(ipAndPort[1]),
-                  Constants.ETCD_META);
-          metaStorageInfos.add(metaStorageInfo);
-        }
+        metaStorageInfos = MetaStorageInfoUtils.fromEtcdEndpoints(config.getEtcdEndpoints());
         break;
       case Constants.ZOOKEEPER_META:
-        metaStorageInfos = new ArrayList<>();
-        String[] zookeepers = config.getZookeeperConnectionString().split(",");
-        for (String zookeeper : zookeepers) {
-          String[] ipAndPort = zookeeper.split(":", 2);
-          MetaStorageInfo metaStorageInfo =
-              new MetaStorageInfo(
-                  ipAndPort[0].equals("host.docker.internal") ? System.getenv("ip") : ipAndPort[0],
-                  Integer.parseInt(ipAndPort[1]),
-                  Constants.ZOOKEEPER_META);
-          metaStorageInfos.add(metaStorageInfo);
-        }
+        metaStorageInfos =
+            MetaStorageInfoUtils.fromZooKeeperConnectString(config.getZookeeperConnectionString());
         break;
       default:
         LOGGER.error("unexpected meta storage: {}", config.getMetaStorage());
