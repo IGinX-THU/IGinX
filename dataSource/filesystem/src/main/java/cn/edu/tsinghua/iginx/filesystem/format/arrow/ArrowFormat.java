@@ -40,6 +40,14 @@ public final class ArrowFormat implements FileFormat {
   }
 
   @Override
+  public void validate(Config config) throws IOException {
+    FileFormat.checkOptions(config, "nested", "keyColumn");
+    FileFormat.checkNested(config);
+    if (config.hasPath("keyColumn") && config.getString("keyColumn").trim().isEmpty())
+      throw new IOException("keyColumn must not be blank");
+  }
+
+  @Override
   public Reader newReader(String prefix, Path path, Config config) throws IOException {
     return new ArrowFormatReader(prefix, path, config);
   }

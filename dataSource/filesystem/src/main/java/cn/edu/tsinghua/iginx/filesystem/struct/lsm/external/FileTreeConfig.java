@@ -22,8 +22,11 @@ package cn.edu.tsinghua.iginx.filesystem.struct.lsm.external;
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.ESCAPED_DOT;
 
 import cn.edu.tsinghua.iginx.filesystem.common.AbstractConfig;
+import cn.edu.tsinghua.iginx.filesystem.format.FileFormat;
+import cn.edu.tsinghua.iginx.filesystem.format.FileFormatManager;
 import com.typesafe.config.*;
 import com.typesafe.config.Optional;
+import java.io.IOException;
 import java.util.*;
 import lombok.*;
 import lombok.experimental.FieldNameConstants;
@@ -59,29 +62,36 @@ public class FileTreeConfig extends AbstractConfig {
           new InvalidFieldValidationProblem(
               Fields.boundary_level, "boundary_level must be 0 or 1"));
     }
+    for (Map.Entry<String, Config> entry : formats.entrySet()) {
+      String name = entry.getKey();
+      FileFormat format = FileFormatManager.getInstance().getByName(name);
+      if (format == null) {
+        problems.add(new ValidationProblem(Fields.formats + "." + name, "unknown format"));
+        continue;
+      }
+      try {
+        format.validate(entry.getValue());
+      } catch (IOException | RuntimeException ex) {
+        problems.add(new ValidationProblem(Fields.formats + "." + name, ex.toString()));
+      }
+    }
     return problems;
   }
 
-  @SuppressWarnings("unchecked")
   public static FileTreeConfig of(Config config) {
     Config withoutFormats = config.withoutPath(Fields.formats);
     FileTreeConfig fileTreeConfig = of(withoutFormats, FileTreeConfig.class);
-
-    if (config.hasPath(Fields.formats)) {
-      ConfigValue value = config.getValue(Fields.formats);
-      if (value.valueType() == ConfigValueType.OBJECT) {
-        Map<String, Object> formatsRawConfig = (Map<String, Object>) value.unwrapped();
-        Map<String, Config> formats = new HashMap<>();
-        for (Map.Entry<String, Object> entry : formatsRawConfig.entrySet()) {
-          if (entry.getValue() instanceof Map) {
-            formats.put(
-                entry.getKey(), ConfigFactory.parseMap((Map<String, Object>) entry.getValue()));
-          }
-        }
-        fileTreeConfig.setFormats(formats);
-      }
+    ConfigValue value = config.root().get(Fields.formats);
+    if (value instanceof ConfigObject) {
+      Map<String, Config> formats = new HashMap<>();
+      ((ConfigObject) value)
+          .forEach(
+              (name, options) -> {
+                if (options instanceof ConfigObject)
+                  formats.put(name, ((ConfigObject) options).toConfig());
+              });
+      fileTreeConfig.setFormats(formats);
     }
-
     return fileTreeConfig;
   }
 }

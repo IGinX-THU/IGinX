@@ -24,9 +24,11 @@ import static org.junit.jupiter.api.Assertions.*;
 import cn.edu.tsinghua.iginx.filesystem.common.AbstractConfig;
 import cn.edu.tsinghua.iginx.filesystem.format.raw.RawFormat;
 import cn.edu.tsinghua.iginx.filesystem.format.raw.RawReaderConfig;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.external.FileTree;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.external.FileTreeConfig;
 import com.typesafe.config.Config;
 import com.typesafe.config.ConfigFactory;
+import java.io.IOException;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -83,6 +85,37 @@ public class FileTreeConfigTest {
     FileTreeConfig fileTreeConfig = FileTreeConfig.of(rawConfig);
 
     assertEquals(Collections.emptyMap(), fileTreeConfig.getFormats());
+  }
+
+  @Test
+  public void rejectInvalidOptionsEvenBeforeDiscovery() throws Exception {
+    FileTree tree = new FileTree();
+    for (String option :
+        new String[] {
+          "formats=1",
+          "formats.CSV=null",
+          "formats.RawChunk=32",
+          "formats.RawChunk.pageSize=0",
+          "formats.RawChunk.pageSize=3GiB",
+          "formats.RawChunk.pageSize=bad",
+          "formats.CSV.sampleSize=0",
+          "formats.CSV.charset=bad-charset",
+          "formats.CSV.delimiter=\"\"",
+          "formats.CSV.dateFormat=\"yyyy-MM-'\"",
+          "formats.CSV.inferSchema=maybe",
+          "formats.CSV.typo=1",
+          "formats.Arrow.nested=bad",
+          "formats.Arrow.keyColumn=\"\"",
+          "formats.Parquet.nested=bad",
+          "formats.Missing.enabled=true"
+        }) {
+      assertThrows(
+          IOException.class, () -> tree.newShared(ConfigFactory.parseString(option)), option);
+    }
+    tree.newShared(
+            ConfigFactory.parseString(
+                "formats { RawChunk.pageSize=8, CSV.charset=GBK, Arrow.keyColumn=id, Parquet.nested=FAIL }"))
+        .close();
   }
 
   @Test

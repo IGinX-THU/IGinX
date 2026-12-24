@@ -186,6 +186,10 @@ public class FileLsmHistoryIT {
       for (String invalid :
           Arrays.asList(
               "dummy.config.unreadable 'BAD'",
+              "dummy.config.formats.RawChunk.pageSize '0'",
+              "dummy.config.formats.CSV.charset 'not-a-charset'",
+              "dummy.config.formats.CSV.sampleSize '0'",
+              "dummy.config.formats.Arrow.nested 'INVALID'",
               "dummy.config.unreadable 'FAIL', port '999'",
               "dummy_dir '" + root + "/missing'",
               "dir '" + root + "'",

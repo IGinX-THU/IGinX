@@ -42,6 +42,24 @@ public class CsvFormat extends AbstractFileFormat {
   }
 
   @Override
+  public void validate(Config config) throws IOException {
+    FileFormat.checkOptions(
+        config,
+        CsvReaderConfig.Fields.charset,
+        CsvReaderConfig.Fields.sampleSize,
+        CsvReaderConfig.Fields.delimiter,
+        CsvReaderConfig.Fields.dateFormat,
+        CsvReaderConfig.Fields.inferSchema,
+        CsvReaderConfig.Fields.parseTypeFromHeader,
+        CsvReaderConfig.Fields.allowDuplicateColumnNames);
+    CsvReaderConfig options = CsvReaderConfig.of(config);
+    if (!options.validate().isEmpty()) throw new IOException("sampleSize must be positive");
+    java.nio.charset.Charset.forName(options.getCharset());
+    java.time.format.DateTimeFormatter.ofPattern(options.getDateFormat());
+    if (options.getDelimiter() != null) CsvReader.format(options.getDelimiter());
+  }
+
+  @Override
   public Reader newReader(@Nullable String prefix, Path path, Config config) throws IOException {
     CsvReaderConfig csvReaderConfig = CsvReaderConfig.of(config);
     return new CsvReader(prefix, path, csvReaderConfig);

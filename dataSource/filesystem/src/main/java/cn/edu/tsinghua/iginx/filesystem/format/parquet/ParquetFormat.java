@@ -50,6 +50,12 @@ public class ParquetFormat implements FileFormat {
   }
 
   @Override
+  public void validate(Config config) throws IOException {
+    FileFormat.checkOptions(config, "nested");
+    FileFormat.checkNested(config);
+  }
+
+  @Override
   public Reader newReader(@Nullable String prefix, Path path, Config config) throws IOException {
     IParquetReader.Builder builder = IParquetReader.builder(path);
     ParquetMetadata footer = builder.footer();

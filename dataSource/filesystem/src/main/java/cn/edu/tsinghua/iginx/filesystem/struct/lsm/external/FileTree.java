@@ -23,9 +23,12 @@ import cn.edu.tsinghua.iginx.filesystem.struct.FileManager;
 import cn.edu.tsinghua.iginx.filesystem.struct.FileStructure;
 import com.google.auto.service.AutoService;
 import com.typesafe.config.Config;
+import com.typesafe.config.ConfigException;
+import com.typesafe.config.ConfigValueType;
 import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.List;
 import lombok.Value;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -59,10 +62,22 @@ public class FileTree implements FileStructure {
   @Override
   public Closeable newShared(Config config) throws IOException {
     LOGGER.debug("Create shared instance with config: {}", config);
-    FileTreeConfig fileTreeConfig = FileTreeConfig.of(config);
-    if (!fileTreeConfig.validate().isEmpty())
-      throw new IOException("Invalid EXTERNAL config: " + fileTreeConfig.validate());
-    return new Shared(fileTreeConfig);
+    try {
+      // The bean parser ignores non-object formats. Reject those before candidate publication.
+      if (config.hasPathOrNull(FileTreeConfig.Fields.formats)) {
+        Config options = config.getConfig(FileTreeConfig.Fields.formats);
+        for (String name : options.root().keySet()) {
+          if (options.root().get(name).valueType() != ConfigValueType.OBJECT)
+            throw new IOException("Expected an object for formats." + name);
+        }
+      }
+      FileTreeConfig fileTreeConfig = FileTreeConfig.of(config);
+      List<FileTreeConfig.ValidationProblem> problems = fileTreeConfig.validate();
+      if (!problems.isEmpty()) throw new IOException("Invalid EXTERNAL config: " + problems);
+      return new Shared(fileTreeConfig);
+    } catch (ConfigException ex) {
+      throw new IOException("Invalid EXTERNAL config", ex);
+    }
   }
 
   @Override

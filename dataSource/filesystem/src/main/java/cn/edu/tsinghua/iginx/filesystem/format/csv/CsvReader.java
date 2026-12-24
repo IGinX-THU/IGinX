@@ -76,6 +76,10 @@ public class CsvReader implements FileFormat.Reader {
     }
   }
 
+  static CSVFormat format(String delimiter) {
+    return CSVFormat.DEFAULT.builder().setDelimiter(delimiter).setHeader().build();
+  }
+
   public CsvReader(String prefix, Path path, CsvReaderConfig config) throws IOException {
     this.path = path;
     this.config = config;
@@ -88,19 +92,14 @@ public class CsvReader implements FileFormat.Reader {
       boolean isTsv = path.toFile().getName().toLowerCase(java.util.Locale.ROOT).endsWith(".tsv");
       delimiter = isTsv ? "\t" : ",";
     }
-    this.csvFormat =
-        CSVFormat.DEFAULT
-            .builder()
-            .setDelimiter(delimiter)
-            .setHeader() // Tell parser to treat first row as header
-            .build();
+    this.csvFormat = format(delimiter);
     this.dateFormat = DateTimeFormatter.ofPattern(config.getDateFormat());
 
     // Read headers and infer schema
     List<CSVRecord> sample;
     try (BufferedReader reader = openReader()) {
       CSVParser parser = CSVParser.parse(reader, csvFormat);
-      sample = parser.stream().limit(config.getSampleSize() + 1).collect(Collectors.toList());
+      sample = parser.stream().limit(config.getSampleSize() + 1L).collect(Collectors.toList());
       this.headers = new String[parser.getHeaderNames().size()];
       this.csvDataType = new CsvDataType[headers.length];
       parserHeader(parser.getHeaderNames(), prefix);
