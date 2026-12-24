@@ -134,7 +134,14 @@ public class FilterPushDownAddSchemaPrefixRule extends Rule {
           public void visit(UnaryExpression expression) {}
 
           @Override
-          public void visit(CaseWhenExpression expression) {}
+          public void visit(CaseWhenExpression expression) {
+            // ExprFilter类型的条件由CaseWhenExpression.accept访问，这里再处理会重复去掉前缀
+            for (Filter condition : expression.getConditions()) {
+              if (condition.getType() != FilterType.Expr) {
+                removeFilterPrefix(condition, prefix);
+              }
+            }
+          }
 
           @Override
           public void visit(KeyExpression expression) {}
