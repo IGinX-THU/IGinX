@@ -52,6 +52,7 @@ public final class OneTierDB implements Closeable {
   private static final int BACKLOG = 64;
   private static final int FAN_IN = 8;
   private static final long MERGE_BYTES = 128L << 20;
+  private static final long SMALL_SEGMENT_BYTES = 16L << 10;
   // At most one outstanding merge per writer and two running merges across all units.
   private static final ExecutorService MERGES =
       Executors.newFixedThreadPool(
@@ -140,10 +141,10 @@ public final class OneTierDB implements Closeable {
       awaitMerge();
       writable();
     }
-    MemTable updated = memory.insert(data, schema(committed, memory));
-    if (updated.empty()) return;
+    MemTable.Batch batch = MemTable.prepare(data, schema(committed, memory));
     synchronized (snapshots) {
-      memory = updated;
+      memory = memory.insert(batch);
+      if (memory.empty()) return;
       version++;
     }
     if (config.timeoutMillis == 0 || memory.bytes() >= config.capacity) flush();
@@ -191,7 +192,7 @@ public final class OneTierDB implements Closeable {
           },
           new MemTable());
       failure = null;
-      scheduleMerge();
+      scheduleMerge(false);
     } catch (IOException e) {
       failure = e; // Keep the frozen data until an explicit retry succeeds.
       throw e;
@@ -239,10 +240,19 @@ public final class OneTierDB implements Closeable {
     return batch;
   }
 
-  private void scheduleMerge() {
-    if (compacting || closed || config == null || committed.segments.size() < COMPACT_AT) return;
+  private void scheduleMerge(boolean draining) {
+    if (compacting || closed || config == null) return;
+    int size = committed.segments.size();
+    // After crossing the normal threshold, drain one more small run instead of leaving
+    // a dozen tiny files. Do not turn every new micro-batch into a whole-unit rewrite.
+    if (size < COMPACT_AT && (!draining || size <= FAN_IN)) return;
     Manifest batch = selectInputs();
     if (batch == null) return;
+    if (size < COMPACT_AT
+        && (batch.segments.size() < FAN_IN
+            || batch.segments.stream()
+                .anyMatch(s -> s.data.size > SMALL_SEGMENT_BYTES || !s.tombstones.isEmpty())))
+      return;
     compacting = true;
     store.pin();
     MERGES.execute(() -> compact(batch));
@@ -256,7 +266,7 @@ public final class OneTierDB implements Closeable {
       List<Field> fields = new ArrayList<>(schema(batch, new MemTable()).values());
       ScanExecutor rows = new ScanExecutor(fields, fields, null, true, () -> {});
       for (Segment s : batch.segments)
-        rows.add(s.first, () -> tombstones.apply(s, s.liveFields(), null));
+        rows.add(s.first, () -> tombstones.apply(s, s.liveFields(), null, false));
       Segment merged = new SegmentIO(staging, batch.format).write(batch.sequence, rows);
       synchronized (this) {
         // Deletes replace affected segment objects. A different object (including
@@ -290,7 +300,7 @@ public final class OneTierDB implements Closeable {
       } finally {
         synchronized (this) {
           compacting = false;
-          if (retry) scheduleMerge();
+          if (retry) scheduleMerge(true);
           notifyAll();
         }
       }
@@ -338,8 +348,14 @@ public final class OneTierDB implements Closeable {
       if (closed) throw new IOException("FileLsm is closed");
       manifest = committed;
       mem = memory;
+      mem.pin();
       store.pin();
     }
+    Runnable release =
+        () -> {
+          mem.release();
+          store.release();
+        };
     boolean handedOff = false;
     try {
       List<Field> output = new ArrayList<>(), selected = new ArrayList<>();
@@ -357,13 +373,14 @@ public final class OneTierDB implements Closeable {
         return RowStreams.empty(new Header(Field.KEY, output));
       Filter keyFilter = Filters.superSet(filter, Filters.nonKeyFilter());
       RangeSet<Long> ranges = Filters.toRangeSet(keyFilter);
-      ScanExecutor scan = new ScanExecutor(selected, output, filter, true, store::release);
+      ScanExecutor scan = new ScanExecutor(selected, output, filter, true, release);
+      boolean fits = io.fitsCache(manifest.segments, selected.size());
       for (Segment segment : manifest.segments) {
         if (!ranges.intersects(Range.closed(segment.first, segment.last))) continue;
         List<Field> fields = segment.liveFields();
         fields.retainAll(selected);
         if (!fields.isEmpty())
-          scan.add(segment.first, () -> tombstones.apply(segment, fields, keyFilter));
+          scan.add(segment.first, () -> tombstones.apply(segment, fields, keyFilter, fits));
       }
       if (!mem.empty() && ranges.intersects(Range.closed(mem.first(), mem.last()))) {
         List<Field> buffered = new ArrayList<>(selected);
@@ -373,15 +390,48 @@ public final class OneTierDB implements Closeable {
       handedOff = true;
       return scan;
     } finally {
-      if (!handedOff) store.release();
+      if (!handedOff) release.run();
     }
+  }
+
+  // Only sum whole, disjoint runs. A shared endpoint is an overwrite candidate. Filtered,
+  // buffered or deleted data still goes through the normal snapshot and merge checks.
+  private RowStream countFromManifest(DataTarget target) throws IOException {
+    if (!Filters.isTrue(target.getFilter())) return null;
+    Manifest manifest;
+    synchronized (snapshots) {
+      if (closed) throw new IOException("FileLsm is closed");
+      if (!memory.empty()) return null;
+      manifest = committed;
+    }
+    List<Segment> sorted = new ArrayList<>(manifest.segments);
+    sorted.sort(Comparator.comparingLong(s -> s.first));
+    Map<String, Field> fields = new TreeMap<>();
+    Map<Field, Long> counts = new HashMap<>();
+    Segment previous = null;
+    for (Segment segment : sorted) {
+      if (!segment.tombstones.isEmpty() || (previous != null && previous.last >= segment.first))
+        return null;
+      previous = segment;
+      for (Manifest.Column column : segment.columns) {
+        if (column.count == 0) continue;
+        Field field = column.field();
+        if (matches(field, target)) {
+          fields.put(field.getFullName(), field);
+          counts.merge(field, column.count, Math::addExact);
+        }
+      }
+    }
+    List<Field> output = new ArrayList<>(fields.values());
+    return ScanExecutor.counts(output, output.stream().mapToLong(counts::get).toArray());
   }
 
   public RowStream query(DataTarget target, AggregateType aggregate) throws IOException {
     if (aggregate == null) return scan(target);
     if (aggregate != AggregateType.COUNT)
       throw new IOException("Unsupported aggregate " + aggregate);
-    return ScanExecutor.count(scan(target));
+    RowStream counts = countFromManifest(target);
+    return counts != null ? counts : ScanExecutor.count(scan(target));
   }
 
   public DataBoundary boundary(String prefix) throws IOException {

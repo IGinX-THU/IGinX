@@ -35,20 +35,27 @@ import java.util.*;
  * cell supersedes the older value for that tagged field.
  */
 public final class ScanExecutor implements RowStream {
+  static RowStream counts(List<Field> input, long[] totals) {
+    List<Field> fields = new ArrayList<>();
+    Object[] values = new Object[totals.length];
+    for (int i = 0; i < totals.length; i++) {
+      Field field = input.get(i);
+      fields.add(new Field("count(" + field.getName() + ")", DataType.LONG, field.getTags()));
+      values[i] = totals[i];
+    }
+    Header header = new Header(fields);
+    return new Table(header, Collections.singletonList(new Row(header, values)));
+  }
+
   public static RowStream count(RowStream source) throws IOException {
     try (RowStream rows = source) {
-      List<Field> fields = new ArrayList<>();
-      for (Field field : rows.getHeader().getFields())
-        fields.add(new Field("count(" + field.getName() + ")", DataType.LONG, field.getTags()));
-      Object[] counts = new Object[fields.size()];
-      Arrays.fill(counts, 0L);
+      List<Field> fields = rows.getHeader().getFields();
+      long[] counts = new long[fields.size()];
       while (rows.hasNext()) {
         Object[] values = rows.next().getValues();
-        for (int i = 0; i < values.length; i++)
-          if (values[i] != null) counts[i] = (Long) counts[i] + 1;
+        for (int i = 0; i < values.length; i++) if (values[i] != null) counts[i]++;
       }
-      Header header = new Header(fields);
-      return new Table(header, Collections.singletonList(new Row(header, counts)));
+      return counts(fields, counts);
     } catch (PhysicalException e) {
       throw new IOException(e);
     }

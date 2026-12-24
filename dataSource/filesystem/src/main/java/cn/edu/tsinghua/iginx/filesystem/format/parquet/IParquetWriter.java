@@ -25,6 +25,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import shaded.iginx.org.apache.parquet.ParquetWriteOptions;
 import shaded.iginx.org.apache.parquet.bytes.HeapByteBufferAllocator;
+import shaded.iginx.org.apache.parquet.column.ParquetProperties.WriterVersion;
 import shaded.iginx.org.apache.parquet.hadoop.CodecFactory;
 import shaded.iginx.org.apache.parquet.hadoop.ParquetFileWriter;
 import shaded.iginx.org.apache.parquet.hadoop.ParquetRecordWriter;
@@ -100,6 +101,11 @@ public class IParquetWriter implements Closeable {
 
     public Builder withRowGroupSize(long rowGroupSize) {
       optionsBuilder.withRowGroupSize(rowGroupSize);
+      return this;
+    }
+
+    public Builder withWriterVersion(WriterVersion version) {
+      optionsBuilder.asParquetPropertiesBuilder().withWriterVersion(version);
       return this;
     }
 

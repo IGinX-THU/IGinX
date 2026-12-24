@@ -36,6 +36,8 @@ import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.ManifestS
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.google.common.collect.BoundType;
+import com.google.common.collect.Range;
 import java.io.*;
 import java.nio.channels.Channels;
 import java.nio.file.Path;
@@ -44,12 +46,16 @@ import org.apache.arrow.memory.RootAllocator;
 import org.apache.arrow.vector.*;
 import org.apache.arrow.vector.ipc.ArrowFileWriter;
 import org.apache.arrow.vector.types.pojo.Schema;
+import shaded.iginx.org.apache.parquet.column.ParquetProperties.WriterVersion;
 import shaded.iginx.org.apache.parquet.hadoop.metadata.BlockMetaData;
 import shaded.iginx.org.apache.parquet.hadoop.metadata.ColumnChunkMetaData;
 import shaded.iginx.org.apache.parquet.hadoop.metadata.ParquetMetadata;
 import shaded.iginx.org.apache.parquet.schema.MessageType;
 
 public final class SegmentIO {
+  private static final int PROJECTION_ROWS = 16 * 1024;
+  private static final long PROJECTION_BYTES = 8L << 20;
+  private static final int CELL_WEIGHT = 40; // key, reference and a boxed primitive
   private final ManifestStore store;
   private final Format format;
   // Segment names are immutable. Bound the cache by the number of column chunks, not just files.
@@ -66,17 +72,21 @@ public final class SegmentIO {
   // Immutable small fixed-width projections, before applying version-specific deletions.
   private final Cache<String, Projection> points =
       Caffeine.newBuilder()
-          .maximumWeight(4L << 20)
-          .weigher((String path, Projection data) -> 384 + 48 * data.keys.length)
+          .maximumWeight(PROJECTION_BYTES)
+          .weigher((String path, Projection data) -> 384 + CELL_WEIGHT * data.keys.length)
           .build();
 
   private static final class Projection {
     final long[] keys;
     final Object[] values;
 
+    Projection(long[] keys) {
+      this.keys = keys;
+      values = new Object[keys.length];
+    }
+
     Projection(int rows, RowStream source) throws IOException {
-      keys = new long[rows];
-      values = new Object[rows];
+      this(new long[rows]);
       try (RowStream input = source) {
         for (int i = 0; i < rows; i++) {
           if (Thread.currentThread().isInterrupted())
@@ -93,16 +103,31 @@ public final class SegmentIO {
       }
     }
 
-    RowStream rows(Header header, KeyFilter point) {
-      if (point != null) {
-        int index = Arrays.binarySearch(keys, point.getValue());
+    private int bound(long key, boolean after) {
+      int index = Arrays.binarySearch(keys, key);
+      return index < 0 ? -index - 1 : index + (after ? 1 : 0);
+    }
+
+    RowStream rows(Header header, Filter filter) {
+      if (filter instanceof KeyFilter && ((KeyFilter) filter).getOp() == Op.E) {
+        int index = Arrays.binarySearch(keys, ((KeyFilter) filter).getValue());
         if (index < 0) return RowStreams.empty(header);
         // The tombstone layer may null a returned cell. Never expose the cached array.
         Row row = new Row(header, keys[index], new Object[] {values[index]});
         return new Table(header, Collections.singletonList(row));
       }
+      // The final filter still runs after merging. Skip keys outside its enclosing span.
+      Range<Long> span = Filters.toRangeSet(filter).span();
+      int begin =
+          span.hasLowerBound()
+              ? bound(span.lowerEndpoint(), span.lowerBoundType() == BoundType.OPEN)
+              : 0;
+      int end =
+          span.hasUpperBound()
+              ? bound(span.upperEndpoint(), span.upperBoundType() == BoundType.CLOSED)
+              : keys.length;
       return new FileSystemRowStream() {
-        private int i;
+        private int i = begin;
 
         @Override
         public Header getHeader() {
@@ -111,7 +136,7 @@ public final class SegmentIO {
 
         @Override
         public boolean hasNext() {
-          return i < keys.length;
+          return i < end;
         }
 
         @Override
@@ -182,6 +207,8 @@ public final class SegmentIO {
     try (IParquetWriter writer =
         new IParquetWriter.Builder(new SegmentOutput(output), schema)
             .withCompressionCodec("UNCOMPRESSED")
+            // V2 delta-packs sorted integer keys without changing the compression codec.
+            .withWriterVersion(WriterVersion.PARQUET_2_0)
             .withRowGroupSize(512 * 1024)
             .withMaxPaddingSize(0)
             .build()) {
@@ -246,31 +273,103 @@ public final class SegmentIO {
     }
   }
 
-  public RowStream read(Segment s, List<Field> fields, Filter keyFilter) throws IOException {
+  // Populate numeric projections while streaming a full, small Parquet run. Never retain
+  // BINARY buffers or expose a partial projection after cancellation, pruning or failure.
+  private final class Capture {
+    private final long[] keys;
+    private final Map<Integer, Projection> columns = new LinkedHashMap<>();
+    private final List<String> names;
+    private final String prefix;
+    private int size;
+
+    Capture(Segment segment, List<Field> fields, List<String> names) {
+      keys = new long[(int) segment.rows];
+      prefix = segment.data.name + ":";
+      this.names = names;
+      for (int i = 0; i < fields.size(); i++) {
+        if (fields.get(i).getType() != DataType.BINARY
+            && points.getIfPresent(prefix + names.get(i)) == null)
+          columns.put(i, new Projection(keys));
+      }
+    }
+
+    void append(long key, Object[] values) throws FileSystemException {
+      if (size >= keys.length || (size > 0 && keys[size - 1] >= key))
+        throw new FileSystemException("Invalid segment key order");
+      keys[size] = key;
+      columns.forEach((i, column) -> column.values[size] = values[i]);
+      size++;
+    }
+
+    void finish() {
+      if (size != keys.length) return;
+      columns.forEach((i, column) -> points.asMap().putIfAbsent(prefix + names.get(i), column));
+      columns.clear();
+    }
+  }
+
+  /** Avoid filling the cache with a succession of large runs that evict each other. */
+  public boolean fitsCache(List<Segment> runs, int width) {
+    if (format != Format.PARQUET || width == 0) return false;
+    long budget = PROJECTION_BYTES / width;
+    for (Segment run : runs) {
+      if (run.rows > budget / CELL_WEIGHT) return false;
+      budget -= 384 + run.rows * CELL_WEIGHT;
+    }
+    return budget >= 0;
+  }
+
+  RowStream read(Segment s, List<Field> fields, Filter keyFilter, boolean fits) throws IOException {
+    Header header = new Header(Field.KEY, fields);
+    boolean small = s.rows <= PROJECTION_ROWS && s.data.size <= (4L << 20);
+    if (format == Format.PARQUET
+        && fields.size() == 1
+        && fields.get(0).getType() != DataType.BINARY
+        && (small || (fits && !Filters.isTrue(keyFilter)))) {
+      int index = 0;
+      while (index < s.columns.size() && !fields.get(0).equals(s.columns.get(index).field()))
+        index++;
+      if (index == s.columns.size()) throw new IOException("Unknown projection for " + s.data.name);
+      String name = "c" + index;
+      String key = s.data.name + ":" + name;
+      // Read-only mounts must still check path containment and READ permission on a hit.
+      Path file = store.cachedPath(s.data);
+      try {
+        Projection projected =
+            points.get(
+                key,
+                ignored -> {
+                  try {
+                    Path source = file == null ? store.path(s.data) : file;
+                    return new Projection(
+                        (int) s.rows,
+                        readParquet(
+                            source, header, Collections.singletonList(name), null, false, null));
+                  } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                  }
+                });
+        return projected.rows(header, keyFilter);
+      } catch (UncheckedIOException e) {
+        throw e.getCause();
+      }
+    }
     Path file = store.path(s.data);
     List<String> names = new ArrayList<>();
     Map<Field, String> ids = new HashMap<>();
     for (int i = 0; i < s.columns.size(); i++) ids.put(s.columns.get(i).field(), "c" + i);
     for (Field field : fields) names.add(ids.get(field));
-    Header header = new Header(Field.KEY, fields);
     if (format == Format.ARROW)
       return new ArrowFormatRowStream(
           file, header, names, Constants.KEY, Filters.toRangeSet(keyFilter), s.batches);
-    boolean point = keyFilter instanceof KeyFilter && ((KeyFilter) keyFilter).getOp() == Op.E;
-    if ((point || Filters.isTrue(keyFilter))
-        && fields.size() == 1
-        && fields.get(0).getType() != DataType.BINARY
-        && s.rows <= 4096
-        && s.data.size <= 131072) {
-      String key = s.data.name + ":" + names.get(0);
-      Projection cached = points.getIfPresent(key);
-      if (cached == null) {
-        cached = new Projection((int) s.rows, readParquet(file, header, names, null, false));
-        points.put(key, cached);
-      }
-      return cached.rows(header, point ? (KeyFilter) keyFilter : null);
-    }
-    return readParquet(file, header, names, keyFilter, true);
+    Capture capture = fits && Filters.isTrue(keyFilter) ? new Capture(s, fields, names) : null;
+    return readParquet(
+        file,
+        header,
+        names,
+        keyFilter,
+        true,
+        capture == null || capture.columns.isEmpty() ? null : capture);
   }
 
   // Null cells cannot override an older version. Keep groups with incomplete statistics.
@@ -287,7 +386,12 @@ public final class SegmentIO {
   }
 
   private RowStream readParquet(
-      Path file, Header header, List<String> names, Filter keyFilter, boolean pruneEmpty)
+      Path file,
+      Header header,
+      List<String> names,
+      Filter keyFilter,
+      boolean pruneEmpty,
+      Capture capture)
       throws IOException {
     Set<String> columns = new HashSet<>(names);
     IParquetReader.Builder builder = IParquetReader.builder(file).project(columns);
@@ -323,6 +427,7 @@ public final class SegmentIO {
       public boolean hasNext() throws FileSystemException {
         try {
           if (pending == null) pending = reader.read();
+          if (pending == null && capture != null) capture.finish();
           return pending != null;
         } catch (IOException e) {
           throw new FileSystemException(e);
@@ -341,6 +446,7 @@ public final class SegmentIO {
         }
         pending = null;
         if (key == null) throw new FileSystemException("Missing Key in " + file);
+        if (capture != null) capture.append(key, cells);
         return new Row(header, key, cells);
       }
 

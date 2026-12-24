@@ -29,6 +29,8 @@ import java.io.*;
 import java.nio.file.Files;
 import java.util.*;
 import java.util.function.Predicate;
+import java.util.zip.CRC32;
+import java.util.zip.CheckedInputStream;
 
 /**
  * Immutable per-segment deltas. Reconstruct every referenced delta on a cache miss. A damaged
@@ -72,8 +74,11 @@ public final class Tombstones {
     if (cached != null) return cached;
     Map<Integer, RangeSet<Long>> result = new HashMap<>();
     for (FileRef ref : segment.tombstones) {
+      CRC32 crc = new CRC32();
       try (DataInputStream in =
-          new DataInputStream(new BufferedInputStream(Files.newInputStream(store.verify(ref))))) {
+          new DataInputStream(
+              new CheckedInputStream(
+                  new BufferedInputStream(Files.newInputStream(store.path(ref))), crc))) {
         if (in.readInt() != 1 || (ref.size - 4) % 20 != 0)
           throw new IOException("Invalid tombstone " + ref.name);
         for (long n = 4; n < ref.size; n += 20) {
@@ -86,6 +91,8 @@ public final class Tombstones {
               || first > last) throw new IOException("Invalid tombstone range in " + ref.name);
           add(result, index, first, last);
         }
+        if (in.read() != -1 || crc.getValue() != ref.checksum)
+          throw new IOException("Invalid tombstone checksum " + ref.name);
       }
     }
     cache.put(version, result);
@@ -109,16 +116,17 @@ public final class Tombstones {
   public RowStream apply(
       Segment segment,
       List<Field> fields,
-      cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter keys)
+      cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter keys,
+      boolean fits)
       throws IOException {
     Map<Integer, RangeSet<Long>> hidden = load(segment);
+    if (hidden.isEmpty()) return io.read(segment, fields, keys, fits);
     List<RangeSet<Long>> masks = new ArrayList<>();
     Map<Field, Integer> positions = new HashMap<>();
     for (int i = 0; i < segment.columns.size(); i++)
       positions.put(segment.columns.get(i).field(), i);
     for (Field f : fields) masks.add(hidden.get(positions.get(f)));
-    RowStream input = io.read(segment, fields, keys);
-    if (hidden.isEmpty()) return input;
+    RowStream input = io.read(segment, fields, keys, fits);
     return new RowStream() {
       @Override
       public Header getHeader() throws PhysicalException {
@@ -204,7 +212,7 @@ public final class Tombstones {
     }
     if (!missing.isEmpty()) {
       int[] counts = new int[missing.size()];
-      try (RowStream rows = io.read(old, missing, null)) {
+      try (RowStream rows = io.read(old, missing, null, false)) {
         while (rows.hasNext()) {
           if (Thread.currentThread().isInterrupted())
             throw new InterruptedIOException("Delete interrupted");

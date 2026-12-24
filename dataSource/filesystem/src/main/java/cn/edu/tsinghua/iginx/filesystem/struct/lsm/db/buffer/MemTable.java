@@ -25,11 +25,12 @@ import cn.edu.tsinghua.iginx.filesystem.common.FileSystemRowStream;
 import com.google.common.collect.RangeSet;
 import java.io.IOException;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
 
 /**
- * Sorted, sparse writes. Rows and deletion masks shared by a scan are never modified. Only the
- * affected physical positions are copied on a mutation.
+ * Sorted, sparse writes. Prepare the batch before touching the index. The writer holds the snapshot
+ * lock while installing it and only copies the tree if a reader still owns that index.
  */
 public final class MemTable {
   private static final class Entry {
@@ -43,6 +44,8 @@ public final class MemTable {
   }
 
   private final NavigableMap<Long, Entry> rows;
+  // A delete can share the tree across generations. Pins follow that tree, not its masks.
+  private final AtomicInteger pins;
   private final Map<Field, BitSet> hidden;
   private final Map<Field, Integer> counts;
   private int positions;
@@ -50,12 +53,14 @@ public final class MemTable {
 
   public MemTable() {
     rows = new TreeMap<>();
+    pins = new AtomicInteger();
     hidden = new LinkedHashMap<>();
     counts = new HashMap<>();
   }
 
   private MemTable(MemTable old, boolean copyRows) {
     rows = copyRows ? new TreeMap<>(old.rows) : old.rows;
+    pins = copyRows ? new AtomicInteger() : old.pins;
     counts = new HashMap<>(old.counts);
     hidden = new LinkedHashMap<>(old.hidden);
     positions = old.positions;
@@ -74,8 +79,25 @@ public final class MemTable {
     return counts.keySet();
   }
 
-  public MemTable insert(DataView data, Map<String, Field> schema) throws IOException {
-    MemTable result = new MemTable(this, true);
+  public void pin() {
+    pins.incrementAndGet();
+  }
+
+  public void release() {
+    pins.decrementAndGet();
+  }
+
+  public static final class Batch {
+    private final Map<Long, Map<Field, Object>> updates = new LinkedHashMap<>();
+    private long bytes;
+    private Field single;
+    private long first = Long.MAX_VALUE, last = Long.MIN_VALUE;
+
+    private Batch() {}
+  }
+
+  public static Batch prepare(DataView data, Map<String, Field> schema) throws IOException {
+    Batch batch = new Batch();
     List<Field> fields = new ArrayList<>();
     for (int i = 0; i < data.getPathNum(); i++) {
       Map<String, String> tags = data.getTags(i);
@@ -89,10 +111,10 @@ public final class MemTable {
         throw new IOException("Type conflict for " + field.getFullName());
       fields.add(field);
     }
+    if (fields.size() == 1) batch.single = fields.get(0);
     boolean column = data.isColumnData();
     int outer = column ? data.getPathNum() : data.getKeySize();
     int inner = column ? data.getKeySize() : data.getPathNum();
-    Map<Long, Map<Field, Object>> updates = new HashMap<>();
     for (int i = 0; i < outer; i++) {
       BitmapView bits = data.getBitmapView(i);
       int offset = 0;
@@ -102,24 +124,47 @@ public final class MemTable {
         if (value == null) continue;
         Field field = fields.get(column ? i : j);
         long key = data.getKey(column ? j : i);
-        Map<Field, Object> row = updates.computeIfAbsent(key, k -> new HashMap<>());
-        row.put(field, value instanceof byte[] ? ((byte[]) value).clone() : value);
-        result.hidden.putIfAbsent(field, new BitSet());
-        result.bytes += 64 + (value instanceof byte[] ? ((byte[]) value).length : 8);
+        Object cell = value instanceof byte[] ? ((byte[]) value).clone() : value;
+        if (batch.single != null) {
+          batch.first = Math.min(key, batch.first);
+          batch.last = Math.max(key, batch.last);
+          batch.updates.put(key, Collections.singletonMap(field, cell));
+        } else {
+          batch.updates.computeIfAbsent(key, k -> new HashMap<>()).put(field, cell);
+        }
+        batch.bytes += 64 + (value instanceof byte[] ? ((byte[]) value).length : 8);
       }
     }
-    updates.forEach(
+    return batch;
+  }
+
+  public MemTable insert(Batch batch) {
+    if (batch.updates.isEmpty()) return this;
+    MemTable result = new MemTable(this, pins.get() != 0);
+    result.bytes += batch.bytes;
+    // For an append or prepend of one column, there are no prior cells to fetch or merge.
+    if (batch.single != null && (empty() || batch.first > last() || batch.last < first())) {
+      result.hidden.computeIfAbsent(batch.single, ignored -> new BitSet());
+      result.counts.merge(batch.single, batch.updates.size(), Integer::sum);
+      batch.updates.forEach(
+          (key, values) -> result.rows.put(key, new Entry(result.positions++, values)));
+      return result;
+    }
+    batch.updates.forEach(
         (key, values) -> {
           Entry old = rows.get(key);
           for (Field f : values.keySet()) {
+            result.hidden.computeIfAbsent(f, ignored -> new BitSet());
             if (old == null || !visible(old, f)) result.counts.merge(f, 1, Integer::sum);
           }
+          Map<Field, Object> merged =
+              old != null && batch.single != null ? new HashMap<>(values) : values;
           if (old != null)
             old.values.forEach(
                 (field, value) -> {
-                  if (visible(old, field)) values.putIfAbsent(field, value);
+                  if (visible(old, field)) merged.putIfAbsent(field, value);
                 });
-          result.rows.put(key, new Entry(result.positions++, values));
+          result.rows.put(key, new Entry(result.positions++, merged));
         });
     return result;
   }
@@ -131,8 +176,7 @@ public final class MemTable {
 
   public MemTable delete(Predicate<Field> matches, RangeSet<Long> ranges) {
     if (empty()) return this;
-    // Deletion snapshots share the physical row index. A later insert copies that index
-    // before adding entries. Only masks with a newly hidden position are cloned.
+    // Only masks with a newly hidden position are cloned.
     MemTable result = new MemTable(this, false);
     Set<Field> selected = new HashSet<>(), changed = new HashSet<>();
     for (Field f : fields()) if (matches.test(f)) selected.add(f);

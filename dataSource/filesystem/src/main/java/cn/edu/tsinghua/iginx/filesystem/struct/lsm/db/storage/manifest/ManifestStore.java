@@ -28,6 +28,7 @@ import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.*;
 import java.util.zip.CRC32;
 import java.util.zip.CheckedOutputStream;
@@ -48,7 +49,11 @@ public final class ManifestStore {
   private cn.edu.tsinghua.iginx.auth.FilePermissionManager.Checker readAccess;
 
   private void checkRead(Path file) throws IOException {
-    if (readAccess != null && !readAccess.normalize(file.toRealPath().toString()).isPresent())
+    if (readAccess != null) checkRealPath(file.toRealPath());
+  }
+
+  private void checkRealPath(Path file) throws IOException {
+    if (readAccess != null && !readAccess.normalize(file.toString()).isPresent())
       throw new IOException("No filesystem READ permission for " + file);
   }
 
@@ -149,16 +154,29 @@ public final class ManifestStore {
   }
 
   public Path path(FileRef ref) throws IOException {
+    return path(ref, root.toRealPath());
+  }
+
+  private Path path(FileRef ref, Path realRoot) throws IOException {
     if (ref == null || ref.name == null || !SEGMENT_PATH.matcher(ref.name).matches())
       throw new IOException("Invalid segment path in " + root);
     Path path = root.resolve(ref.name);
-    if (Files.isSymbolicLink(path.getParent())
-        || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
-        || !path.toRealPath().startsWith(root.toRealPath())
-        || Files.size(path) != ref.size)
+    BasicFileAttributes attributes =
+        Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    if (!attributes.isRegularFile()
+        || attributes.size() != ref.size
+        || Files.isSymbolicLink(path.getParent()))
       throw new IOException("Missing or incomplete FileLsm segment " + path);
-    checkRead(path);
+    Path realPath = path.toRealPath();
+    if (!realPath.startsWith(realRoot)) throw new IOException("Linked FileLsm segment " + path);
+    checkRealPath(realPath);
     return path;
+  }
+
+  /** Only the locked writer owns immutable segment names. External readers recheck every hit. */
+  @javax.annotation.Nullable
+  public Path cachedPath(FileRef ref) throws IOException {
+    return writer != null && writer.isOpen() ? null : path(ref);
   }
 
   private void checkReader() throws IOException {
@@ -241,19 +259,22 @@ public final class ManifestStore {
       if (expected != null && expected != manifest.format)
         throw new IOException(
             "Cannot change fileFormat from " + manifest.format + " to " + expected + " in " + root);
+      // Reuse only within this open. Even equal-size replacements must pass the full CRC.
+      Path realRoot = root.toRealPath();
+      byte[] buffer = new byte[65536];
       for (Segment segment : manifest.segments) {
         if (segment.rows <= 0
             || segment.first > segment.last
             || segment.columns.isEmpty()
             || !segment.data.name.endsWith(manifest.format == Format.ARROW ? ".arrow" : ".parquet"))
           throw new IOException("Malformed FileLsm segment in " + root);
-        verify(segment.data);
+        verify(segment.data, realRoot, buffer);
         for (Column c : segment.columns) {
           if (c.count < 0 || c.count > segment.rows || c.tags == null)
             throw new IOException("Invalid column metadata in " + root);
           c.field();
         }
-        for (FileRef ref : segment.tombstones) verify(ref);
+        for (FileRef ref : segment.tombstones) verify(ref, realRoot, buffer);
       }
       if (expected != null && Files.exists(root.resolve(PREVIOUS)))
         previous = decode(readMetadata(PREVIOUS));
@@ -266,7 +287,9 @@ public final class ManifestStore {
 
   private byte[] readMetadata(String name) throws IOException {
     Path file = root.resolve(name);
-    if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > (64L << 20))
+    BasicFileAttributes attributes =
+        Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+    if (!attributes.isRegularFile() || attributes.size() > (64L << 20))
       throw new IOException("Missing or invalid " + file);
     checkRead(file);
     return Files.readAllBytes(file);
@@ -288,9 +311,8 @@ public final class ManifestStore {
     return JSON.readValue(bytes, 8, bytes.length - 8, Manifest.class);
   }
 
-  private static long checksum(Path file) throws IOException {
+  private static long checksum(Path file, byte[] buffer) throws IOException {
     CRC32 crc = new CRC32();
-    byte[] buffer = new byte[65536];
     try (InputStream in = Files.newInputStream(file)) {
       int n;
       while ((n = in.read(buffer)) != -1) {
@@ -303,16 +325,26 @@ public final class ManifestStore {
   }
 
   public Path verify(FileRef ref) throws IOException {
-    Path file = path(ref);
-    if (checksum(file) != ref.checksum) throw new IOException("FileLsm checksum mismatch: " + file);
+    return verify(ref, root.toRealPath(), new byte[65536]);
+  }
+
+  private Path verify(FileRef ref, Path realRoot, byte[] buffer) throws IOException {
+    Path file = path(ref, realRoot);
+    if (checksum(file, buffer) != ref.checksum)
+      throw new IOException("FileLsm checksum mismatch: " + file);
     return file;
   }
 
   public FileRef stage(long sequence, String suffix, Writer writer) throws IOException {
-    String table = String.format(Locale.ROOT, "table%019d", sequence);
+    // Share a table directory across a bounded run of commits. UUIDs remain unique across
+    // retries, compaction and concurrent staging. Old per-sequence paths remain valid.
+    long bucket = sequence - (sequence - 1) % 256;
+    String table = String.format(Locale.ROOT, "table%019d", bucket);
     Path dir = root.resolve(table);
-    if (Files.isSymbolicLink(dir)) throw new IOException("Refusing linked table " + dir);
-    Files.createDirectories(dir);
+    if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+      if (Files.isSymbolicLink(dir)) throw new IOException("Refusing linked table " + dir);
+      Files.createDirectories(dir);
+    }
     String name = table + "/" + UUID.randomUUID() + "." + suffix;
     Path temp = dir.resolve("segment-" + UUID.randomUUID() + ".tmp");
     boolean created = false;

@@ -26,6 +26,7 @@ import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
 import cn.edu.tsinghua.iginx.filesystem.struct.DataTarget;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.OneTierDB;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.Manifest;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.ManifestStore;
 import cn.edu.tsinghua.iginx.filesystem.test.DataViewGenerator;
 import cn.edu.tsinghua.iginx.thrift.*;
@@ -188,6 +189,149 @@ public class FileLsmTest {
       }
       db.clearCache();
       assertEquals(Arrays.asList(0L, 2399L), keys(db.query(onlyA, null)));
+    }
+  }
+
+  @Test
+  public void partialWideScanCannotPublishIncompleteOrMaskedProjections() throws Exception {
+    DataTarget single = new DataTarget(null, Collections.singletonList("a.x"), null);
+    try (OneTierDB db = open()) {
+      db.insert(data(1L, 2L, 3L, 4L));
+      try (RowStream cancelled = db.query(ALL, null)) {
+        assertEquals(1L, cancelled.next().getKey());
+      }
+      assertEquals(Arrays.asList(1L, 2L, 3L, 4L), keys(db.query(single, null)));
+      db.clearCache();
+      try (RowStream old = db.query(single, null)) {
+        db.delete(single.withFilter(new KeyFilter(Op.E, 2L)));
+        assertEquals(Arrays.asList(1L, 2L, 3L, 4L), keys(db.query(ALL, null)));
+        assertEquals(Arrays.asList(1L, 3L, 4L), keys(db.query(single, null)));
+        assertEquals(Arrays.asList(1L, 2L, 3L, 4L), keys(old));
+      }
+    }
+  }
+
+  @Test
+  public void bufferedIndexPinsSurviveDeleteAndLaterWrites() throws Exception {
+    FileLsmConfig buffered =
+        new FileLsmConfig(
+            ConfigFactory.parseString(
+                "db.storage.fileFormat=" + config.format + "\ndb.memtable.timeout=1h"));
+    try (OneTierDB db = new OneTierDB(unit, buffered, s -> {})) {
+      db.insert(data(1L, 2L, 3L));
+      try (RowStream before = db.query(ALL, null)) {
+        db.delete(at(2));
+        db.insert(data(3L, 4L));
+        db.insert(data(5L));
+        assertEquals(Arrays.asList(1L, 2L, 3L), keys(before));
+      }
+      assertEquals(Arrays.asList(1L, 3L, 4L, 5L), keys(db.query(ALL, null)));
+      try (RowStream pending = db.query(ALL, AggregateType.COUNT)) {
+        assertArrayEquals(new Object[] {4L, 4L}, pending.next().getValues());
+      }
+      db.flush();
+      db.insert(data(1L, 2L));
+      try (RowStream mixed = db.query(ALL, AggregateType.COUNT)) {
+        assertArrayEquals(new Object[] {5L, 5L}, mixed.next().getValues());
+      }
+    }
+  }
+
+  @Test
+  public void countUsesNonNullCellsInDisjointSegmentsAndMergesSharedEndpoints() throws Exception {
+    try (OneTierDB db = open()) {
+      db.insert(data(10L, 11L));
+      db.insert(
+          DataViewGenerator.genRowDataView(
+              Collections.singletonList("a.x"),
+              Collections.singletonList(Collections.singletonMap("owner", "a")),
+              Collections.singletonList(DataType.LONG),
+              Arrays.asList(2L, 3L),
+              Arrays.asList(new Object[] {2L}, new Object[] {3L})));
+      try (RowStream result = db.query(ALL, AggregateType.COUNT)) {
+        assertEquals("count(a.x)", result.getHeader().getFields().get(0).getName());
+        assertEquals("a", result.getHeader().getFields().get(0).getTags().get("owner"));
+        assertArrayEquals(new Object[] {4L, 2L}, result.next().getValues());
+        assertFalse(result.hasNext());
+      }
+      try (RowStream result =
+          db.query(
+              new DataTarget(null, Collections.singletonList("a.y"), null), AggregateType.COUNT)) {
+        assertArrayEquals(new Object[] {2L}, result.next().getValues());
+      }
+      db.insert(data(3L, 7L));
+      try (RowStream result = db.query(ALL, AggregateType.COUNT)) {
+        assertArrayEquals(new Object[] {5L, 4L}, result.next().getValues());
+      }
+      try (RowStream result = db.query(at(2L), AggregateType.COUNT)) {
+        assertArrayEquals(new Object[] {1L, 0L}, result.next().getValues());
+      }
+      db.delete(at(7L));
+    }
+    try (OneTierDB db = open();
+        RowStream result = db.query(ALL, AggregateType.COUNT)) {
+      assertArrayEquals(new Object[] {4L, 3L}, result.next().getValues());
+    }
+  }
+
+  @Test
+  public void reopenVerifiesSameLengthCorruptionEvenWithRestoredTimestamp() throws Exception {
+    try (OneTierDB db = open()) {
+      db.insert(data(1L, 2L));
+      db.insert(data(3L, 4L));
+      db.delete(at(3));
+    }
+    Manifest current = new ManifestStore(unit, stage -> {}).open(null);
+    for (String name : current.files()) {
+      Path file = unit.resolve(name);
+      byte[] contents = Files.readAllBytes(file);
+      java.nio.file.attribute.FileTime time = Files.getLastModifiedTime(file);
+      contents[contents.length / 2] ^= 1;
+      Files.write(file, contents);
+      Files.setLastModifiedTime(file, time);
+      assertThrows(IOException.class, this::open);
+      assertThrows(IOException.class, () -> new FileLsmReadOnlyManager(unit));
+      contents[contents.length / 2] ^= 1;
+      Files.write(file, contents);
+      Files.setLastModifiedTime(file, time);
+    }
+    try (OneTierDB db = open()) {
+      assertEquals(Arrays.asList(1L, 2L, 4L), keys(db.query(ALL, null)));
+    }
+  }
+
+  @Test
+  public void tinyRunsShareOneDirectoryAndDrainAfterTheThreshold() throws Exception {
+    try (OneTierDB db = open()) {
+      for (long i = 0; i < 16; i++) db.insert(data(i));
+    }
+    Manifest current = new ManifestStore(unit, stage -> {}).open(null);
+    assertEquals(2, current.segments.size());
+    Set<Path> directories = new HashSet<>();
+    for (String file : current.files()) directories.add(unit.resolve(file).getParent());
+    assertEquals(1, directories.size());
+    assertTrue(Files.isRegularFile(unit.resolve("MANIFEST.previous")));
+    try (OneTierDB db = open();
+        RowStream rows = db.query(ALL, null)) {
+      for (long i = 0; i < 16; i++) assertEquals(i, rows.next().getKey());
+      assertFalse(rows.hasNext());
+    }
+  }
+
+  @Test
+  public void projectionRespectsOpenAndDisjointBoundsAcrossCacheHits() throws Exception {
+    try (OneTierDB db = open()) {
+      db.insert(data(-3L, 1L, 2L, 3L, 4L, 5L));
+      DataTarget single = new DataTarget(null, Collections.singletonList("a.x"), null);
+      assertEquals(Arrays.asList(-3L, 1L, 2L, 3L, 4L, 5L), keys(db.query(single, null)));
+      Filter bounded =
+          new AndFilter(Arrays.asList(new KeyFilter(Op.G, 1L), new KeyFilter(Op.LE, 4L)));
+      assertEquals(Arrays.asList(2L, 3L, 4L), keys(db.query(single.withFilter(bounded), null)));
+      Filter either =
+          new OrFilter(Arrays.asList(new KeyFilter(Op.L, 1L), new KeyFilter(Op.GE, 5L)));
+      assertEquals(Arrays.asList(-3L, 5L), keys(db.query(single.withFilter(either), null)));
+      db.delete(at(3L));
+      assertEquals(Arrays.asList(2L, 4L), keys(db.query(single.withFilter(bounded), null)));
     }
   }
 

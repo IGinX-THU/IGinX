@@ -12,6 +12,8 @@ storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=false#is_re
 - `capacity` 默认为 100 MiB。将 `timeout` 设为正值（例如 `1s`）会启用内存缓冲，达到容量或定时检查点时刷盘。此时已应答的数据在提交前仍可能因进程崩溃而丢失。关闭写端会等待刷盘，失败时应处理错误并重试。
 - 已有旧库需显式指定 `data.struct=LegacyParquet`。旧的 `data.config.write.buffer.size` 和 `data.config.write.buffer.timeout` 只适用于旧写入器。切换示例时请整行替换，避免混用。
 - 每个 `iginx_*` 单元只允许一个写入器。提交通过原子替换 `MANIFEST` 完成，请使用支持原子重命名的本地文件系统。保留 `LAYOUT`、当前及上一个清单和对应的数据与删除记录。不要手工改名单元或复制单个数据文件来恢复库。
+- 新写入的 Parquet 段使用 V2 数据页，压缩方式仍为 UNCOMPRESSED。旧段可以和新段共存，无需转换。一个表目录可以容纳多个提交，请以清单中的路径为准。
+- 对没有缓冲数据、删除记录或筛选条件，且各段键范围互不重叠的查询，COUNT 直接累加清单中各列的非空值数。其他情况先合并可见数据再计数。
 
 ## 只读挂载已有库
 
@@ -48,6 +50,8 @@ storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=true#is_rea
 | Parquet              | 以文件行号作为 Key，名为 `key` 的普通列也可查询。INT96 转为纳秒，DATE 和 TIMESTAMP 保留物理值 | DECIMAL 精度不超过 15 时为 DOUBLE，更高精度保留十进制文本字节。定长字节原样返回                                                                                     |
 | Arrow、IPC、Feather V2 | 支持文件与流，默认使用跨批次连续行号                                              | `dummy.config.formats.Arrow.keyColumn=id` 可以指定有序整数键。支持未压缩、LZ4 帧和 ZSTD                                                                 |
 | 其他文件                 | BINARY 列按字节偏移分块，缺省每块 1 MiB                                      | `dummy.config.formats.RawChunk.pageSize=8` 时，查询 `key >= 8 AND key < 24` 最多返回偏移 8 和 16 的两块                                             |
+
+创建和变更 FileTree 挂载时，会校验已配置的格式名称和选项，即使目录暂时没有对应格式的文件。格式名称区分大小写。RawChunk 的 pageSize 应为 1 至 2,147,483,647 字节，CSV 的 sampleSize 应为正数。字符集、分隔符和日期格式必须有效。无效选项会使整条变更失败，原挂载继续可用。文件内容、表头和键列是否匹配仍在读取时检查。
 
 默认跳过嵌套列并记录告警，可用 `dummy.config.formats.Parquet.nested=FAIL` 或 `dummy.config.formats.Arrow.nested=FAIL` 严格检查。默认遇到不可读文件时查询失败。允许部分结果时可设置 `dummy.config.unreadable=SKIP`，并查看日志了解跳过了哪些文件。
 
