@@ -52,7 +52,7 @@ jobs:
             - name: Verify constant task scheduling
               timeout-minutes: 5
               run: |
-                  python .github/scripts/test/run_bounded.py --timeout 270 --label constant-scheduling --retry-downloads 2 -- mvn test -DutTestEnv=true -pl optimizer -am -Dtest=ConstantTaskSchedulingTest -DfailIfNoTests=false -P-format -q
+                  python .github/scripts/test/run_bounded.py --timeout 270 --label constant-scheduling --retry-downloads 2 -- mvn test -DutTestEnv=true -pl core -am -Dtest=ConstantTaskSchedulingTest -DfailIfNoTests=false -P-format -q
 
             - name: Check FileLsm durability, formats and history mounts
               shell: bash
