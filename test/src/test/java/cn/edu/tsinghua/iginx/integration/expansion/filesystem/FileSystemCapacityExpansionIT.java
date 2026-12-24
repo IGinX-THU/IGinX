@@ -20,6 +20,7 @@
 package cn.edu.tsinghua.iginx.integration.expansion.filesystem;
 
 import static cn.edu.tsinghua.iginx.thrift.StorageEngineType.filesystem;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import cn.edu.tsinghua.iginx.exception.SessionException;
@@ -30,6 +31,7 @@ import cn.edu.tsinghua.iginx.integration.expansion.BaseCapacityExpansionIT;
 import cn.edu.tsinghua.iginx.integration.expansion.utils.SQLTestTools;
 import cn.edu.tsinghua.iginx.integration.tool.TempDummyDataSource;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.jetbrains.annotations.NotNull;
 import org.junit.Test;
@@ -110,6 +112,7 @@ public class FileSystemCapacityExpansionIT extends BaseCapacityExpansionIT {
   protected void testQuerySpecialHistoryData() {
     testQueryDefaultExternal();
     testQueryFileTree();
+    testQueryMountedDirectoryOnly();
     if (!isOnWin) testEscape();
     testQueryDefaultExternalSpecialPath();
     testQueryFileTreeSpecialPath();
@@ -135,6 +138,33 @@ public class FileSystemCapacityExpansionIT extends BaseCapacityExpansionIT {
       testQueryParquets();
       testQueryCSV();
       testQueryMultiFormat();
+    } catch (SessionException e) {
+      LOGGER.error("add or remove read only storage engine failed ", e);
+      fail();
+    }
+  }
+
+  /**
+   * A read-only mount exposes the mounted directory only. test/test/csv, and test/test/escape off
+   * Windows, are siblings of test/test/a. The removed LegacyFilesystem resolved patterns against
+   * the parent directory, so a wildcard under the schema prefix also returned those siblings.
+   */
+  private void testQueryMountedDirectoryOnly() {
+    String schemaPrefix = "mounted";
+    try (TempDummyDataSource ignored =
+        new TempDummyDataSource(
+            session,
+            TempDummyDataSource.DEFAULT_IP,
+            TempDummyDataSource.DEFAULT_PORT,
+            filesystem,
+            schemaPrefix,
+            TempDummyDataSource.DEFAULT_PREFIX,
+            getDefaultExternalParams("test/test/a"))) {
+      List<String> paths = session.executeSql("SELECT * FROM " + schemaPrefix + ";").getPaths();
+      assertTrue(paths.toString(), paths.contains("mounted.a.e.2\\.txt"));
+      for (String path : paths) {
+        assertTrue(paths.toString(), path.startsWith("mounted.a."));
+      }
     } catch (SessionException e) {
       LOGGER.error("add or remove read only storage engine failed ", e);
       fail();
