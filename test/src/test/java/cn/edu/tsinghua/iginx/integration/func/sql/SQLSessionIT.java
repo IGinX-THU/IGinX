@@ -5131,6 +5131,61 @@ public class SQLSessionIT {
             + "+---+--------+\n"
             + "Total line number = 1\n";
     executor.executeAndCompare(statement, expected);
+
+    // 关联子查询中包含JOIN
+    statement =
+        "SELECT a, (SELECT MAX(test.b.b) FROM test.b "
+            + "JOIN test.c ON test.b.a = test.c.a WHERE test.b.a = test.a.a) FROM test.a;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+-------------+\n"
+            + "|key|test.a.a|max(test.b.b)|\n"
+            + "+---+--------+-------------+\n"
+            + "|  1|       3|            2|\n"
+            + "|  2|       1|            3|\n"
+            + "|  3|       2|            2|\n"
+            + "|  4|       3|            2|\n"
+            + "|  5|       1|            3|\n"
+            + "|  6|       2|            2|\n"
+            + "+---+--------+-------------+\n"
+            + "Total line number = 6\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 关联子查询中包含GROUP BY
+    statement =
+        "SELECT a, (SELECT SUM(b) FROM test.b WHERE test.b.a = test.a.a GROUP BY a) FROM test.a;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+-------------+\n"
+            + "|key|test.a.a|sum(test.b.b)|\n"
+            + "+---+--------+-------------+\n"
+            + "|  1|       3|            4|\n"
+            + "|  2|       1|            5|\n"
+            + "|  3|       2|            4|\n"
+            + "|  4|       3|            4|\n"
+            + "|  5|       1|            5|\n"
+            + "|  6|       2|            4|\n"
+            + "+---+--------+-------------+\n"
+            + "Total line number = 6\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT a, (SELECT AVG(b) FROM test.b "
+            + "WHERE test.b.a = test.a.a GROUP BY a HAVING AVG(b) > 2) FROM test.a;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+-------------+\n"
+            + "|key|test.a.a|avg(test.b.b)|\n"
+            + "+---+--------+-------------+\n"
+            + "|  1|       3|         null|\n"
+            + "|  2|       1|          2.5|\n"
+            + "|  3|       2|         null|\n"
+            + "|  4|       3|         null|\n"
+            + "|  5|       1|          2.5|\n"
+            + "|  6|       2|         null|\n"
+            + "+---+--------+-------------+\n"
+            + "Total line number = 6\n";
+    executor.executeAndCompare(statement, expected);
   }
 
   @Test
@@ -5698,6 +5753,76 @@ public class SQLSessionIT {
             + "|  6|       2|     5.1|\n"
             + "+---+--------+--------+\n"
             + "Total line number = 4\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 关联子查询中包含JOIN或其他子查询
+    statement =
+        "SELECT a, c FROM test.a WHERE c = (SELECT MAX(test.b.c) FROM test.b "
+            + "JOIN test.c ON test.b.a = test.c.a WHERE test.b.a = test.a.a);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.c|\n"
+            + "+---+--------+--------+\n"
+            + "|  1|       3|     3.1|\n"
+            + "|  5|       1|     3.1|\n"
+            + "|  6|       2|     5.1|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT a, c FROM test.a WHERE c IN (SELECT MAX(c) FROM test.b WHERE test.b.a = test.a.a "
+            + "AND EXISTS (SELECT * FROM test.c WHERE test.c.a = test.b.a AND test.c.d = \"val1\"));";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.c|\n"
+            + "+---+--------+--------+\n"
+            + "|  1|       3|     3.1|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 关联子查询中包含HAVING
+    statement =
+        "SELECT a, b FROM test.a WHERE b IN "
+            + "(SELECT b FROM test.b WHERE test.b.a = test.a.a GROUP BY b HAVING b > 2);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.b|\n"
+            + "+---+--------+--------+\n"
+            + "|  2|       1|       3|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT a, b FROM test.a WHERE EXISTS "
+            + "(SELECT b FROM test.b WHERE test.b.a = test.a.a GROUP BY b HAVING b > 2);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.b|\n"
+            + "+---+--------+--------+\n"
+            + "|  2|       1|       3|\n"
+            + "|  5|       1|       2|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT a, c FROM test.a WHERE c > "
+            + "(SELECT AVG(c) FROM test.b WHERE test.b.a = test.a.a GROUP BY a HAVING AVG(c) > 2.7);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.c|\n"
+            + "+---+--------+--------+\n"
+            + "|  6|       2|     5.1|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 1\n";
     executor.executeAndCompare(statement, expected);
 
     statement =
