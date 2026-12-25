@@ -179,14 +179,14 @@ class FileLsmPlanTests(unittest.TestCase):
         self.assertIn("            file_lsm: ${{ steps.plan.outputs.file_lsm }}\n", text)
         self.assertFalse((ci.ROOT / ".github/workflows/file-lsm.yml").exists())
 
-    def test_two_security_calls_in_one_run_do_not_collide(self):
+    def test_security_suite_runs_once_on_the_only_writable_structure(self):
+        # LegacyParquet is gone, so there is no second structure to run the suite on.
+        tests = (ci.ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8")
+        self.assertEqual(1, tests.count("uses: ./.github/workflows/security-test.yml"))
+        self.assertNotIn("file-lsm-security", tests)
         text = (ci.ROOT / ".github/workflows/security-test.yml").read_text(encoding="utf-8")
-        group = re.search(r"(?m)^concurrency:\n    group: (.*)$", text).group(1)
-        self.assertIn("inputs.filesystem-structure", group)
-        names = re.findall(r"(?m)^                  name: (security-.*)$", text)
-        self.assertEqual(5, len(names))
-        for name in names:
-            self.assertIn("inputs.filesystem-structure", name)
+        self.assertNotIn("filesystem-structure", text)
+        self.assertNotIn("IGINX_TEST_FILESYSTEM_STRUCTURE", text)
 
     def test_changed_paths_come_from_the_pull_request_merge_commit(self):
         def git(root, *command):

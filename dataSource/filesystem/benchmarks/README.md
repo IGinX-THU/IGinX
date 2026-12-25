@@ -17,11 +17,11 @@ python dataSource/filesystem/benchmarks/compare.py --main ../main --original ../
 python dataSource/filesystem/benchmarks/compare.py --main ../main --original ../pr675 --current . --output target/reverse --order reverse
 ```
 
-## 在同一台机器上比较两个引擎
+## 在同一台机器上比较两种文件格式
 
 按上面的 Maven 命令生成本分支类路径后，用 JDK 21 运行 `python dataSource/filesystem/benchmarks/smoke.py target/file-lsm-smoke`。输出目录应当为空。Windows、Linux 和 macOS 的 FileLsm 验收任务都会上传 `samples.csv` 和日志。
 
-该探针比较本分支保留的 LegacyParquet 和 FileLsm Parquet，均使用同步模式。短顺写为 16 × 512 行，微批为 64 × 8 行，逆序和固定种子乱序为 64 × 512 行。每项在独立 JVM 中预热两轮，记录第三轮。逐行核对重开后的键和值，并校验 64 次点查及 3 次 COUNT。吞吐分母为插入耗时之和加关闭耗时，重开与首行分开计时。写入字节取自 JFR，留存为所有文件的逻辑长度之和，包含上一代。记录实际卷类型。共享运行器的单轮耗时仅用于排查回退，不设速度门槛。比较不同提交时，继续使用上面的独立源码目录和多轮测试。
+该探针比较 FileLsm 的 Parquet 和 Arrow 两种段格式，均使用同步模式。LegacyParquet 已从本分支移除，与它对照需要使用上面的独立源码目录。短顺写为 16 × 512 行，微批为 64 × 8 行，逆序和固定种子乱序为 64 × 512 行。每项在独立 JVM 中预热两轮，记录第三轮。逐行核对重开后的键和值，并校验 64 次点查及 3 次 COUNT。吞吐分母为插入耗时之和加关闭耗时，重开与首行分开计时。写入字节取自 JFR，留存为所有文件的逻辑长度之和，包含上一代。记录实际卷类型。共享运行器的单轮耗时仅用于排查回退，不设速度门槛。比较不同提交时，继续使用上面的独立源码目录和多轮测试。
 
 ## 跨合并阈值的持续写入
 

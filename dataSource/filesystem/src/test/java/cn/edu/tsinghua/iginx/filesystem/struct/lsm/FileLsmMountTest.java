@@ -197,7 +197,7 @@ public class FileLsmMountTest {
     StorageConfig config = new StorageConfig(root.toString(), FileLsm.NAME, ConfigFactory.empty());
     FileSystemException error =
         assertThrows(FileSystemException.class, () -> new StorageService(config, null));
-    assertTrue(error.getMessage().contains("data.struct=LegacyParquet"));
+    assertTrue(error.getMessage(), error.getMessage().contains("LegacyParquet unit"));
     assertArrayEquals(new byte[] {4, 9}, Files.readAllBytes(bytes));
     try (Stream<Path> paths = Files.walk(root)) {
       assertEquals(
@@ -228,16 +228,19 @@ public class FileLsmMountTest {
   }
 
   @Test
-  public void sharedCodeIsIndependentOfLegacyParquet() throws Exception {
+  public void legacyParquetIsRemovedFromSourcesAndRegistry() throws Exception {
     Path source = Paths.get("src/main/java/cn/edu/tsinghua/iginx/filesystem");
+    assertFalse(Files.exists(source.resolve("struct/legacy")));
     try (Stream<Path> files = Files.walk(source)) {
       for (Path path :
           (Iterable<Path>) files.filter(p -> p.toString().endsWith(".java"))::iterator) {
-        if (path.startsWith(source.resolve("struct/legacy/parquet"))) continue;
         String body = new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
-        assertFalse(path.toString(), body.contains("filesystem.struct.legacy.parquet."));
+        assertFalse(path.toString(), body.contains("filesystem.struct.legacy."));
       }
     }
+    assertNull(
+        cn.edu.tsinghua.iginx.filesystem.struct.FileStructureManager.getInstance()
+            .getByName("LegacyParquet"));
   }
 
   @Test
@@ -291,6 +294,31 @@ public class FileLsmMountTest {
             cn.edu.tsinghua.iginx.engine.physical.exception.StorageInitializationException.class,
             () -> new cn.edu.tsinghua.iginx.filesystem.FileSystemStorage(meta));
     assertTrue(error.getMessage(), error.getMessage().contains("FileTree"));
+
+    // LegacyParquet is rejected by name on the side that would be opened, and only there.
+    for (boolean readOnly : new boolean[] {true, false}) {
+      Map<String, String> legacy = new HashMap<>();
+      legacy.put(readOnly ? "dummy.struct" : "data.struct", "LegacyParquet");
+      legacy.put(readOnly ? "dummy_dir" : "dir", root.toString());
+      legacy.put("iginx_port", "6888");
+      cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta retired =
+          new cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta(
+              2,
+              "127.0.0.1",
+              6668,
+              readOnly,
+              null,
+              readOnly,
+              legacy,
+              cn.edu.tsinghua.iginx.thrift.StorageEngineType.filesystem,
+              0);
+      Exception removed =
+          assertThrows(
+              cn.edu.tsinghua.iginx.engine.physical.exception.StorageInitializationException.class,
+              () -> new cn.edu.tsinghua.iginx.filesystem.FileSystemStorage(retired));
+      assertTrue(removed.getMessage(), removed.getMessage().contains("has been removed"));
+      assertTrue(removed.getMessage(), removed.getMessage().contains("FileLsm"));
+    }
   }
 
   @Test

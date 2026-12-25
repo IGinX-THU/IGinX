@@ -79,6 +79,7 @@ public class FileLsmComparison {
 
   static void run(String[] args) throws Exception {
     String format = args[0];
+    // LEGACY only works on the classpath of an older checkout that still ships LegacyParquet.
     boolean base = format.equals("LEGACY");
     Path root = Path.of(args[1]).toAbsolutePath().normalize();
     Files.createDirectories(root);

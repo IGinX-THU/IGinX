@@ -82,7 +82,8 @@ public final class ManifestStore {
   public static void checkWriterLayout(Path root) throws IOException {
     if (Files.isSymbolicLink(root)) throw new IOException("Linked storage unit " + root);
     if (Files.exists(root.resolve("tables"), LinkOption.NOFOLLOW_LINKS))
-      throw new IOException("LegacyParquet unit " + root + " requires data.struct=LegacyParquet");
+      throw new IOException(
+          "LegacyParquet unit " + root + " needs a release that still provides LegacyParquet");
     if (!Files.exists(root.resolve(LAYOUT), LinkOption.NOFOLLOW_LINKS)) {
       try (DirectoryStream<Path> entries = Files.newDirectoryStream(root)) {
         for (Path entry : entries)
@@ -262,7 +263,8 @@ public final class ManifestStore {
     if (expected == null) checkReader();
     if (Files.isSymbolicLink(root)) throw new IOException("Linked storage unit " + root);
     if (Files.exists(root.resolve("tables")))
-      throw new IOException("LegacyParquet unit " + root + " requires LegacyParquet");
+      throw new IOException(
+          "LegacyParquet unit " + root + " needs a release that still provides LegacyParquet");
     if (expected != null && !Files.exists(root.resolve(LAYOUT))) {
       checkWriterLayout(root);
       writeAtomic(LAYOUT, MAGIC, false);

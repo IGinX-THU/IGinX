@@ -288,7 +288,7 @@ jobs:
               with:
                   java-version: 21
                   distribution: temurin
-            - name: Compare synchronous FileLsm and LegacyParquet on the same filesystem
+            - name: Compare synchronous FileLsm Parquet and Arrow on the same filesystem
               run: python dataSource/filesystem/benchmarks/smoke.py target/file-lsm-smoke
             - uses: actions/upload-artifact@v4
               if: always()
@@ -355,16 +355,6 @@ jobs:
             test-way-matrix: '["oriNoDataExpNoData"]'
             filesystem-history: ${{ matrix.format }}
             functest: "BinaryMixedIT"
-    # security-test uses the new default structure. Keep an explicit legacy control here.
-    # The existing suites in security mode do not depend on the structure and already run
-    # in security-test, so they are not repeated.
-    file-lsm-security:
-        needs: test-plan
-        if: needs.test-plan.outputs.file_lsm == 'true'
-        uses: ./.github/workflows/security-test.yml
-        with:
-            filesystem-structure: LegacyParquet
-            full-regression: false
     analyze-required-test-check:
         if: ${{ !cancelled() }}
         needs:
@@ -401,7 +391,6 @@ jobs:
             - file-lsm-history
             - file-lsm-expansion
             - file-lsm-binary
-            - file-lsm-security
         runs-on: ubuntu-24.04
         steps:
             - uses: actions/checkout@v5

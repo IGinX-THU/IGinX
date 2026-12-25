@@ -19,7 +19,7 @@
 # Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #
 
-"""Paired FileManager smoke test on the same host and volume, using the branch's two drivers."""
+"""Paired FileManager smoke test on the same host and volume, using FileLsm's two file formats."""
 import csv
 import os
 from pathlib import Path
@@ -43,7 +43,7 @@ def main(output):
                           "rows_per_s_incl_close", "close_ns", "reopen_ns", "first_row_ns",
                           "point_p95_ns", "count_ns", "write_bytes", "logical_bytes", "files"))
         for index, (case, batches, size, order) in enumerate(cases):
-            engines = ("LEGACY", "PARQUET")
+            engines = ("PARQUET", "ARROW")
             for engine in (engines[::-1] if index % 2 else engines):
                 dest = output / f"{case}-{engine}"
                 log = dest.with_suffix(".log")

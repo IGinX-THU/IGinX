@@ -11,13 +11,25 @@ class JupiterReportTests(unittest.TestCase):
     def setUp(self):
         self.reference = json.loads(reports.REFERENCE.read_text(encoding="utf-8"))
         self.before = self.reference["result"]
+        self.replaced = self.reference["replaced"]
         self.after = dict(methods=sorted(
-            (set(self.before["methods"]) - {self.reference["abstract_fixture"]})
-            | set(self.reference["required_current"])), failures={})
+            (set(self.before["methods"]) - {self.reference["abstract_fixture"]} - set(self.replaced))
+            | set(self.replaced.values()) | set(self.reference["required_current"])), failures={})
 
     def test_current_passes_and_keeps_inherited_remote_test(self):
         reports.verify_jupiter(self.before, self.after)
-        self.assertIn("cn.edu.tsinghua.iginx.filesystem.service.remote.LegacyParquetRemoteServiceTest#testInsertAndClear", self.after["methods"])
+        self.assertIn("cn.edu.tsinghua.iginx.filesystem.service.remote.FileLsmRemoteServiceTest#testInsertAndClear", self.after["methods"])
+
+    def test_removed_structure_tests_must_run_on_their_replacement(self):
+        self.assertEqual(5, len(self.replaced))
+        for old, new in self.replaced.items():
+            self.assertIn("LegacyParquet", old)
+            self.assertEqual(old.replace("LegacyParquet", "FileLsm"), new)
+            self.assertIn(old, self.before["methods"])
+            current = copy.deepcopy(self.after)
+            current["methods"].append(old)
+            with self.subTest(method=old), self.assertRaises(ValueError):
+                reports.verify_jupiter(self.before, current)
 
     def test_matching_historical_failures_are_no_longer_green(self):
         with self.assertRaises(ValueError):

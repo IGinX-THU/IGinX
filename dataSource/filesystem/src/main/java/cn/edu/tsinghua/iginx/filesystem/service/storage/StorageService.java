@@ -135,10 +135,7 @@ public class StorageService implements Service {
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(root)) {
           for (Path path : entries) {
             if (!path.getFileName().toString().startsWith(IGINX_DATA_PREFIX))
-              throw new IOException(
-                  "Expected an empty directory or a FileLsm library at "
-                      + root
-                      + ". Use data.struct=LegacyParquet for an existing legacy database");
+              throw new IOException("Expected an empty directory or a FileLsm library at " + root);
             ManifestStore.checkWriterLayout(path);
           }
         }

@@ -17,22 +17,14 @@
  * along with this program; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
-package cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.util.iterator;
+package cn.edu.tsinghua.iginx.filesystem.service.storage;
 
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.exception.StorageException;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsm;
+import com.typesafe.config.ConfigFactory;
 
-public class ListenCloseScanner<K, V> extends DelegateScanner<K, V> {
+public class FileLsmStorageServiceTest extends AbstractStorageServiceTest {
 
-  private final Runnable callback;
-
-  public ListenCloseScanner(Scanner<K, V> scanner, Runnable callback) {
-    super(scanner);
-    this.callback = callback;
-  }
-
-  @Override
-  public void close() throws StorageException {
-    super.close();
-    callback.run();
+  public FileLsmStorageServiceTest() {
+    super(FileLsm.NAME, ConfigFactory.empty());
   }
 }

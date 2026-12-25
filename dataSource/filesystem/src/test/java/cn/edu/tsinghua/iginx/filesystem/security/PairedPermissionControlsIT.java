@@ -79,15 +79,17 @@ public class PairedPermissionControlsIT {
       java.io.BufferedWriter report, String phase, boolean storageControls) throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       PermissionMatrixIT.node = env.node(0, secure("creator", "required"));
-      // Keep both phases on the original storage engine. These controls verify authorization
-      // and immediate readback, not crash durability. The original synchronous-flush
-      // notification race must not hang fixture seeding after repeated CLEAR DATA calls;
-      // default synchronous mode remains covered by PermissionMatrixIT and the dedicated
-      // MemTableQueueNotificationTest regression in the current acceptance suite.
+      // These controls verify authorization and immediate readback, not crash durability.
+      // The baseline server only provides LegacyParquet and the current one only FileLsm, so
+      // each phase names its own engine. Both use the release write buffer, so that seeding
+      // the fixture after repeated CLEAR DATA calls does not commit every insert. The default
+      // synchronous mode remains covered by PermissionMatrixIT.
       PermissionMatrixIT.node.config.setProperty(
           "storageEngineList",
           PermissionMatrixIT.node.config.getProperty("storageEngineList")
-              + "#data.struct=LegacyParquet#data.config.write.buffer.timeout=1s");
+              + (System.getProperty("iginx.acceptance.baselineRoot") != null
+                  ? "#data.struct=LegacyParquet#data.config.write.buffer.timeout=1s"
+                  : "#data.struct=FileLsm#data.config.db.memtable.timeout=1s"));
       PermissionMatrixIT.node.start();
       for (Map.Entry<String, Set<AuthType>> role : PermissionMatrixIT.ROLES.entrySet())
         PermissionMatrixIT.node.user(role.getKey(), role.getValue().toArray(new AuthType[0]));

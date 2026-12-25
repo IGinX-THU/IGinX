@@ -173,6 +173,12 @@ public class FileSystemStorage implements IStorage {
       throw new StorageInitializationException(
           "Remove dummy.struct=LegacyFilesystem to read external files, or specify dummy.struct=FileTree");
     }
+    // Only the side that is actually opened decides. A read-only mount ignores data.struct.
+    if ((meta.isHasData() && "LegacyParquet".equals(reshaped.get("dummy.struct")))
+        || (!meta.isReadOnly() && "LegacyParquet".equals(reshaped.get("data.struct")))) {
+      throw new StorageInitializationException(
+          "LegacyParquet has been removed. Open an existing LegacyParquet library with a release that still provides it. New libraries use data.struct=FileLsm, and FileLsm libraries are mounted with dummy.struct=FileLsm");
+    }
     Config config = ConfigFactory.parseMap(reshaped, "storage engine initialization parameters");
 
     if (!meta.isHasData()) {

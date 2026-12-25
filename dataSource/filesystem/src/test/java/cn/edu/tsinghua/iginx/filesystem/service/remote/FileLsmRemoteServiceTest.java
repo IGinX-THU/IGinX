@@ -17,14 +17,14 @@
  * along with this program; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
-package cn.edu.tsinghua.iginx.filesystem.service.storage;
+package cn.edu.tsinghua.iginx.filesystem.service.remote;
 
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.LegacyParquet;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsm;
 import com.typesafe.config.ConfigFactory;
 
-public class LegacyParquetStorageServiceTest extends AbstractStorageServiceTest {
+public class FileLsmRemoteServiceTest extends AbstractRemoteServiceTest {
 
-  public LegacyParquetStorageServiceTest() {
-    super(LegacyParquet.NAME, ConfigFactory.empty());
+  public FileLsmRemoteServiceTest() {
+    super(FileLsm.NAME, ConfigFactory.empty());
   }
 }

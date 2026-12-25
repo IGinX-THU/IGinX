@@ -43,7 +43,7 @@ FULL_JOBS = [
 ]
 # Selected only when the PR changes the filesystem engine; see touches_file_lsm.
 FILE_LSM_JOBS = [
-    "file-lsm-smoke", "file-lsm-history", "file-lsm-expansion", "file-lsm-binary", "file-lsm-security",
+    "file-lsm-smoke", "file-lsm-history", "file-lsm-expansion", "file-lsm-binary",
 ]
 
 

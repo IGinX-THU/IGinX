@@ -10,7 +10,7 @@ storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=false#is_re
 
 - `fileFormat` 默认为 `PARQUET`，也可以在建库时选择 `ARROW`。现有单元的格式写在清单中，不能就地更换。
 - `capacity` 默认为 100 MiB。将 `timeout` 设为正值（例如 `1s`）会启用内存缓冲，达到容量或定时检查点时刷盘。此时已应答的数据在提交前仍可能因进程崩溃而丢失。关闭写端会等待刷盘，失败时应处理错误并重试。
-- 已有旧库需显式指定 `data.struct=LegacyParquet`。旧的 `data.config.write.buffer.size` 和 `data.config.write.buffer.timeout` 只适用于旧写入器。切换示例时请整行替换，避免混用。
+- LegacyParquet 已移除，`data.struct=LegacyParquet` 和 `dummy.struct=LegacyParquet` 会在初始化时报错。已有的 LegacyParquet 库需用仍包含该结构的版本读取，本版本不提供迁移工具。旧的 `data.config.write.buffer.size` 和 `data.config.write.buffer.timeout` 也随之失效，请改用 `data.config.db.memtable.capacity` 和 `data.config.db.memtable.timeout`。
 - 每个 `iginx_*` 单元只允许一个写入器。提交通过原子替换 `MANIFEST` 完成，请使用支持原子重命名的本地文件系统。保留 `LAYOUT`、当前及上一个清单和对应的数据与删除记录。不要手工改名单元或复制单个数据文件来恢复库。
 - 写端以独占方式创建不可变段和删除记录。只有清单发布后这些文件才可见。意外退出后，下次持有写锁的首次修改会在有限范围内检查未发布的文件。只读挂载不做清理。重开仍逐文件检查当前代的长度和校验和。
 - 关闭时会刷完待提交的写入并等候已启动的合并。后续合并受输入大小和轮数限制，因此关闭后可能仍有多个段。不要将文件数量当作提交是否成功的标志。
@@ -25,7 +25,7 @@ storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=false#is_re
 storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=true#is_read_only=true#dummy_dir=archive#dummy.struct=FileLsm
 ```
 
-`dummy.struct=FileLsm` 按单元校验清单和文件，支持同一根目录下的 Parquet、Arrow 混合单元。每次查询开始时检查已提交版本，已开始的查询保留原快照。任一单元损坏时整库挂载失败。跨进程复制请使用静态快照，避免源端合并回收仍在读取的段。旧库仍需指定 `dummy.struct=LegacyParquet`，本版本不自动迁移。
+`dummy.struct=FileLsm` 按单元校验清单和文件，支持同一根目录下的 Parquet、Arrow 混合单元。每次查询开始时检查已提交版本，已开始的查询保留原快照。任一单元损坏时整库挂载失败。跨进程复制请使用静态快照，避免源端合并回收仍在读取的段。LegacyParquet 写出的旧库不能用本版本挂载。
 
 挂载时登记的列范围保持不变。新快照为已登记的列追加了键时，即使键超出初始范围，后续查询也能读到它，查询中的 `WHERE key` 条件仍然生效。要访问登记范围之外的新列，请重新挂载。
 
