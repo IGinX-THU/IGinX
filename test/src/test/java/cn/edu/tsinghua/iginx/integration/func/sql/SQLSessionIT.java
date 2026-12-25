@@ -5567,6 +5567,139 @@ public class SQLSessionIT {
             + "Total line number = 1\n";
     executor.executeAndCompare(statement, expected);
 
+    // 常量与子查询比较
+    statement =
+        "SELECT a, b FROM test.a WHERE 4 < (SELECT SUM(b) FROM test.b WHERE test.b.a = test.a.a);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.b|\n"
+            + "+---+--------+--------+\n"
+            + "|  2|       1|       3|\n"
+            + "|  5|       1|       2|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT a, b FROM test.a WHERE (SELECT SUM(b) FROM test.b WHERE test.b.a = test.a.a) > 4;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.b|\n"
+            + "+---+--------+--------+\n"
+            + "|  2|       1|       3|\n"
+            + "|  5|       1|       2|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "SELECT a, b FROM test.a WHERE 10 < (SELECT SUM(b) FROM test.b);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.b|\n"
+            + "+---+--------+--------+\n"
+            + "|  1|       3|       2|\n"
+            + "|  2|       1|       3|\n"
+            + "|  3|       2|       2|\n"
+            + "|  4|       3|       2|\n"
+            + "|  5|       1|       2|\n"
+            + "|  6|       2|       2|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 6\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT a, b FROM test.a WHERE 2 < SOME (SELECT b FROM test.b WHERE test.b.a = test.a.a);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.b|\n"
+            + "+---+--------+--------+\n"
+            + "|  2|       1|       3|\n"
+            + "|  5|       1|       2|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT a, b FROM test.a WHERE 3 > ALL (SELECT b FROM test.b WHERE test.b.a = test.a.a);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.b|\n"
+            + "+---+--------+--------+\n"
+            + "|  1|       3|       2|\n"
+            + "|  3|       2|       2|\n"
+            + "|  4|       3|       2|\n"
+            + "|  6|       2|       2|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 4\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 关联子查询的结果是聚合函数
+    statement =
+        "SELECT a, c FROM test.a WHERE c IN (SELECT MAX(c) FROM test.b WHERE test.b.a = test.a.a);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.c|\n"
+            + "+---+--------+--------+\n"
+            + "|  1|       3|     3.1|\n"
+            + "|  5|       1|     3.1|\n"
+            + "|  6|       2|     5.1|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT a, c FROM test.a "
+            + "WHERE c NOT IN (SELECT MAX(c) FROM test.b WHERE test.b.a = test.a.a);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.c|\n"
+            + "+---+--------+--------+\n"
+            + "|  2|       1|     2.1|\n"
+            + "|  3|       2|     1.1|\n"
+            + "|  4|       3|     2.1|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT a, c FROM test.a "
+            + "WHERE c = ALL (SELECT MAX(c) FROM test.b WHERE test.b.a = test.a.a);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.c|\n"
+            + "+---+--------+--------+\n"
+            + "|  1|       3|     3.1|\n"
+            + "|  5|       1|     3.1|\n"
+            + "|  6|       2|     5.1|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 没有匹配的行时count为0
+    statement =
+        "SELECT a, c FROM test.a WHERE 0 IN "
+            + "(SELECT COUNT(b) FROM test.b WHERE test.b.a = test.a.a AND test.b.d = \"val1\");";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.c|\n"
+            + "+---+--------+--------+\n"
+            + "|  2|       1|     2.1|\n"
+            + "|  3|       2|     1.1|\n"
+            + "|  5|       1|     3.1|\n"
+            + "|  6|       2|     5.1|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 4\n";
+    executor.executeAndCompare(statement, expected);
+
     statement =
         "SELECT * FROM test.a WHERE !EXISTS (SELECT * FROM test.b WHERE test.b.d = \"val4\");";
     executor.executeAndCompareErrMsg(
@@ -5718,6 +5851,20 @@ public class SQLSessionIT {
             + "|                     5.1|       2|\n"
             + "+------------------------+--------+\n"
             + "Total line number = 1\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 常量与子查询比较
+    statement =
+        "SELECT AVG(a), b FROM test.a GROUP BY b HAVING 4 > (SELECT MAX(b) FROM test.b) ORDER BY b;";
+    expected =
+        "ResultSets:\n"
+            + "+-------------+--------+\n"
+            + "|avg(test.a.a)|test.a.b|\n"
+            + "+-------------+--------+\n"
+            + "|          2.2|       2|\n"
+            + "|          1.0|       3|\n"
+            + "+-------------+--------+\n"
+            + "Total line number = 2\n";
     executor.executeAndCompare(statement, expected);
   }
 

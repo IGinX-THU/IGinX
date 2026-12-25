@@ -21,19 +21,30 @@ package cn.edu.tsinghua.iginx.engine.logical.utils;
 
 import static org.junit.Assert.assertEquals;
 
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
+import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
+import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
+import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.Max;
 import cn.edu.tsinghua.iginx.engine.shared.operator.BinaryOperator;
+import cn.edu.tsinghua.iginx.engine.shared.operator.GroupBy;
+import cn.edu.tsinghua.iginx.engine.shared.operator.InnerJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.MarkJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
+import cn.edu.tsinghua.iginx.engine.shared.operator.OuterJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Project;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Rename;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Select;
+import cn.edu.tsinghua.iginx.engine.shared.operator.SetTransform;
 import cn.edu.tsinghua.iginx.engine.shared.operator.SingleJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.UnaryOperator;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.JoinAlgType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
+import cn.edu.tsinghua.iginx.engine.shared.operator.type.OuterJoinType;
 import cn.edu.tsinghua.iginx.engine.shared.source.FragmentSource;
 import cn.edu.tsinghua.iginx.engine.shared.source.OperatorSource;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
@@ -104,6 +115,101 @@ public class OperatorUtilsTest {
 
     assertScannedColumns(root, "test.a", "test.a.a", "test.a.b");
     assertScannedColumns(root, "test.b", "test.b.a", "test.b.v");
+  }
+
+  @Test
+  public void markJoinFilterIsNotEvaluatedBelowAggregation() {
+    // where b in (select max(v) from test.b where test.b.a = test.a.a)
+    // max(test.b.v)在聚合之后才存在，聚合下方的连接不能使用它
+    Operator subQuery = new SetTransform(new OperatorSource(subQuery("test.b")), max("test.b.v"));
+    Operator root = translateMarkJoin(subQuery, "max(test.b.v)");
+
+    assertEquals(new PathFilter("test.a.b", Op.E, "max(test.b.v)"), ((MarkJoin) root).getFilter());
+    // 没有匹配的行时聚合也返回一行，因此保留左侧的行
+    OuterJoin join = (OuterJoin) findJoin(rightOf(root));
+    assertEquals(OuterJoinType.LEFT, join.getOuterJoinType());
+    assertEquals(Collections.singleton("test.a.a = test.b.a"), equalities(join.getFilter()));
+  }
+
+  @Test
+  public void markJoinFilterIsNotEvaluatedBelowGroupBy() {
+    // where b in (select max(v) from test.b where test.b.a = test.a.a group by c)
+    Operator subQuery =
+        new GroupBy(
+            new OperatorSource(subQuery("test.b")),
+            new ArrayList<>(Collections.singletonList(new BaseExpression("test.b.c"))),
+            max("test.b.v"));
+    Operator root = translateMarkJoin(subQuery, "max(test.b.v)");
+
+    assertEquals(new PathFilter("test.a.b", Op.E, "max(test.b.v)"), ((MarkJoin) root).getFilter());
+    InnerJoin join = (InnerJoin) findJoin(rightOf(root));
+    assertEquals(Collections.singleton("test.a.a = test.b.a"), equalities(join.getFilter()));
+  }
+
+  @Test
+  public void markJoinFilterIsNotEvaluatedBelowRename() {
+    // where b in (select v as m from test.b where test.b.a = test.a.a)
+    Operator subQuery =
+        new Rename(
+            new OperatorSource(subQuery("test.b")),
+            new ArrayList<>(Collections.singletonList(new Pair<>("test.b.v", "m"))));
+    Operator root = translateMarkJoin(subQuery, "m");
+
+    assertEquals(new PathFilter("test.a.b", Op.E, "m"), ((MarkJoin) root).getFilter());
+    InnerJoin join = (InnerJoin) findJoin(rightOf(root));
+    assertEquals(Collections.singleton("test.a.a = test.b.a"), equalities(join.getFilter()));
+  }
+
+  @Test
+  public void markJoinFilterOnScannedColumnIsStillPushedDown() {
+    // where b in (select v from test.b where test.b.a = test.a.a)，v直接从表中读取，可以提前过滤
+    Operator root = translateMarkJoin(subQuery("test.b"), "test.b.v");
+
+    InnerJoin join = (InnerJoin) findJoin(rightOf(root));
+    assertEquals(
+        new TreeSet<>(Arrays.asList("test.a.a = test.b.a", "test.a.b = test.b.v")),
+        equalities(join.getFilter()));
+  }
+
+  /** where test.a.b in (子查询)，子查询输出output列，关联变量为test.a.a */
+  private static Operator translateMarkJoin(Operator subQuery, String output) {
+    Operator root =
+        new MarkJoin(
+            new OperatorSource(scan("test.a.b")),
+            new OperatorSource(subQuery),
+            new PathFilter("test.a.b", Op.E, output),
+            "&mark",
+            false,
+            JoinAlgType.HashJoin);
+    return OperatorUtils.translateApply(root, columns("test.a.a", "test.a.b"));
+  }
+
+  private static List<FunctionCall> max(String column) {
+    FunctionParams params =
+        new FunctionParams(Collections.singletonList(new BaseExpression(column)));
+    return new ArrayList<>(Collections.singletonList(new FunctionCall(Max.getInstance(), params)));
+  }
+
+  private static Operator rightOf(Operator join) {
+    return ((OperatorSource) ((BinaryOperator) join).getSourceB()).getOperator();
+  }
+
+  private static Operator findJoin(Operator root) {
+    while (OperatorType.isUnaryOperator(root.getType())) {
+      root = ((OperatorSource) ((UnaryOperator) root).getSource()).getOperator();
+    }
+    return root;
+  }
+
+  /** 收集条件中的等值比较，忽略两侧的先后顺序 */
+  private static TreeSet<String> equalities(Filter filter) {
+    TreeSet<String> result = new TreeSet<>();
+    for (PathFilter equality : FilterUtils.getEqualPathFilter(filter)) {
+      String[] paths = {equality.getPathA(), equality.getPathB()};
+      Arrays.sort(paths);
+      result.add(paths[0] + " = " + paths[1]);
+    }
+    return result;
   }
 
   private static Operator singleJoin(Operator outer, String table) {
