@@ -1946,6 +1946,8 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
         subQueryExpr.hasAlias() ? subQueryExpr.getAlias() : subQueryExpr.getColumnName();
     if (ctx.constant() != null) {
       Value value = new Value(parseValue(ctx.constant()));
+      // 条件写作“常量 op 子查询”，而ValueFilter中子查询的列在左侧，需要调换方向
+      op = Op.getDirectionOpposite(op);
       if (ctx.quantifier().all() != null) {
         op = subQueryPath.contains("*") ? Op.getDeMorganOpposite(op) : Op.getOpposite(op);
       }
@@ -2007,7 +2009,8 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
     if (ctx.constant() != null) {
       Value value = new Value(parseValue(ctx.constant()));
-      filterData.setFilter(new ValueFilter(subQueryPath, op, value));
+      // op是“常量 op 子查询”的方向，而ValueFilter中子查询的列在左侧，需要调换方向
+      filterData.setFilter(new ValueFilter(subQueryPath, Op.getDirectionOpposite(op), value));
     } else if (ctx.path() != null) {
       String pathA = parsePath(ctx.path());
       if (statement.isFromSinglePath() && !statement.isSubQuery()) {

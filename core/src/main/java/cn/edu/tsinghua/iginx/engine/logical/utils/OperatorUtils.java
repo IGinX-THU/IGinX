@@ -194,7 +194,8 @@ public class OperatorUtils {
     applyCopy.setPrefixA(null);
     if (applyCopy.getType() == OperatorType.MarkJoin) {
       MarkJoin markJoin = (MarkJoin) applyCopy;
-      if (markJoin.getFilter().getType().equals(FilterType.Bool)) {
+      if (markJoin.getFilter().getType().equals(FilterType.Bool)
+          || isOutputComputed(operatorB, correlatedVariables)) {
         applyCopy =
             new CrossJoin(
                 applyCopy.getSourceA(),
@@ -235,6 +236,38 @@ public class OperatorUtils {
       apply.setJoinAlgType(JoinAlgType.HashJoin);
     }
     return apply;
+  }
+
+  /**
+   * 判断apply算子下推时，是否会越过计算或重命名子查询输出列的算子。
+   *
+   * <p>MarkJoin的filter使用的是子查询输出的列，这些列在上述算子的下方不存在，因此filter不能随apply算子一起下推，只在MarkJoin中判断
+   */
+  private static boolean isOutputComputed(Operator root, List<String> correlatedVariables) {
+    if (!hasPaths(root, correlatedVariables)) {
+      return false;
+    }
+    switch (root.getType()) {
+      case SetTransform:
+      case GroupBy:
+      case RowTransform:
+      case Rename:
+        return true;
+      default:
+        break;
+    }
+    if (isUnaryOperator(root.getType())) {
+      Source source = ((UnaryOperator) root).getSource();
+      return source.getType() == SourceType.Operator
+          && isOutputComputed(((OperatorSource) source).getOperator(), correlatedVariables);
+    } else if (isBinaryOperator(root.getType())) {
+      BinaryOperator binaryOperator = (BinaryOperator) root;
+      return isOutputComputed(
+              ((OperatorSource) binaryOperator.getSourceA()).getOperator(), correlatedVariables)
+          || isOutputComputed(
+              ((OperatorSource) binaryOperator.getSourceB()).getOperator(), correlatedVariables);
+    }
+    return false;
   }
 
   /** 在外层查询读取的列中补充关联变量 */
@@ -342,21 +375,26 @@ public class OperatorUtils {
         apply.setSourceA(new OperatorSource(newOperatorA));
 
         apply.setSourceB(setTransform.getSource());
-        if (apply.getType().equals(OperatorType.SingleJoin)) {
-          SingleJoin singleJoin = (SingleJoin) apply;
+        // 没有GROUP BY的聚合总是返回一行，例如没有匹配的行时count为0，因此要保留左侧的每一组关联变量
+        if (apply.getType() == OperatorType.SingleJoin
+            || apply.getType() == OperatorType.CrossJoin) {
+          Filter applyFilter =
+              apply.getType() == OperatorType.SingleJoin
+                  ? ((SingleJoin) apply).getFilter()
+                  : new BoolFilter(true);
           apply =
               new OuterJoin(
-                  singleJoin.getSourceA(),
-                  singleJoin.getSourceB(),
+                  apply.getSourceA(),
+                  apply.getSourceB(),
                   apply.getPrefixA(),
                   apply.getPrefixB(),
                   OuterJoinType.LEFT,
-                  singleJoin.getFilter(),
+                  applyFilter,
                   new ArrayList<>(),
                   false,
                   false,
-                  singleJoin.getJoinAlgType(),
-                  singleJoin.getExtraJoinPrefix());
+                  apply.getJoinAlgType(),
+                  apply.getExtraJoinPrefix());
         }
         root =
             new GroupBy(

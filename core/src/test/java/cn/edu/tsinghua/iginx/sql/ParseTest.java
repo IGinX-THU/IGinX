@@ -21,12 +21,15 @@ package cn.edu.tsinghua.iginx.sql;
 
 import static org.junit.Assert.*;
 
+import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.FuncExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.KeyExpression;
 import cn.edu.tsinghua.iginx.engine.shared.function.MappingType;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.ValueFilter;
 import cn.edu.tsinghua.iginx.sql.statement.*;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.FromPartType;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.SubQueryFromPart;
@@ -552,5 +555,66 @@ public class ParseTest {
       assertEquals(
           sql, new HashSet<>(Arrays.asList("ta.k", "ta.v", "ta.x")), statement.getPathSet());
     }
+  }
+
+  @Test
+  public void testConstantComparedWithScalarSubQuery() {
+    // 条件中子查询的列在左侧，常量在右侧，因此常量写在左边时要调换方向
+    String[][] operators = {
+      {">", "<"}, {">=", "<="}, {"<", ">"}, {"<=", ">="}, {"=", "="}, {"!=", "!="}
+    };
+    for (String from : Arrays.asList("tb", "tb WHERE tb.k = ta.k")) {
+      String subQuery = "(SELECT MAX(w) FROM " + from + ")";
+      for (String[] operator : operators) {
+        Filter expected = new ValueFilter("max(tb.w)", Op.str2Op(operator[1]), new Value(100L));
+
+        String condition = "100 " + operator[0] + " " + subQuery;
+        assertEquals(condition, expected, parseWhere(condition).getFilter());
+        assertEquals(condition, expected, parseHaving(condition).getHavingFilter());
+
+        condition = subQuery + " " + operator[1] + " 100";
+        assertEquals(condition, expected, parseWhere(condition).getFilter());
+        assertEquals(condition, expected, parseHaving(condition).getHavingFilter());
+      }
+    }
+  }
+
+  @Test
+  public void testConstantComparedWithQuantifiedSubQuery() {
+    // ALL使用取反的条件和anti join表示
+    String[][] operators = {
+      {">", "<", ">="},
+      {">=", "<=", ">"},
+      {"<", ">", "<="},
+      {"<=", ">=", "<"},
+      {"=", "=", "!="},
+      {"!=", "!=", "="}
+    };
+    for (String[] operator : operators) {
+      for (String quantifier : Arrays.asList("SOME", "ANY", "ALL")) {
+        String condition = "100 " + operator[0] + " " + quantifier + " (SELECT w FROM tb)";
+        boolean isAll = quantifier.equals("ALL");
+        Op op = Op.str2Op(isAll ? operator[2] : operator[1]);
+        Filter expected = new ValueFilter("tb.w", op, new Value(100L));
+
+        for (SubQueryFromPart part :
+            Arrays.asList(
+                parseWhere(condition).getWhereSubQueryParts().get(0),
+                parseHaving(condition).getHavingSubQueryParts().get(0))) {
+          assertEquals(condition, expected, part.getJoinCondition().getFilter());
+          assertEquals(condition, isAll, part.getJoinCondition().isAntiJoin());
+        }
+      }
+    }
+  }
+
+  private static UnarySelectStatement parseWhere(String condition) {
+    return (UnarySelectStatement)
+        TestUtils.buildStatement("SELECT k FROM ta WHERE " + condition + ";");
+  }
+
+  private static UnarySelectStatement parseHaving(String condition) {
+    return (UnarySelectStatement)
+        TestUtils.buildStatement("SELECT k, SUM(v) FROM ta GROUP BY k HAVING " + condition + ";");
   }
 }
