@@ -62,7 +62,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.regex.Pattern;
 import org.antlr.v4.runtime.tree.ParseTree;
 
 /** The SELECT list is positional. Names are only used to bind references, never to copy rows. */
@@ -70,7 +69,7 @@ final class KeyProjection {
   private static final int MAX_KEYS_PER_PARTITION = 1 << 18;
 
   private final List<Slot> input;
-  private final Binder binder;
+  private final KeyScope binder;
   private final boolean grouped;
   private final boolean window;
   private final boolean groupByKey;
@@ -79,6 +78,7 @@ final class KeyProjection {
   private final boolean multiSource;
   private final boolean anonymousProduct;
   private final boolean prune;
+  private final boolean noMatchingColumns;
   private final List<Slot> slots = new ArrayList<>();
   private final List<Expr> expressions = new ArrayList<>();
   private final Map<Expr, Sequence> sequences = new IdentityHashMap<>();
@@ -92,7 +92,7 @@ final class KeyProjection {
 
   KeyProjection(
       List<Slot> input,
-      Binder binder,
+      KeyScope binder,
       SelectClauseContext ctx,
       boolean joined,
       boolean grouped,
@@ -103,7 +103,7 @@ final class KeyProjection {
 
   KeyProjection(
       List<Slot> input,
-      Binder binder,
+      KeyScope binder,
       SelectClauseContext ctx,
       boolean joined,
       boolean grouped,
@@ -127,17 +127,15 @@ final class KeyProjection {
             && from.joinPart().stream()
                 .allMatch(j -> j.join() == null && anonymous(j.tableReference()));
     boolean replacing = IginXSqlVisitor.hasKeyReplacement(ctx);
-    // Preserve the legacy key-only header for a plain projection on an absent path.
-    // Never suppress lookup in subqueries (including correlated references) or expressions.
-    boolean missingPath =
-        !replacing
+    // Legacy physical projections return only matched fields. Never shrink a subquery's
+    // explicit width (in particular, the input to a DELETE ... NOT IN).
+    boolean allowMissing =
+        !joined
+            && !replacing
             && !distinct
-            && !aggregated
             && !this.grouped
             && !window
-            && input.size() == 1
-            && input.get(0).key()
-            && !input.get(0).explicit
+            && metadataColumns == null
             && from != null
             && from.tableReference().path() != null
             && from.joinPart().isEmpty()
@@ -146,7 +144,7 @@ final class KeyProjection {
             && ctx.selectSublist().stream().allMatch(KeyProjection::plainColumn);
     boolean omitted = false;
     for (SelectSublistContext item : ctx.selectSublist()) {
-      if (missingPath && item.KEY() == null && !KeyNames.isKey(item.expression().path())) {
+      if (allowMissing && missingColumn(item)) {
         omitted = true;
         continue;
       }
@@ -177,6 +175,8 @@ final class KeyProjection {
       simple &= expr.direct >= 0;
       hasValue |= slots.get(i).role == VALUE;
     }
+    // SELECT missing FROM a has a key-only header but no rows, unlike SELECT KEY FROM a.
+    noMatchingColumns = omitted && !hasValue;
     // A replacement candidate must survive until validation, even when it is NULL.
     prune =
         omitted
@@ -198,9 +198,9 @@ final class KeyProjection {
 
     // A reference used only for sorting still captures the enclosing scope. Bind it before
     // leaving that scope's current stage, including when this SELECT is an aggregate argument.
-    boundOrder = binder instanceof KeyScope && select != null ? KeyGroups.orderOf(select) : null;
+    boundOrder = select != null ? KeyGroups.orderOf(select) : null;
     if (boundOrder != null) {
-      ((KeyScope) binder).aliases(aliases(), false);
+      binder.aliases(aliases(), false);
     }
     boundSorts = prepareOrder(boundOrder);
   }
@@ -208,8 +208,21 @@ final class KeyProjection {
   private static boolean plainColumn(SelectSublistContext item) {
     if (item.asClause() != null || item.asKeyClause() != null) return false;
     if (item.KEY() != null) return true;
-    PathContext path = item.expression() == null ? null : item.expression().path();
-    return path != null && path.nodeName().size() == 1 && path.nodeName(0).STAR() == null;
+    ExpressionContext expression = unwrap(item.expression());
+    PathContext path = expression == null ? null : expression.path();
+    return path != null && path.nodeName().stream().noneMatch(node -> node.STAR() != null);
+  }
+
+  private boolean missingColumn(SelectSublistContext item) {
+    if (item.KEY() != null) return false;
+    PathContext path = unwrap(item.expression()).path();
+    if (KeyNames.isKey(path)) return false;
+    String relative = KeyNames.path(path);
+    return input.stream().noneMatch(s -> s.role == VALUE && !s.hidden && s.name.equals(relative));
+  }
+
+  boolean noMatchingColumns() {
+    return noMatchingColumns;
   }
 
   private static boolean anonymous(TableReferenceContext table) {
@@ -372,71 +385,39 @@ final class KeyProjection {
     return Collections.singletonList(binder.expr(ctx));
   }
 
-  /** Return null for scalar references: normal lookup, including correlation, belongs to Binder. */
+  /** Expand wildcards and distinct tags; leave other scalar expressions to the normal binder. */
   private List<Expr> expandPath(PathContext path, boolean function) {
     boolean star = path.nodeName().stream().anyMatch(n -> n.STAR() != null);
     if (!star && !tagged) {
       return null;
     }
-    String name = KeyNames.path(path);
-    String source = null;
-    for (Slot slot : input) {
-      if (slot.source != null
-          && !slot.source.isEmpty()
-          && name.startsWith(slot.source + ".")
-          && (source == null || slot.source.length() > source.length())) {
-        source = slot.source;
-      }
+    boolean all = star && !function && path.nodeName().size() == 1;
+    if (all
+        && input.stream().anyMatch(s -> s.key() && !s.hidden)
+        && input.stream().noneMatch(s -> s.role == VALUE && !s.hidden)) {
+      return Collections.emptyList();
     }
-    String relative = source == null ? name : name.substring(source.length() + 1);
-    Pattern pattern =
-        star ? Pattern.compile(Pattern.quote(relative).replace("*", "\\E.*\\Q")) : null;
-    List<Expr> fields = new ArrayList<>();
-    Set<Map<String, String>> tags = new HashSet<>();
-    String origin = null;
-    for (int i = 0; i < input.size(); i++) {
-      Slot slot = input.get(i);
-      if (slot.role != VALUE) {
-        continue;
-      }
-      if (source == null ? slot.hidden : !source.equals(slot.source)) {
-        continue;
-      }
-      if (star
-          ? !pattern.matcher(slot.name).matches()
-              && (source != null || !pattern.matcher(slot.field.getName()).matches())
-          : !relative.equals(slot.name)) {
-        continue;
-      }
+    // Keep wildcard and tagged projection on the same path resolution as scalar expressions.
+    List<Expr> fields = binder.expand(path);
+    if (!star && fields.size() > 1) {
       // Only distinct tag instances of one path expand. Same-name slots stay ambiguous.
-      if (!star) {
-        if ((!fields.isEmpty() && !Objects.equals(origin, slot.source))
+      Set<Map<String, String>> tags = new HashSet<>();
+      String origin = null;
+      for (Expr field : fields) {
+        if (field.direct < 0) return null;
+        Slot slot = input.get(field.direct);
+        if ((!tags.isEmpty() && !Objects.equals(origin, slot.source))
             || !tags.add(slot.field.getTags())) {
           return null;
         }
         origin = slot.source;
       }
-      int index = i;
-      fields.add(
-          new Expr(
-              KeyNames.argument(slot),
-              slot.field.getType(),
-              false,
-              false,
-              index,
-              f -> f.row[index]));
     }
-    if (star && fields.isEmpty()) {
-      if (!function && "*".equals(name) && input.stream().anyMatch(s -> s.key() && !s.hidden)) {
-        return fields;
-      }
-      throw error("No columns match '" + path.getText() + "'.");
-    }
-    if (anonymousProduct && star && !function && "*".equals(name)) {
+    if (anonymousProduct && all) {
       // Legacy wildcard order is by full label, stable for duplicate exports.
       fields.sort(Comparator.comparing(e -> input.get(e.direct).field.getFullName()));
     }
-    return star || fields.size() > 1 ? fields : null;
+    return fields;
   }
 
   /** One evaluation for every group of adjacent columns contributed by one SELECT subquery. */

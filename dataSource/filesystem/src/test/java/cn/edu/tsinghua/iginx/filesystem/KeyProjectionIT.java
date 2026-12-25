@@ -394,17 +394,93 @@ public class KeyProjectionIT {
         new long[] {42},
         row(402L));
     assertQuery(
-        "SELECT t.keY,t.`keY`,t.KEY,t.`KEY` FROM a AS t WHERE KEY=2;",
+        "SELECT t.keY,t.`keY`,t.KEY,t.`KEY` FROM (SELECT * FROM a) AS t WHERE KEY=2;",
         asList("t.keY", "t.keY", "t.KEY", "t.KEY"),
         asList(ROW_KEY, VALUE, VALUE, VALUE, VALUE),
         new long[] {2},
         row(402L, 402L, 42L, 42L));
     assertValues(
-        "SELECT KEY AS `KeY`,a.KEY FROM a WHERE a.keY=402;",
+        "SELECT KEY AS `KeY`,`KEY` FROM a WHERE `keY`=402;",
         asList("`KeY`", "a.KEY"),
         row(2L, 42L));
-    rejected("SELECT a.KeY FROM a WHERE KEY<0;");
-    rejected("SELECT b.key FROM b;");
+    assertKeys("SELECT a.KeY FROM a WHERE KEY<0;");
+    assertKeys("SELECT b.key FROM b;");
+  }
+
+  @Test
+  public void repeatedPathPrefixSelectsTheNestedColumnInBothQueryPlans() {
+    sql(
+        "INSERT INTO pp(KEY,`key`,pp.key,pp.KEY,v,pp.v) VALUES (-1,4,91,92,10,17),(2,7,81,82,20,15);");
+    assertQuery(
+        "SELECT pp.key FROM pp;",
+        asList("pp.pp.key"),
+        asList(ROW_KEY, VALUE),
+        new long[] {-1, 2},
+        row(91L),
+        row(81L));
+    assertQuery(
+        "SELECT pp.v FROM pp;",
+        asList("pp.pp.v"),
+        asList(ROW_KEY, VALUE),
+        new long[] {-1, 2},
+        row(17L),
+        row(15L));
+    assertQuery(
+        "SELECT `key`,pp.`key`,pp.KEY,pp.v,KeY FROM pp WHERE pp.key>80 ORDER BY pp.v;",
+        asList("pp.key", "pp.pp.key", "pp.pp.KEY", "pp.pp.v"),
+        asList(VALUE, VALUE, VALUE, VALUE, ROW_KEY),
+        new long[] {2, -1},
+        row(7L, 81L, 82L, 15L),
+        row(4L, 91L, 92L, 17L));
+    assertKeys("SELECT KEY FROM pp WHERE pp.KEY=92 AND `key`=4;", -1);
+    assertKeys("SELECT pp.KeY FROM pp;");
+    sql("INSERT INTO ptarget(KEY,v) VALUES (4,10),(91,20);");
+    sql("DELETE FROM ptarget.v WHERE KEY IN (SELECT pp.key FROM pp);");
+    assertKeys("SELECT KEY FROM ptarget;", 4);
+  }
+
+  @Test
+  public void missingNestedPathsReturnNoRowsWithoutFallingBackToTheShallowColumn() {
+    assertKeys("SELECT a.key FROM a;");
+    assertKeys("SELECT a.`key` FROM a;");
+    assertKeys("SELECT a.key FROM a ORDER BY KEY;");
+    // The DELETE test mutates a.key. Use independent data to check partial matches.
+    sql("INSERT INTO shallow(KEY,`key`,v) VALUES (1,4,10);");
+    assertKeys("SELECT shallow.key FROM shallow;");
+    assertQuery(
+        "SELECT shallow.key,`key`,KEY,shallow.`key`,v FROM shallow WHERE KEY=1;",
+        asList("shallow.key", "shallow.v"),
+        asList(VALUE, ROW_KEY, VALUE),
+        new long[] {1},
+        row(4L, 10L));
+    rejected("SELECT KEY FROM a WHERE a.key=4;");
+  }
+
+  @Test
+  public void aDerivedTableKeepsItsKeyUntilAnOrdinaryJoin() {
+    sql("INSERT INTO subleft(KEY,v) VALUES (1,10);");
+    sql("INSERT INTO subright(KEY,p) VALUES (2,20);");
+    assertQuery(
+        "SELECT * FROM (SELECT * FROM subright);",
+        asList("subright.p"),
+        asList(ROW_KEY, VALUE),
+        new long[] {2},
+        row(20L));
+    assertValues(
+        "SELECT * FROM subleft, (SELECT * FROM subright);",
+        asList("subleft.v", "subright.p"),
+        row(10L, 20L));
+    String source = "(SELECT KEY,v FROM a WHERE KEY=1)";
+    assertQuery(
+        "SELECT * FROM " + source + ";",
+        asList("a.v"),
+        asList(ROW_KEY, VALUE),
+        new long[] {1},
+        row(10L));
+    assertValues(
+        "SELECT * FROM " + source + ", (SELECT KEY,p FROM b WHERE KEY=2);",
+        asList("a.v", "b.p"),
+        row(10L, 1L));
   }
 
   @Test
@@ -465,7 +541,8 @@ public class KeyProjectionIT {
         row(42L),
         row(44L),
         row(47L));
-    assertKeys("SELECT KEY FROM a WHERE KEY IN (SELECT b.p FROM b) ORDER BY KEY;", 1, 7);
+    assertKeys("SELECT KEY FROM a WHERE KEY IN (SELECT p FROM b) ORDER BY KEY;", 1, 7);
+    rejected("SELECT KEY FROM a WHERE KEY IN (SELECT b.p FROM b);");
     assertKeys("SELECT KEY FROM a JOIN b USING (KeY) ORDER BY KEY;", 2, 4);
     assertKeys("SELECT KEY FROM a WHERE KEY IN (SELECT KEY FROM b ORDER BY KEY LIMIT 1);", 2);
     assertQuery(
@@ -627,7 +704,7 @@ public class KeyProjectionIT {
     sql("INSERT INTO nh(KEY,v) VALUES (-1,20),(0,30),(2,50);");
     sql("INSERT INTO nj(KEY,v) VALUES (3,10),(-3,40),(-1,20);");
     assertQuery(
-        "SELECT KEY,nk.key,v FROM nk ORDER BY KEY;",
+        "SELECT KEY,`key`,v FROM nk ORDER BY KEY;",
         asList("nk.key", "nk.v"),
         asList(ROW_KEY, VALUE, VALUE),
         new long[] {-2, -1, 0, 1, 2},
@@ -712,7 +789,7 @@ public class KeyProjectionIT {
         expected[j] = row(remaining[i][j], 11L + j);
       }
       assertQuery(
-          "SELECT KEY,v," + path + ".key FROM " + path + " ORDER BY KEY;",
+          "SELECT KEY,v,`key` FROM " + path + " ORDER BY KEY;",
           asList(path + ".v", path + ".key"),
           asList(ROW_KEY, VALUE, VALUE),
           new long[] {-2, -1, 0, 1, 2},

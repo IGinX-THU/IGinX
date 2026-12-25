@@ -90,7 +90,7 @@ public class KeyMappingTest {
           }
         };
     KeyQuery.Execution execution = new KeyQuery.Execution(null);
-    KeyScope scope = new KeyScope(execution, null, INPUT);
+    KeyScope scope = new KeyScope(execution, null, INPUT, select.fromClause());
     Expr where =
         select.whereClause() == null ? null : scope.condition(select.whereClause().orExpression());
     return KeyMapping.bind(
@@ -120,7 +120,10 @@ public class KeyMappingTest {
     check(first.rows.get(0), 1, "KEY", "1");
     check(first.rows.get(1), 1, "ka.keY", "3");
     check(first.rows.get(2), 1, "ka.KEY", "8");
-    Data qualified = bind("SELECT FIRST(ka.keY), FIRST(ka.`KEY`) FROM ka").run(null);
+    assertThrows(SQLParserException.class, () -> bind("SELECT FIRST(ka.keY) FROM ka"));
+    assertThrows(SQLParserException.class, () -> bind("SELECT LAST(ka.`KEY`) FROM ka"));
+    Data qualified =
+        bind("SELECT FIRST(ka.keY), FIRST(ka.`KEY`) FROM (SELECT * FROM ka) AS ka").run(null);
     assertEquals(2, qualified.rows.size());
     check(qualified.rows.get(0), 1, "ka.keY", "3");
     check(qualified.rows.get(1), 1, "ka.KEY", "8");

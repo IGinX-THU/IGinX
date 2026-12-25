@@ -22,6 +22,7 @@ package cn.edu.tsinghua.iginx.sql.key;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.ROW_KEY;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.SOURCE_KEY;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.VALUE;
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
@@ -133,7 +134,26 @@ public class KeyQueryTest {
       case "plain":
         return table(path, "v", row(1, 10), row(2, 10), row(4, 20), row(7, 10));
       case "nested":
-        return table(path, "key KEY t.key", row(1, 4, 41, 99));
+        return table(path, "key KEY t.key t.KEY t.t.key", row(1, 4, 41, 99, 98, 97));
+      case "r":
+        return table(
+            path,
+            "key KEY v r.key r.KEY r.KeY r.v",
+            row(1, 4, 41, 10, 9, 91, 901, 30),
+            row(2, 7, 42, 10, 3, 32, 302, 20));
+      case "tagged":
+        Header tags =
+            new Header(
+                Field.KEY,
+                Arrays.asList(
+                    new Field("tagged.key", DataType.LONG),
+                    new Field(
+                        "tagged.tagged.key", DataType.LONG, Collections.singletonMap("site", "A")),
+                    new Field(
+                        "tagged.tagged.key",
+                        DataType.LONG,
+                        Collections.singletonMap("site", "B"))));
+        return new Table(new Row(tags, 1L, row(4, 9, 19)));
       case "ja":
         return table(path, "key KEY v", row(50, 9, 500, 100), row(150, 8, 50, 200));
       case "jb":
@@ -368,7 +388,7 @@ public class KeyQueryTest {
   @Test
   public void defaultLabelsPreserveReferenceRoles() throws Exception {
     check("SELECT MIN(keY),MAX(`KEY`) FROM a", "min(KEY) max(a.KEY)", row(1, 47));
-    check("SELECT MAX(a.KEY),MAX(a.key) FROM a", "max(a.KEY) max(a.key)", row(47, 7));
+    check("SELECT MAX(r.KEY),MAX(r.key) FROM r", "max(r.r.KEY) max(r.r.key)", row(91, 9));
     check("SELECT kEy+1 FROM a WHERE KEY=1", "K KEY+1", row(1, 2));
   }
 
@@ -377,7 +397,8 @@ public class KeyQueryTest {
     keys("SELECT KEY FROM a WHERE NOW()=NOW()", 1, 2, 4, 7);
     rejected("SELECT SUM(KEY) FROM big WHERE KEY>0", "LONG");
     rejected("SELECT KEY FROM a WHERE KEY IN (SELECT KEY+2 FROM big)", "overflow");
-    keys("SELECT KEY FROM a WHERE KEY IN (SELECT b.p FROM b)", 1, 7);
+    keys("SELECT KEY FROM a WHERE KEY IN (SELECT p FROM b)", 1, 7);
+    rejected("SELECT KEY FROM a WHERE KEY IN (SELECT b.p FROM b)");
   }
 
   @Test
@@ -407,10 +428,12 @@ public class KeyQueryTest {
       keys("SELECT " + first + " FROM plain", 1, 2, 4, 7);
       long value = 100L * (i + 1) + 1;
       check(
-          "SELECT ((a." + first + ")),a.`" + first + "` FROM wide AS a WHERE KEY=1",
+          "SELECT ((a." + first + ")),a.`" + first + "` FROM (SELECT * FROM wide) AS a WHERE KEY=1",
           "K a." + first + " a." + first,
           row(1, value, value));
-      rejected("SELECT plain." + first + " FROM plain WHERE KEY<0");
+      keys("SELECT plain." + first + " FROM plain WHERE KEY<0");
+      keys("SELECT wide." + first + " FROM wide WHERE KEY=1");
+      keys("SELECT wide.`" + first + "` FROM wide WHERE KEY=1");
       keys("SELECT KEY FROM ka WHERE " + first + "=1", 1);
       for (String second : SPELLINGS) {
         check(
@@ -424,18 +447,97 @@ public class KeyQueryTest {
     check("SELECT v,v,(KeY) FROM a WHERE KEY=1", "a.v a.v K", row(10, 10, 1));
     check("SELECT `key`,`KEY`,`KeY` FROM a WHERE KEY=1", "K a.key a.KEY a.KeY", row(1, 4, 41, 401));
     check(
-        "SELECT a.key,a.`key`,a.KEY,a.KeY FROM a WHERE KEY=1",
+        "SELECT a.key,a.`key`,a.KEY,a.KeY FROM (SELECT * FROM a) AS a WHERE KEY=1",
         "K a.key a.key a.KEY a.KeY",
         row(1, 4, 4, 41, 401));
-    check("SELECT a.key AS KEY,a.KEY FROM a WHERE KEY=1", "K a.KEY", row(4, 41));
-    check("SELECT KEY AS `key`,a.key,a.KEY FROM a WHERE KEY=1", "key a.key a.KEY", row(1, 4, 41));
+    check("SELECT `key` AS KEY,`KEY` FROM a WHERE KEY=1", "K a.KEY", row(4, 41));
+    check("SELECT KEY AS `key`,`key`,`KEY` FROM a WHERE KEY=1", "key a.key a.KEY", row(1, 4, 41));
     check(
-        "SELECT t.key,t.KEY,t.t.key FROM nested AS t", "K t.key t.KEY t.t.key", row(1, 4, 41, 99));
+        "SELECT `key`,`KEY`,t.key,t.KEY,t.t.key FROM nested AS t",
+        "K t.key t.KEY t.t.key t.t.KEY t.t.t.key",
+        row(1, 4, 41, 99, 98, 97));
     check("SELECT `key`,key,`key`,KEY FROM a WHERE KEY<0", "a.key K a.key K");
     check(
         "SELECT key,KEY,keY,`key`,`keY`,`KEY`,`KeY` FROM ka WHERE KeY=1",
         "K K K ka.key ka.keY ka.KEY ka.KeY",
         row(1, 1, 1, 2, 3, 8, 12));
+  }
+
+  @Test
+  public void singlePathAlwaysTreatsTheWholeOrdinaryNameAsASuffix() throws Exception {
+    check("SELECT r.key FROM r", "K r.r.key", row(1, 9), row(2, 3));
+    check(
+        "SELECT `key`,r.key,r.`key`,r.KEY,r.`KEY`,v,r.v,KeY FROM r WHERE r.key=9",
+        "r.key r.r.key r.r.key r.r.KEY r.r.KEY r.v r.r.v K",
+        row(4, 9, 9, 91, 91, 10, 30, 1));
+    check("SELECT r.key AS KEY,r.KEY FROM r WHERE KEY=1", "K r.r.KEY", row(9, 91));
+    check(
+        "SELECT KEY AS `key`,r.key,r.KEY FROM r WHERE KEY=1", "key r.r.key r.r.KEY", row(1, 9, 91));
+    sortedKeys("SELECT KEY FROM r ORDER BY r.v", 2, 1);
+    sortedKeys("SELECT KEY FROM r ORDER BY r.key", 2, 1);
+    check(
+        "SELECT KEY,r.* FROM r WHERE r.`KEY`=91",
+        "K r.r.key r.r.KEY r.r.KeY r.r.v",
+        row(1, 9, 91, 901, 30));
+    check(
+        "SELECT MAX(r.*) FROM r",
+        "max(r.r.key) max(r.r.KEY) max(r.r.KeY) max(r.r.v)",
+        row(9, 91, 901, 30));
+    ordered(
+        "SELECT r.v,SUM(r.key) FROM r GROUP BY r.v HAVING SUM(r.`key`)>0 ORDER BY r.v",
+        "r.r.v sum(r.r.key)",
+        row(20, 3),
+        row(30, 9));
+    keys("SELECT KEY FROM r WHERE KEY IN (SELECT KEY FROM r WHERE r.key=3)", 2);
+    keys("SELECT a.key FROM a");
+    keys("SELECT a.`key` FROM a WHERE KEY<0");
+    keys("SELECT KEY,a.v FROM a");
+    rejected("SELECT KEY,a.* FROM a");
+    rejected("SELECT KEY FROM a WHERE a.key=4");
+    rejected("SELECT KEY FROM a ORDER BY a.key");
+  }
+
+  @Test
+  public void missingOrdinaryPathsNeverBecomeAKeyOnlyScan() throws Exception {
+    keys("SELECT a.`key` FROM a ORDER BY KEY");
+    keys("SELECT (a.key) FROM a WHERE KEY=1");
+    keys("SELECT `key` FROM plain");
+    keys("SELECT KEY FROM a", 1, 2, 4, 7);
+    check("SELECT KEY,a.key,KeY FROM a", "K K");
+    check(
+        "SELECT a.key,`key`,KEY,a.`key`,v,`key` FROM a WHERE KEY=1",
+        "a.key K a.v a.key",
+        row(4, 1, 10, 4));
+    check("SELECT a.key,`key` FROM a WHERE KEY<0", "K a.key");
+    rejected("SELECT a.key AS KEY FROM a");
+    rejected("SELECT a.key+1 FROM a");
+    rejected("SELECT KEY FROM a WHERE KEY NOT IN (SELECT KEY,a.key FROM a)");
+  }
+
+  @Test
+  public void qualifiersDependOnTheCurrentFromClause() throws Exception {
+    check("SELECT r.key FROM r JOIN b WHERE KEY=2", "r.key", row(7));
+    check("SELECT r.key FROM (SELECT `key` FROM r) AS r WHERE KEY=1", "K r.key", row(1, 4));
+    check(
+        "WITH r AS (SELECT `key`,r.key FROM r) SELECT `key`,r.key FROM r WHERE KEY=1",
+        "K r.key r.r.key",
+        row(1, 4, 9));
+    String cte = "WITH c AS (SELECT `key` FROM r) ";
+    rejected(cte + "SELECT c.key FROM c");
+    rejected(cte + "SELECT c.`key` FROM c");
+    check(cte + "SELECT c.key FROM c JOIN b WHERE KEY=2", "c.key", row(7));
+    keys("SELECT KEY FROM r WHERE EXISTS (SELECT KEY FROM b WHERE r.key=4)", 1);
+    keys("SELECT KEY FROM r WHERE EXISTS (SELECT KEY FROM r WHERE r.key=9)", 1, 2);
+  }
+
+  @Test
+  public void repeatedPrefixExpandsOnlyTagsOfTheNestedColumn() throws Exception {
+    for (String suffix : Arrays.asList("tagged.key", "tagged.`key`", "tagged.*")) {
+      Table result = query("SELECT " + suffix + " FROM tagged");
+      assertEquals(
+          scan("tagged").getHeader().getFields().subList(1, 3), result.getHeader().getFields());
+      assertArrayEquals(row(9, 19), result.getRow(0).getValues());
+    }
   }
 
   @Test
@@ -518,7 +620,7 @@ public class KeyQueryTest {
       {"t.KEY", "t.`KEY`"},
       {"t.KeY", "t.`KeY`"}
     };
-    String select = "SELECT KEY FROM ka AS t WHERE ";
+    String select = "SELECT KEY FROM (SELECT * FROM ka) AS t WHERE ";
     for (int i = 0; i < refs.length; i++) {
       for (String ref : refs[i]) {
         keys(select + ref + "=1", i + 1);
@@ -640,7 +742,7 @@ public class KeyQueryTest {
     sortedKeys("SELECT KEY FROM a ORDER BY KEY%3,KEY DESC,KEY", 7, 4, 1, 2);
     sortedKeys("SELECT KEY FROM sparse ORDER BY x DESC,KEY", 3, 2, 1);
     sortedKeys("SELECT KEY FROM a LEFT JOIN b USING KEY ORDER BY b.key,KEY", 2, 4, 1, 7);
-    sortedKeys("SELECT KEY FROM a ORDER BY a.key,KEY", 4, 7, 1, 2);
+    sortedKeys("SELECT KEY FROM a ORDER BY `key`,KEY", 4, 7, 1, 2);
     rejected("SELECT KEY FROM a LEFT JOIN b USING KEY ORDER BY b.KEY,KEY");
     ordered(
         "SELECT KEY AS k,v FROM a ORDER BY v,KeY DESC LIMIT 2 OFFSET 1",
@@ -668,13 +770,13 @@ public class KeyQueryTest {
     sortedKeys("SELECT KEY FROM ka ORDER BY `keY`,KeY DESC LIMIT 2 OFFSET 2", 4, 2);
     sortedKeys("SELECT KEY FROM kn ORDER BY `keY`,KEY", 2, 3, 1);
     sortedKeys("SELECT KEY FROM kn ORDER BY `KEY`,KEY", 1, 3, 2);
-    String prefix = "SELECT KEY,`keY` AS `KEY` FROM ka ORDER BY ";
+    String prefix = "SELECT KEY,`keY` AS `KEY` FROM (SELECT * FROM ka) AS ka ORDER BY ";
     ordered(prefix + "`KEY`,key", "K KEY", row(3, 1), row(1, 3), row(2, 6), row(4, 6), row(5, 13));
     ordered(
         prefix + "ka.`KEY`,key", "K KEY", row(4, 6), row(2, 6), row(3, 1), row(1, 3), row(5, 13));
     rejected("SELECT `key`,v AS `key` FROM a ORDER BY `key`");
     ordered(
-        "SELECT `key`,v AS `key` FROM a ORDER BY a.`key`",
+        "SELECT `key`,v AS `key` FROM (SELECT * FROM a) AS a ORDER BY a.`key`",
         "K a.key key",
         row(4, 1, 20),
         row(7, 2, 10),
@@ -760,8 +862,8 @@ public class KeyQueryTest {
     String outer = "SELECT KEY" + source + " WHERE ";
     keys(outer + "EXISTS (SELECT KEY FROM b AS y WHERE KEY=x.ak)", 2, 4);
     keys(outer + "NOT EXISTS (SELECT KEY FROM b AS y WHERE KEY=x.ak)", 1, 7);
-    keys(outer + "KEY IN (SELECT y.p FROM b AS y WHERE y.g=x.g AND KEY>x.ak)", 1);
-    keys(outer + "KEY IN (SELECT y.p FROM b AS y WHERE y.g=x.g ORDER BY KEY LIMIT 1)", 1, 7);
+    keys(outer + "KEY IN (SELECT p FROM b AS y WHERE g=x.g AND KEY>x.ak)", 1);
+    keys(outer + "KEY IN (SELECT p FROM b AS y WHERE g=x.g ORDER BY KEY LIMIT 1)", 1, 7);
     ordered(
         "SELECT KEY,(SELECT KEY FROM b AS y WHERE KEY>x.ak ORDER BY KEY LIMIT 1)"
             + " AS next_k"
@@ -774,11 +876,11 @@ public class KeyQueryTest {
         row(7, 8));
     keys(
         "SELECT KEY FROM (SELECT KEY,KEY AS ak FROM ka) AS x"
-            + " WHERE EXISTS (SELECT KEY FROM kb AS y WHERE y.keY=x.ak)",
+            + " WHERE EXISTS (SELECT KEY FROM kb AS y WHERE `keY`=x.ak)",
         5);
     String exists = "SELECT KEY FROM ka AS x WHERE EXISTS (SELECT KEY FROM kb AS y WHERE ";
     keys(exists + "KEY=x.`keY`)", 2, 4);
-    keys(exists + "y.KEY=x.KEY)", 1, 2, 3);
+    keys(exists + "`KEY`=x.KEY)", 1, 2, 3);
     rejected("SELECT KEY FROM ka AS x WHERE EXISTS (SELECT KEY FROM kb AS x WHERE x.kEY=1)");
   }
 
@@ -1206,7 +1308,7 @@ public class KeyQueryTest {
         "SELECT x.id,jb.v FROM (SELECT KEY,KEY AS id FROM ja) AS x JOIN jb WHERE KEY<200";
     ordered(select + " ORDER BY x.id LIMIT 1 OFFSET 1", "x.id jb.v", row(150, 200));
     check(
-        "WITH c(i,j) AS (" + select + ") SELECT c.i,c.j FROM c",
+        "WITH c(i,j) AS (" + select + ") SELECT i,j FROM c",
         "c.i c.j",
         row(50, 200),
         row(150, 200));
@@ -1241,7 +1343,7 @@ public class KeyQueryTest {
   @Test
   public void signedKeysWorkAcrossZeroForJoinsAggregatesAndWindows() throws Exception {
     ordered(
-        "SELECT KEY,nk.key FROM nk ORDER BY KEY",
+        "SELECT KEY,`key` FROM nk ORDER BY KEY",
         "K nk.key",
         row(-2, 11),
         row(-1, 12),
@@ -1392,6 +1494,6 @@ public class KeyQueryTest {
     rejected("SELECT KEY FROM (SELECT KEY AS `key` FROM a) AS t");
     rejected("WITH c(k) AS (SELECT KEY FROM a) SELECT c.KEY FROM c");
     rejected("WITH c(k) AS (SELECT KEY FROM a) SELECT KEY FROM c");
-    rejected("SELECT bad.KEY FROM a");
+    keys("SELECT bad.KEY FROM a");
   }
 }

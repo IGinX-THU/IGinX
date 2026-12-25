@@ -102,12 +102,12 @@ public class KeyGroupCaptureTest {
   public void childKeysDoNotRequireAnOuterGroupingKey() {
     single("SELECT MAX(KEY),(SELECT MAX(KEY) FROM b) AS n FROM a", 2L, 8L);
     single("SELECT MAX(KEY),(SELECT MAX(KEY) FROM b AS x)+1 AS n FROM a AS x", 2L, 9L);
-    single("SELECT MAX(KEY),(SELECT MAX(x.KEY) FROM b AS x)+1 AS n FROM a AS x", 2L, 81L);
+    single("SELECT MAX(KEY),(SELECT MAX(`KEY`) FROM b AS x)+1 AS n FROM a AS x", 2L, 81L);
     assertThrows(SQLParserException.class, () -> query("SELECT KEY,(SELECT KEY) FROM a"));
     single("SELECT MAX(KEY),(SELECT MAX(KEY) FROM b) AS n FROM a WHERE KEY<0", null, 8L);
-    single("SELECT x.g,(SELECT x.g) AS k FROM a AS x GROUP BY x.g", 5L, 5L);
+    single("SELECT g,(SELECT x.g) AS k FROM a AS x GROUP BY g", 5L, 5L);
     single("SELECT (SELECT x.id) AS k" + OUTER + " WHERE KEY=2 GROUP BY x.id", 2L);
-    single("SELECT (SELECT x.KEY) AS k FROM a AS x WHERE KEY=2 GROUP BY x.`KEY`", 20L);
+    single("SELECT (SELECT x.KEY) AS k FROM a AS x WHERE KEY=2 GROUP BY `KEY`", 20L);
   }
 
   @Test
@@ -115,6 +115,6 @@ public class KeyGroupCaptureTest {
     single("SELECT MAX(KEY)" + OUTER + " WHERE EXISTS (SELECT x.id)", 2L);
     single("SELECT x.g,SUM((SELECT x.id)) AS s" + OUTER + " GROUP BY x.g", 5L, 3L);
     single("SELECT SUM((SELECT KEY FROM b ORDER BY x.id, KEY LIMIT 1))" + OUTER, 14L);
-    single("SELECT x.g,SUM((SELECT x.KEY)) AS s FROM a AS x GROUP BY x.g", 5L, 30L);
+    single("SELECT g,SUM((SELECT x.KEY)) AS s FROM a AS x GROUP BY g", 5L, 30L);
   }
 }

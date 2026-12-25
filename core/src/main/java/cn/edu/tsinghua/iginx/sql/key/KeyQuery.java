@@ -452,7 +452,7 @@ public final class KeyQuery extends UnarySelectStatement {
           from == null
               ? fixed(new Data(Collections.emptyList(), Collections.singletonList(new Object[0])))
               : from(from, tags, outer, ctx.whereClause());
-      KeyScope scope = new KeyScope(this, outer, input.slots());
+      KeyScope scope = new KeyScope(this, outer, input.slots(), from);
       explainSlots("KeyDomain", input.slots());
       OrExpressionContext filter =
           ctx.whereClause() == null ? null : ctx.whereClause().orExpression();
@@ -512,6 +512,9 @@ public final class KeyQuery extends UnarySelectStatement {
       return plan(
           projection.slots(),
           parent -> {
+            if (projection.noMatchingColumns()) {
+              return projection.project(Collections.emptyList(), order, limit);
+            }
             List<Frame> filtered = new ArrayList<>();
             for (Object[] row : input.run(parent).rows) {
               checkCancelled();

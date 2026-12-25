@@ -32,6 +32,7 @@ final class KeyScope implements KeyExpressions.PathExpansion {
   private final KeyQuery.Execution execution;
   private final KeyScope outer;
   private final List<Slot> slots;
+  private final boolean singlePath;
   private final Map<SubqueryContext, Plan> plans = new IdentityHashMap<>();
   private Map<String, Expr> aliases = Collections.emptyMap();
   private boolean having;
@@ -48,9 +49,15 @@ final class KeyScope implements KeyExpressions.PathExpansion {
   }
 
   KeyScope(KeyQuery.Execution execution, KeyScope outer, List<Slot> slots) {
+    this(execution, outer, slots, null);
+  }
+
+  KeyScope(KeyQuery.Execution execution, KeyScope outer, List<Slot> slots, FromClauseContext from) {
     this.execution = execution;
     this.outer = outer;
     this.slots = slots;
+    // Same rule as UnarySelectStatement.isFromSinglePath(): a path or CTE, not a derived table.
+    singlePath = from != null && from.joinPart().isEmpty() && from.tableReference().path() != null;
   }
 
   void aliases(Map<String, Expr> aliases, boolean having) {
@@ -169,6 +176,9 @@ final class KeyScope implements KeyExpressions.PathExpansion {
     boolean wildcard = nodes.stream().anyMatch(n -> n.STAR() != null);
     Expr alias = nodes.size() == 1 ? aliases.get(name) : null;
     if (alias != null && !having) return Collections.singletonList(alias);
+    // scanSlots already removed the FROM prefix. In FROM a, a.key is the suffix of
+    // a.a.key, not a qualified spelling of `key`. Never retry a missing suffix as a qualifier.
+    if (singlePath && outer == null) return lookup(null, name, wildcard, 0, alias);
     // Match whole nodes, longest qualifier first in the nearest scope. Never split quoted dots.
     List<String> prefixes = new ArrayList<>();
     StringJoiner prefix = new StringJoiner(".");
@@ -184,6 +194,9 @@ final class KeyScope implements KeyExpressions.PathExpansion {
             && (source == null || slot.source.length() > source.length())) source = slot.source;
       }
       if (source != null) {
+        // A local prefix shadows an identically named outer source. Only an actual
+        // outer reference (or a local relation such as a JOIN) consumes its qualifier.
+        if (depth == 0 && singlePath) break;
         if (depth > 1) {
           // An indirect capture also parameterizes every intervening subquery.
           for (KeyScope s = outer; s != scope; s = s.outer) s.captures++;
@@ -206,7 +219,9 @@ final class KeyScope implements KeyExpressions.PathExpansion {
       if (pattern == null
           ? slot.name.equals(relative)
           : pattern.matcher(slot.name).matches()
-              || (source == null && pattern.matcher(slot.field.getName()).matches())) {
+              || (source == null
+                  && !singlePath
+                  && pattern.matcher(slot.field.getName()).matches())) {
         matches.add(column(i, depth));
       }
     }
@@ -218,6 +233,7 @@ final class KeyScope implements KeyExpressions.PathExpansion {
     }
     if (matches.isEmpty()) {
       String name = source == null ? relative : source + "." + relative;
+      if (wildcard) throw error("No columns match '" + name + "'.");
       throw error("Column '" + name + "' does not exist.");
     }
     return matches;
