@@ -55,12 +55,12 @@ jobs:
                 metadata: ${{ fromJSON(inputs.metadata-matrix) }}
                 DB-name: ${{ fromJSON(inputs.db-matrix) }}
                 close-optimizer: ${{ fromJSON(inputs.close-optimizer) }}
-        timeout-minutes: ${{ contains(fromJSON(inputs.long-timeout-matrix), matrix.DB-name) && 360 || 60 }}
+        timeout-minutes: ${{ contains(fromJSON(inputs.long-timeout-matrix), matrix.DB-name) && 120 || 60 }}
         runs-on: ${{ matrix.os }}
         steps:
             - name: Record job deadline
               shell: bash
-              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * ${{ contains(fromJSON(inputs.long-timeout-matrix), matrix.DB-name) && 360 || 60 }}))" >> "$GITHUB_ENV"
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * ${{ contains(fromJSON(inputs.long-timeout-matrix), matrix.DB-name) && 120 || 60 }}))" >> "$GITHUB_ENV"
             - name: Get New Version IGinX
               uses: actions/checkout@v5
             - name: Get Old Version IGinX
