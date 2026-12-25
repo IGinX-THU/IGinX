@@ -5100,6 +5100,37 @@ public class SQLSessionIT {
             + "+---+--------+-----------------------------+\n"
             + "Total line number = 6\n";
     executor.executeAndCompare(statement, expected);
+
+    // 关联列为NULL的行也要输出
+    insert = "INSERT INTO test.d(key, a, b) VALUES (1, 1, 10), (2, 2, 20);";
+    executor.execute(insert);
+    insert = "INSERT INTO test.d(key, b) VALUES (3, 30);";
+    executor.execute(insert);
+
+    statement = "SELECT b, (SELECT SUM(b) FROM test.b WHERE test.b.a = test.d.a) FROM test.d;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+-------------+\n"
+            + "|key|test.d.b|sum(test.b.b)|\n"
+            + "+---+--------+-------------+\n"
+            + "|  1|      10|            5|\n"
+            + "|  2|      20|            4|\n"
+            + "|  3|      30|         null|\n"
+            + "+---+--------+-------------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT b FROM test.d WHERE NOT EXISTS (SELECT * FROM test.b WHERE test.b.a = test.d.a);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+\n"
+            + "|key|test.d.b|\n"
+            + "+---+--------+\n"
+            + "|  3|      30|\n"
+            + "+---+--------+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(statement, expected);
   }
 
   @Test
@@ -5450,6 +5481,90 @@ public class SQLSessionIT {
             + "|  6|       2|     5.1|\n"
             + "+---+--------+--------+\n"
             + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 与子查询比较的列没有出现在SELECT中
+    statement =
+        "SELECT a FROM test.a WHERE c >= (SELECT MAX(c) FROM test.b WHERE test.b.a = test.a.a);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+\n"
+            + "|key|test.a.a|\n"
+            + "+---+--------+\n"
+            + "|  1|       3|\n"
+            + "|  5|       1|\n"
+            + "|  6|       2|\n"
+            + "+---+--------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "SELECT a FROM test.a WHERE d IN (SELECT d FROM test.b);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+\n"
+            + "|key|test.a.a|\n"
+            + "+---+--------+\n"
+            + "|  1|       3|\n"
+            + "|  2|       1|\n"
+            + "|  5|       1|\n"
+            + "|  6|       2|\n"
+            + "+---+--------+\n"
+            + "Total line number = 4\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "SELECT a FROM test.a WHERE a + b > 4;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+\n"
+            + "|key|test.a.a|\n"
+            + "+---+--------+\n"
+            + "|  1|       3|\n"
+            + "|  4|       3|\n"
+            + "+---+--------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 子查询的结果为NULL时条件不成立
+    statement =
+        "SELECT a, c FROM test.a WHERE a < "
+            + "(SELECT SUM(b) FROM test.b WHERE test.b.a = test.a.a AND test.b.d = \"val2\");";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.c|\n"
+            + "+---+--------+--------+\n"
+            + "|  2|       1|     2.1|\n"
+            + "|  5|       1|     3.1|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 关联列上的其他条件
+    statement =
+        "SELECT a, c FROM test.a AS t WHERE a > 1 "
+            + "AND NOT EXISTS (SELECT * FROM test.b WHERE test.b.a = t.a AND test.b.d = \"val2\");";
+    expected =
+        "ResultSets:\n"
+            + "+---+---+---+\n"
+            + "|key|t.a|t.c|\n"
+            + "+---+---+---+\n"
+            + "|  3|  2|1.1|\n"
+            + "|  6|  2|5.1|\n"
+            + "+---+---+---+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT a, c FROM test.a WHERE key > 3 "
+            + "AND EXISTS (SELECT * FROM test.c WHERE test.c.a = test.a.a AND test.c.d = \"val1\");";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.c|\n"
+            + "+---+--------+--------+\n"
+            + "|  4|       3|     2.1|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 1\n";
     executor.executeAndCompare(statement, expected);
 
     statement =

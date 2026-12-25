@@ -43,6 +43,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.Test;
 
 public class ParseTest {
@@ -506,5 +507,50 @@ public class ParseTest {
 
     joinCondition = new JoinCondition(JoinType.InnerJoin, null, Collections.singletonList("usage"));
     assertEquals(joinCondition, selectStatement.getFromParts().get(1).getJoinCondition());
+  }
+
+  @Test
+  public void testPathsComparedWithSubQueryAreRead() {
+    // v没有出现在SELECT中，只与子查询比较，也必须从表中读取
+    String correlated = "(SELECT MAX(v) FROM ta AS i WHERE i.k = %s.k)";
+    for (String condition :
+        Arrays.asList(
+            "v >= %s",
+            "%s <= v",
+            "v + 1 > %s",
+            "%s < v + 1",
+            "v IN %s",
+            "v NOT IN %s",
+            "v + 1 IN %s",
+            "v > SOME %s",
+            "v + 1 > ALL %s",
+            "x = 1 AND v > %s",
+            "NOT (v > %s)")) {
+      for (String table : Arrays.asList("ta", "ta AS o")) {
+        String alias = table.substring(table.length() - 1).equals("o") ? "o" : "ta";
+        String sql =
+            "SELECT k FROM "
+                + table
+                + " WHERE "
+                + String.format(condition, String.format(correlated, alias))
+                + ";";
+        UnarySelectStatement statement = (UnarySelectStatement) TestUtils.buildStatement(sql);
+        Set<String> expected = new HashSet<>(Arrays.asList("ta.k", "ta.v"));
+        if (condition.contains("x = 1")) {
+          expected.add("ta.x");
+        }
+        assertEquals(sql, expected, statement.getPathSet());
+      }
+    }
+  }
+
+  @Test
+  public void testPathsInExpressionFilterAreRead() {
+    for (String from : Arrays.asList("ta", "ta AS o")) {
+      String sql = "SELECT k FROM " + from + " WHERE v + x > 20;";
+      UnarySelectStatement statement = (UnarySelectStatement) TestUtils.buildStatement(sql);
+      assertEquals(
+          sql, new HashSet<>(Arrays.asList("ta.k", "ta.v", "ta.x")), statement.getPathSet());
+    }
   }
 }
