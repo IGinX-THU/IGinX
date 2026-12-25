@@ -28,12 +28,14 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.AbstractJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.MarkJoin;
+import cn.edu.tsinghua.iginx.engine.shared.operator.OuterJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.SingleJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.JoinAlgType;
+import cn.edu.tsinghua.iginx.engine.shared.operator.type.OuterJoinType;
 import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.ArrayList;
@@ -275,6 +277,53 @@ public class CorrelatedSingleJoinTest {
           "[2, " + anti + "]",
           "[null, " + anti + "]");
     }
+  }
+
+  @Test
+  public void leftJoinOnCorrelatedColumnsKeepsEveryGroup() throws Exception {
+    // 对应聚合之前按关联列补空行：左侧是关联列的每一组值，右侧是子查询中过滤后的行，可以有多行匹配
+    Table groups = table(new String[] {"o.k", "o.x"}, new Object[][] {{1L, 1L}, {2L, 1L}});
+    String[] columns = {"o.k", "o.x", "j.w"};
+    Table rows = table(columns, new Object[][] {{1L, 1L, 100L}, {1L, 1L, 200L}});
+    assertRows(
+        execute(correlatedLeftJoin(), groups, rows, "o.k", "o.x"),
+        columns,
+        "[1, 1, 100]",
+        "[1, 1, 200]",
+        "[2, 1, null]");
+    // 子查询中没有任何一行通过过滤时，每一组仍然有一行
+    assertRows(
+        execute(correlatedLeftJoin(), groups, table(columns, new Object[0][]), "o.k", "o.x"),
+        columns,
+        "[1, 1, null]",
+        "[2, 1, null]");
+  }
+
+  @Test
+  public void leftJoinOnCorrelatedColumnsMatchesNullWithNull() throws Exception {
+    // 两侧的关联列来自同一组外层查询的值，关联列为NULL的行属于关联列同样为NULL的一组，不能被空行代替
+    Table groups =
+        table(new String[] {"o.k", "o.x"}, new Object[][] {{1L, null}, {null, 1L}, {null, null}});
+    String[] columns = {"o.k", "o.x", "j.w"};
+    Table rows = table(columns, new Object[][] {{1L, null, 300L}, {1L, null, 400L}});
+    assertRows(
+        execute(correlatedLeftJoin(), groups, rows, "o.k", "o.x"),
+        columns,
+        "[1, null, 300]",
+        "[1, null, 400]",
+        "[null, 1, null]",
+        "[null, null, null]");
+  }
+
+  private static OuterJoin correlatedLeftJoin() {
+    return new OuterJoin(
+        EmptySource.EMPTY_SOURCE,
+        EmptySource.EMPTY_SOURCE,
+        null,
+        null,
+        OuterJoinType.LEFT,
+        new BoolFilter(true),
+        new ArrayList<>());
   }
 
   private static MarkJoin markJoin(Filter filter, boolean anti, JoinAlgType algorithm) {

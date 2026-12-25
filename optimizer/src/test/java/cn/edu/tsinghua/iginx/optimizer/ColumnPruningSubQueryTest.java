@@ -22,6 +22,7 @@ package cn.edu.tsinghua.iginx.optimizer;
 import static org.junit.Assert.assertEquals;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Distinct;
 import cn.edu.tsinghua.iginx.engine.shared.operator.InnerJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.MarkJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
@@ -95,6 +96,24 @@ public class ColumnPruningSubQueryTest {
     prune(new Project(new OperatorSource(join(scanI, scanJ)), columns("i.v"), null));
     assertEquals(Arrays.asList("i.k", "i.v"), scanI.getPatterns());
     assertEquals(Collections.singletonList("j.k"), scanJ.getPatterns());
+  }
+
+  @Test
+  public void testDistinctOuterRowsAreNotPruned() {
+    // select v, (select count(w) from i where i.k = o.k) from o
+    // 左外连接的左侧对o的行去重。如果只读取o.k，o.k为NULL的行不存在，count不会得到0
+    Project scanO = scan("o.k", "o.v");
+    OuterJoin correlated =
+        new OuterJoin(
+            new OperatorSource(new Distinct(new OperatorSource(scanO), columns("o.k"))),
+            new OperatorSource(scanI),
+            null,
+            null,
+            OuterJoinType.LEFT,
+            new PathFilter("i.k", Op.E, "o.k"),
+            new ArrayList<>());
+    prune(new Project(new OperatorSource(correlated), columns("o.k", "i.v"), null));
+    assertEquals(Arrays.asList("o.k", "o.v"), scanO.getPatterns());
   }
 
   /** 左侧是外层查询的关联变量o.k，与子查询连接后作为SingleJoin的右侧 */

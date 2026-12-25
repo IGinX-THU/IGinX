@@ -5224,6 +5224,80 @@ public class SQLSessionIT {
             + "+---+--------+------------------+\n"
             + "Total line number = 6\n";
     executor.executeAndCompare(statement, expected);
+
+    // 嵌套的子查询过滤掉所有行时，count为0
+    statement =
+        "SELECT a, (SELECT COUNT(b) FROM test.b "
+            + "WHERE test.b.a = test.a.a AND EXISTS (SELECT * FROM test.c "
+            + "WHERE test.c.a = test.b.a AND test.c.d = test.a.d)"
+            + ") FROM test.a;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+---------------+\n"
+            + "|key|test.a.a|count(test.b.b)|\n"
+            + "+---+--------+---------------+\n"
+            + "|  1|       3|              2|\n"
+            + "|  2|       1|              2|\n"
+            + "|  3|       2|              0|\n"
+            + "|  4|       3|              0|\n"
+            + "|  5|       1|              0|\n"
+            + "|  6|       2|              2|\n"
+            + "+---+--------+---------------+\n"
+            + "Total line number = 6\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT a, (SELECT SUM(b) FROM test.b "
+            + "WHERE test.b.a = test.a.a AND EXISTS (SELECT * FROM test.c "
+            + "WHERE test.c.a = test.b.a AND test.c.d = test.a.d)"
+            + ") FROM test.a;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+-------------+\n"
+            + "|key|test.a.a|sum(test.b.b)|\n"
+            + "+---+--------+-------------+\n"
+            + "|  1|       3|            4|\n"
+            + "|  2|       1|            5|\n"
+            + "|  3|       2|         null|\n"
+            + "|  4|       3|         null|\n"
+            + "|  5|       1|         null|\n"
+            + "|  6|       2|            4|\n"
+            + "+---+--------+-------------+\n"
+            + "Total line number = 6\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 子查询中没有任何一行通过过滤
+    statement =
+        "SELECT a, (SELECT COUNT(b) FROM test.b WHERE test.b.c > 100 AND EXISTS "
+            + "(SELECT * FROM test.c WHERE test.c.a = test.b.a AND test.c.d = test.a.d)) FROM test.a;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+---------------+\n"
+            + "|key|test.a.a|count(test.b.b)|\n"
+            + "+---+--------+---------------+\n"
+            + "|  1|       3|              0|\n"
+            + "|  2|       1|              0|\n"
+            + "|  3|       2|              0|\n"
+            + "|  4|       3|              0|\n"
+            + "|  5|       1|              0|\n"
+            + "|  6|       2|              0|\n"
+            + "+---+--------+---------------+\n"
+            + "Total line number = 6\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 关联列为NULL时，count为0
+    statement = "SELECT b, (SELECT COUNT(b) FROM test.b WHERE test.b.a = test.d.a) FROM test.d;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+---------------+\n"
+            + "|key|test.d.b|count(test.b.b)|\n"
+            + "+---+--------+---------------+\n"
+            + "|  1|      10|              2|\n"
+            + "|  2|      20|              2|\n"
+            + "|  3|      30|              0|\n"
+            + "+---+--------+---------------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
   }
 
   @Test
@@ -5957,6 +6031,24 @@ public class SQLSessionIT {
             + "|  6|       2|       2|\n"
             + "+---+--------+--------+\n"
             + "Total line number = 5\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 嵌套的子查询过滤掉所有行时，count为0
+    statement =
+        "SELECT a, d FROM test.a WHERE 0 = (SELECT COUNT(b) FROM test.b "
+            + "WHERE test.b.a = test.a.a AND EXISTS (SELECT * FROM test.c "
+            + "WHERE test.c.a = test.b.a AND test.c.d = test.a.d)"
+            + ");";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.d|\n"
+            + "+---+--------+--------+\n"
+            + "|  3|       2|    val7|\n"
+            + "|  4|       3|    val8|\n"
+            + "|  5|       1|    val1|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 3\n";
     executor.executeAndCompare(statement, expected);
 
     statement =

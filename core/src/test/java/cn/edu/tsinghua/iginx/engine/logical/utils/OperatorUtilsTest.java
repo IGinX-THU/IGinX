@@ -27,6 +27,7 @@ import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.Count;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Max;
 import cn.edu.tsinghua.iginx.engine.shared.operator.AbstractJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.BinaryOperator;
@@ -277,6 +278,98 @@ public class OperatorUtilsTest {
     assertEquals(
         new TreeSet<>(Arrays.asList("test.a.a = test.b.a", "test.a.b = test.b.v")),
         equalities(((InnerJoin) findJoin(distinct)).getFilter()));
+  }
+
+  @Test
+  public void emptyRowsAreAddedAboveFilterOfNestedSubQuery() {
+    // select (select count(v) from test.b where exists (
+    //     select v from test.c where test.c.a = test.a.a)) from test.a
+    // EXISTS的结果在MarkJoin之后才能判断，补在MarkJoin下方的空行会被这个条件去掉，count得到NULL而不是0
+    Filter exists = new ValueFilter("&mark", Op.E, new Value(true));
+    Operator source =
+        new Select(
+            new OperatorSource(markJoin(scan("test.b.v"), subQuery("test.c"))), exists, null);
+    Operator root =
+        translateSingleJoin(new SetTransform(new OperatorSource(source), count("test.b.v")));
+
+    OuterJoin padding = (OuterJoin) sourceOf(rightOf(root));
+    assertEquals(OuterJoinType.LEFT, padding.getOuterJoinType());
+    assertEquals(columns("test.a.a"), padding.getExtraJoinPrefix());
+    assertEquals(OperatorType.Distinct, leftOf(padding).getType());
+    // 过滤条件下方不需要再补空行
+    Select select = (Select) rightOf(padding);
+    assertEquals(exists, select.getFilter());
+    MarkJoin join = (MarkJoin) sourceOf(select);
+    assertEquals(OperatorType.CrossJoin, leftOf(join).getType());
+    assertEquals(OperatorType.InnerJoin, findJoin(rightOf(join)).getType());
+  }
+
+  @Test
+  public void emptyRowsAreAddedAboveJoinOfSubQuery() {
+    // select (select count(test.c.a) from (select a from test.b where test.b.a = test.a.a)
+    //     join test.c on test.b.a = test.c.a) from test.a
+    // 补在连接一侧的空行不满足连接条件
+    Operator join =
+        new InnerJoin(
+            new OperatorSource(subQuery("test.b")),
+            new OperatorSource(scan("test.c.a")),
+            "test.b",
+            "test.c",
+            new PathFilter("test.b.a", Op.E, "test.c.a"),
+            new ArrayList<>());
+    Operator root =
+        translateSingleJoin(new SetTransform(new OperatorSource(join), count("test.c.a")));
+
+    OuterJoin padding = (OuterJoin) sourceOf(rightOf(root));
+    assertEquals(OuterJoinType.LEFT, padding.getOuterJoinType());
+    assertEquals(columns("test.a.a"), padding.getExtraJoinPrefix());
+    InnerJoin inner = (InnerJoin) rightOf(padding);
+    assertEquals(Collections.singleton("test.b.a = test.c.a"), equalities(inner.getFilter()));
+    assertEquals(OperatorType.InnerJoin, leftOf(inner).getType());
+
+    // 连接整体在左外连接的右侧时，空行不会丢失
+    root =
+        translateSingleJoin(
+            new SetTransform(new OperatorSource(correlatedJoin()), count("test.b.v")));
+    padding = (OuterJoin) sourceOf(rightOf(root));
+    assertEquals(Collections.emptyList(), padding.getExtraJoinPrefix());
+    assertEquals(Collections.singleton("test.a.a = test.b.a"), equalities(padding.getFilter()));
+  }
+
+  @Test
+  public void groupsOfCountAreReadFromOuterRows() {
+    // select (select count(v) from test.b where test.b.a = test.a.a) from test.a
+    // 只读取test.a.a时，test.a.a为NULL的行不存在，这些行的count应为0
+    Operator subQuery = new SetTransform(new OperatorSource(subQuery("test.b")), count("test.b.v"));
+    OuterJoin padding = (OuterJoin) sourceOf(rightOf(translateSingleJoin(subQuery)));
+    Distinct distinct = (Distinct) leftOf(padding);
+    assertEquals(columns("test.a.a"), distinct.getPatterns());
+    assertScannedColumns(distinct, "test.a", "test.a.a", "test.a.b");
+    // 过滤条件合并到左外连接中，空行不会丢失
+    assertEquals(Collections.singleton("test.a.a = test.b.a"), equalities(padding.getFilter()));
+    assertEquals(Collections.emptyList(), padding.getExtraJoinPrefix());
+
+    // max在没有输入时为NULL，与没有对应分组时的结果相同，只需要读取关联变量
+    subQuery = new SetTransform(new OperatorSource(subQuery("test.b")), max("test.b.v"));
+    padding = (OuterJoin) sourceOf(rightOf(translateSingleJoin(subQuery)));
+    distinct = (Distinct) leftOf(padding);
+    assertEquals(columns("*"), distinct.getPatterns());
+    assertEquals(columns("test.a.a"), ((Project) sourceOf(distinct)).getPatterns());
+  }
+
+  private static List<FunctionCall> count(String column) {
+    FunctionParams params =
+        new FunctionParams(Collections.singletonList(new BaseExpression(column)));
+    return new ArrayList<>(
+        Collections.singletonList(new FunctionCall(Count.getInstance(), params)));
+  }
+
+  private static Operator leftOf(Operator join) {
+    return ((OperatorSource) ((BinaryOperator) join).getSourceA()).getOperator();
+  }
+
+  private static Operator sourceOf(Operator operator) {
+    return ((OperatorSource) ((UnaryOperator) operator).getSource()).getOperator();
   }
 
   private static Operator correlatedJoin() {
