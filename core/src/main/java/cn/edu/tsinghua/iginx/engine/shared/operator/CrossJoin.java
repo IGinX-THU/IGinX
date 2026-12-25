@@ -24,6 +24,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 public class CrossJoin extends AbstractJoin {
 
@@ -48,19 +49,10 @@ public class CrossJoin extends AbstractJoin {
   }
 
   @Override
-  public Operator copy() {
-    return new CrossJoin(
-        getSourceA().copy(),
-        getSourceB().copy(),
-        getPrefixA(),
-        getPrefixB(),
-        new ArrayList<>(getExtraJoinPrefix()));
-  }
-
-  @Override
   public BinaryOperator copyWithSource(Source sourceA, Source sourceB) {
-    return new CrossJoin(
-        sourceA, sourceB, getPrefixA(), getPrefixB(), new ArrayList<>(getExtraJoinPrefix()));
+    return copySchemaTo(
+        new CrossJoin(
+            sourceA, sourceB, getPrefixA(), getPrefixB(), new ArrayList<>(getExtraJoinPrefix())));
   }
 
   @Override
@@ -77,8 +69,8 @@ public class CrossJoin extends AbstractJoin {
       return false;
     }
     CrossJoin that = (CrossJoin) object;
-    return getPrefixA().equals(that.getPrefixA())
-        && getPrefixB().equals(that.getPrefixB())
+    return Objects.equals(getPrefixA(), that.getPrefixA())
+        && Objects.equals(getPrefixB(), that.getPrefixB())
         && getExtraJoinPrefix().equals(that.getExtraJoinPrefix());
   }
 }

@@ -19,7 +19,9 @@
  */
 package cn.edu.tsinghua.iginx.sql.statement.select.subclause;
 
+import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.FromPart;
+import cn.edu.tsinghua.iginx.sql.statement.frompart.SubQueryFromPart;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -36,6 +38,20 @@ public class FromClause {
   }
 
   public void setFromParts(List<FromPart> fromParts) {
+    if (fromParts.size() > 1) {
+      Set<String> prefixes = new HashSet<>();
+      for (FromPart part : fromParts) {
+        // An anonymous derived table can inherit a path for its key without
+        // declaring that path as a table name in the enclosing FROM scope.
+        if (part instanceof SubQueryFromPart && !part.hasAlias()) {
+          continue;
+        }
+        String prefix = part.getPrefix();
+        if (prefix != null && !prefixes.add(prefix)) {
+          throw new SQLParserException("Duplicate table prefix in FROM: " + prefix);
+        }
+      }
+    }
     this.fromParts = fromParts;
   }
 

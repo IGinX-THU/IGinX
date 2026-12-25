@@ -48,6 +48,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.GroupBy;
 import cn.edu.tsinghua.iginx.engine.shared.operator.InnerJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Intersect;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Join;
+import cn.edu.tsinghua.iginx.engine.shared.operator.JoinLogicalSchema;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Limit;
 import cn.edu.tsinghua.iginx.engine.shared.operator.MappingTransform;
 import cn.edu.tsinghua.iginx.engine.shared.operator.MarkJoin;
@@ -287,6 +288,8 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
   private RowStream executeDistinct(Distinct distinct, RowStream stream) throws PhysicalException {
     Project project = new Project(EmptySource.EMPTY_SOURCE, distinct.getPatterns(), null);
+    // DISTINCT must see the NULL-extended rows preserved by the preceding JOIN projection.
+    project.setRetainAllNullRows(JoinLogicalSchema.containsJoin(distinct));
     stream = executeProject(project, stream);
     return new DistinctLazyStream(stream);
   }

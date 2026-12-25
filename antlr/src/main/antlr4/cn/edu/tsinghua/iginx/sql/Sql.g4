@@ -280,7 +280,8 @@ fromClause
 joinPart
    : COMMA tableReference
    | CROSS JOIN tableReference
-   | join tableReference (ON orExpression | USING (KEY | colList))?
+   | NATURAL join tableReference
+   | join tableReference (ON orExpression | USING (KEY | colList | LR_BRACKET (KEY | colList) RR_BRACKET))?
    ;
 
 tableReference
@@ -300,7 +301,6 @@ colList
 join
    : INNER? JOIN
    | (LEFT | RIGHT | FULL) OUTER? JOIN
-   | NATURAL ((LEFT | RIGHT) OUTER?)? JOIN
    ;
 
 specialClause

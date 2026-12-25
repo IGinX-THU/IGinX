@@ -20,10 +20,13 @@
 package cn.edu.tsinghua.iginx.sql.statement.frompart.join;
 
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
+import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 public class JoinCondition {
 
@@ -48,6 +51,14 @@ public class JoinCondition {
 
   public JoinCondition(
       JoinType joinType, Filter filter, List<String> joinColumns, boolean isJoinByKey) {
+    if (joinColumns.size() > 1) {
+      Set<String> seen = new HashSet<>();
+      for (String column : joinColumns) {
+        if (!seen.add(column)) {
+          throw new SQLParserException("Duplicate column in USING: " + column);
+        }
+      }
+    }
     this.joinType = joinType;
     this.filter = filter;
     this.joinColumns = joinColumns;

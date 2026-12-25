@@ -21,10 +21,8 @@ package cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils;
 
 import static cn.edu.tsinghua.iginx.engine.shared.function.system.ArithmeticExpr.ARITHMETIC_EXPR;
 import static cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUtils.isNumericType;
-import static cn.edu.tsinghua.iginx.sql.SQLConstant.DOT;
 import static cn.edu.tsinghua.iginx.thrift.DataType.BOOLEAN;
 
-import cn.edu.tsinghua.iginx.constant.GlobalConstant;
 import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
@@ -47,7 +45,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
 
 public class HeaderUtils {
@@ -76,154 +73,6 @@ public class HeaderUtils {
     return remainKeyA && headerA.hasKey() ? new Header(Field.KEY, fields) : new Header(fields);
   }
 
-  public static Header constructNewHead(
-      Header headerA, Header headerB, String prefixA, String prefixB) {
-    List<Field> fields = new ArrayList<>();
-    if (headerA.hasKey() && prefixA != null) {
-      fields.add(new Field(prefixA + "." + GlobalConstant.KEY_NAME, DataType.LONG));
-    }
-    fields.addAll(headerA.getFields());
-    if (headerB.hasKey() && prefixB != null) {
-      fields.add(new Field(prefixB + "." + GlobalConstant.KEY_NAME, DataType.LONG));
-    }
-    fields.addAll(headerB.getFields());
-    return new Header(fields);
-  }
-
-  public static Header constructNewHead(
-      Header headerA, Header headerB, String prefixA, String prefixB, List<String> extraJoinPaths) {
-    List<Field> fields = new ArrayList<>();
-    if (headerA.hasKey()) {
-      fields.add(new Field(prefixA + "." + GlobalConstant.KEY_NAME, DataType.LONG));
-    }
-    fields.addAll(headerA.getFields());
-    if (headerB.hasKey()) {
-      fields.add(new Field(prefixB + "." + GlobalConstant.KEY_NAME, DataType.LONG));
-    }
-    headerB
-        .getFields()
-        .forEach(
-            field -> {
-              if (!extraJoinPaths.contains(field.getName())) {
-                fields.add(field);
-              }
-            });
-    return new Header(fields);
-  }
-
-  public static Header constructNewHead(
-      Header headerA,
-      Header headerB,
-      String prefixA,
-      String prefixB,
-      boolean cutRight,
-      List<String> joinColumns,
-      List<String> extraJoinPaths) {
-    List<Field> fields = new ArrayList<>();
-    if (headerA.hasKey() && prefixA != null) {
-      fields.add(new Field(prefixA + DOT + GlobalConstant.KEY_NAME, DataType.LONG));
-    }
-
-    if (cutRight) {
-      fields.addAll(headerA.getFields());
-    } else {
-      List<String> joinPathA = new ArrayList<>();
-      joinColumns.forEach(
-          joinColumn -> {
-            joinPathA.add(prefixA + DOT + joinColumn);
-          });
-      headerA
-          .getFields()
-          .forEach(
-              field -> {
-                if (extraJoinPaths.contains(field.getName())) {
-                  return;
-                } else if (joinPathA.contains(field.getName())) {
-                  return;
-                }
-                fields.add(field);
-              });
-    }
-
-    if (headerB.hasKey() && prefixB != null) {
-      fields.add(new Field(prefixB + DOT + GlobalConstant.KEY_NAME, DataType.LONG));
-    }
-
-    if (cutRight) {
-      List<String> joinPathB = new ArrayList<>();
-      joinColumns.forEach(
-          joinColumn -> {
-            joinPathB.add(prefixB + DOT + joinColumn);
-          });
-      headerB
-          .getFields()
-          .forEach(
-              field -> {
-                if (extraJoinPaths.contains(field.getName())) {
-                  return;
-                } else if (joinPathB.contains(field.getName())) {
-                  return;
-                }
-                fields.add(field);
-              });
-    } else {
-      fields.addAll(headerB.getFields());
-    }
-
-    return new Header(fields);
-  }
-
-  public static Pair<int[], Header> constructNewHead(
-      Header headerA,
-      Header headerB,
-      String prefixA,
-      String prefixB,
-      List<String> joinColumns,
-      boolean cutRight) {
-    List<Field> fieldsA = headerA.getFields();
-    List<Field> fieldsB = headerB.getFields();
-    int[] indexOfJoinColumnsInTable = new int[joinColumns.size()];
-
-    List<Field> fields = new ArrayList<>();
-    if (headerA.hasKey()) {
-      fields.add(new Field(prefixA + "." + GlobalConstant.KEY_NAME, DataType.LONG));
-    }
-    if (cutRight) {
-      fields.addAll(fieldsA);
-      if (headerB.hasKey()) {
-        fields.add(new Field(prefixB + "." + GlobalConstant.KEY_NAME, DataType.LONG));
-      }
-      int i = 0;
-      flag:
-      for (Field fieldB : fieldsB) {
-        for (String joinColumn : joinColumns) {
-          if (Objects.equals(fieldB.getName(), prefixB + '.' + joinColumn)) {
-            indexOfJoinColumnsInTable[i++] = headerB.indexOf(fieldB);
-            continue flag;
-          }
-        }
-        fields.add(fieldB);
-      }
-    } else {
-      int i = 0;
-      flag:
-      for (Field fieldA : fieldsA) {
-        for (String joinColumn : joinColumns) {
-          if (Objects.equals(fieldA.getName(), prefixA + '.' + joinColumn)) {
-            indexOfJoinColumnsInTable[i++] = headerA.indexOf(fieldA);
-            continue flag;
-          }
-        }
-        fields.add(fieldA);
-      }
-      if (headerB.hasKey()) {
-        fields.add(new Field(prefixB + "." + GlobalConstant.KEY_NAME, DataType.LONG));
-      }
-      fields.addAll(fieldsB);
-    }
-    return new Pair<>(indexOfJoinColumnsInTable, new Header(fields));
-  }
-
   public static Pair<String, String> calculateHashJoinPath(
       Header headerA,
       Header headerB,
@@ -242,12 +91,7 @@ public class HeaderUtils {
         joinPathA = prefixA + '.' + joinColumns.get(0);
         joinPathB = prefixB + '.' + joinColumns.get(0);
       } else {
-        List<Pair<String, String>> pairs = calculateHashJoinPath(filter);
-        if (pairs == null) {
-          throw new InvalidOperatorParameterException(
-              "filter: " + filter + " can't be used in hash join.");
-        }
-        for (Pair<String, String> pair : pairs) {
+        for (Pair<String, String> pair : FilterUtils.getJoinColumnsFromFilter(filter)) {
           if (headerA.indexOf(pair.k) != -1 && headerB.indexOf(pair.v) != -1) {
             joinPathA = pair.k;
             joinPathB = pair.v;
@@ -267,45 +111,6 @@ public class HeaderUtils {
       }
     }
     return new Pair<>(joinPathA, joinPathB);
-  }
-
-  private static List<Pair<String, String>> calculateHashJoinPath(Filter filter) {
-    if (filter == null) {
-      return null;
-    }
-    List<Pair<String, String>> joinPaths = new ArrayList<>();
-    filter.accept(
-        new FilterVisitor() {
-          @Override
-          public void visit(AndFilter filter) {}
-
-          @Override
-          public void visit(OrFilter filter) {}
-
-          @Override
-          public void visit(NotFilter filter) {}
-
-          @Override
-          public void visit(KeyFilter filter) {}
-
-          @Override
-          public void visit(ValueFilter filter) {}
-
-          @Override
-          public void visit(PathFilter filter) {
-            joinPaths.add(new Pair<>(filter.getPathA(), filter.getPathB()));
-          }
-
-          @Override
-          public void visit(BoolFilter filter) {}
-
-          @Override
-          public void visit(ExprFilter filter) {}
-
-          @Override
-          public void visit(InFilter filter) {}
-        });
-    return joinPaths;
   }
 
   public static void checkHeadersComparable(Header headerA, Header headerB)

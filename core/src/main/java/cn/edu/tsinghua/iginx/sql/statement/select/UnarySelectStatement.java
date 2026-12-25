@@ -23,12 +23,15 @@ import static cn.edu.tsinghua.iginx.sql.SQLConstant.DOT;
 import static cn.edu.tsinghua.iginx.sql.SQLConstant.L_PARENTHESES;
 import static cn.edu.tsinghua.iginx.sql.SQLConstant.R_PARENTHESES;
 
+import cn.edu.tsinghua.iginx.engine.logical.utils.LogicalFilterUtils;
 import cn.edu.tsinghua.iginx.engine.logical.utils.OperatorUtils;
 import cn.edu.tsinghua.iginx.engine.logical.utils.PathUtils;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.ExprUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
 import cn.edu.tsinghua.iginx.engine.shared.expr.*;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
 import cn.edu.tsinghua.iginx.engine.shared.function.MappingType;
+import cn.edu.tsinghua.iginx.engine.shared.operator.JoinLogicalSchema;
 import cn.edu.tsinghua.iginx.engine.shared.operator.MarkJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
@@ -62,6 +65,7 @@ public class UnarySelectStatement extends SelectStatement {
   private final WhereClause whereClause;
   private final GroupByClause groupByClause;
   private final HavingClause havingClause;
+  private final List<JoinLogicalSchema> joinSchemas = new ArrayList<>();
 
   public UnarySelectStatement() {
     this(false);
@@ -253,6 +257,13 @@ public class UnarySelectStatement extends SelectStatement {
   @Override
   public Set<String> getPathSet() {
     Set<String> pathSet = new HashSet<>();
+    if (hasJoinParts()) {
+      for (FromPart part : getFromParts()) {
+        if (part instanceof PathFromPart) {
+          pathSet.add(JoinLogicalSchema.scanPattern((PathFromPart) part));
+        }
+      }
+    }
     pathSet.addAll(selectClause.getPathSet());
     pathSet.addAll(fromClause.getPathSet());
     pathSet.addAll(whereClause.getPathSet());
@@ -304,6 +315,56 @@ public class UnarySelectStatement extends SelectStatement {
 
   public void setFromParts(List<FromPart> fromParts) {
     fromClause.setFromParts(fromParts);
+    joinSchemas.clear();
+  }
+
+  /** Build after parsing: scan paths use storage names; upper references use visible aliases. */
+  public JoinLogicalSchema getJoinLogicalSchema(int rightIndex) {
+    if (joinSchemas.isEmpty()) {
+      // ORDER BY and HAVING may reference computed output columns. Only their underlying
+      // inputs should be validated against the JOIN, never the generated aggregate names.
+      Set<String> references =
+          new HashSet<>(ExprUtils.getPathFromExprList(getOrderByExpressions()));
+      addReferences(references, getHavingFilter());
+      for (Expression expression : getExpressions()) {
+        if (expression.getType() != Expression.ExpressionType.Base) {
+          references.remove(expression.getColumnName());
+        }
+      }
+      references.addAll(ExprUtils.getPathFromExprList(getExpressions()));
+      references.addAll(ExprUtils.getPathFromExprList(getGroupByExpressions()));
+      addReferences(references, getFilter());
+      for (List<SubQueryFromPart> subQueries :
+          Arrays.asList(
+              getWhereSubQueryParts(), getHavingSubQueryParts(), getSelectSubQueryParts())) {
+        for (SubQueryFromPart subQuery : subQueries) {
+          references.addAll(subQuery.getFreeVariables());
+          addReferences(references, subQuery.getJoinCondition().getFilter());
+        }
+      }
+      // A later NATURAL or USING must see the original inputs, including duplicate
+      // relative names. Tag selection also requires the original storage schema.
+      boolean allowPruning =
+          getTagFilter() == null
+              && getFromParts().stream()
+                  .skip(1)
+                  .map(FromPart::getJoinCondition)
+                  .allMatch(condition -> condition.getFilter() != null);
+      // At each join only later ON predicates depend on its output.
+      for (int i = getFromParts().size() - 1; i > 0; i--) {
+        joinSchemas.add(new JoinLogicalSchema(getFromParts(), i, references, allowPruning));
+        addReferences(references, getFromPart(i).getJoinCondition().getFilter());
+        references.addAll(getFromPart(i).getFreeVariables());
+      }
+      Collections.reverse(joinSchemas);
+    }
+    return joinSchemas.get(rightIndex - 1);
+  }
+
+  private static void addReferences(Set<String> references, Filter filter) {
+    if (filter != null) {
+      references.addAll(LogicalFilterUtils.getPathsFromFilter(filter));
+    }
   }
 
   public List<SubQueryFromPart> getWhereSubQueryParts() {
@@ -488,6 +549,9 @@ public class UnarySelectStatement extends SelectStatement {
   public List<String> calculatePrefixSet() {
     Set<String> prefixSet = new HashSet<>();
     getFromParts().forEach(fromPart -> prefixSet.addAll(fromPart.getPatterns()));
+    if (hasJoinParts()) {
+      prefixSet.addAll(getJoinLogicalSchema(getFromParts().size() - 1).getMergedColumns());
+    }
     getExpressions()
         .forEach(
             expression -> {
@@ -577,6 +641,9 @@ public class UnarySelectStatement extends SelectStatement {
     if (path.startsWith(MarkJoin.MARK_PREFIX)) {
       return true;
     }
+    if (endIndexOfFromPart > 1 && hasJoinParts()) {
+      return getJoinLogicalSchema(endIndexOfFromPart - 1).hasAttribute(path);
+    }
     for (int i = 0; i < endIndexOfFromPart; i++) {
       for (String pattern : getFromParts().get(i).getPatterns()) {
         if (StringUtils.match(path, pattern)) {
@@ -620,6 +687,10 @@ public class UnarySelectStatement extends SelectStatement {
       return path;
     }
     for (FromPart fromPart : getFromParts()) {
+      if (hasJoinParts() && fromPart instanceof SubQueryFromPart) {
+        // Its own statement drives the scan, not the outer query's unrenamed patterns.
+        continue;
+      }
       for (String pattern : fromPart.getPatterns()) {
         if (StringUtils.match(path, pattern)) {
           if (fromPart.hasAlias()) {

@@ -21,7 +21,11 @@ package cn.edu.tsinghua.iginx.logical.optimizer.rules;
 
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
 import cn.edu.tsinghua.iginx.engine.shared.operator.*;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.OrFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
+import cn.edu.tsinghua.iginx.engine.shared.source.OperatorSource;
 import cn.edu.tsinghua.iginx.logical.optimizer.core.RuleCall;
 import com.google.auto.service.AutoService;
 import java.util.*;
@@ -49,34 +53,63 @@ public class FilterPushIntoJoinConditionRule extends Rule {
     Select select = (Select) call.getMatchedRoot();
     AbstractJoin join = (AbstractJoin) call.getChildrenIndex().get(select).get(0);
 
-    // select条件一定可以推进InnerJoin和CrossJoin的Join条件中，但不能推进OuterJoin里。
-    return validOps.contains(join.getType());
+    if (!validOps.contains(join.getType())
+        || select.getFilter() instanceof JoinFilterUtils.Prefiltered) {
+      return false;
+    }
+
+    List<Filter> pushed = new ArrayList<>();
+    List<Filter> remaining = new ArrayList<>();
+    boolean prefiltered = false;
+    for (Filter filter : JoinFilterUtils.conjuncts(select.getFilter())) {
+      JoinFilterUtils.Target target = JoinFilterUtils.target(join, filter);
+      if (target == JoinFilterUtils.Target.CROSS_INPUT && filter instanceof OrFilter) {
+        prefiltered |= JoinFilterUtils.addPrefilters(join, filter, pushed, pushed);
+        remaining.add(filter);
+      } else if (target == JoinFilterUtils.Target.KEEP) {
+        remaining.add(filter);
+      } else {
+        pushed.add(filter);
+      }
+    }
+    if (pushed.isEmpty()) {
+      return false;
+    }
+    Filter condition = pushed.size() == 1 ? pushed.get(0) : new AndFilter(pushed);
+    call.setContext(new Filter[] {condition, JoinFilterUtils.residual(remaining, prefiltered)});
+    return true;
   }
 
   @Override
   public void onMatch(RuleCall call) {
     Select select = (Select) call.getMatchedRoot();
     AbstractJoin join = (AbstractJoin) call.getChildrenIndex().get(select).get(0);
-
+    Filter condition = ((Filter[]) call.getContext())[0];
+    Filter remaining = ((Filter[]) call.getContext())[1];
+    InnerJoin innerJoin;
     if (join.getType() == OperatorType.CrossJoin) {
-      // 如果是CrossJoin，可以通过添加filter转换为InnerJoin
-      join =
-          new InnerJoin(
-              join.getSourceA(),
-              join.getSourceB(),
-              join.getPrefixA(),
-              join.getPrefixB(),
-              select.getFilter(),
-              new ArrayList<>());
-      ((InnerJoin) join).reChooseJoinAlg();
-    } else if (join.getType() == OperatorType.InnerJoin) {
-      // 如果是InnerJoin，直接将filter推进去
-      InnerJoin innerJoin = (InnerJoin) join;
-      innerJoin.setFilter(FilterUtils.combineTwoFilter(innerJoin.getFilter(), select.getFilter()));
-      innerJoin.reChooseJoinAlg();
-      innerJoin.setTagFilter(select.getTagFilter());
+      innerJoin =
+          join.copySchemaTo(
+              new InnerJoin(
+                  join.getSourceA(),
+                  join.getSourceB(),
+                  join.getPrefixA(),
+                  join.getPrefixB(),
+                  condition,
+                  new ArrayList<>()));
+      innerJoin.setExtraJoinPrefix(join.getExtraJoinPrefix());
+    } else {
+      innerJoin = (InnerJoin) join;
+      innerJoin.setFilter(FilterUtils.combineTwoFilter(innerJoin.getFilter(), condition));
     }
-
-    call.transformTo(join);
+    innerJoin.reChooseJoinAlg();
+    innerJoin.setTagFilter(select.getTagFilter());
+    if (remaining == null) {
+      call.transformTo(innerJoin);
+    } else {
+      select.setFilter(remaining);
+      select.setSource(new OperatorSource(innerJoin));
+      call.transformTo(select);
+    }
   }
 }
