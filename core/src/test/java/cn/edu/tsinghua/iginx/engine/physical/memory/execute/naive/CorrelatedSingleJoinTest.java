@@ -22,6 +22,7 @@ package cn.edu.tsinghua.iginx.engine.physical.memory.execute.naive;
 import static org.junit.Assert.assertEquals;
 
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
+import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
@@ -34,6 +35,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.ValueFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.JoinAlgType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OuterJoinType;
 import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
@@ -240,9 +242,9 @@ public class CorrelatedSingleJoinTest {
 
   @Test
   public void markJoinKeepsRowsWithNullCorrelatedColumn() throws Exception {
-    // 对应 [not] exists (select * from i where i.k = o.k)，只有一个关联列
+    // 对应 [not] exists (select * from i where i.k = o.k)，只有一个关联列。子查询对NULL没有结果
     Table outer = table(new String[] {"o.k"}, new Object[][] {{1L}, {2L}, {null}});
-    Table inner = table(new String[] {"o.k"}, new Object[][] {{1L}, {null}});
+    Table inner = table(new String[] {"o.k"}, new Object[][] {{1L}});
     for (JoinAlgType algorithm : ALGORITHMS) {
       for (boolean anti : new boolean[] {false, true}) {
         MarkJoin join = markJoin(new BoolFilter(true), anti, algorithm);
@@ -252,6 +254,109 @@ public class CorrelatedSingleJoinTest {
             "[1, " + !anti + "]",
             "[2, " + anti + "]",
             "[null, " + anti + "]");
+      }
+    }
+  }
+
+  @Test
+  public void markJoinMatchesNullCorrelatedColumnWithNull() throws Exception {
+    // 对应 [not] exists (select count(w) from i where i.k = o.k and i.x = o.x)
+    // 右表的关联列来自左表，聚合对每一组关联列都有结果，包括关联列为NULL的组
+    Table outer =
+        table(
+            new String[] {"o.k", "o.x"},
+            new Object[][] {{1L, 1L}, {1L, null}, {null, null}, {2L, 1L}});
+    Table inner =
+        table(
+            new String[] {"o.k", "o.x", "count(w)"},
+            new Object[][] {{1L, 1L, 3L}, {1L, null, 0L}, {null, null, 0L}});
+    for (JoinAlgType algorithm : ALGORITHMS) {
+      for (boolean anti : new boolean[] {false, true}) {
+        MarkJoin join = markJoin(new BoolFilter(true), anti, algorithm);
+        assertRows(
+            execute(join, outer, inner, "o.k", "o.x"),
+            new String[] {"o.k", "o.x", "&mark"},
+            "[1, 1, " + !anti + "]",
+            "[1, null, " + !anti + "]",
+            "[2, 1, " + anti + "]",
+            "[null, null, " + !anti + "]");
+      }
+    }
+    // 只有一个关联列，对应 0 [not] in (select count(w) from i where i.k = o.k)
+    outer = table(new String[] {"o.k"}, new Object[][] {{1L}, {null}});
+    inner = table(new String[] {"o.k", "count(w)"}, new Object[][] {{1L, 3L}, {null, 0L}});
+    for (JoinAlgType algorithm : ALGORITHMS) {
+      for (boolean anti : new boolean[] {false, true}) {
+        MarkJoin join = markJoin(new ValueFilter("count(w)", Op.E, new Value(0L)), anti, algorithm);
+        assertRows(
+            execute(join, outer, inner, "o.k"),
+            new String[] {"o.k", "&mark"},
+            "[1, " + anti + "]",
+            "[null, " + !anti + "]");
+      }
+    }
+  }
+
+  @Test
+  public void markIsUnknownWhenNullIsComparedByInequality() throws Exception {
+    // 对应 o.k > all (select i.k from i)，即不存在 o.k <= i.k 的行，以及 o.k <= some (select i.k from i)
+    Table outer = table(new String[] {"o.k"}, new Object[][] {{1L}, {5L}, {null}});
+    Table inner = table(new String[] {"i.k"}, new Object[][] {{1L}, {3L}});
+    Table empty = table(new String[] {"i.k"}, new Object[0][]);
+    for (boolean anti : new boolean[] {false, true}) {
+      MarkJoin join =
+          markJoin(new PathFilter("o.k", Op.LE, "i.k"), anti, JoinAlgType.NestedLoopJoin);
+      // NULL与非空集合比较的结果未知，ALL和SOME都不成立
+      assertRows(
+          execute(join, outer, inner),
+          new String[] {"o.k", "&mark"},
+          "[1, " + !anti + "]",
+          "[5, " + anti + "]",
+          "[null, null]");
+      // 子查询没有结果时，ALL成立，SOME不成立，与左侧是否为NULL无关
+      assertRows(
+          execute(join, outer, empty),
+          new String[] {"o.k", "&mark"},
+          "[1, " + anti + "]",
+          "[5, " + anti + "]",
+          "[null, " + anti + "]");
+    }
+  }
+
+  @Test
+  public void markIsUnknownWithinGroupOfCorrelatedColumn() throws Exception {
+    // 对应 o.k > all (select i.k from i where i.x = o.x)，右表是每一组o.x、o.k在子查询中的行
+    Table outer =
+        table(new String[] {"o.x", "o.k"}, new Object[][] {{1L, 5L}, {1L, null}, {2L, null}});
+    Table inner =
+        table(
+            new String[] {"o.x", "o.k", "i.k"},
+            new Object[][] {{1L, 5L, 1L}, {1L, 5L, 3L}, {1L, null, 1L}, {1L, null, 3L}});
+    for (JoinAlgType algorithm : ALGORITHMS) {
+      MarkJoin join = markJoin(new PathFilter("o.k", Op.LE, "i.k"), true, algorithm);
+      assertRows(
+          execute(join, outer, inner, "o.x", "o.k"),
+          new String[] {"o.x", "o.k", "&mark"},
+          "[1, 5, true]",
+          "[1, null, null]",
+          // o.x=2时子查询没有结果
+          "[2, null, true]");
+    }
+  }
+
+  @Test
+  public void markIsUnknownWhenSubQueryContainsNull() throws Exception {
+    // 对应 o.k [not] in (select i.k from i)，没有相等的值，但是与NULL比较的结果未知
+    Table outer = table(new String[] {"o.k"}, new Object[][] {{1L}, {2L}});
+    Table inner = table(new String[] {"i.k"}, new Object[][] {{1L}, {null}});
+    for (JoinAlgType algorithm : ALGORITHMS) {
+      for (boolean anti : new boolean[] {false, true}) {
+        MarkJoin join = markJoin(new PathFilter("o.k", Op.E, "i.k"), anti, algorithm);
+        assertRows(
+            execute(join, outer, inner),
+            new String[] {"o.k", "&mark"},
+            "[1, " + !anti + "]",
+            "[2, null]");
       }
     }
   }

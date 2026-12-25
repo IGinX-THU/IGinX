@@ -180,6 +180,28 @@ public class OperatorUtilsTest {
   }
 
   @Test
+  public void antiMarkJoinFilterIsNotEvaluatedBelowMarkJoin() {
+    // where b not in (select v from test.b where test.b.a = test.a.a)
+    // b为NULL且子查询有结果时，NOT IN的结果未知。如果提前按b = v过滤，就无法区分子查询有没有结果
+    MarkJoin root =
+        (MarkJoin)
+            OperatorUtils.translateApply(
+                new MarkJoin(
+                    new OperatorSource(scan("test.a.b")),
+                    new OperatorSource(subQuery("test.b")),
+                    new PathFilter("test.a.b", Op.E, "test.b.v"),
+                    "&mark",
+                    true,
+                    JoinAlgType.HashJoin),
+                columns("test.a.a", "test.a.b"));
+
+    assertEquals(new PathFilter("test.a.b", Op.E, "test.b.v"), root.getFilter());
+    assertEquals(columns("test.a.a", "test.a.b"), root.getExtraJoinPrefix());
+    InnerJoin join = (InnerJoin) findJoin(rightOf(root));
+    assertEquals(Collections.singleton("test.a.a = test.b.a"), equalities(join.getFilter()));
+  }
+
+  @Test
   public void scalarSubQueryWithGroupByJoinsBeforeAggregation() {
     // where b > (select max(v) from test.b where test.b.a = test.a.a group by c)
     Operator root = translateSingleJoin(groupBy(subQuery("test.b")));

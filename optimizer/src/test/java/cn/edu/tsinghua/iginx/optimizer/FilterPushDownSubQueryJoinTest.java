@@ -45,6 +45,7 @@ import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import cn.edu.tsinghua.iginx.logical.optimizer.core.RuleCall;
 import cn.edu.tsinghua.iginx.logical.optimizer.rbo.RBORuleCall;
 import cn.edu.tsinghua.iginx.logical.optimizer.rules.FilterPushDownPathUnionJoinRule;
+import cn.edu.tsinghua.iginx.logical.optimizer.rules.FilterPushOutJoinConditionRule;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -106,6 +107,34 @@ public class FilterPushDownSubQueryJoinTest {
             false,
             JoinAlgType.NestedLoopJoin);
     assertPushedDown(join, new ValueFilter("ta.v", Op.L, new Value(15L)), 0, 1, 0);
+  }
+
+  @Test
+  public void testConditionOfAntiJoinIsNotPushedOut() {
+    // 对应 where v [not] in (select w from tb where tb.k = ta.k)，右侧带有关联变量ta.k、ta.v
+    Filter compare = new PathFilter("ta.v", Op.E, "tb.w");
+    FilterPushOutJoinConditionRule pushOut = new FilterPushOutJoinConditionRule();
+    for (boolean anti : Arrays.asList(false, true)) {
+      MarkJoin join =
+          new MarkJoin(
+              project("ta.k", "ta.v"),
+              project("ta.k", "ta.v", "tb.w"),
+              compare,
+              "&mark",
+              anti,
+              JoinAlgType.HashJoin);
+      join.setExtraJoinPrefix(Arrays.asList("ta.k", "ta.v"));
+      Reorder root = new Reorder(new OperatorSource(join), Collections.singletonList("*"));
+      IndexVisitor visitor = new IndexVisitor();
+      root.accept(visitor);
+      RuleCall call = new RBORuleCall(join, visitor.getParentMap(), visitor.getChildrenMap(), null);
+      // IN只需要找到相等的行，可以先过滤右侧。NOT IN在ta.v为NULL且子查询有结果时结果未知，过滤之后无法区分子查询有没有结果
+      assertEquals(!anti, pushOut.matches(call));
+      if (anti) {
+        assertEquals(compare, join.getFilter());
+        assertFalse(((OperatorSource) join.getSourceB()).getOperator() instanceof Select);
+      }
+    }
   }
 
   private static Source project(String... patterns) {
