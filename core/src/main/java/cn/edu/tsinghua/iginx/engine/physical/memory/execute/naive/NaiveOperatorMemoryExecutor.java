@@ -1859,14 +1859,14 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     List<Row> transformedRows = new ArrayList<>();
     Filter filter = singleJoin.getFilter();
     boolean matched;
-    int anotherRowSize = tableB.getHeader().getFieldSize();
+    int anotherRowSize = newHeader.getFieldSize() - tableA.getHeader().getFieldSize();
     for (Row rowA : tableA.getRows()) {
       matched = false;
       for (Row rowB : tableB.getRows()) {
         if (!equalOnSpecificPaths(rowA, rowB, extraJoinPaths)) {
           continue;
         }
-        Row joinedRow = RowUtils.constructNewRow(newHeader, rowA, rowB, true);
+        Row joinedRow = RowUtils.constructNewRow(newHeader, rowA, rowB, true, extraJoinPaths);
         if (singleJoin.getFilter() != null) {
           if (!FilterUtils.validate(singleJoin.getFilter(), joinedRow)) {
             continue;
@@ -1923,7 +1923,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
         constructNewHead(tableA.getHeader(), tableB.getHeader(), true, extraJoinPaths);
 
     List<Row> transformedRows = new ArrayList<>();
-    int anotherRowSize = tableB.getHeader().getFieldSize();
+    int anotherRowSize = newHeader.getFieldSize() - tableA.getHeader().getFieldSize();
     for (Row rowA : tableA.getRows()) {
       Value value = rowA.getAsValue(joinPathA);
       if (value.isNull()) {

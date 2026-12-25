@@ -1,0 +1,163 @@
+/*
+ * IGinX - the polystore system with high performance
+ * Copyright (C) Tsinghua University
+ * TSIGinX@gmail.com
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+ */
+package cn.edu.tsinghua.iginx.engine.logical.utils;
+
+import static org.junit.Assert.assertEquals;
+
+import cn.edu.tsinghua.iginx.engine.shared.operator.BinaryOperator;
+import cn.edu.tsinghua.iginx.engine.shared.operator.MarkJoin;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Project;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Rename;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Select;
+import cn.edu.tsinghua.iginx.engine.shared.operator.SingleJoin;
+import cn.edu.tsinghua.iginx.engine.shared.operator.UnaryOperator;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.type.JoinAlgType;
+import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
+import cn.edu.tsinghua.iginx.engine.shared.source.FragmentSource;
+import cn.edu.tsinghua.iginx.engine.shared.source.OperatorSource;
+import cn.edu.tsinghua.iginx.engine.shared.source.Source;
+import cn.edu.tsinghua.iginx.engine.shared.source.SourceType;
+import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
+import cn.edu.tsinghua.iginx.utils.Pair;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.TreeSet;
+import org.junit.Test;
+
+public class OperatorUtilsTest {
+
+  @Test
+  public void laterSubQueryDoesNotChangeColumnsOfEarlierSubQuery() {
+    // select b, (select v from test.b where test.b.a = test.a.a),
+    //           (select v from test.c where test.c.a = test.a.a) from test.a
+    // 三张表有共同的前缀test
+    Operator root = scan("test.a.b");
+    root = OperatorUtils.translateApply(singleJoin(root, "test.b"), columns("test.a.a"));
+    root = OperatorUtils.translateApply(singleJoin(root, "test.c"), columns("test.a.a"));
+
+    assertScannedColumns(root, "test.a", "test.a.a", "test.a.b");
+    assertScannedColumns(root, "test.b", "test.b.a", "test.b.v");
+    assertScannedColumns(root, "test.c", "test.c.a", "test.c.v");
+  }
+
+  @Test
+  public void subQueryAfterMarkJoinDoesNotChangeColumnsOfMarkJoin() {
+    // where exists (select v from test.b where test.b.a = test.a.a) and b > (子查询)
+    Operator root =
+        new MarkJoin(
+            new OperatorSource(scan("test.a.b")),
+            new OperatorSource(subQuery("test.b")),
+            new BoolFilter(true),
+            "&mark",
+            false,
+            JoinAlgType.NestedLoopJoin);
+    root = OperatorUtils.translateApply(root, columns("test.a.a"));
+    root = OperatorUtils.translateApply(singleJoin(root, "test.c"), columns("test.a.a"));
+
+    assertScannedColumns(root, "test.a", "test.a.a", "test.a.b");
+    assertScannedColumns(root, "test.b", "test.b.a", "test.b.v");
+    assertScannedColumns(root, "test.c", "test.c.a", "test.c.v");
+  }
+
+  @Test
+  public void correlatedColumnsAreAddedToRenamedOuterQuery() {
+    // select b, (子查询) from test.a as o，关联变量为o.a
+    Operator outer =
+        new Rename(
+            new OperatorSource(scan("test.a.b")),
+            new ArrayList<>(Collections.singletonList(new Pair<>("test.a.*", "o.*"))));
+    Operator subQuery =
+        new Select(
+            new OperatorSource(scan("test.b.a", "test.b.v")),
+            new PathFilter("test.b.a", Op.E, "o.a"),
+            null);
+    Operator root =
+        new SingleJoin(
+            new OperatorSource(outer),
+            new OperatorSource(subQuery),
+            new BoolFilter(true),
+            JoinAlgType.NestedLoopJoin);
+    root = OperatorUtils.translateApply(root, columns("o.a"));
+
+    assertScannedColumns(root, "test.a", "test.a.a", "test.a.b");
+    assertScannedColumns(root, "test.b", "test.b.a", "test.b.v");
+  }
+
+  private static Operator singleJoin(Operator outer, String table) {
+    return new SingleJoin(
+        new OperatorSource(outer),
+        new OperatorSource(subQuery(table)),
+        new BoolFilter(true),
+        JoinAlgType.NestedLoopJoin);
+  }
+
+  private static Operator subQuery(String table) {
+    return new Select(
+        new OperatorSource(scan(table + ".a", table + ".v")),
+        new PathFilter(table + ".a", Op.E, "test.a.a"),
+        null);
+  }
+
+  private static Operator scan(String... columns) {
+    FragmentMeta fragment = new FragmentMeta(null, null, 0, Long.MAX_VALUE);
+    return new Project(new FragmentSource(fragment), columns(columns), null);
+  }
+
+  private static List<String> columns(String... columns) {
+    return new ArrayList<>(Arrays.asList(columns));
+  }
+
+  /** 检查计划中每一处对该表的读取都只包含期望的列 */
+  private static void assertScannedColumns(Operator root, String table, String... expected) {
+    List<List<String>> scans = new ArrayList<>();
+    collectScans(root, table, scans);
+    assertEquals(Collections.singleton(Arrays.asList(expected).toString()), distinctScans(scans));
+  }
+
+  private static TreeSet<String> distinctScans(List<List<String>> scans) {
+    TreeSet<String> result = new TreeSet<>();
+    scans.forEach(scan -> result.add(new TreeSet<>(scan).toString()));
+    return result;
+  }
+
+  private static void collectScans(Operator operator, String table, List<List<String>> scans) {
+    if (OperatorType.isUnaryOperator(operator.getType())) {
+      Source source = ((UnaryOperator) operator).getSource();
+      if (source.getType() == SourceType.Fragment) {
+        List<String> patterns = ((Project) operator).getPatterns();
+        if (patterns.get(0).startsWith(table + ".")) {
+          scans.add(patterns);
+        }
+      } else {
+        collectScans(((OperatorSource) source).getOperator(), table, scans);
+      }
+    } else {
+      BinaryOperator binary = (BinaryOperator) operator;
+      collectScans(((OperatorSource) binary.getSourceA()).getOperator(), table, scans);
+      collectScans(((OperatorSource) binary.getSourceB()).getOperator(), table, scans);
+    }
+  }
+}
