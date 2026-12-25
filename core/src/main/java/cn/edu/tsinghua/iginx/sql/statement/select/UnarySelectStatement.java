@@ -259,7 +259,40 @@ public class UnarySelectStatement extends SelectStatement {
     pathSet.addAll(groupByClause.getPathSet());
     pathSet.addAll(havingClause.getPathSet());
     pathSet.addAll(orderByClause.getPathSet());
+    addCorrelatedPaths(pathSet);
     return pathSet;
+  }
+
+  /**
+   * 关联子查询使用的当前查询的列也要读取。
+   *
+   * <p>这些列可以不在当前查询的其他位置出现。如果它们与其他列不在同一个分片，只在已经读取的分片中补充是读不到的，因此在选择分片之前加入
+   */
+  private void addCorrelatedPaths(Set<String> pathSet) {
+    List<SubQueryFromPart> subQueryParts = new ArrayList<>(getWhereSubQueryParts());
+    subQueryParts.addAll(getSelectSubQueryParts());
+    subQueryParts.addAll(getHavingSubQueryParts());
+    for (FromPart fromPart : getFromParts()) {
+      // FROM中的子查询可以使用前面的表的列
+      if (fromPart.getType() == FromPartType.SubQuery) {
+        subQueryParts.add((SubQueryFromPart) fromPart);
+      }
+    }
+    for (SubQueryFromPart subQueryPart : subQueryParts) {
+      for (String variable : subQueryPart.getFreeVariables()) {
+        // 自由变量中还有与子查询比较的表达式的列名，例如o.v + 1、sum(o.v)，它们不是要读取的列，其中用到的列在解析时已经加入
+        if (variable.startsWith(MarkJoin.MARK_PREFIX)
+            || variable.contains(" ")
+            || variable.contains("(")
+            || !hasAttribute(variable, getFromParts().size())) {
+          continue;
+        }
+        String originPath = getOriginPath(variable);
+        if (originPath != null) {
+          pathSet.add(originPath);
+        }
+      }
+    }
   }
 
   public void addSelectPath(String path) {
