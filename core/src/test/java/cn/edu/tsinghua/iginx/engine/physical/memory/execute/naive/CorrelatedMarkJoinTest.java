@@ -154,21 +154,33 @@ public class CorrelatedMarkJoinTest {
   }
 
   @Test
-  public void nullCorrelatedKeysAreUnmatchedAndEmptyRightInputIsHandled() throws Exception {
+  public void nullCorrelatedKeysMatchNullAndEmptyRightInputIsHandled() throws Exception {
+    // The right side holds the result of the subquery for each group of outer values, so its
+    // correlated columns are copies of the left ones. A subquery can have a result for NULL,
+    // for example count is 0, and NULL must find it. "sub.col = outer.col" with a NULL outer
+    // value simply leaves no right row for that group.
     Header header = header(DataType.LONG, DataType.LONG);
     assertEquals(
-        Arrays.asList(false, false),
+        Arrays.asList(true, false),
         execute(
             table(header, new Object[] {1L, null}, new Object[] {1L, 2L}),
             table(header, new Object[] {1L, null}),
             false,
             new BoolFilter(true)));
     assertEquals(
-        Arrays.asList(true, true),
+        Arrays.asList(false, false),
         execute(
             table(header, new Object[] {null, 2L}, new Object[] {1L, null}),
             table(header, new Object[] {null, 2L}, new Object[] {1L, null}),
             true,
+            new BoolFilter(true)));
+    // NULL does not match a value.
+    assertEquals(
+        Arrays.asList(false, false),
+        execute(
+            table(header, new Object[] {1L, null}, new Object[] {null, 2L}),
+            table(header, new Object[] {1L, 2L}),
+            false,
             new BoolFilter(true)));
     assertEquals(
         Arrays.asList(true),

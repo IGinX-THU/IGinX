@@ -6051,6 +6051,94 @@ public class SQLSessionIT {
             + "Total line number = 3\n";
     executor.executeAndCompare(statement, expected);
 
+    // NULL与子查询比较
+    insert = "INSERT INTO test.d(key, a, b) VALUES (1, 1, 2), (2, 4, 3), (4, 3, 9);";
+    executor.execute(insert);
+    insert = "INSERT INTO test.d(key, b) VALUES (3, 2);";
+    executor.execute(insert);
+
+    // 子查询有结果时，NULL与ALL比较的结果未知
+    statement = "SELECT a, b FROM test.d WHERE a >= ALL (SELECT a FROM test.b WHERE test.b.c < 2);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.d.a|test.d.b|\n"
+            + "+---+--------+--------+\n"
+            + "|  2|       4|       3|\n"
+            + "|  4|       3|       9|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 关联子查询没有结果时ALL成立
+    statement =
+        "SELECT a, b FROM test.d WHERE a >= ALL (SELECT a FROM test.b WHERE test.b.b = test.d.b);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.d.a|test.d.b|\n"
+            + "+---+--------+--------+\n"
+            + "|  2|       4|       3|\n"
+            + "|  4|       3|       9|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT a, b FROM test.d WHERE a NOT IN (SELECT a FROM test.b WHERE test.b.b = test.d.b);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.d.a|test.d.b|\n"
+            + "+---+--------+--------+\n"
+            + "|  2|       4|       3|\n"
+            + "|  4|       3|       9|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 关联列为NULL时，没有GROUP BY的聚合仍然有结果
+    statement =
+        "SELECT a, b FROM test.d WHERE EXISTS (SELECT COUNT(b) FROM test.b WHERE test.b.a = test.d.a);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.d.a|test.d.b|\n"
+            + "+---+--------+--------+\n"
+            + "|  1|       1|       2|\n"
+            + "|  2|       4|       3|\n"
+            + "|  3|    null|       2|\n"
+            + "|  4|       3|       9|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 4\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT a, b FROM test.d WHERE 0 IN (SELECT COUNT(b) FROM test.b WHERE test.b.a = test.d.a);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.d.a|test.d.b|\n"
+            + "+---+--------+--------+\n"
+            + "|  2|       4|       3|\n"
+            + "|  3|    null|       2|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT a, b FROM test.d WHERE 0 NOT IN (SELECT COUNT(b) FROM test.b WHERE test.b.a = test.d.a);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.d.a|test.d.b|\n"
+            + "+---+--------+--------+\n"
+            + "|  1|       1|       2|\n"
+            + "|  4|       3|       9|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
     statement =
         "SELECT * FROM test.a WHERE !EXISTS (SELECT * FROM test.b WHERE test.b.d = \"val4\");";
     executor.executeAndCompareErrMsg(

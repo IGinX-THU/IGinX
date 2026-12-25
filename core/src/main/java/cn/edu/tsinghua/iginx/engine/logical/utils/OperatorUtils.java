@@ -198,7 +198,9 @@ public class OperatorUtils {
     applyCopy.setPrefixA(null);
     if (applyCopy.getType() == OperatorType.MarkJoin) {
       MarkJoin markJoin = (MarkJoin) applyCopy;
+      // NOT IN和ALL的结果取决于子查询是否有结果，以及比较的值是否为NULL，不能提前按filter去掉不满足的行
       if (markJoin.getFilter().getType().equals(FilterType.Bool)
+          || markJoin.isAntiJoin()
           || isOutputComputed(operatorB, correlatedVariables)) {
         applyCopy =
             new CrossJoin(

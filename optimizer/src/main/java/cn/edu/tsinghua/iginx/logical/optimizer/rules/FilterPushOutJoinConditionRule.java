@@ -59,6 +59,11 @@ public class FilterPushOutJoinConditionRule extends Rule {
 
   @Override
   public boolean matches(RuleCall call) {
+    if (call.getMatchedRoot().getType() == OperatorType.MarkJoin
+        && ((MarkJoin) call.getMatchedRoot()).isAntiJoin()) {
+      // NOT IN和ALL的结果取决于右表是否有行，以及比较的值是否为NULL，右表不能提前按filter过滤
+      return false;
+    }
     AbstractJoin join = (AbstractJoin) call.getMatchedRoot();
 
     if (!validOps.contains(join.getType())) {

@@ -47,6 +47,7 @@ import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.ThreeValuedLogic;
 import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
@@ -2024,26 +2025,9 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     Header joinHeader = constructNewHead(tableA.getHeader(), tableB.getHeader(), true);
 
     List<Row> transformedRows = new ArrayList<>();
-    tableScan:
     for (Row rowA : tableA.getRows()) {
-      for (Row rowB : tableB.getRows()) {
-        if (!equalOnSpecificPaths(rowA, rowB, extraJoinPaths)) {
-          continue;
-        }
-        Row joinedRow = RowUtils.constructNewRow(joinHeader, rowA, rowB, true);
-        if (markJoin.getFilter() != null) {
-          if (!FilterUtils.validate(markJoin.getFilter(), joinedRow)) {
-            continue;
-          }
-        }
-        Row returnRow =
-            RowUtils.constructNewRowWithMark(targetHeader, rowA, !markJoin.isAntiJoin());
-        transformedRows.add(returnRow);
-        continue tableScan;
-      }
-      Row unmatchedRow =
-          RowUtils.constructNewRowWithMark(targetHeader, rowA, markJoin.isAntiJoin());
-      transformedRows.add(unmatchedRow);
+      Boolean mark = calculateMark(markJoin, joinHeader, rowA, tableB.getRows(), extraJoinPaths);
+      transformedRows.add(constructNewRowWithMark(targetHeader, rowA, mark));
     }
     return new Table(targetHeader, transformedRows);
   }
@@ -2056,6 +2040,27 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       extraJoinPaths =
           getSamePathWithSpecificPrefix(
               tableA.getHeader(), tableB.getHeader(), markJoin.getExtraJoinPrefix());
+    }
+
+    // 计算连接之后的header
+    Header newHeader = constructNewHead(tableA.getHeader(), markJoin.getMarkColumn());
+    Header joinHeader = constructNewHead(tableA.getHeader(), tableB.getHeader(), true);
+    List<Row> transformedRows = new ArrayList<>();
+
+    if (!extraJoinPaths.isEmpty()) {
+      // 右表的关联列来自左表，与SingleJoin相同，认为NULL与NULL相等。关联列为NULL时子查询也可以有结果，例如count为0。
+      // Hash every correlated column. Using only the first column makes EXISTS/NOT EXISTS
+      // scan huge buckets when that column has few distinct values (for example TPC-H Q21).
+      HashMap<Integer, List<Row>> rowsBHashMap =
+          establishCorrelatedHashMap(tableB.getRows(), extraJoinPaths, true);
+      for (Row rowA : tableA.getRows()) {
+        List<Row> rowsB =
+            rowsBHashMap.getOrDefault(
+                correlatedHash(rowA, extraJoinPaths, true), Collections.emptyList());
+        Boolean mark = calculateMark(markJoin, joinHeader, rowA, rowsB, extraJoinPaths);
+        transformedRows.add(constructNewRowWithMark(newHeader, rowA, mark));
+      }
+      return new Table(newHeader, transformedRows);
     }
 
     // 计算建立和访问哈希表所用的path
@@ -2075,54 +2080,72 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     boolean needTypeCast =
         checkNeedTypeCast(tableA.getRows(), tableB.getRows(), joinPathA, joinPathB);
 
-    // Hash every correlated column. Using only the first column makes EXISTS/NOT EXISTS
-    // scan huge buckets when that column has few distinct values (for example TPC-H Q21).
-    boolean compositeKey = extraJoinPaths.size() > 1;
     HashMap<Integer, List<Row>> rowsBHashMap =
-        compositeKey
-            ? establishCorrelatedHashMap(tableB.getRows(), extraJoinPaths, false)
-            : establishHashMap(tableB.getRows(), joinPathB, needTypeCast);
+        establishHashMap(tableB.getRows(), joinPathB, needTypeCast);
+    // 右表中值为NULL的行不在哈希表中，与它们比较的结果未知
+    boolean hasNullInTableB = false;
+    for (Row rowB : tableB.getRows()) {
+      if (rowB.getAsValue(joinPathB).isNull()) {
+        hasNullInTableB = true;
+        break;
+      }
+    }
 
-    // 计算连接之后的header
-    Header newHeader = constructNewHead(tableA.getHeader(), markJoin.getMarkColumn());
-    Header joinHeader = constructNewHead(tableA.getHeader(), tableB.getHeader(), true);
-
-    List<Row> transformedRows = new ArrayList<>();
-    tableScan:
     for (Row rowA : tableA.getRows()) {
       Value value = rowA.getAsValue(joinPathA);
-      if (extraJoinPaths.isEmpty() && value.isNull() && !tableB.isEmpty()) {
+      Boolean mark;
+      if (value.isNull()) {
         // NULL与非空集合比较的结果未知，IN和NOT IN都不成立，但是这一行可能满足其他条件，不能丢弃
-        transformedRows.add(constructNewRowWithUnknownMark(newHeader, rowA));
-        continue;
-      }
-      Integer hash;
-      if (compositeKey) {
-        hash = correlatedHash(rowA, extraJoinPaths, false);
+        mark = tableB.isEmpty() ? Boolean.valueOf(markJoin.isAntiJoin()) : null;
       } else {
-        hash = value.isNull() ? null : Integer.valueOf(getHash(value, needTypeCast));
-      }
-
-      if (hash != null && rowsBHashMap.containsKey(hash)) {
-        for (Row rowB : rowsBHashMap.get(hash)) {
-          if (!equalOnSpecificPaths(rowA, rowB, extraJoinPaths)) {
-            continue;
-          }
-          Row joinedRow = RowUtils.constructNewRow(joinHeader, rowA, rowB, true);
-          if (markJoin.getFilter() != null) {
-            if (!FilterUtils.validate(markJoin.getFilter(), joinedRow)) {
-              continue;
-            }
-          }
-          Row returnRow = RowUtils.constructNewRowWithMark(newHeader, rowA, !markJoin.isAntiJoin());
-          transformedRows.add(returnRow);
-          continue tableScan;
+        List<Row> rowsB =
+            rowsBHashMap.getOrDefault(getHash(value, needTypeCast), Collections.emptyList());
+        mark = calculateMark(markJoin, joinHeader, rowA, rowsB, extraJoinPaths);
+        if (hasNullInTableB && mark != null && mark == markJoin.isAntiJoin()) {
+          mark = null;
         }
       }
-      Row unmatchedRow = RowUtils.constructNewRowWithMark(newHeader, rowA, markJoin.isAntiJoin());
-      transformedRows.add(unmatchedRow);
+      transformedRows.add(constructNewRowWithMark(newHeader, rowA, mark));
     }
     return new Table(newHeader, transformedRows);
+  }
+
+  /**
+   * 计算左表的一行的标记列。
+   *
+   * <p>按SQL的三值逻辑：有一行满足条件时，EXISTS、IN、SOME成立；否则只要有一行的比较结果未知（比较的任意一侧为NULL），结果就未知； 都不满足或没有可比较的行时不成立。NOT
+   * EXISTS、NOT IN、ALL相反，未知仍然是未知
+   *
+   * @param rowsB 右表中可能匹配的行
+   * @return 标记列的值，null表示未知
+   */
+  private static Boolean calculateMark(
+      MarkJoin markJoin, Header joinHeader, Row rowA, List<Row> rowsB, List<String> extraJoinPaths)
+      throws PhysicalException {
+    boolean unknown = false;
+    for (Row rowB : rowsB) {
+      if (!RowUtils.nullSafeEqualOnSpecificPaths(rowA, rowB, extraJoinPaths)) {
+        continue;
+      }
+      Boolean matched = Boolean.TRUE;
+      if (markJoin.getFilter() != null) {
+        Row joinedRow = RowUtils.constructNewRow(joinHeader, rowA, rowB, true);
+        matched = ThreeValuedLogic.validate(markJoin.getFilter(), joinedRow);
+      }
+      if (matched == null) {
+        unknown = true;
+      } else if (matched) {
+        return !markJoin.isAntiJoin();
+      }
+    }
+    return unknown ? null : Boolean.valueOf(markJoin.isAntiJoin());
+  }
+
+  /** @param mark 标记列的值，null表示未知 */
+  private static Row constructNewRowWithMark(Header header, Row row, Boolean mark) {
+    return mark == null
+        ? constructNewRowWithUnknownMark(header, row)
+        : RowUtils.constructNewRowWithMark(header, row, mark);
   }
 
   /** 标记列为NULL，表示结果未知，例如NULL IN (1, 2) */
