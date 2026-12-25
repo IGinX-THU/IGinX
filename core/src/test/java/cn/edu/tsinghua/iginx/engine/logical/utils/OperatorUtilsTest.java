@@ -28,7 +28,9 @@ import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Max;
+import cn.edu.tsinghua.iginx.engine.shared.operator.AbstractJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.BinaryOperator;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Distinct;
 import cn.edu.tsinghua.iginx.engine.shared.operator.GroupBy;
 import cn.edu.tsinghua.iginx.engine.shared.operator.InnerJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.MarkJoin;
@@ -40,6 +42,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.Select;
 import cn.edu.tsinghua.iginx.engine.shared.operator.SetTransform;
 import cn.edu.tsinghua.iginx.engine.shared.operator.SingleJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.UnaryOperator;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
@@ -194,6 +197,126 @@ public class OperatorUtilsTest {
     Select select = (Select) rightOf(root);
     assertEquals(having, select.getFilter());
     assertGroupedByCorrelatedColumn(((OperatorSource) select.getSource()).getOperator());
+  }
+
+  @Test
+  public void correlatedJoinConditionIsEvaluatedAboveJoin() {
+    // where b > (select v from test.b join test.c on test.b.a = test.c.a and test.b.a = test.a.a)
+    Operator root = translateSingleJoin(correlatedJoin());
+
+    assertEquals(columns("test.a.a"), ((SingleJoin) root).getExtraJoinPrefix());
+    AbstractJoin apply = (AbstractJoin) rightOf(root);
+    assertEquals(Collections.singleton("test.a.a = test.b.a"), equalities(filterOf(apply)));
+    // 不使用关联变量的条件留在原来的连接中，避免产生笛卡尔积
+    InnerJoin join = (InnerJoin) rightOf(apply);
+    assertEquals(Collections.singleton("test.b.a = test.c.a"), equalities(join.getFilter()));
+    assertEquals(JoinAlgType.HashJoin, join.getJoinAlgType());
+  }
+
+  @Test
+  public void nestedSubQueryKeepsItsOwnCorrelatedColumns() {
+    // where exists (select a from test.b where exists (
+    //     select v from test.c where test.c.a = test.a.a and test.c.a = test.b.a))
+    Operator nested = markJoin(scan("test.b.a"), twoLevelSubQuery());
+    nested = OperatorUtils.translateApply(nested, columns("test.b.a"));
+    Operator root = markJoin(scan("test.a.b"), nested);
+    root = OperatorUtils.translateApply(root, columns("test.a.a"));
+
+    assertEquals(columns("test.a.a"), ((MarkJoin) root).getExtraJoinPrefix());
+    MarkJoin inner = (MarkJoin) rightOf(root);
+    assertEquals(columns("test.b.a", "test.a.a"), inner.getExtraJoinPrefix());
+  }
+
+  @Test
+  public void nestedSubQueryIsNotPaddedWithEmptyRows() {
+    // select (select max(v) from test.b where exists (
+    //     select v from test.c where test.c.a = test.a.a)) from test.a
+    Operator source = markJoin(scan("test.b.v"), subQuery("test.c"));
+    Operator root =
+        translateSingleJoin(new SetTransform(new OperatorSource(source), max("test.b.v")));
+
+    // 左侧补空行，使聚合总能返回结果；右侧如果也补空行，EXISTS会在没有匹配的行时成立
+    MarkJoin join = (MarkJoin) findJoin(rightOf(root));
+    assertEquals(
+        OperatorType.OuterJoin, ((OperatorSource) join.getSourceA()).getOperator().getType());
+    assertEquals(OperatorType.InnerJoin, findJoin(rightOf(join)).getType());
+  }
+
+  @Test
+  public void scalarSubQueryDoesNotCheckRowsBelowJoin() {
+    // where b > (select v from test.b where exists (
+    //     select v from test.c where test.c.a = test.a.a))，过滤之前test.b可以有多行
+    Operator root = translateSingleJoin(markJoin(scan("test.b.v"), subQuery("test.c")));
+
+    MarkJoin join = (MarkJoin) rightOf(root);
+    assertEquals(
+        OperatorType.CrossJoin, ((OperatorSource) join.getSourceA()).getOperator().getType());
+    assertEquals(OperatorType.InnerJoin, findJoin(rightOf(join)).getType());
+  }
+
+  @Test
+  public void markJoinFilterIsNotEvaluatedOnOneSideOfJoin() {
+    // where b in (select v from test.b where exists (
+    //     select v from test.c where test.c.a = test.a.a))，test.c一侧没有test.b.v
+    Operator root = translateMarkJoin(markJoin(scan("test.b.v"), subQuery("test.c")), "test.b.v");
+
+    assertEquals(new PathFilter("test.a.b", Op.E, "test.b.v"), ((MarkJoin) root).getFilter());
+    InnerJoin join = (InnerJoin) findJoin(rightOf(rightOf(root)));
+    assertEquals(Collections.singleton("test.a.a = test.c.a"), equalities(join.getFilter()));
+  }
+
+  @Test
+  public void correlatedFilterBelowDistinctIsFound() {
+    // where b in (select distinct v from test.b where test.b.a = test.a.a)
+    Operator root =
+        translateMarkJoin(
+            new Distinct(new OperatorSource(subQuery("test.b")), columns("test.b.v")), "test.b.v");
+
+    Distinct distinct = (Distinct) rightOf(root);
+    assertEquals(columns("test.b.v", "test.a.a", "test.a.b"), distinct.getPatterns());
+    assertEquals(
+        new TreeSet<>(Arrays.asList("test.a.a = test.b.a", "test.a.b = test.b.v")),
+        equalities(((InnerJoin) findJoin(distinct)).getFilter()));
+  }
+
+  private static Operator correlatedJoin() {
+    return new InnerJoin(
+        new OperatorSource(scan("test.b.a", "test.b.v")),
+        new OperatorSource(scan("test.c.a")),
+        "test.b",
+        "test.c",
+        new AndFilter(
+            Arrays.asList(
+                new PathFilter("test.b.a", Op.E, "test.c.a"),
+                new PathFilter("test.b.a", Op.E, "test.a.a"))),
+        new ArrayList<>());
+  }
+
+  /** 同时使用test.a.a和test.b.a的子查询 */
+  private static Operator twoLevelSubQuery() {
+    return new Select(
+        new OperatorSource(scan("test.c.a", "test.c.v")),
+        new AndFilter(
+            Arrays.asList(
+                new PathFilter("test.c.a", Op.E, "test.a.a"),
+                new PathFilter("test.c.a", Op.E, "test.b.a"))),
+        null);
+  }
+
+  private static Operator markJoin(Operator outer, Operator subQuery) {
+    return new MarkJoin(
+        new OperatorSource(outer),
+        new OperatorSource(subQuery),
+        new BoolFilter(true),
+        "&mark",
+        false,
+        JoinAlgType.NestedLoopJoin);
+  }
+
+  private static Filter filterOf(AbstractJoin join) {
+    return join.getType() == OperatorType.SingleJoin
+        ? ((SingleJoin) join).getFilter()
+        : ((InnerJoin) join).getFilter();
   }
 
   private static Operator groupBy(Operator source) {

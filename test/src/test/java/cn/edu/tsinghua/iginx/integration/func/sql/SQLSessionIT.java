@@ -5186,6 +5186,44 @@ public class SQLSessionIT {
             + "+---+--------+-------------+\n"
             + "Total line number = 6\n";
     executor.executeAndCompare(statement, expected);
+
+    // HAVING中使用外层查询的列
+    statement =
+        "SELECT a, (SELECT AVG(b) FROM test.b WHERE test.b.a = test.a.a "
+            + "GROUP BY a HAVING AVG(b) > test.a.b) FROM test.a;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+-------------+\n"
+            + "|key|test.a.a|avg(test.b.b)|\n"
+            + "+---+--------+-------------+\n"
+            + "|  1|       3|         null|\n"
+            + "|  2|       1|         null|\n"
+            + "|  3|       2|         null|\n"
+            + "|  4|       3|         null|\n"
+            + "|  5|       1|          2.5|\n"
+            + "|  6|       2|         null|\n"
+            + "+---+--------+-------------+\n"
+            + "Total line number = 6\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 最内层的子查询同时使用两层外层查询的列
+    statement =
+        "SELECT a, (SELECT AVG(b) FROM test.b WHERE test.b.d = \"val2\" AND EXISTS "
+            + "(SELECT * FROM test.c WHERE test.c.a = test.a.a AND test.c.c = test.b.c)) FROM test.a;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+------------------+\n"
+            + "|key|test.a.a|     avg(test.b.b)|\n"
+            + "+---+--------+------------------+\n"
+            + "|  1|       3|2.3333333333333335|\n"
+            + "|  2|       1|2.3333333333333335|\n"
+            + "|  3|       2|              null|\n"
+            + "|  4|       3|2.3333333333333335|\n"
+            + "|  5|       1|2.3333333333333335|\n"
+            + "|  6|       2|              null|\n"
+            + "+---+--------+------------------+\n"
+            + "Total line number = 6\n";
+    executor.executeAndCompare(statement, expected);
   }
 
   @Test
@@ -5823,6 +5861,102 @@ public class SQLSessionIT {
             + "|  6|       2|     5.1|\n"
             + "+---+--------+--------+\n"
             + "Total line number = 1\n";
+    executor.executeAndCompare(statement, expected);
+
+    // HAVING中使用外层查询的列
+    statement =
+        "SELECT a, c FROM test.a WHERE EXISTS (SELECT AVG(c) FROM test.b "
+            + "WHERE test.b.a = test.a.a GROUP BY a HAVING AVG(c) > test.a.c);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.c|\n"
+            + "+---+--------+--------+\n"
+            + "|  2|       1|     2.1|\n"
+            + "|  3|       2|     1.1|\n"
+            + "|  4|       3|     2.1|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT a, b FROM test.a WHERE EXISTS (SELECT b FROM test.b "
+            + "WHERE test.b.a = test.a.a GROUP BY b HAVING b > test.a.b);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.b|\n"
+            + "+---+--------+--------+\n"
+            + "|  5|       1|       2|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 最内层的子查询同时使用两层外层查询的列
+    statement =
+        "SELECT a, c FROM test.a WHERE EXISTS "
+            + "(SELECT * FROM test.b WHERE test.b.d = \"val2\" AND EXISTS "
+            + "(SELECT * FROM test.c WHERE test.c.a = test.a.a AND test.c.c = test.b.c));";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.c|\n"
+            + "+---+--------+--------+\n"
+            + "|  1|       3|     3.1|\n"
+            + "|  2|       1|     2.1|\n"
+            + "|  4|       3|     2.1|\n"
+            + "|  5|       1|     3.1|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 4\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT a, c FROM test.a WHERE NOT EXISTS "
+            + "(SELECT * FROM test.b WHERE test.b.d = \"val2\" AND EXISTS "
+            + "(SELECT * FROM test.c WHERE test.c.a = test.a.a AND test.c.c = test.b.c));";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.c|\n"
+            + "+---+--------+--------+\n"
+            + "|  3|       2|     1.1|\n"
+            + "|  6|       2|     5.1|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    // ON中使用外层查询的列
+    statement =
+        "SELECT a, c FROM test.a WHERE EXISTS (SELECT test.b.c FROM test.b "
+            + "JOIN test.c ON test.b.a = test.c.a AND test.b.a = test.a.a AND test.b.c > test.a.c);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.c|\n"
+            + "+---+--------+--------+\n"
+            + "|  2|       1|     2.1|\n"
+            + "|  3|       2|     1.1|\n"
+            + "|  4|       3|     2.1|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 关联子查询中包含DISTINCT
+    statement =
+        "SELECT a, b FROM test.a WHERE b IN "
+            + "(SELECT DISTINCT b FROM test.b WHERE test.b.a = test.a.a AND test.b.c < 3);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.b|\n"
+            + "+---+--------+--------+\n"
+            + "|  1|       3|       2|\n"
+            + "|  2|       1|       3|\n"
+            + "|  3|       2|       2|\n"
+            + "|  4|       3|       2|\n"
+            + "|  6|       2|       2|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 5\n";
     executor.executeAndCompare(statement, expected);
 
     statement =
