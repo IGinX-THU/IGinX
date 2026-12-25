@@ -1412,6 +1412,13 @@ public class IginxWorker implements IService.Iface {
     if (queryDataResp.getStatus().getCode() != RpcUtils.SUCCESS.getCode()) {
       return new CurveMatchResp(queryDataResp.getStatus());
     }
+    if (!queryDataResp.isSetDataTypeList()) {
+      // There is no data in the range, hence nothing matches.
+      CurveMatchResp resp = new CurveMatchResp(RpcUtils.SUCCESS);
+      resp.setMatchedKey(0L);
+      resp.setMatchedPath("");
+      return resp;
+    }
 
     for (DataType type : queryDataResp.getDataTypeList()) {
       if (type.equals(DataType.BINARY) || type.equals(DataType.BOOLEAN)) {

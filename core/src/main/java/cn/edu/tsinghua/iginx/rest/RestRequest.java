@@ -36,6 +36,7 @@ public final class RestRequest implements SecurityContext, AutoCloseable {
   private final String username;
   private final boolean tls;
   private final AtomicBoolean denied = new AtomicBoolean();
+  private volatile boolean streaming;
 
   public RestRequest(String username, String password, boolean tls) {
     OpenSessionResp response =
@@ -64,6 +65,18 @@ public final class RestRequest implements SecurityContext, AutoCloseable {
 
   public boolean isDenied() {
     return denied.get();
+  }
+
+  /**
+   * Response filters run before the entity is written. A streaming response still needs the session
+   * at that point, so its writer takes over the duty to {@link #close()} it.
+   */
+  void keepOpenWhileStreaming() {
+    streaming = true;
+  }
+
+  boolean isStreaming() {
+    return streaming;
   }
 
   public void requireRpc(String... operations) {

@@ -488,7 +488,7 @@ The command will return information about the data point just inserted:
 }
 ```
 
-For more interfaces, please refer to [IGinX Official Manual](../pdf/userManualC.pdf).
+For executing SQL, managing users and the cluster, loading CSV files or running transform jobs, please refer to the [RESTful Session Interface](RestSession-EnglishVersion.md). For more interfaces, please refer to [IGinX Official Manual](../pdf/userManualC.pdf).
 
 ### RPC Interface
 
