@@ -551,7 +551,11 @@ public class RowUtils {
     for (String path : pathList) {
       Value valueA = rowA.getAsValue(path);
       Value valueB = rowB.getAsValue(path);
-      if (ValueUtils.compare(valueA, valueB) != 0) {
+      if (valueA == null
+          || valueA.isNull()
+          || valueB == null
+          || valueB.isNull()
+          || ValueUtils.compare(valueA, valueB) != 0) {
         return false;
       }
     }
@@ -1441,5 +1445,22 @@ public class RowUtils {
           oldValues, colIndex + 1, newValues, colIndex, header.getFieldSize() - colIndex);
     }
     return new Row(header, key, newValues);
+  }
+
+  /** 与equalOnSpecificPaths相同，但是认为NULL与NULL相等 */
+  public static boolean nullSafeEqualOnSpecificPaths(Row rowA, Row rowB, List<String> pathList)
+      throws PhysicalException {
+    for (String path : pathList) {
+      Value valueA = rowA.getAsValue(path);
+      Value valueB = rowB.getAsValue(path);
+      if (valueA.isNull() || valueB.isNull()) {
+        if (valueA.isNull() != valueB.isNull()) {
+          return false;
+        }
+      } else if (ValueUtils.compare(valueA, valueB) != 0) {
+        return false;
+      }
+    }
+    return true;
   }
 }

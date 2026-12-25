@@ -1910,7 +1910,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       }
       filter = new PathFilter(pathA, Op.E, subQueryPath);
       subStatement.addFreeVariable(pathA);
-      filterData.addPaths(transformPath(pathA, statement));
+      filterData.addPaths(getOriginPaths(pathA, statement));
     } else {
       assert ctx.expression() != null;
       Expression expr = parseExpression(ctx.expression(), statement, Pos.WhereClause).get(0);
@@ -1960,7 +1960,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       }
       filter = new PathFilter(pathA, op, subQueryPath);
       subStatement.addFreeVariable(pathA);
-      filterData.addPaths(transformPath(pathA, statement));
+      filterData.addPaths(getOriginPaths(pathA, statement));
     } else {
       assert ctx.expression() != null;
       Expression expr = parseExpression(ctx.expression(), statement, Pos.WhereClause).get(0);
@@ -2014,7 +2014,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
         pathA = statement.getFromPart(0).getPrefix() + SQLConstant.DOT + pathA;
       }
       filterData.setFilter(new PathFilter(pathA, op, subQueryPath));
-      filterData.addPaths(transformPath(pathA, statement));
+      filterData.addPaths(getOriginPaths(pathA, statement));
     } else {
       assert ctx.expression() != null;
       Expression expr = parseExpression(ctx.expression(), statement, Pos.WhereClause).get(0);
@@ -2290,8 +2290,8 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     List<BaseExpression> baseExpressions =
         ExpressionUtils.getBaseExpressionList(Collections.singletonList(expr), false);
     for (BaseExpression baseExpression : baseExpressions) {
-      String path = baseExpression.getPathName();
-      paths.addAll(transformPath(path, statement));
+      // 解析表达式时已经为path补上了前缀
+      paths.addAll(getOriginPaths(baseExpression.getPathName(), statement));
     }
     return paths;
   }
@@ -2301,6 +2301,11 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     if (statement.isFromSinglePath() && !statement.isSubQuery()) {
       path = statement.getFromPart(0).getPrefix() + SQLConstant.DOT + path;
     }
+    return getOriginPaths(path, statement);
+  }
+
+  /** 获取带有完整前缀的path在原表中的路径，不能再次为path补前缀，否则该列不会被读取 */
+  private static List<String> getOriginPaths(String path, UnarySelectStatement statement) {
     String originPath = statement.getOriginPath(path);
     if (originPath != null) {
       return Collections.singletonList(originPath);

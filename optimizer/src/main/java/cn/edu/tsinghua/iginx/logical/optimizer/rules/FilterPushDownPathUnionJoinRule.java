@@ -85,6 +85,7 @@ public class FilterPushDownPathUnionJoinRule extends Rule {
     List<ColumnsInterval> rightColumnsIntervals = getColumnIntervals(rightProjects);
     String prefixA = null, prefixB = null;
     List<String> leftPatterns = new ArrayList<>(), rightPatterns = new ArrayList<>();
+    List<String> extraJoinPrefix = new ArrayList<>();
 
     if (operator.getType() == OperatorType.OuterJoin) {
       prefixA = ((OuterJoin) operator).getPrefixA();
@@ -95,6 +96,7 @@ public class FilterPushDownPathUnionJoinRule extends Rule {
           OperatorUtils.findPathList(((OperatorSource) operator.getSourceA()).getOperator());
       rightPatterns =
           OperatorUtils.findPathList(((OperatorSource) operator.getSourceB()).getOperator());
+      extraJoinPrefix = ((AbstractJoin) operator).getExtraJoinPrefix();
     }
 
     List<Filter> splitFilterList = LogicalFilterUtils.splitFilter(select.getFilter());
@@ -121,6 +123,11 @@ public class FilterPushDownPathUnionJoinRule extends Rule {
             .anyMatch(path -> path.startsWith(MarkJoin.MARK_PREFIX))) {
           rightFilter = new BoolFilter(true);
         }
+        // 过滤右表会让左表的行变成未匹配的行，只有filter中全是关联列时，变成未匹配的才都是不满足filter的行。
+        // 其他列是子查询的结果或与左表的列同名，key则是子查询中的表的key，都不能用来过滤右表
+        if (!containsOnlyPaths(filter, extraJoinPrefix)) {
+          rightFilter = new BoolFilter(true);
+        }
       } else {
         leftFilter =
             LogicalFilterUtils.getSubFilterFromFragments(filter.copy(), leftColumnsIntervals);
@@ -142,6 +149,12 @@ public class FilterPushDownPathUnionJoinRule extends Rule {
               || !rightFilter.equals(filter)
               || filterContainsStar(filter))) {
         remainFilters.add(filter);
+      } else if (operator.getType() == OperatorType.MarkJoin
+          || operator.getType() == OperatorType.SingleJoin) {
+        // 左表的行都会输出，只过滤右表不能代替原filter
+        if (!leftFilter.equals(filter)) {
+          remainFilters.add(filter);
+        }
       } else if (!needRemain.contains(operator.getType())
           && !leftFilter.equals(filter)
           && !rightFilter.equals(filter)) {
@@ -240,6 +253,11 @@ public class FilterPushDownPathUnionJoinRule extends Rule {
         .filter(project -> project.getSource() instanceof FragmentSource)
         .map(project -> ((FragmentSource) project.getSource()).getFragment().getColumnsInterval())
         .collect(Collectors.toList());
+  }
+
+  private static boolean containsOnlyPaths(Filter filter, List<String> paths) {
+    return !LogicalFilterUtils.containsMatch(filter, f -> f.getType() == FilterType.Key)
+        && paths.containsAll(LogicalFilterUtils.getPathsFromFilter(filter));
   }
 
   private static boolean filterContainsStar(Filter filter) {

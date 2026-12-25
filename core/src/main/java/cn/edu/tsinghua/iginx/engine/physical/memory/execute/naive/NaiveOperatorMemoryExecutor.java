@@ -1863,7 +1863,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     for (Row rowA : tableA.getRows()) {
       matched = false;
       for (Row rowB : tableB.getRows()) {
-        if (!equalOnSpecificPaths(rowA, rowB, extraJoinPaths)) {
+        if (!RowUtils.nullSafeEqualOnSpecificPaths(rowA, rowB, extraJoinPaths)) {
           continue;
         }
         Row joinedRow = RowUtils.constructNewRow(newHeader, rowA, rowB, true, extraJoinPaths);
@@ -1916,8 +1916,12 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
         checkNeedTypeCast(tableA.getRows(), tableB.getRows(), joinPathA, joinPathB);
 
     // 扫描右表建立哈希表
+    // 右表的关联列来自左表，关联列为NULL时子查询也有对应的结果，例如count为0，因此认为NULL与NULL相等
+    boolean correlated = !extraJoinPaths.isEmpty();
     HashMap<Integer, List<Row>> rowsBHashMap =
-        establishHashMap(tableB.getRows(), joinPathB, needTypeCast);
+        correlated
+            ? establishCorrelatedHashMap(tableB.getRows(), extraJoinPaths, true)
+            : establishHashMap(tableB.getRows(), joinPathB, needTypeCast);
 
     Header newHeader =
         constructNewHead(tableA.getHeader(), tableB.getHeader(), true, extraJoinPaths);
@@ -1925,16 +1929,19 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     List<Row> transformedRows = new ArrayList<>();
     int anotherRowSize = newHeader.getFieldSize() - tableA.getHeader().getFieldSize();
     for (Row rowA : tableA.getRows()) {
-      Value value = rowA.getAsValue(joinPathA);
-      if (value.isNull()) {
-        continue;
+      // 左表的每一行都要保留，连接列为NULL时按未匹配处理
+      Integer hash;
+      if (correlated) {
+        hash = correlatedHash(rowA, extraJoinPaths, true);
+      } else {
+        Value value = rowA.getAsValue(joinPathA);
+        hash = value.isNull() ? null : Integer.valueOf(getHash(value, needTypeCast));
       }
-      int hash = getHash(value, needTypeCast);
 
       boolean matched = false;
-      if (rowsBHashMap.containsKey(hash)) {
+      if (hash != null && rowsBHashMap.containsKey(hash)) {
         for (Row rowB : rowsBHashMap.get(hash)) {
-          if (!equalOnSpecificPaths(rowA, rowB, extraJoinPaths)) {
+          if (!RowUtils.nullSafeEqualOnSpecificPaths(rowA, rowB, extraJoinPaths)) {
             continue;
           }
           Row joinedRow = RowUtils.constructNewRow(newHeader, rowA, rowB, true, extraJoinPaths);
@@ -2043,7 +2050,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     boolean compositeKey = extraJoinPaths.size() > 1;
     HashMap<Integer, List<Row>> rowsBHashMap =
         compositeKey
-            ? establishCorrelatedHashMap(tableB.getRows(), extraJoinPaths)
+            ? establishCorrelatedHashMap(tableB.getRows(), extraJoinPaths, false)
             : establishHashMap(tableB.getRows(), joinPathB, needTypeCast);
 
     // 计算连接之后的header
@@ -2054,13 +2061,17 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     tableScan:
     for (Row rowA : tableA.getRows()) {
       Value value = rowA.getAsValue(joinPathA);
-      if (!compositeKey && value.isNull()) {
+      if (extraJoinPaths.isEmpty() && value.isNull() && !tableB.isEmpty()) {
+        // NULL与非空集合比较的结果未知，IN和NOT IN都不成立，但是这一行可能满足其他条件，不能丢弃
+        transformedRows.add(constructNewRowWithUnknownMark(newHeader, rowA));
         continue;
       }
-      Integer hash =
-          compositeKey
-              ? correlatedHash(rowA, extraJoinPaths)
-              : Integer.valueOf(getHash(value, needTypeCast));
+      Integer hash;
+      if (compositeKey) {
+        hash = correlatedHash(rowA, extraJoinPaths, false);
+      } else {
+        hash = value.isNull() ? null : Integer.valueOf(getHash(value, needTypeCast));
+      }
 
       if (hash != null && rowsBHashMap.containsKey(hash)) {
         for (Row rowB : rowsBHashMap.get(hash)) {
@@ -2084,23 +2095,35 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     return new Table(newHeader, transformedRows);
   }
 
+  /** 标记列为NULL，表示结果未知，例如NULL IN (1, 2) */
+  private static Row constructNewRowWithUnknownMark(Header header, Row row) {
+    Object[] values = Arrays.copyOf(row.getValues(), row.getValues().length + 1);
+    return row.getHeader().hasKey()
+        ? new Row(header, row.getKey(), values)
+        : new Row(header, values);
+  }
+
   private static HashMap<Integer, List<Row>> establishCorrelatedHashMap(
-      List<Row> rows, List<String> paths) {
+      List<Row> rows, List<String> paths, boolean nullSafe) {
     HashMap<Integer, List<Row>> result = new HashMap<>();
     for (Row row : rows) {
-      Integer hash = correlatedHash(row, paths);
+      Integer hash = correlatedHash(row, paths, nullSafe);
       if (hash != null) result.computeIfAbsent(hash, key -> new ArrayList<>()).add(row);
     }
     return result;
   }
 
-  private static Integer correlatedHash(Row row, List<String> paths) {
+  private static Integer correlatedHash(Row row, List<String> paths, boolean nullSafe) {
     int hash = 1;
     for (String path : paths) {
       Value value = row.getAsValue(path);
       // A null equality key cannot satisfy a correlation. Preserve the left row as
       // unmatched instead of comparing null values or dropping it from a mark join.
-      if (value.isNull()) return null;
+      if (value.isNull()) {
+        if (!nullSafe) return null;
+        hash = 31 * hash;
+        continue;
+      }
       // Match ValueUtils.compare: binary values compare as strings, numeric types
       // may compare after conversion to double. Hash collisions are checked below.
       int valueHash =

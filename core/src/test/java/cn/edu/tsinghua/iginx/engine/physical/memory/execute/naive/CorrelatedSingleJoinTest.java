@@ -30,6 +30,9 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.AbstractJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.MarkJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.SingleJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.JoinAlgType;
 import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
 import cn.edu.tsinghua.iginx.thrift.DataType;
@@ -150,6 +153,133 @@ public class CorrelatedSingleJoinTest {
           "[2, 5, false]",
           "[3, null, true]");
     }
+  }
+
+  @Test
+  public void outerRowsWithNullCorrelatedColumnAreKept() throws Exception {
+    for (JoinAlgType algorithm : ALGORITHMS) {
+      Table outer =
+          table(new String[] {"o.k", "o.v"}, new Object[][] {{1L, 10L}, {2L, 20L}, {null, 30L}});
+      // 子查询没有关联列为NULL的结果
+      assertRows(
+          singleJoin(
+              algorithm,
+              outer,
+              table(new String[] {"o.k", "sum(w)"}, new Object[][] {{1L, 400L}}),
+              "o.k"),
+          new String[] {"o.k", "o.v", "sum(w)"},
+          "[1, 10, 400]",
+          "[2, 20, null]",
+          "[null, 30, null]");
+      // count在关联列为NULL时的结果是0，不是NULL
+      assertRows(
+          singleJoin(
+              algorithm,
+              outer,
+              table(
+                  new String[] {"o.k", "count(w)"},
+                  new Object[][] {{null, 0L}, {2L, 1L}, {1L, 3L}}),
+              "o.k"),
+          new String[] {"o.k", "o.v", "count(w)"},
+          "[1, 10, 3]",
+          "[2, 20, 1]",
+          "[null, 30, 0]");
+      // 右表为空
+      assertRows(
+          singleJoin(
+              algorithm, outer, table(new String[] {"o.k", "sum(w)"}, new Object[0][]), "o.k"),
+          new String[] {"o.k", "o.v", "sum(w)"},
+          "[1, 10, null]",
+          "[2, 20, null]",
+          "[null, 30, null]");
+    }
+  }
+
+  @Test
+  public void anyOfTheCorrelatedColumnsCanBeNull() throws Exception {
+    for (JoinAlgType algorithm : ALGORITHMS) {
+      Table outer =
+          table(
+              new String[] {"o.k", "o.x"},
+              new Object[][] {{1L, 1L}, {1L, null}, {null, 1L}, {null, null}});
+      Table inner =
+          table(
+              new String[] {"o.k", "o.x", "count(w)"},
+              new Object[][] {{null, 1L, 5L}, {1L, null, 6L}, {1L, 1L, 7L}});
+      assertRows(
+          singleJoin(algorithm, outer, inner, "o.k", "o.x"),
+          new String[] {"o.k", "o.x", "count(w)"},
+          "[1, 1, 7]",
+          "[1, null, 6]",
+          "[null, 1, 5]",
+          "[null, null, null]");
+    }
+  }
+
+  @Test
+  public void outerRowsWithNullJoinKeyInFilterAreKept() throws Exception {
+    Table outer = table(new String[] {"o.k"}, new Object[][] {{1L}, {null}, {2L}});
+    Table inner = table(new String[] {"i.k", "i.v"}, new Object[][] {{null, 9L}, {1L, 8L}});
+    for (JoinAlgType algorithm : ALGORITHMS) {
+      SingleJoin join =
+          new SingleJoin(
+              EmptySource.EMPTY_SOURCE,
+              EmptySource.EMPTY_SOURCE,
+              new PathFilter("o.k", Op.E, "i.k"),
+              algorithm);
+      assertRows(
+          execute(join, outer, inner),
+          new String[] {"o.k", "i.k", "i.v"},
+          "[1, 1, 8]",
+          "[2, null, null]",
+          "[null, null, null]");
+    }
+  }
+
+  @Test
+  public void markJoinKeepsRowsWithNullCorrelatedColumn() throws Exception {
+    // 对应 [not] exists (select * from i where i.k = o.k)，只有一个关联列
+    Table outer = table(new String[] {"o.k"}, new Object[][] {{1L}, {2L}, {null}});
+    Table inner = table(new String[] {"o.k"}, new Object[][] {{1L}, {null}});
+    for (JoinAlgType algorithm : ALGORITHMS) {
+      for (boolean anti : new boolean[] {false, true}) {
+        MarkJoin join = markJoin(new BoolFilter(true), anti, algorithm);
+        assertRows(
+            execute(join, outer, inner, "o.k"),
+            new String[] {"o.k", "&mark"},
+            "[1, " + !anti + "]",
+            "[2, " + anti + "]",
+            "[null, " + anti + "]");
+      }
+    }
+  }
+
+  @Test
+  public void markIsUnknownWhenNullIsComparedWithNonEmptySubQuery() throws Exception {
+    // 对应 o.k [not] in (select i.k from i)，这一行可能满足其他条件，例如 o.k in (...) or o.v = 30
+    Table outer = table(new String[] {"o.k"}, new Object[][] {{1L}, {2L}, {null}});
+    Table inner = table(new String[] {"i.k"}, new Object[][] {{1L}});
+    Table empty = table(new String[] {"i.k"}, new Object[0][]);
+    for (boolean anti : new boolean[] {false, true}) {
+      MarkJoin join = markJoin(new PathFilter("o.k", Op.E, "i.k"), anti, JoinAlgType.HashJoin);
+      assertRows(
+          execute(join, outer, inner),
+          new String[] {"o.k", "&mark"},
+          "[1, " + !anti + "]",
+          "[2, " + anti + "]",
+          "[null, null]");
+      assertRows(
+          execute(join, outer, empty),
+          new String[] {"o.k", "&mark"},
+          "[1, " + anti + "]",
+          "[2, " + anti + "]",
+          "[null, " + anti + "]");
+    }
+  }
+
+  private static MarkJoin markJoin(Filter filter, boolean anti, JoinAlgType algorithm) {
+    return new MarkJoin(
+        EmptySource.EMPTY_SOURCE, EmptySource.EMPTY_SOURCE, filter, "&mark", anti, algorithm);
   }
 
   private static Table singleJoin(
