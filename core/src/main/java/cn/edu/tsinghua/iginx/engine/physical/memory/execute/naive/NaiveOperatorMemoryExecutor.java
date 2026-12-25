@@ -85,7 +85,10 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.Sort;
 import cn.edu.tsinghua.iginx.engine.shared.operator.UnaryOperator;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Union;
 import cn.edu.tsinghua.iginx.engine.shared.operator.ValueToSelectedPath;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.FilterType;
+import cn.edu.tsinghua.iginx.engine.shared.operator.type.JoinAlgType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OuterJoinType;
 import cn.edu.tsinghua.iginx.engine.shared.source.ConstantSource;
 import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
@@ -1226,6 +1229,18 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       return executeJoinByKey(tableA, tableB, isLeft, isRight);
     }
 
+    if (isCorrelatedLeftJoin(outerJoin)) {
+      // 两侧的关联列来自同一组外层查询的值，与SingleJoin相同，认为NULL与NULL相等，但右侧可以有多行匹配
+      SingleJoin correlatedJoin =
+          new SingleJoin(
+              EmptySource.EMPTY_SOURCE,
+              EmptySource.EMPTY_SOURCE,
+              new BoolFilter(true),
+              JoinAlgType.HashJoin,
+              outerJoin.getExtraJoinPrefix());
+      return executeHashSingleJoin(correlatedJoin, tableA, tableB, false);
+    }
+
     switch (outerJoin.getJoinAlgType()) {
       case NestedLoopJoin:
         return executeNestedLoopOuterJoin(outerJoin, tableA, tableB);
@@ -1236,6 +1251,19 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       default:
         throw new PhysicalException("Unknown join algorithm type: " + outerJoin.getJoinAlgType());
     }
+  }
+
+  /** 判断左外连接是否只按关联子查询的关联列连接，没有其他连接条件 */
+  private static boolean isCorrelatedLeftJoin(OuterJoin outerJoin) {
+    Filter filter = outerJoin.getFilter();
+    return outerJoin.getOuterJoinType() == OuterJoinType.LEFT
+        && !outerJoin.getExtraJoinPrefix().isEmpty()
+        && outerJoin.getPrefixA() == null
+        && outerJoin.getPrefixB() == null
+        && outerJoin.getJoinColumns().isEmpty()
+        && !outerJoin.isNaturalJoin()
+        && (filter == null
+            || filter.getType() == FilterType.Bool && ((BoolFilter) filter).isTrue());
   }
 
   private RowStream executeNestedLoopOuterJoin(OuterJoin outerJoin, Table tableA, Table tableB)
@@ -1836,7 +1864,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       case NestedLoopJoin:
         return executeNestedLoopSingleJoin(singleJoin, tableA, tableB);
       case HashJoin:
-        return executeHashSingleJoin(singleJoin, tableA, tableB);
+        return executeHashSingleJoin(singleJoin, tableA, tableB, true);
       default:
         throw new PhysicalException(
             "Unsupported single join algorithm type: " + singleJoin.getJoinAlgType());
@@ -1888,7 +1916,9 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     return new Table(newHeader, transformedRows);
   }
 
-  private RowStream executeHashSingleJoin(SingleJoin singleJoin, Table tableA, Table tableB)
+  /** @param singleRow 左表的每一行在右表中是否最多匹配一行，为false时不检查 */
+  private RowStream executeHashSingleJoin(
+      SingleJoin singleJoin, Table tableA, Table tableB, boolean singleRow)
       throws PhysicalException {
     // 检查左右两表需要进行额外连接的path
     List<String> extraJoinPaths = new ArrayList<>();
@@ -1950,7 +1980,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
               continue;
             }
           }
-          if (matched) {
+          if (matched && singleRow) {
             throw new PhysicalException("the return value of sub-query has more than one rows");
           }
           matched = true;

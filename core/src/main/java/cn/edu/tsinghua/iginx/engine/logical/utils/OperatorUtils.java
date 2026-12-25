@@ -49,8 +49,11 @@ import cn.edu.tsinghua.iginx.engine.shared.source.SourceType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.utils.StringUtils;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 public class OperatorUtils {
@@ -398,13 +401,18 @@ public class OperatorUtils {
         break;
       case SetTransform:
         SetTransform setTransform = (SetTransform) operatorB;
-        Operator newOperatorA = new Distinct(apply.getSourceA(), Collections.singletonList("*"));
+        Operator newOperatorA =
+            distinctCorrelatedValues(
+                apply.getSourceA(), correlatedVariables, setTransform.getFunctionCallList());
         apply.setSourceA(new OperatorSource(newOperatorA));
 
         apply.setSourceB(setTransform.getSource());
+        Operator setTransformSource;
         // 没有GROUP BY的聚合总是返回一行，例如没有匹配的行时count为0，因此要保留左侧的每一组关联变量
         if (apply.getType() == OperatorType.SingleJoin
             || apply.getType() == OperatorType.CrossJoin) {
+          // 下推会修改算子，先复制一份不补空行的apply算子
+          AbstractJoin unpaddedApply = (AbstractJoin) removeRowCheck(apply).copy();
           Filter applyFilter =
               apply.getType() == OperatorType.SingleJoin
                   ? ((SingleJoin) apply).getFilter()
@@ -422,10 +430,29 @@ public class OperatorUtils {
                   false,
                   apply.getJoinAlgType(),
                   apply.getExtraJoinPrefix());
+          setTransformSource = pushDownApply(apply, correlatedVariables);
+          if (!isPaddingKept(setTransformSource, newOperatorA)) {
+            // 空行补在子查询内层的连接或过滤条件下方时会被去掉，改为在它们之后按关联变量补
+            setTransformSource =
+                new OuterJoin(
+                    new OperatorSource(newOperatorA.copy()),
+                    new OperatorSource(pushDownApply(unpaddedApply, correlatedVariables)),
+                    null,
+                    null,
+                    OuterJoinType.LEFT,
+                    new BoolFilter(true),
+                    new ArrayList<>(),
+                    false,
+                    false,
+                    JoinAlgType.HashJoin,
+                    new ArrayList<>(correlatedVariables));
+          }
+        } else {
+          setTransformSource = pushDownApply(apply, correlatedVariables);
         }
         root =
             new GroupBy(
-                new OperatorSource(pushDownApply(apply, correlatedVariables)),
+                new OperatorSource(setTransformSource),
                 correlatedVariables.stream().map(BaseExpression::new).collect(Collectors.toList()),
                 setTransform.getFunctionCallList());
         break;
@@ -623,6 +650,89 @@ public class OperatorUtils {
         throw new RuntimeException("Unexpected operator type: " + operatorB.getType());
     }
     return root;
+  }
+
+  /**
+   * 对左侧的关联变量去重，作为聚合的分组。
+   *
+   * <p>只读取关联变量时，关联变量全为NULL的行不存在，这些行在子查询中没有对应的分组。聚合函数在没有输入时的结果如果不是NULL，例如count为0，
+   * 就不能缺少这一组，因此直接对外层查询的行去重，不单独读取关联变量
+   */
+  private static Operator distinctCorrelatedValues(
+      Source sourceA, List<String> correlatedVariables, List<FunctionCall> functionCallList) {
+    if (sourceA.getType() == SourceType.Operator
+        && functionCallList.stream().anyMatch(OperatorUtils::isNotNullOnEmptyInput)) {
+      Operator operatorA = ((OperatorSource) sourceA).getOperator();
+      if (operatorA.getType() == OperatorType.Project
+          && ((Project) operatorA).getPatterns().equals(correlatedVariables)) {
+        return new Distinct(
+            ((Project) operatorA).getSource(), new ArrayList<>(correlatedVariables));
+      }
+    }
+    return new Distinct(sourceA, Collections.singletonList("*"));
+  }
+
+  private static final Set<String> NULL_ON_EMPTY_INPUT_FUNCTIONS =
+      new HashSet<>(
+          Arrays.asList("avg", "sum", "max", "min", "first", "last", "first_value", "last_value"));
+
+  /** 判断聚合函数在没有输入时的结果是否可能不是NULL，自定义函数的结果未知，按可能处理 */
+  private static boolean isNotNullOnEmptyInput(FunctionCall functionCall) {
+    return !NULL_ON_EMPTY_INPUT_FUNCTIONS.contains(
+        functionCall.getFunction().getIdentifier().toLowerCase());
+  }
+
+  /**
+   * 判断SetTransform下推后，左外连接补的空行是否都能到达聚合。
+   *
+   * <p>只有左外连接上方的算子都不会去掉行时才成立。如果左外连接进入了其他连接的一侧，或者上方还有过滤条件，没有匹配的分组会丢失
+   *
+   * @param root 下推后的子树
+   * @param distinct 左外连接左侧的关联变量
+   */
+  private static boolean isPaddingKept(Operator root, Operator distinct) {
+    while (true) {
+      switch (root.getType()) {
+        case Project:
+        case Reorder:
+        case Rename:
+        case RowTransform:
+        case GroupBy:
+        case Distinct:
+          Source source = ((UnaryOperator) root).getSource();
+          if (source.getType() != SourceType.Operator) {
+            return false;
+          }
+          root = ((OperatorSource) source).getOperator();
+          break;
+        case MarkJoin:
+        case SingleJoin:
+          // 左侧的每一行都会输出
+          root = ((OperatorSource) ((BinaryOperator) root).getSourceA()).getOperator();
+          break;
+        case OuterJoin:
+          OuterJoin outerJoin = (OuterJoin) root;
+          return outerJoin.getOuterJoinType() == OuterJoinType.LEFT
+              && isDistinctOf(((OperatorSource) outerJoin.getSourceA()).getOperator(), distinct);
+        default:
+          return false;
+      }
+    }
+  }
+
+  /** 内层的聚合会对关联变量再次去重 */
+  private static boolean isDistinctOf(Operator operator, Operator distinct) {
+    while (operator != distinct) {
+      if (operator.getType() != OperatorType.Distinct) {
+        return false;
+      }
+      Source source = ((Distinct) operator).getSource();
+      if (source.getType() != SourceType.Operator) {
+        return false;
+      }
+      operator = ((OperatorSource) source).getOperator();
+    }
+    return true;
   }
 
   /**
