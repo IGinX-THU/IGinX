@@ -822,14 +822,12 @@ public class IginxWorker implements IService.Iface {
     // if starts in Docker, host_iginx_port will be given as env, representing host port to access
     // IGinX service
     String iginxPort = System.getenv("host_iginx_port");
-    IginxMeta currentIginx = metaManager.getIginxMeta();
+    long currentIginxId = metaManager.getIginxId();
     Set<Long> connectableIginxIds =
-        metaManager
-            .getIginxConnectivity()
-            .getOrDefault(currentIginx.getId(), Collections.emptySet());
+        metaManager.getIginxConnectivity().getOrDefault(currentIginxId, Collections.emptySet());
     for (IginxMeta iginxMeta : metaManager.getIginxList()) {
       String connectable;
-      if (iginxMeta.getId() == currentIginx.getId()) {
+      if (iginxMeta.getId() == currentIginxId) {
         connectable = "self";
       } else if (connectableIginxIds.contains(iginxMeta.getId())) {
         connectable = "true";
@@ -846,9 +844,7 @@ public class IginxWorker implements IService.Iface {
     // 数据库信息
     List<StorageEngineInfo> storageEngineInfos = new ArrayList<>();
     Set<Long> connectableStorages =
-        metaManager
-            .getStorageConnections()
-            .getOrDefault(currentIginx.getId(), Collections.emptySet());
+        metaManager.getStorageConnections().getOrDefault(currentIginxId, Collections.emptySet());
     for (StorageEngineMeta storageEngineMeta : metaManager.getStorageEngineList()) {
       String connectable;
       if (connectableStorages.contains(storageEngineMeta.getId())) {
