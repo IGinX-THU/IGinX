@@ -192,8 +192,13 @@ public class OperatorUtils {
     Operator left = ((OperatorSource) applyCopy.getSourceA()).getOperator();
     addCorVarsToLeft(left, correlatedVariables);
     Operator leftCopy = left.copy();
+    // 关联变量的每一组值只计算一次子查询。外层查询中关联变量相同的行如果不去重，子查询的结果会重复，
+    // 标量子查询因此返回多行，sum等聚合重复计算。Project保留的key列不参与去重
     Operator operatorA =
-        new Project(new OperatorSource(left), correlatedVariables, null, false, true);
+        new Distinct(
+            new OperatorSource(
+                new Project(new OperatorSource(left), correlatedVariables, null, false, true)),
+            new ArrayList<>(correlatedVariables));
     applyCopy.setSourceA(new OperatorSource(operatorA));
     applyCopy.setPrefixA(null);
     if (applyCopy.getType() == OperatorType.MarkJoin) {
@@ -462,7 +467,9 @@ public class OperatorUtils {
         GroupBy groupBy = (GroupBy) operatorB;
         // 左侧重复的关联变量会使聚合结果重复计算，需要去重
         apply.setSourceA(
-            new OperatorSource(new Distinct(apply.getSourceA(), Collections.singletonList("*"))));
+            new OperatorSource(
+                distinctCorrelatedValues(
+                    apply.getSourceA(), correlatedVariables, Collections.emptyList())));
         apply.setSourceB(groupBy.getSource());
         apply = removeRowCheck(apply);
         List<Expression> groupByExpressions = groupBy.getGroupByExpressions();
@@ -662,16 +669,21 @@ public class OperatorUtils {
    */
   private static Operator distinctCorrelatedValues(
       Source sourceA, List<String> correlatedVariables, List<FunctionCall> functionCallList) {
-    if (sourceA.getType() == SourceType.Operator
+    Operator operatorA = ((OperatorSource) sourceA).getOperator();
+    if (operatorA.getType() != OperatorType.Distinct
+        || !((Distinct) operatorA).getPatterns().equals(correlatedVariables)) {
+      return new Distinct(sourceA, new ArrayList<>(correlatedVariables));
+    }
+    Source source = ((Distinct) operatorA).getSource();
+    if (source.getType() == SourceType.Operator
         && functionCallList.stream().anyMatch(OperatorUtils::isNotNullOnEmptyInput)) {
-      Operator operatorA = ((OperatorSource) sourceA).getOperator();
-      if (operatorA.getType() == OperatorType.Project
-          && ((Project) operatorA).getPatterns().equals(correlatedVariables)) {
-        return new Distinct(
-            ((Project) operatorA).getSource(), new ArrayList<>(correlatedVariables));
+      Operator child = ((OperatorSource) source).getOperator();
+      if (child.getType() == OperatorType.Project
+          && ((Project) child).getPatterns().equals(correlatedVariables)) {
+        return new Distinct(((Project) child).getSource(), new ArrayList<>(correlatedVariables));
       }
     }
-    return new Distinct(sourceA, Collections.singletonList("*"));
+    return operatorA;
   }
 
   private static final Set<String> NULL_ON_EMPTY_INPUT_FUNCTIONS =

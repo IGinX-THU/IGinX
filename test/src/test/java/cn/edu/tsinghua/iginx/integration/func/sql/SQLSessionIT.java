@@ -5298,6 +5298,24 @@ public class SQLSessionIT {
             + "+---+--------+---------------+\n"
             + "Total line number = 3\n";
     executor.executeAndCompare(statement, expected);
+
+    // 外层查询中关联列的值有重复，子查询对每个值只有一行
+    statement =
+        "SELECT a, (SELECT d FROM test.c WHERE test.c.a = test.a.a AND test.c.b = 3) FROM test.a;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.c.d|\n"
+            + "+---+--------+--------+\n"
+            + "|  1|       3|    null|\n"
+            + "|  2|       1|    val2|\n"
+            + "|  3|       2|    null|\n"
+            + "|  4|       3|    null|\n"
+            + "|  5|       1|    val2|\n"
+            + "|  6|       2|    null|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 6\n";
+    executor.executeAndCompare(statement, expected);
   }
 
   @Test
@@ -6137,6 +6155,19 @@ public class SQLSessionIT {
             + "|  4|       3|       9|\n"
             + "+---+--------+--------+\n"
             + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 外层查询中关联列的值有重复，子查询对每个值只有一行
+    statement =
+        "SELECT a, d FROM test.a WHERE d = (SELECT d FROM test.c WHERE test.c.a = test.a.a AND test.c.b = 3);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.d|\n"
+            + "+---+--------+--------+\n"
+            + "|  2|       1|    val2|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 1\n";
     executor.executeAndCompare(statement, expected);
 
     statement =
