@@ -60,8 +60,6 @@ public class ColumnPruningRule extends Rule {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(ColumnPruningRule.class);
 
-  private static final FunctionManager functionManager = FunctionManager.getInstance();
-
   public ColumnPruningRule() {
     /*
      * we want to match the topology like:
@@ -87,12 +85,22 @@ public class ColumnPruningRule extends Rule {
      大致优化思路是，自顶向下地遍历树，对于每个节点，我们都会收集它的列，然后递归地处理它的子节点。
      对于不同的节点，我们会进行根据列收集进行裁剪或将列加入收集中。
     */
-    collectColumns(call.getMatchedRoot(), new HashSet<>(), null, new ArrayList<>());
+    collectColumns(call.getMatchedRoot(), new HashSet<>(), true, null, new ArrayList<>());
   }
 
+  /**
+   * 自顶向下收集每个节点需要的列，并据此裁剪
+   *
+   * @param operator 当前节点
+   * @param columns 上层需要的列
+   * @param needAllColumns 上层需要该节点输出的所有列，此时columns为空。不能把该节点自己用到的列加入columns，否则会被当作只需要这些列
+   * @param tagFilter 上层的TagFilter
+   * @param visitedOperators 已经访问过的节点
+   */
   private void collectColumns(
       Operator operator,
       Set<String> columns,
+      boolean needAllColumns,
       TagFilter tagFilter,
       List<Operator> visitedOperators) {
     if (OperatorType.isUnaryOperator(operator.getType())) {
@@ -123,6 +131,7 @@ public class ColumnPruningRule extends Rule {
           Collections.sort(patterns);
           reorder.setPatterns(patterns);
         }
+        needAllColumns = false;
       } else if (operator.getType() == OperatorType.Project) {
         Project project = (Project) operator;
         if (columns.isEmpty()
@@ -148,6 +157,7 @@ public class ColumnPruningRule extends Rule {
             tagFilter = new AndTagFilter(Arrays.asList(tagFilter, project.getTagFilter()));
           }
         }
+        needAllColumns = false;
       } else if (operator.getType() == OperatorType.Rename) {
         Rename rename = (Rename) operator;
         List<Pair<String, String>> aliasList = rename.getAliasList();
@@ -160,7 +170,8 @@ public class ColumnPruningRule extends Rule {
         for (Expression groupByExpr : groupBy.getGroupByExpressions()) {
           functionCallList.add(
               new FunctionCall(
-                  functionManager.getFunction(ARITHMETIC_EXPR), new FunctionParams(groupByExpr)));
+                  FunctionManager.getInstance().getFunction(ARITHMETIC_EXPR),
+                  new FunctionParams(groupByExpr)));
         }
       } else if (operator.getType() == OperatorType.Downsample) {
         Downsample downsample = (Downsample) operator;
@@ -172,7 +183,8 @@ public class ColumnPruningRule extends Rule {
           if (!(sortByExpr instanceof KeyExpression)) {
             functionCallList.add(
                 new FunctionCall(
-                    functionManager.getFunction(ARITHMETIC_EXPR), new FunctionParams(sortByExpr)));
+                    FunctionManager.getInstance().getFunction(ARITHMETIC_EXPR),
+                    new FunctionParams(sortByExpr)));
           }
         }
       } else if (operator.getType() == OperatorType.AddSchemaPrefix) {
@@ -203,6 +215,14 @@ public class ColumnPruningRule extends Rule {
         addSequence.getColumns().forEach(columns::remove);
       }
 
+      if (needAllColumns
+          && (operator.getType() == OperatorType.Select
+              || operator.getType() == OperatorType.Sort)) {
+        // 这两个节点会输出下层的所有列，它们自己用到的列已经包含在内
+        newColumnList = null;
+        functionCallList = null;
+      }
+
       if (newColumnList != null) {
         Set<String> removeCoveredColumnList = getNewColumns(columns, newColumnList);
 
@@ -230,7 +250,9 @@ public class ColumnPruningRule extends Rule {
         columns.addAll(removeCoveredColumnList);
       }
       if (functionCallList != null) {
+        // 函数的参数就是该节点需要的所有列
         changeColumnsFromFunctionCallList(functionCallList, columns);
+        needAllColumns = false;
       }
 
       // 递归处理下一个节点
@@ -239,13 +261,20 @@ public class ColumnPruningRule extends Rule {
       if (source instanceof FragmentSource || source instanceof ConstantSource) {
         return;
       }
-      collectColumns(((OperatorSource) source).getOperator(), columns, tagFilter, visitedOperators);
+      collectColumns(
+          ((OperatorSource) source).getOperator(),
+          columns,
+          needAllColumns,
+          tagFilter,
+          visitedOperators);
 
     } else if (OperatorType.isBinaryOperator(operator.getType())) {
       // 下面是处理BinaryOperator的情况，其中只有Join操作符需要处理
 
       Set<String> leftColumns = new HashSet<>();
       Set<String> rightColumns = new HashSet<>();
+      boolean needAllLeftColumns = needAllColumns;
+      boolean needAllRightColumns = needAllColumns;
       if (OperatorType.isJoinOperator(operator.getType())) {
         String PrefixA = null, PrefixB = null;
         Filter filter = null;
@@ -288,13 +317,16 @@ public class ColumnPruningRule extends Rule {
           return;
         }
 
-        if (filter != null) {
+        if (filter != null && !needAllColumns) {
           columns.addAll(getNewColumns(columns, FilterUtils.getAllPathsFromFilter(filter)));
         }
 
-        // 如果是MarkJoin或SingleJoin,要把columns中右侧的列去掉
-        if (operator.getType() == OperatorType.MarkJoin
+        if (needAllColumns) {
+          // 左右两侧的列都不裁剪
+        } else if (operator.getType() == OperatorType.MarkJoin
             || operator.getType() == OperatorType.SingleJoin) {
+          // 如果是MarkJoin或SingleJoin,要把columns中右侧的列去掉
+          needAllRightColumns = true;
           List<String> rightPatterns =
               OperatorUtils.getPatternFromOperatorChildren(
                   ((OperatorSource) ((BinaryOperator) operator).getSourceB()).getOperator(),
@@ -303,10 +335,8 @@ public class ColumnPruningRule extends Rule {
           if (!extraJoinPath.isEmpty()) {
             leftColumns.addAll(getNewColumns(leftColumns, extraJoinPath));
           }
-        }
-
-        // 将columns中的列名分成以PrefixA和PrefixB开头的两部分
-        if (PrefixA != null && PrefixB != null) {
+        } else if (PrefixA != null && PrefixB != null) {
+          // 将columns中的列名分成以PrefixA和PrefixB开头的两部分
           for (String column : columns) {
             if (column.contains("*")
                 && (!OperatorUtils.covers(PrefixA + ".*", column)
@@ -348,9 +378,15 @@ public class ColumnPruningRule extends Rule {
             leftColumns.addAll(getNewColumns(leftColumns, extraJoinPath));
             rightColumns.addAll(getNewColumns(rightColumns, extraJoinPath));
           }
+        } else {
+          // 关联子查询去关联时生成的Join没有Prefix，无法判断列来自哪一侧，因此不裁剪
+          needAllLeftColumns = true;
+          needAllRightColumns = true;
         }
 
       } else if (OperatorType.isSetOperator(operator.getType())) {
+        needAllLeftColumns = false;
+        needAllRightColumns = false;
         Pair<List<String>, List<String>> orderPair = getSetOperatorOrder(operator);
         List<String> leftOrder = orderPair.getK(), rightOrder = orderPair.getV();
         // 如果左侧将要替换的columns和右侧order有*的话，我们无法确定具体*对应的列数，因此不裁剪，继续往下递归
@@ -403,11 +439,13 @@ public class ColumnPruningRule extends Rule {
       collectColumns(
           ((OperatorSource) ((BinaryOperator) operator).getSourceA()).getOperator(),
           leftColumns,
+          needAllLeftColumns,
           tagFilter,
           visitedOperators);
       collectColumns(
           ((OperatorSource) ((BinaryOperator) operator).getSourceB()).getOperator(),
           rightColumns,
+          needAllRightColumns,
           tagFilter,
           new ArrayList<>(visitedOperators));
     }

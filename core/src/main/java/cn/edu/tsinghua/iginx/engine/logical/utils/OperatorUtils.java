@@ -404,7 +404,25 @@ public class OperatorUtils {
         break;
       case GroupBy:
         GroupBy groupBy = (GroupBy) operatorB;
+        // 左侧重复的关联变量会使聚合结果重复计算，需要去重
+        apply.setSourceA(
+            new OperatorSource(new Distinct(apply.getSourceA(), Collections.singletonList("*"))));
         apply.setSourceB(groupBy.getSource());
+        if (apply.getType() == OperatorType.SingleJoin) {
+          // 聚合之前可以有多行匹配，只要求聚合之后最多一行，由最外层的SingleJoin检查
+          apply =
+              new InnerJoin(
+                  apply.getSourceA(),
+                  apply.getSourceB(),
+                  apply.getPrefixA(),
+                  apply.getPrefixB(),
+                  ((SingleJoin) apply).getFilter(),
+                  new ArrayList<>(),
+                  false,
+                  false,
+                  apply.getJoinAlgType(),
+                  apply.getExtraJoinPrefix());
+        }
         List<Expression> groupByExpressions = groupBy.getGroupByExpressions();
         groupByExpressions.addAll(
             correlatedVariables.stream().map(BaseExpression::new).collect(Collectors.toList()));
@@ -567,19 +585,17 @@ public class OperatorUtils {
     return root;
   }
 
+  /** 判断以root为根的子树中，是否有Select的条件使用了paths中的列 */
   private static boolean hasPaths(Operator root, List<String> paths) {
-    if (root.getType().equals(OperatorType.Select)) {
-      return !Collections.disjoint(getAllPathsFromFilter(((Select) root).getFilter()), paths);
-    }
-    if (root.getType().equals(OperatorType.Project)) {
-      Project project = (Project) root;
-      if (project.getSource().getType().equals(SourceType.Fragment)) {
-        return false;
-      }
+    if (root.getType().equals(OperatorType.Select)
+        && !Collections.disjoint(getAllPathsFromFilter(((Select) root).getFilter()), paths)) {
+      return true;
     }
     if (isUnaryOperator(root.getType())) {
-      UnaryOperator unaryOperator = (UnaryOperator) root;
-      return hasPaths(((OperatorSource) unaryOperator.getSource()).getOperator(), paths);
+      // Select的条件中没有时要继续检查下层，例如HAVING的条件位于WHERE的条件上方
+      Source source = ((UnaryOperator) root).getSource();
+      return source.getType() == SourceType.Operator
+          && hasPaths(((OperatorSource) source).getOperator(), paths);
     } else if (isBinaryOperator(root.getType())) {
       BinaryOperator binaryOperator = (BinaryOperator) root;
       Operator operatorA = ((OperatorSource) binaryOperator.getSourceA()).getOperator();

@@ -22,7 +22,9 @@ package cn.edu.tsinghua.iginx.engine.logical.utils;
 import static org.junit.Assert.assertEquals;
 
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
+import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
+import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Max;
@@ -42,6 +44,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.ValueFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.JoinAlgType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OuterJoinType;
@@ -56,6 +59,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 import org.junit.Test;
 
 public class OperatorUtilsTest {
@@ -169,6 +173,58 @@ public class OperatorUtilsTest {
     assertEquals(
         new TreeSet<>(Arrays.asList("test.a.a = test.b.a", "test.a.b = test.b.v")),
         equalities(join.getFilter()));
+  }
+
+  @Test
+  public void scalarSubQueryWithGroupByJoinsBeforeAggregation() {
+    // where b > (select max(v) from test.b where test.b.a = test.a.a group by c)
+    Operator root = translateSingleJoin(groupBy(subQuery("test.b")));
+    assertGroupedByCorrelatedColumn(rightOf(root));
+  }
+
+  @Test
+  public void correlatedFilterBelowHavingIsFound() {
+    // where b > (select max(v) from test.b where test.b.a = test.a.a group by c having max(v) > 1)
+    Filter having = new ValueFilter("max(test.b.v)", Op.G, new Value(1L));
+    Operator root =
+        translateSingleJoin(
+            new Select(new OperatorSource(groupBy(subQuery("test.b"))), having, null));
+
+    assertEquals(columns("test.a.a"), ((SingleJoin) root).getExtraJoinPrefix());
+    Select select = (Select) rightOf(root);
+    assertEquals(having, select.getFilter());
+    assertGroupedByCorrelatedColumn(((OperatorSource) select.getSource()).getOperator());
+  }
+
+  private static Operator groupBy(Operator source) {
+    return new GroupBy(
+        new OperatorSource(source),
+        new ArrayList<>(Collections.singletonList(new BaseExpression("test.b.c"))),
+        max("test.b.v"));
+  }
+
+  private static Operator translateSingleJoin(Operator subQuery) {
+    Operator root =
+        new SingleJoin(
+            new OperatorSource(scan("test.a.b")),
+            new OperatorSource(subQuery),
+            new BoolFilter(true),
+            JoinAlgType.NestedLoopJoin);
+    return OperatorUtils.translateApply(root, columns("test.a.a"));
+  }
+
+  private static void assertGroupedByCorrelatedColumn(Operator operator) {
+    GroupBy groupBy = (GroupBy) operator;
+    assertEquals(
+        new TreeSet<>(Arrays.asList("test.a.a", "test.b.c")),
+        groupBy.getGroupByExpressions().stream()
+            .map(Expression::getColumnName)
+            .collect(Collectors.toCollection(TreeSet::new)));
+    // 聚合之前每组可以有多行，不能使用SingleJoin；左侧不去重会重复计算
+    InnerJoin join = (InnerJoin) findJoin(groupBy);
+    assertEquals(Collections.singleton("test.a.a = test.b.a"), equalities(join.getFilter()));
+    assertEquals(
+        OperatorType.Distinct, ((OperatorSource) join.getSourceA()).getOperator().getType());
   }
 
   /** where test.a.b in (子查询)，子查询输出output列，关联变量为test.a.a */
