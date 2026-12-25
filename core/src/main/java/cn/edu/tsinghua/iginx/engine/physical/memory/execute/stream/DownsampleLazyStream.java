@@ -25,6 +25,7 @@ import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_START_COL;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailureException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
@@ -39,6 +40,7 @@ import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.ArrayList;
 import java.util.List;
 
+/** 逐个窗口计算聚合结果。只处理{@link #isSupported}描述的情况 */
 public class DownsampleLazyStream extends UnaryLazyStream {
 
   private final RowStreamWrapper wrapper;
@@ -60,6 +62,14 @@ public class DownsampleLazyStream extends UnaryLazyStream {
     this.functionCallList = downsample.getFunctionCallList();
   }
 
+  /** 只支持指定了范围的滚动窗口，且聚合函数的参数是列名、没有DISTINCT */
+  static boolean isSupported(Downsample downsample) {
+    return !downsample.notSetInterval()
+        && downsample.getPrecision() == downsample.getSlideDistance()
+        && downsample.getFunctionCallList().stream()
+            .noneMatch(call -> call.isNeedPreRowTransform() || call.getParams().isDistinct());
+  }
+
   private void initialize() throws PhysicalException {
     if (hasInitialized) {
       return;
@@ -77,7 +87,7 @@ public class DownsampleLazyStream extends UnaryLazyStream {
       initialize();
     }
     if (header == null) {
-      header = Header.EMPTY_HEADER;
+      header = HeaderUtils.inferDownsampleHeader(stream.getHeader(), downsample);
     }
     return header;
   }

@@ -20,6 +20,7 @@
 package cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
@@ -61,7 +62,10 @@ public class RowTransformLazyStream extends UnaryLazyStream {
       if (nextRow == null) {
         nextRow = calculateNext();
       }
-      header = nextRow == null ? Header.EMPTY_HEADER : nextRow.getHeader();
+      header =
+          nextRow == null
+              ? HeaderUtils.inferRowTransformHeader(stream.getHeader(), functionCallList)
+              : nextRow.getHeader();
     }
     return header;
   }

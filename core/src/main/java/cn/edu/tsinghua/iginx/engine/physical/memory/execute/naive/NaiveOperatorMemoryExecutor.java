@@ -273,9 +273,6 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       throw new InvalidOperatorParameterException(
           "downsample operator is not support for row stream without key.");
     }
-    if (downsample.notSetInterval() && table.getRowSize() <= 0) {
-      return Table.EMPTY_TABLE_WITH_KEY;
-    }
 
     long precision = downsample.getPrecision();
     Map<List<String>, Table> rowTransformMap = new HashMap<>();
@@ -329,7 +326,8 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
         }
       }
       if (transformedRawRows.isEmpty()) {
-        return Table.EMPTY_TABLE_WITH_KEY;
+        return new Table(
+            HeaderUtils.inferDownsampleHeader(header, downsample), Collections.emptyList());
       }
 
       // 只让第一张表保留 window_start, window_end 列，这样按key join后无需删除重复列
@@ -480,15 +478,17 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
   }
 
   private RowStream executeGroupBy(GroupBy groupBy, Table table) throws PhysicalException {
+    if (!table.hasNext()) {
+      Header header = HeaderUtils.inferGroupByHeader(table.getHeader(), groupBy);
+      return new Table(header, Collections.emptyList());
+    }
+
     RowTransform preRowTransform = HeaderUtils.checkGroupByHeader(table.getHeader(), groupBy);
     if (preRowTransform != null) {
       table = transformToTable(executeRowTransform(preRowTransform, table));
     }
 
     List<Row> rows = RowUtils.cacheGroupByResult(groupBy, table);
-    if (rows.isEmpty()) {
-      return Table.EMPTY_TABLE;
-    }
     Header header = rows.get(0).getHeader();
     return new Table(header, rows);
   }

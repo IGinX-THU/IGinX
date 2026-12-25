@@ -88,7 +88,7 @@ public class ProjectLazyStream extends UnaryLazyStream {
     while (stream.hasNext()) {
       Row row = stream.next();
       Object[] objects = new Object[fields.size()];
-      boolean allNull = true;
+      boolean allNull = !fields.isEmpty(); // 没有列时（例如查询常量）也要保留行
       for (int i = 0; i < fields.size(); i++) {
         objects[i] = row.getValue(fields.get(i));
         if (allNull && objects[i] != null) {

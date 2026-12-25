@@ -42,6 +42,8 @@ public class DistinctLazyStream extends UnaryLazyStream {
   private final HashMap<Integer, List<Row>> rowsHashMap;
   private final List<Row> nullValueRows;
 
+  private Header header;
+
   public DistinctLazyStream(RowStream stream) {
     super(stream);
     this.cache = new LinkedList<>();
@@ -49,9 +51,13 @@ public class DistinctLazyStream extends UnaryLazyStream {
     this.nullValueRows = new ArrayList<>();
   }
 
+  /** 去重之后的行不再对应原来的key，因此结果不含key */
   @Override
   public Header getHeader() throws PhysicalException {
-    return stream.getHeader();
+    if (header == null) {
+      header = new Header(stream.getHeader().getFields());
+    }
+    return header;
   }
 
   @Override
@@ -106,6 +112,6 @@ public class DistinctLazyStream extends UnaryLazyStream {
     if (!hasNext()) {
       throw new IllegalStateException("row stream doesn't have more data!");
     }
-    return cache.pollFirst();
+    return new Row(getHeader(), cache.pollFirst().getValues());
   }
 }
