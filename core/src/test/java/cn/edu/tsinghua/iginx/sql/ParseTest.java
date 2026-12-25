@@ -694,6 +694,34 @@ public class ParseTest {
         : new TreeSet<>(Collections.singleton(expression.getColumnName()));
   }
 
+  @Test
+  public void testCorrelatedColumnsAreReadByOuterQuery() {
+    // o.x只在子查询中使用。外层查询按自己的列选择分片，不包含ta.x时，ta.x在其他分片就读不到
+    String[] queries = {
+      "SELECT k FROM ta AS o WHERE EXISTS (SELECT w FROM tb AS i WHERE i.x = o.x);",
+      "SELECT k, (SELECT SUM(w) FROM tb AS i WHERE i.x = o.x) FROM ta AS o;",
+      "SELECT k FROM ta AS o GROUP BY k HAVING k > (SELECT MAX(w) FROM tb AS i WHERE i.x = o.x);",
+      // 最内层的子查询使用最外层的列
+      "SELECT k FROM ta AS o WHERE EXISTS (SELECT w FROM tb AS j WHERE EXISTS "
+          + "(SELECT v FROM tc AS i WHERE i.k = j.k AND i.x = o.x));",
+      // 没有别名
+      "SELECT k FROM ta WHERE EXISTS (SELECT w FROM tb WHERE tb.x = ta.x);"
+    };
+    for (String query : queries) {
+      UnarySelectStatement statement = (UnarySelectStatement) TestUtils.buildStatement(query);
+      assertEquals(query, "[ta.k, ta.x]", new TreeSet<>(statement.getPathSet()).toString());
+    }
+
+    // 中间一层的查询读取自己被使用的列，不读取外层的列
+    UnarySelectStatement middle =
+        (UnarySelectStatement)
+            ((UnarySelectStatement) TestUtils.buildStatement(queries[3]))
+                .getWhereSubQueryParts()
+                .get(0)
+                .getSubQuery();
+    assertEquals("[tb.k, tb.w]", new TreeSet<>(middle.getPathSet()).toString());
+  }
+
   /** 外层查询为SELECT k FROM ta AS o */
   private static UnarySelectStatement parseSubQuery(String subQuery) {
     return (UnarySelectStatement)
