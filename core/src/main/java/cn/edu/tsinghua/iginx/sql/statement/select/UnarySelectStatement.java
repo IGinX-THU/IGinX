@@ -306,6 +306,11 @@ public class UnarySelectStatement extends SelectStatement {
     fromClause.setFromParts(fromParts);
   }
 
+  /** 添加ON条件中使用的外层查询的列 */
+  public void addOuterColumnInFrom(String path) {
+    fromClause.addOuterColumn(path);
+  }
+
   public List<SubQueryFromPart> getWhereSubQueryParts() {
     return whereClause.getWhereSubQueryParts();
   }
@@ -505,7 +510,7 @@ public class UnarySelectStatement extends SelectStatement {
     if (freeVariables != null) {
       return;
     }
-    Set<String> set = new HashSet<>();
+    Set<String> set = new HashSet<>(fromClause.getOuterColumns());
     for (FromPart fromPart : getFromParts()) {
       set.addAll(fromPart.getFreeVariables());
     }

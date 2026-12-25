@@ -33,6 +33,7 @@ import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
 import cn.edu.tsinghua.iginx.engine.shared.function.manager.FunctionManager;
 import cn.edu.tsinghua.iginx.engine.shared.operator.*;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.FilterType;
@@ -239,9 +240,9 @@ public class OperatorUtils {
   }
 
   /**
-   * 判断apply算子下推时，是否会越过计算或重命名子查询输出列的算子。
+   * 判断apply算子下推时，是否会越过计算或重命名子查询输出列的算子，或者进入连接的某一侧。
    *
-   * <p>MarkJoin的filter使用的是子查询输出的列，这些列在上述算子的下方不存在，因此filter不能随apply算子一起下推，只在MarkJoin中判断
+   * <p>MarkJoin的filter使用的是子查询输出的列，这些列在上述算子的下方不一定存在，因此filter不能随apply算子一起下推，只在MarkJoin中判断
    */
   private static boolean isOutputComputed(Operator root, List<String> correlatedVariables) {
     if (!hasPaths(root, correlatedVariables)) {
@@ -253,8 +254,18 @@ public class OperatorUtils {
       case RowTransform:
       case Rename:
         return true;
+      case InnerJoin:
+        // 只有连接条件使用关联变量时，apply算子停在该连接的上方
+        InnerJoin innerJoin = (InnerJoin) root;
+        return hasPaths(
+                ((OperatorSource) innerJoin.getSourceA()).getOperator(), correlatedVariables)
+            || hasPaths(
+                ((OperatorSource) innerJoin.getSourceB()).getOperator(), correlatedVariables);
       default:
         break;
+    }
+    if (OperatorType.isJoinOperator(root.getType())) {
+      return true;
     }
     if (isUnaryOperator(root.getType())) {
       Source source = ((UnaryOperator) root).getSource();
@@ -320,6 +331,10 @@ public class OperatorUtils {
       return root;
     }
 
+    if (OperatorType.isJoinOperator(operatorB.getType())) {
+      apply = removeRowCheck(apply);
+    }
+
     boolean aCorrelatedWithRoot, bCorrelatedWithRoot;
     switch (operatorB.getType()) {
       case Project:
@@ -354,6 +369,18 @@ public class OperatorUtils {
         if (((OperatorSource) ((Select) root).getSource()).getOperator() == apply) {
           root = combineAdjacentSelectAndJoin((Select) root);
         }
+        break;
+      case Distinct:
+        Distinct distinct = (Distinct) operatorB;
+        apply.setSourceB(distinct.getSource());
+        List<String> distinctPatterns = new ArrayList<>(distinct.getPatterns());
+        if (!distinctPatterns.contains("*")) {
+          distinctPatterns.addAll(correlatedVariables);
+        }
+        root =
+            new Distinct(
+                new OperatorSource(pushDownApply(removeRowCheck(apply), correlatedVariables)),
+                distinctPatterns);
         break;
       case RowTransform:
         RowTransform rowTransform = (RowTransform) operatorB;
@@ -408,21 +435,7 @@ public class OperatorUtils {
         apply.setSourceA(
             new OperatorSource(new Distinct(apply.getSourceA(), Collections.singletonList("*"))));
         apply.setSourceB(groupBy.getSource());
-        if (apply.getType() == OperatorType.SingleJoin) {
-          // 聚合之前可以有多行匹配，只要求聚合之后最多一行，由最外层的SingleJoin检查
-          apply =
-              new InnerJoin(
-                  apply.getSourceA(),
-                  apply.getSourceB(),
-                  apply.getPrefixA(),
-                  apply.getPrefixB(),
-                  ((SingleJoin) apply).getFilter(),
-                  new ArrayList<>(),
-                  false,
-                  false,
-                  apply.getJoinAlgType(),
-                  apply.getExtraJoinPrefix());
-        }
+        apply = removeRowCheck(apply);
         List<Expression> groupByExpressions = groupBy.getGroupByExpressions();
         groupByExpressions.addAll(
             correlatedVariables.stream().map(BaseExpression::new).collect(Collectors.toList()));
@@ -481,6 +494,26 @@ public class OperatorUtils {
         break;
       case InnerJoin:
         InnerJoin innerJoin = (InnerJoin) operatorB;
+        if (filterHasPaths(innerJoin, correlatedVariables)) {
+          // 内连接的条件可以在连接之后判断，因此把使用关联变量的部分移到连接上方，按Select处理
+          List<Filter> correlatedFilters = new ArrayList<>();
+          List<Filter> remainFilters = new ArrayList<>();
+          for (Filter child : LogicalFilterUtils.splitFilter(innerJoin.getFilter())) {
+            if (Collections.disjoint(getAllPathsFromFilter(child), correlatedVariables)) {
+              remainFilters.add(child);
+            } else {
+              correlatedFilters.add(child);
+            }
+          }
+          innerJoin.setFilter(
+              remainFilters.isEmpty() ? new BoolFilter(true) : new AndFilter(remainFilters));
+          innerJoin.reChooseJoinAlg();
+          apply.setSourceB(
+              new OperatorSource(
+                  new Select(
+                      new OperatorSource(innerJoin), new AndFilter(correlatedFilters), null)));
+          return pushDownApply(apply, correlatedVariables);
+        }
         Operator operatorAInnerJoin = ((OperatorSource) innerJoin.getSourceA()).getOperator();
         Operator operatorBInnerJoin = ((OperatorSource) innerJoin.getSourceB()).getOperator();
         aCorrelatedWithRoot = hasPaths(operatorAInnerJoin, correlatedVariables);
@@ -502,7 +535,7 @@ public class OperatorUtils {
           innerJoin.setSourceA(new OperatorSource(pushDownApply(apply, correlatedVariables)));
           innerJoin.setSourceB(new OperatorSource(pushDownApply(applyCopy, correlatedVariables)));
           innerJoin.setJoinAlgType(JoinAlgType.HashJoin);
-          innerJoin.setExtraJoinPrefix(correlatedVariables);
+          addExtraJoinPrefix(innerJoin, correlatedVariables);
         }
         root = innerJoin;
         break;
@@ -526,10 +559,15 @@ public class OperatorUtils {
           apply.setPrefixB(outerJoin.getPrefixA());
           applyCopy.setSourceB(outerJoin.getSourceB());
           applyCopy.setPrefixB(outerJoin.getPrefixB());
+          if (outerJoin.getOuterJoinType() == OuterJoinType.LEFT) {
+            applyCopy = removePadding(applyCopy);
+          } else if (outerJoin.getOuterJoinType() == OuterJoinType.RIGHT) {
+            apply = removePadding(apply);
+          }
           outerJoin.setSourceA(new OperatorSource(pushDownApply(apply, correlatedVariables)));
           outerJoin.setSourceB(new OperatorSource(pushDownApply(applyCopy, correlatedVariables)));
           outerJoin.setJoinAlgType(JoinAlgType.HashJoin);
-          outerJoin.setExtraJoinPrefix(correlatedVariables);
+          addExtraJoinPrefix(outerJoin, correlatedVariables);
         }
         root = outerJoin;
         break;
@@ -548,9 +586,10 @@ public class OperatorUtils {
           applyCopy.setSourceB(singleJoin.getSourceB());
           applyCopy.setPrefixB(null);
           singleJoin.setSourceA(new OperatorSource(pushDownApply(apply, correlatedVariables)));
-          singleJoin.setSourceB(new OperatorSource(pushDownApply(applyCopy, correlatedVariables)));
+          singleJoin.setSourceB(
+              new OperatorSource(pushDownApply(removePadding(applyCopy), correlatedVariables)));
           singleJoin.setJoinAlgType(JoinAlgType.HashJoin);
-          singleJoin.setExtraJoinPrefix(correlatedVariables);
+          addExtraJoinPrefix(singleJoin, correlatedVariables);
         }
         root = singleJoin;
         break;
@@ -569,9 +608,10 @@ public class OperatorUtils {
           applyCopy.setSourceB(markJoin.getSourceB());
           applyCopy.setPrefixB(null);
           markJoin.setSourceA(new OperatorSource(pushDownApply(apply, correlatedVariables)));
-          markJoin.setSourceB(new OperatorSource(pushDownApply(applyCopy, correlatedVariables)));
+          markJoin.setSourceB(
+              new OperatorSource(pushDownApply(removePadding(applyCopy), correlatedVariables)));
           markJoin.setJoinAlgType(JoinAlgType.HashJoin);
-          markJoin.setExtraJoinPrefix(correlatedVariables);
+          addExtraJoinPrefix(markJoin, correlatedVariables);
         }
         root = markJoin;
         break;
@@ -585,10 +625,93 @@ public class OperatorUtils {
     return root;
   }
 
-  /** 判断以root为根的子树中，是否有Select的条件使用了paths中的列 */
+  /**
+   * 标量子查询最多返回一行，由translateApply中最外层的SingleJoin检查。
+   *
+   * <p>apply算子越过聚合、去重或连接后，下方可以有多行匹配，不能再检查行数
+   */
+  private static AbstractJoin removeRowCheck(AbstractJoin apply) {
+    if (apply.getType() != OperatorType.SingleJoin) {
+      return apply;
+    }
+    Filter filter = ((SingleJoin) apply).getFilter();
+    if (filter instanceof BoolFilter && ((BoolFilter) filter).isTrue()) {
+      return new CrossJoin(
+          apply.getSourceA(),
+          apply.getSourceB(),
+          apply.getPrefixA(),
+          apply.getPrefixB(),
+          apply.getExtraJoinPrefix());
+    }
+    return new InnerJoin(
+        apply.getSourceA(),
+        apply.getSourceB(),
+        apply.getPrefixA(),
+        apply.getPrefixB(),
+        filter,
+        new ArrayList<>(),
+        false,
+        false,
+        apply.getJoinAlgType(),
+        apply.getExtraJoinPrefix());
+  }
+
+  /**
+   * SetTransform下推后的apply算子是左外连接，没有匹配的行时会补一个空行，使聚合仍然返回结果。
+   *
+   * <p>如果apply算子进入MarkJoin、SingleJoin的右侧，或左外连接的右侧，则不能补空行，否则没有匹配的行会被当作有匹配
+   */
+  private static AbstractJoin removePadding(AbstractJoin apply) {
+    if (apply.getType() != OperatorType.OuterJoin) {
+      return apply;
+    }
+    return new CrossJoin(
+        apply.getSourceA(),
+        apply.getSourceB(),
+        apply.getPrefixA(),
+        apply.getPrefixB(),
+        apply.getExtraJoinPrefix());
+  }
+
+  /** 连接已有的extraJoinPrefix来自内层的关联变量，需要保留 */
+  private static void addExtraJoinPrefix(AbstractJoin join, List<String> correlatedVariables) {
+    List<String> extraJoinPrefix = new ArrayList<>(join.getExtraJoinPrefix());
+    for (String correlatedVariable : correlatedVariables) {
+      if (!extraJoinPrefix.contains(correlatedVariable)) {
+        extraJoinPrefix.add(correlatedVariable);
+      }
+    }
+    join.setExtraJoinPrefix(extraJoinPrefix);
+  }
+
+  /** 判断root的过滤条件或连接条件是否使用了paths中的列 */
+  private static boolean filterHasPaths(Operator root, List<String> paths) {
+    Filter filter;
+    switch (root.getType()) {
+      case Select:
+        filter = ((Select) root).getFilter();
+        break;
+      case InnerJoin:
+        filter = ((InnerJoin) root).getFilter();
+        break;
+      case OuterJoin:
+        filter = ((OuterJoin) root).getFilter();
+        break;
+      case SingleJoin:
+        filter = ((SingleJoin) root).getFilter();
+        break;
+      case MarkJoin:
+        filter = ((MarkJoin) root).getFilter();
+        break;
+      default:
+        return false;
+    }
+    return !Collections.disjoint(getAllPathsFromFilter(filter), paths);
+  }
+
+  /** 判断以root为根的子树中，是否有过滤条件或连接条件使用了paths中的列 */
   private static boolean hasPaths(Operator root, List<String> paths) {
-    if (root.getType().equals(OperatorType.Select)
-        && !Collections.disjoint(getAllPathsFromFilter(((Select) root).getFilter()), paths)) {
+    if (filterHasPaths(root, paths)) {
       return true;
     }
     if (isUnaryOperator(root.getType())) {

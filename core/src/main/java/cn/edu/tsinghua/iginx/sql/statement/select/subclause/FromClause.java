@@ -29,10 +29,13 @@ public class FromClause {
   private List<FromPart> fromParts;
   private boolean hasJoinParts = false;
   private final Set<String> pathSet;
+  // ON条件中使用的外层查询的列
+  private final Set<String> outerColumns;
 
   public FromClause() {
     fromParts = new ArrayList<>();
     pathSet = new HashSet<>();
+    outerColumns = new HashSet<>();
   }
 
   public void setFromParts(List<FromPart> fromParts) {
@@ -61,5 +64,13 @@ public class FromClause {
 
   public void addPath(String path) {
     pathSet.add(path);
+  }
+
+  public Set<String> getOuterColumns() {
+    return outerColumns;
+  }
+
+  public void addOuterColumn(String path) {
+    outerColumns.add(path);
   }
 }

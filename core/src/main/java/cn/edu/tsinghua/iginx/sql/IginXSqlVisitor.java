@@ -172,6 +172,9 @@ import java.util.stream.Collectors;
 
 public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
+  /** 正在解析的查询，从内层到外层排列 */
+  private final Deque<UnarySelectStatement> enclosingStatements = new ArrayDeque<>();
+
   @Override
   public Statement visitSqlStatement(SqlStatementContext ctx) {
     return visit(ctx.statement());
@@ -441,7 +444,12 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     } else {
       UnarySelectStatement selectStatement = new UnarySelectStatement(isSubQuery);
       selectStatement.setCteList(cteList);
-      parseSelect(ctx.select(), selectStatement);
+      enclosingStatements.push(selectStatement);
+      try {
+        parseSelect(ctx.select(), selectStatement);
+      } finally {
+        enclosingStatements.pop();
+      }
       return selectStatement;
     }
   }
@@ -704,6 +712,8 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
   private void parseFromParts(FromClauseContext ctx, UnarySelectStatement selectStatement) {
     List<FromPart> fromParts = new ArrayList<>();
+    // 后面的FromPart可以是使用前面的FromPart的子查询，因此解析之前就要能访问到这个列表
+    selectStatement.setFromParts(fromParts);
     // parse first FromPart
     fromParts.add(parseTableReference(ctx.tableReference(), selectStatement.getCteList()));
     // parse joined FromPart
@@ -748,6 +758,9 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
         Filter filter = joinCondition.getFilter();
         List<String> filterPaths = FilterUtils.getAllPathsFromFilter(filter);
         filterPaths.forEach(path -> paths.addAll(transformPath(path, selectStatement)));
+        filterPaths.stream()
+            .filter(path -> isOuterColumn(path, selectStatement))
+            .forEach(selectStatement::addOuterColumnInFrom);
       }
     }
     paths.forEach(selectStatement::addFromPath);
@@ -1158,7 +1171,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
     List<Expression> columns = new ArrayList<>();
     for (ExpressionContext exprCtx : funcCtx.expression()) {
-      columns.addAll(parseExpression(exprCtx, selectStatement, pos));
+      columns.addAll(parseExpression(exprCtx, selectStatement, getArgumentPos(funcName, pos)));
     }
 
     List<Object> args = new ArrayList<>();
@@ -1213,7 +1226,8 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     }
 
     // 如果查询语句中FROM子句只有一个部分且FROM一个前缀，则path（可能会来自SELECT,GROUP BY,ORDER BY）只用写出后缀
-    if (selectStatement.isFromSinglePath()) {
+    if (selectStatement.isFromSinglePath()
+        && !isOuterColumnInHaving(selectedPath, selectStatement, pos)) {
       FromPart fromPart = selectStatement.getFromPart(0);
       selectedPath = fromPart.getPrefix() + SQLConstant.DOT + selectedPath;
     }
@@ -1744,11 +1758,9 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     String path = parsePath(ctx.path().get(0));
     List<Value> values = new ArrayList<>();
 
-    FromPart fromPart = getFromPartIfNeedPrefix(statement, pos);
-
-    if (fromPart != null) {
-      path = fromPart.getPrefix() + SQLConstant.DOT + path;
-    }
+    Pos pathPos =
+        ctx.functionName() == null ? pos : getArgumentPos(ctx.functionName().getText(), pos);
+    path = addPrefixIfNeeded(path, statement, pathPos);
 
     // deal with having filter with functions like having avg(a) > 3.
     // we need a instead of avg(a) to combine fragments' raw data.
@@ -1799,10 +1811,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       PredicateContext ctx, UnarySelectStatement statement, Pos pos) {
     String path = parsePath(ctx.path().get(0));
 
-    FromPart fromPart = getFromPartIfNeedPrefix(statement, pos);
-    if (fromPart != null) {
-      path = fromPart.getPrefix() + SQLConstant.DOT + path;
-    }
+    path = addPrefixIfNeeded(path, statement, pos);
 
     Op op;
     if (ctx.stringLikeOperator() != null) {
@@ -1840,11 +1849,8 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
     Op op = Op.str2Op(ctx.comparisonOperator().getText().trim().toLowerCase());
 
-    FromPart fromPart = getFromPartIfNeedPrefix(statement, pos);
-    if (fromPart != null) {
-      pathA = fromPart.getPrefix() + SQLConstant.DOT + pathA;
-      pathB = fromPart.getPrefix() + SQLConstant.DOT + pathB;
-    }
+    pathA = addPrefixIfNeeded(pathA, statement, pos);
+    pathB = addPrefixIfNeeded(pathB, statement, pos);
 
     FilterData filterData = new FilterData(new PathFilter(pathA, op, pathB));
     filterData.addPaths(getPathsFromPredicate(ctx, statement));
@@ -2263,6 +2269,64 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     return tags;
   }
 
+  private String addPrefixIfNeeded(String path, UnarySelectStatement statement, Pos pos) {
+    FromPart fromPart = getFromPartIfNeedPrefix(statement, pos);
+    if (fromPart == null || isOuterColumnInHaving(path, statement, pos)) {
+      return path;
+    }
+    return fromPart.getPrefix() + SQLConstant.DOT + path;
+  }
+
+  /**
+   * 判断HAVING子句中，当前查询的前缀可以省略时，path是否为外层查询的列。
+   *
+   * <p>聚合函数以外的列必须在GROUP BY子句中，如果不在，且外层查询的FROM子句中有这一列，则它来自外层查询，不能补上当前查询的前缀
+   */
+  private boolean isOuterColumnInHaving(String path, UnarySelectStatement statement, Pos pos) {
+    if (pos != Pos.HavingClause || !isOuterColumn(path, statement)) {
+      return false;
+    }
+    String fullPath = statement.getFromPart(0).getPrefix() + SQLConstant.DOT + path;
+    return statement.getGroupByExpressions().stream()
+        .noneMatch(expression -> expression.getColumnName().equals(fullPath));
+  }
+
+  /** 判断path是否不在当前查询的FROM子句中，而在外层查询的FROM子句中 */
+  private boolean isOuterColumn(String path, UnarySelectStatement statement) {
+    if (!statement.isSubQuery() || isColumnInFromParts(path, statement)) {
+      return false;
+    }
+    for (UnarySelectStatement enclosing : enclosingStatements) {
+      if (enclosing == statement) {
+        continue;
+      }
+      if (isColumnInFromParts(path, enclosing)) {
+        return true;
+      }
+      if (!enclosing.isSubQuery()) {
+        break;
+      }
+    }
+    return false;
+  }
+
+  private static boolean isColumnInFromParts(String path, UnarySelectStatement statement) {
+    return statement.getFromParts().stream()
+        .anyMatch(
+            fromPart ->
+                fromPart.hasAlias()
+                    ? path.startsWith(fromPart.getPrefix() + SQLConstant.DOT)
+                    : fromPart.getPatterns().stream()
+                        .anyMatch(pattern -> StringUtils.match(path, pattern)));
+  }
+
+  /** HAVING子句中，聚合函数的参数总是当前查询的列 */
+  private static Pos getArgumentPos(String funcName, Pos pos) {
+    boolean isRowToRow =
+        FunctionUtils.isSysFunc(funcName) && FunctionUtils.isRowToRowFunction(funcName);
+    return pos == Pos.HavingClause && !isRowToRow ? Pos.HavingAggregateArgument : pos;
+  }
+
   private FromPart getFromPartIfNeedPrefix(UnarySelectStatement statement, Pos pos) {
     if (filterPosSet.contains(pos)) {
       // 如果查询不是一个子查询，FROM子句只有一个部分且FROM一个前缀，则filter中的path只用写出后缀
@@ -2393,10 +2457,12 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     WhereClause,
     GroupByClause,
     HavingClause,
+    HavingAggregateArgument,
     OrderByClause,
   }
 
-  // 关联子查询里，仅FROM子句和WHERE子句可以使用来自外查询的变量
+  // 关联子查询里，FROM子句和WHERE子句可以使用来自外查询的变量，因此path需要写出前缀。
+  // HAVING子句也可以使用，但path可以省略前缀，由isOuterColumnInHaving区分
   private static final Set<Pos> filterPosSet =
       new HashSet<>(Arrays.asList(Pos.FromClause, Pos.WhereClause));
 }

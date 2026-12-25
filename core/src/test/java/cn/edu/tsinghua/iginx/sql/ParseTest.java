@@ -21,11 +21,16 @@ package cn.edu.tsinghua.iginx.sql;
 
 import static org.junit.Assert.*;
 
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
+import cn.edu.tsinghua.iginx.engine.shared.expr.BinaryExpression;
+import cn.edu.tsinghua.iginx.engine.shared.expr.ConstantExpression;
+import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.FuncExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.KeyExpression;
 import cn.edu.tsinghua.iginx.engine.shared.function.MappingType;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.ExprFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
@@ -47,6 +52,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import org.junit.Test;
 
 public class ParseTest {
@@ -606,6 +612,96 @@ public class ParseTest {
         }
       }
     }
+  }
+
+  @Test
+  public void testOuterColumnInHavingOfSubQuery() {
+    // 每组依次为：HAVING条件、条件中的列、来自外层查询的列
+    String[][] cases = {
+      {"MAX(v) > o.v", "[max(i.v), o.v]", "[o.k, o.v]"},
+      {"o.v + 15 < MAX(v)", "[max(i.v), o.v]", "[o.k, o.v]"},
+      {"k = o.x", "[i.k, o.x]", "[o.k, o.x]"},
+      {"o.v > 5", "[o.v]", "[o.k, o.v]"},
+      {"o.v IN (5, 10)", "[o.v]", "[o.k, o.v]"},
+      // 当前查询的列仍然可以省略前缀
+      {"k > 1", "[i.k]", "[o.k]"},
+      {"MAX(v) > 1", "[max(i.v)]", "[o.k]"},
+      // 列名与外层查询的别名相同时，优先作为当前查询的列
+      {"o.y > 1", "[i.o.y]", "[o.k]"},
+      {"MAX(o.v) > 1", "[max(i.o.v)]", "[o.k]"},
+      {"MAX(o.v) IN (1, 2)", "[max(i.o.v)]", "[o.k]"},
+      {"z.v > 1", "[i.z.v]", "[o.k]"}
+    };
+    for (String[] testCase : cases) {
+      UnarySelectStatement subQuery =
+          parseSubQuery(
+              "SELECT MAX(v), MAX(o.v) FROM ta AS i WHERE i.k = o.k GROUP BY k, o.y HAVING "
+                  + testCase[0]);
+      assertEquals(testCase[0], testCase[1], columnsOf(subQuery.getHavingFilter()).toString());
+      Set<String> freeVariables = new TreeSet<>(subQuery.getFreeVariables());
+      assertEquals(testCase[0], testCase[2], freeVariables.toString());
+    }
+  }
+
+  @Test
+  public void testColumnOfOutermostQueryInHaving() {
+    UnarySelectStatement middle =
+        parseSubQuery(
+            "SELECT w FROM tb AS j WHERE EXISTS "
+                + "(SELECT MAX(v) FROM ta AS i WHERE i.k = j.k GROUP BY k HAVING MAX(v) > o.v)");
+    UnarySelectStatement inner =
+        (UnarySelectStatement) middle.getWhereSubQueryParts().get(0).getSubQuery();
+    assertEquals("[max(i.v), o.v]", columnsOf(inner.getHavingFilter()).toString());
+    assertEquals("[j.k, o.v]", new TreeSet<>(inner.getFreeVariables()).toString());
+    assertEquals("[o.v]", middle.getFreeVariables().toString());
+  }
+
+  @Test
+  public void testOuterColumnInJoinConditionOfSubQuery() {
+    UnarySelectStatement subQuery =
+        parseSubQuery("SELECT i.v FROM ta AS i JOIN tb AS j ON i.k = j.k AND i.k = o.k");
+    assertEquals("[o.k]", subQuery.getFreeVariables().toString());
+
+    // 派生表的列不是外层查询的列
+    subQuery =
+        parseSubQuery("SELECT i.v FROM ta AS i JOIN (SELECT k FROM tb) AS j ON i.k = j.tb.k");
+    assertEquals("[]", subQuery.getFreeVariables().toString());
+  }
+
+  /** 条件中使用的列，聚合函数按结果列名计算 */
+  private static Set<String> columnsOf(Filter filter) {
+    Set<String> columns = new TreeSet<>();
+    if (filter instanceof ExprFilter) {
+      for (Expression expression :
+          Arrays.asList(
+              ((ExprFilter) filter).getExpressionA(), ((ExprFilter) filter).getExpressionB())) {
+        columns.addAll(columnsOf(expression));
+      }
+    } else {
+      columns.addAll(FilterUtils.getAllPathsFromFilter(filter));
+    }
+    return columns;
+  }
+
+  private static Set<String> columnsOf(Expression expression) {
+    if (expression instanceof BinaryExpression) {
+      Set<String> columns = columnsOf(((BinaryExpression) expression).getLeftExpression());
+      columns.addAll(columnsOf(((BinaryExpression) expression).getRightExpression()));
+      return columns;
+    }
+    return expression instanceof ConstantExpression
+        ? new TreeSet<>()
+        : new TreeSet<>(Collections.singleton(expression.getColumnName()));
+  }
+
+  /** 外层查询为SELECT k FROM ta AS o */
+  private static UnarySelectStatement parseSubQuery(String subQuery) {
+    return (UnarySelectStatement)
+        ((UnarySelectStatement)
+                TestUtils.buildStatement("SELECT k FROM ta AS o WHERE EXISTS (" + subQuery + ");"))
+            .getWhereSubQueryParts()
+            .get(0)
+            .getSubQuery();
   }
 
   private static UnarySelectStatement parseWhere(String condition) {
