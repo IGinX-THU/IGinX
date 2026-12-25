@@ -84,9 +84,9 @@ final class KeyDetailStream implements RowStream {
     if (select.whereClause() != null) bounds.restrict(select.whereClause().orExpression());
     // Even an impossible WHERE needs a real schema for name binding and wildcard expansion.
     boolean empty = bounds.start >= bounds.end;
-    // A wildcard must expand against the whole source, including columns stored only
-    // on the other side of a key partition. The original WHERE still filters rows.
-    if (empty || (bounds.narrowed() && hasWildcard(select))) bounds = new Bounds();
+    // Expand against the whole source when a key partition can hide columns or tag instances.
+    // The original WHERE still filters rows.
+    if (empty || (bounds.narrowed() && needsFullHeader(select))) bounds = new Bounds();
     while (true) {
       checkCancelled();
       RowStream rows = scan.open(path, tags, bounds.start, bounds.end);
@@ -121,28 +121,31 @@ final class KeyDetailStream implements RowStream {
     return true;
   }
 
-  private static boolean hasWildcard(SelectContext select) {
+  private static boolean needsFullHeader(SelectContext select) {
+    boolean withoutTags = select.withClause() != null && select.withClause().WITHOUT() != null;
     for (ParseTree node : Trees.findAllRuleNodes(select, SqlParser.RULE_path)) {
-      if (!(node.getParent() instanceof TableReferenceContext)
-          && ((PathContext) node).nodeName().stream().anyMatch(n -> n.STAR() != null)) {
-        return true;
-      }
+      if (node.getParent() instanceof TableReferenceContext) continue;
+      List<NodeNameContext> nodes = ((PathContext) node).nodeName();
+      if (nodes.stream().anyMatch(n -> n.STAR() != null)) return true;
+      // Even an untagged a.a.key in this partition cannot rule out a.a.key[site=B] elsewhere.
+      if (!withoutTags && nodes.size() > 1) return true;
     }
     return false;
   }
 
   private static boolean coversFields(SelectContext select, String path, Header schema) {
-    AsClauseContext alias = select.fromClause().tableReference().asClause();
-    String source = alias == null ? path : KeyNames.identifier(alias.identifier());
     for (ParseTree node : Trees.findAllRuleNodes(select, SqlParser.RULE_path)) {
       PathContext ref = (PathContext) node;
       if (node.getParent() instanceof TableReferenceContext || KeyNames.isKey(ref)) continue;
-      String name = KeyNames.path(ref);
-      String qualified =
-          name.startsWith(source + ".")
-              ? path + name.substring(source.length())
-              : path + "." + name;
-      if (schema.getFields().stream().noneMatch(f -> qualified.equals(f.getName()))) return false;
+      String qualified = path + "." + KeyNames.path(ref);
+      // One tagged instance does not prove that the range contains all instances of this path.
+      boolean found = false;
+      for (Field field : schema.getFields()) {
+        if (!qualified.equals(field.getName())) continue;
+        if (!field.getTags().isEmpty()) return false;
+        found = true;
+      }
+      if (!found) return false;
     }
     return true;
   }
@@ -161,7 +164,7 @@ final class KeyDetailStream implements RowStream {
     AsClauseContext alias = select.fromClause().tableReference().asClause();
     String source = alias == null ? path : KeyNames.identifier(alias.identifier());
     List<Slot> slots = KeyQuery.scanSlots(path, source, sourceHeader);
-    KeyScope scope = new KeyScope(execution, null, slots);
+    KeyScope scope = new KeyScope(execution, null, slots, select.fromClause());
     where =
         select.whereClause() == null ? null : scope.condition(select.whereClause().orExpression());
     projection = new KeyProjection(slots, scope, select.selectClause(), false, false, false, false);
@@ -190,7 +193,7 @@ final class KeyDetailStream implements RowStream {
         throw error("The LIMIT or OFFSET in '" + limit.getText() + "' is out of range.");
       }
     }
-    if (empty) remaining = 0;
+    if (empty || projection.noMatchingColumns()) remaining = 0;
   }
 
   @Override

@@ -146,7 +146,12 @@ public class KeyDetailStreamTest {
 
   @Test
   public void bindsQuotedColumnsWildcardsAndAliasesByPosition() throws Exception {
-    Scan scan = new Scan(new Source());
+    Source source = new Source();
+    source.schema =
+        new Header(
+            Field.KEY,
+            Arrays.asList(new Field("a.t.key", DataType.LONG), new Field("a.t.x", DataType.LONG)));
+    Scan scan = new Scan(source);
     try (RowStream rows =
         open(
             "SELECT t.`key`,KEY,t.*,KeY,t.key AS `KEY` FROM a AS t"
@@ -157,7 +162,8 @@ public class KeyDetailStreamTest {
       assertEquals(
           Arrays.asList(VALUE, ROW_KEY, VALUE, VALUE, ROW_KEY, VALUE),
           rows.getHeader().getColumnRoles());
-      assertEquals("t.key", rows.getHeader().getField(0).getName());
+      assertEquals("t.t.key", rows.getHeader().getField(0).getName());
+      assertEquals("t.t.x", rows.getHeader().getField(2).getName());
       assertEquals("KEY", rows.getHeader().getField(3).getName());
       Row row = rows.next();
       assertEquals(4L, row.getKey());
@@ -206,6 +212,64 @@ public class KeyDetailStreamTest {
   }
 
   @Test
+  public void rangeProbeNeedsTheNestedColumnEvenWhenTheShallowColumnExists() throws Exception {
+    Source partial = new Source();
+    Source complete = new Source();
+    complete.schema =
+        new Header(
+            Field.KEY,
+            Arrays.asList(new Field("a.key", DataType.LONG), new Field("a.a.key", DataType.LONG)));
+    Scan scan = new Scan(partial, complete);
+    try (RowStream rows =
+        open("SELECT a.key,`key`,a.`key` FROM a WHERE KEY=2 AND a.key=20 WITHOUT TAG", scan)) {
+      assertEquals(Arrays.asList(new KeyRange(2, 3), FULL), scan.ranges);
+      assertEquals(0, partial.probes);
+      assertEquals(1, partial.closes);
+      assertEquals("a.a.key", rows.getHeader().getField(0).getName());
+      assertEquals("a.key", rows.getHeader().getField(1).getName());
+      assertArrayEquals(new Object[] {20L, 1L, 20L}, rows.next().getValues());
+      assertFalse(rows.hasNext());
+    }
+  }
+
+  @Test
+  public void nestedColumnExpandsAllTagInstancesBeforeFiltering() throws Exception {
+    Field second = new Field("a.a.key", DataType.LONG, Collections.singletonMap("site", "B"));
+    for (Field first :
+        Arrays.asList(
+            new Field("a.a.key", DataType.LONG),
+            new Field("a.a.key", DataType.LONG, Collections.singletonMap("site", "A")))) {
+      Source complete = new Source();
+      complete.schema = new Header(Field.KEY, Arrays.asList(first, second));
+      complete.data[1][1] = null;
+      Scan scan = new Scan(complete);
+      try (RowStream rows = open("SELECT a.key FROM a WHERE KEY=2", scan)) {
+        assertEquals(Collections.singletonList(FULL), scan.ranges);
+        assertEquals(complete.schema.getFields(), rows.getHeader().getFields());
+        Row row = rows.next();
+        assertEquals(2L, row.getKey());
+        assertArrayEquals(new Object[] {1L, null}, row.getValues());
+        assertFalse(rows.hasNext());
+      }
+    }
+  }
+
+  @Test
+  public void withoutTagKeepsTheRangeWhenTheNestedPathExists() throws Exception {
+    Source source = new Source();
+    source.schema =
+        new Header(
+            Field.KEY,
+            Arrays.asList(new Field("a.key", DataType.LONG), new Field("a.a.key", DataType.LONG)));
+    Scan scan = new Scan(source);
+    try (RowStream rows = open("SELECT a.`key` FROM a WHERE KEY=2 WITHOUT TAG", scan)) {
+      assertEquals(Collections.singletonList(new KeyRange(2, 3)), scan.ranges);
+      assertArrayEquals(new Object[] {20L}, rows.next().getValues());
+      assertFalse(rows.hasNext());
+    }
+  }
+
+  @Test
   public void onlyPrunesProvenIntegerConjunctsWithoutRoundingOrWrapping() throws Exception {
     checkRange("KEY=9007199254740993", new KeyRange(9007199254740993L, 9007199254740994L));
     checkRange("KEY=-1", new KeyRange(-1, 0));
@@ -227,6 +291,13 @@ public class KeyDetailStreamTest {
 
   private static void checkRange(String where, KeyRange expected) throws Exception {
     Source source = new Source();
+    source.schema =
+        new Header(
+            Field.KEY,
+            Arrays.asList(
+                new Field("a.key", DataType.LONG),
+                new Field("a.x", DataType.LONG),
+                new Field("a.a.key", DataType.LONG)));
     Scan scan = new Scan(source);
     try (RowStream rows = open("SELECT KEY FROM a WHERE " + where, scan)) {
       assertNotNull(rows);
@@ -272,15 +343,20 @@ public class KeyDetailStreamTest {
       assertFalse(rows.hasNext());
     }
     assertEquals(1, absent.closes);
-    // A known schema with no matching rows must still reject a misspelled column.
-    for (String missingColumn : Arrays.asList("unknown_col", "a.KEY", "a.`KEY`")) {
+    // A missing projected path is not an explicit request to enumerate the source keys.
+    for (String missingColumn : Arrays.asList("unknown_col", "a.key", "a.`key`", "a.KEY")) {
       Source known = new Source();
-      assertThrows(
-          SQLParserException.class,
-          () -> open("SELECT KEY," + missingColumn + " FROM a LIMIT 0", new Scan(known)));
+      try (RowStream rows = open("SELECT " + missingColumn + " FROM a", new Scan(known))) {
+        assertEquals(Collections.singletonList(ROW_KEY), rows.getHeader().getColumnRoles());
+        assertEquals(0, rows.getHeader().getFieldSize());
+        assertFalse(rows.hasNext());
+      }
       assertEquals(0, known.probes);
       assertEquals(1, known.closes);
     }
+    assertThrows(
+        SQLParserException.class,
+        () -> open("SELECT KEY FROM a WHERE a.key=1 LIMIT 0", new Scan(new Source())));
   }
 
   @Test
