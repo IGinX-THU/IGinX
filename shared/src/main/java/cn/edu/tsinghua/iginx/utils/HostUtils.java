@@ -37,6 +37,8 @@ public class HostUtils {
 
   private static final Pattern IPV4_PATTERN = Pattern.compile(IPV4_REGEX);
 
+  private static final String DOCKER_HOST = "host.docker.internal";
+
   private static final Set<String> LOCAL_HOST_ADDRESS_SET = new HashSet<>();
 
   static {
@@ -152,7 +154,7 @@ public class HostUtils {
     if (host == null || host.trim().isEmpty()) {
       return false;
     }
-    if (host.equals("host.docker.internal")) {
+    if (host.equals(DOCKER_HOST)) {
       // using docker
       return true;
     }
@@ -179,5 +181,13 @@ public class HostUtils {
     } catch (UnknownHostException e) {
       return hostName;
     }
+  }
+
+  /**
+   * The host to show to users. The name of the Docker host only means something inside a container,
+   * so it is replaced by the address in the environment variable ip, if there is one.
+   */
+  public static String toShownHost(String host) {
+    return DOCKER_HOST.equals(host) ? EnvUtils.loadEnv("ip", host) : host;
   }
 }
