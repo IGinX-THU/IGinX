@@ -480,15 +480,17 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
   }
 
   private RowStream executeGroupBy(GroupBy groupBy, Table table) throws PhysicalException {
+    if (!table.hasNext()) {
+      Header header = HeaderUtils.inferGroupByHeader(table.getHeader(), groupBy);
+      return new Table(header, Collections.emptyList());
+    }
+
     RowTransform preRowTransform = HeaderUtils.checkGroupByHeader(table.getHeader(), groupBy);
     if (preRowTransform != null) {
       table = transformToTable(executeRowTransform(preRowTransform, table));
     }
 
     List<Row> rows = RowUtils.cacheGroupByResult(groupBy, table);
-    if (rows.isEmpty()) {
-      return Table.EMPTY_TABLE;
-    }
     Header header = rows.get(0).getHeader();
     return new Table(header, rows);
   }

@@ -27,6 +27,8 @@ import static cn.edu.tsinghua.iginx.thrift.DataType.BOOLEAN;
 import cn.edu.tsinghua.iginx.constant.GlobalConstant;
 import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailureException;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
@@ -35,6 +37,9 @@ import cn.edu.tsinghua.iginx.engine.shared.expr.KeyExpression;
 import cn.edu.tsinghua.iginx.engine.shared.function.Function;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
+import cn.edu.tsinghua.iginx.engine.shared.function.FunctionType;
+import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
+import cn.edu.tsinghua.iginx.engine.shared.function.SetMappingFunction;
 import cn.edu.tsinghua.iginx.engine.shared.function.manager.FunctionManager;
 import cn.edu.tsinghua.iginx.engine.shared.operator.GroupBy;
 import cn.edu.tsinghua.iginx.engine.shared.operator.RowTransform;
@@ -365,6 +370,61 @@ public class HeaderUtils {
       return null;
     }
     return appendArithExpressions(header, new ArrayList<>(appendExpressions));
+  }
+
+  /**
+   * 推断GroupBy没有输入行时的输出表头。此时结果没有行，但仍要带上分组列和聚合列，否则上层的连接等算子会找不到列
+   *
+   * <p>Python UDF的返回类型执行后才能得到，依赖它的列不会出现在结果中
+   *
+   * @param header GroupBy的输入表头
+   * @param groupBy GroupBy操作符
+   * @return 由分组列和聚合列组成的表头
+   */
+  public static Header inferGroupByHeader(Header header, GroupBy groupBy) throws PhysicalException {
+    List<Field> fields = new ArrayList<>();
+    // 分组表达式会先作为新的列加入输入，聚合函数的通配符参数也能匹配到这些列
+    List<Field> inputFields = new ArrayList<>(header.getFields());
+    for (Expression expression : groupBy.getGroupByExpressions()) {
+      String name = expression.getColumnName();
+      int index = header.indexOf(name);
+      if (index != -1) {
+        fields.add(header.getField(index));
+      } else if (expression instanceof BaseExpression) {
+        throw new PhysicalTaskExecuteFailureException(
+            String.format("Group by col [%s] not exist.", name));
+      } else {
+        addInferredField(fields, header, expression);
+        addInferredField(inputFields, header, expression);
+      }
+    }
+    Header inputHeader = new Header(inputFields);
+
+    for (FunctionCall functionCall : groupBy.getFunctionCallList()) {
+      SetMappingFunction function = (SetMappingFunction) functionCall.getFunction();
+      if (function.getFunctionType() == FunctionType.UDF) {
+        continue;
+      }
+      FunctionParams params = functionCall.getParams();
+      Header paramHeader = inputHeader;
+      if (functionCall.isNeedPreRowTransform()) {
+        List<Field> paramFields = new ArrayList<>();
+        for (Expression expression : params.getExpressions()) {
+          addInferredField(paramFields, inputHeader, expression);
+        }
+        paramHeader = new Header(paramFields);
+      }
+      Table emptyTable = new Table(paramHeader, Collections.emptyList());
+      fields.addAll(FunctionUtils.getFieldAndIndices(emptyTable, params, function).k);
+    }
+    return new Header(fields);
+  }
+
+  private static void addInferredField(List<Field> fields, Header header, Expression expression) {
+    DataType type = ExprUtils.inferType(header, expression);
+    if (type != null) {
+      fields.add(new Field(expression.getColumnName(), type));
+    }
   }
 
   public static RowTransform checkSortHeader(Header header, Sort sort) {
