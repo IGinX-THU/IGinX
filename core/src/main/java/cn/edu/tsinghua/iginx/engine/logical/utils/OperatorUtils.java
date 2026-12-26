@@ -40,7 +40,6 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.JoinAlgType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OuterJoinType;
-import cn.edu.tsinghua.iginx.engine.shared.operator.visitor.OperatorVisitor;
 import cn.edu.tsinghua.iginx.engine.shared.source.ConstantSource;
 import cn.edu.tsinghua.iginx.engine.shared.source.FragmentSource;
 import cn.edu.tsinghua.iginx.engine.shared.source.OperatorSource;
@@ -238,41 +237,42 @@ public class OperatorUtils {
     return apply;
   }
 
-  private static void addCorVarsToLeft(Operator root, List<String> correlatedVariables) {
-    root.accept(
-        new OperatorVisitor() {
-          private List<String> corVars = new ArrayList<>(correlatedVariables);
-
-          @Override
-          public void visit(UnaryOperator unaryOperator) {
-            switch (unaryOperator.getType()) {
-              case Project:
-                Project project = (Project) unaryOperator;
-                String longestCommonPrefix =
-                    StringUtils.getLongestCommonPrefix(project.getPatterns());
-                for (String corVar : corVars) {
-                  if (StringUtils.hasCommonPrefix(longestCommonPrefix, corVar)
-                      && project.getPatterns().stream()
-                          .noneMatch(pattern -> StringUtils.match(corVar, pattern))) {
-                    project.getPatterns().add(corVar);
-                  }
-                }
-                break;
-              case Rename:
-                Rename rename = (Rename) unaryOperator;
-                corVars = PathUtils.recoverRenamedPatterns(rename.getAliasList(), corVars);
-                break;
-              default:
-                break;
-            }
+  /** 在外层查询读取的列中补充关联变量 */
+  private static void addCorVarsToLeft(Operator root, List<String> corVars) {
+    if (OperatorType.isUnaryOperator(root.getType())) {
+      if (root.getType() == OperatorType.Project) {
+        Project project = (Project) root;
+        String longestCommonPrefix = StringUtils.getLongestCommonPrefix(project.getPatterns());
+        for (String corVar : corVars) {
+          if (StringUtils.hasCommonPrefix(longestCommonPrefix, corVar)
+              && project.getPatterns().stream()
+                  .noneMatch(pattern -> StringUtils.match(corVar, pattern))) {
+            project.getPatterns().add(corVar);
           }
+        }
+      } else if (root.getType() == OperatorType.Rename) {
+        corVars = PathUtils.recoverRenamedPatterns(((Rename) root).getAliasList(), corVars);
+      }
+      addCorVarsToLeft(((UnaryOperator) root).getSource(), corVars);
+    } else if (OperatorType.isBinaryOperator(root.getType())) {
+      BinaryOperator binaryOperator = (BinaryOperator) root;
+      addCorVarsToLeft(binaryOperator.getSourceA(), corVars);
+      // SingleJoin和MarkJoin的右侧是同一查询中前面的子查询，不是关联变量的来源。
+      // 如果在其中补充关联变量，该子查询的过滤条件会被当作只与自己的表有关，导致结果错误
+      if (root.getType() != OperatorType.SingleJoin && root.getType() != OperatorType.MarkJoin) {
+        addCorVarsToLeft(binaryOperator.getSourceB(), corVars);
+      }
+    } else if (OperatorType.isMultipleOperator(root.getType())) {
+      for (Source source : ((MultipleOperator) root).getSources()) {
+        addCorVarsToLeft(source, corVars);
+      }
+    }
+  }
 
-          @Override
-          public void visit(BinaryOperator binaryOperator) {}
-
-          @Override
-          public void visit(MultipleOperator multipleOperator) {}
-        });
+  private static void addCorVarsToLeft(Source source, List<String> corVars) {
+    if (source.getType() == SourceType.Operator) {
+      addCorVarsToLeft(((OperatorSource) source).getOperator(), corVars);
+    }
   }
 
   private static Operator pushDownApply(Operator root, List<String> correlatedVariables) {

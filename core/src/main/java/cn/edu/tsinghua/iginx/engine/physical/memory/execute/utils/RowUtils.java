@@ -297,7 +297,10 @@ public class RowUtils {
             halfRow.getValues(), 0, valuesJoin, anotherRowSize, halfRow.getValues().length);
       }
     }
-    return new Row(header, valuesJoin);
+    // 没有前缀时，key不会作为普通列输出，如果结果保留了key，需要沿用原来的key
+    return header.hasKey() && halfRow.getHeader().hasKey() && prefix == null
+        ? new Row(header, halfRow.getKey(), valuesJoin)
+        : new Row(header, valuesJoin);
   }
 
   public static Row constructNewRow(Header header, Row rowA, Row rowB, boolean remainKeyA) {
@@ -309,13 +312,11 @@ public class RowUtils {
     Object[] valuesA = rowA.getValues();
     Object[] valuesB = rowB.getValues();
 
-    int size = valuesA.length + valuesB.length;
-    int rowAStartIndex = 0, rowBStartIndex = valuesA.length;
+    // header中已经去掉了右表的extraJoinPaths，行的长度必须与header一致，否则后续再拼接的列会错位
+    Object[] valuesJoin = new Object[header.getFieldSize()];
 
-    Object[] valuesJoin = new Object[size];
-
-    System.arraycopy(valuesA, 0, valuesJoin, rowAStartIndex, valuesA.length);
-    int currentIndex = rowBStartIndex;
+    System.arraycopy(valuesA, 0, valuesJoin, 0, valuesA.length);
+    int currentIndex = valuesA.length;
     for (int i = 0; i < valuesB.length; i++) {
       String path = rowB.getHeader().getField(i).getName();
       if (!extraJoinPaths.contains(path)) {
@@ -535,7 +536,9 @@ public class RowUtils {
                     prefix = prefix.substring(0, prefix.length() - 2);
                   }
                   if (fieldA.getName().startsWith(prefix)) {
+                    // 同一列可能匹配多个前缀，例如a.k2同时匹配a.k和a.k2，只能记录一次
                     res.add(fieldA.getName());
+                    break;
                   }
                 }
               }

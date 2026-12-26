@@ -5044,6 +5044,62 @@ public class SQLSessionIT {
             + "+--------+--------+-------------+\n"
             + "Total line number = 4\n";
     executor.executeAndCompare(statement, expected);
+
+    // 多个关联子查询，每一列都应对应自己的子查询
+    statement =
+        "SELECT a, (SELECT SUM(b) FROM test.b WHERE test.b.a = test.a.a), "
+            + "(SELECT MAX(c) FROM test.c WHERE test.c.a > test.a.a) FROM test.a;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+-------------+-------------+\n"
+            + "|key|test.a.a|sum(test.b.b)|max(test.c.c)|\n"
+            + "+---+--------+-------------+-------------+\n"
+            + "|  1|       3|            4|         null|\n"
+            + "|  2|       1|            5|          5.1|\n"
+            + "|  3|       2|            4|          3.1|\n"
+            + "|  4|       3|            4|         null|\n"
+            + "|  5|       1|            5|          5.1|\n"
+            + "|  6|       2|            4|          3.1|\n"
+            + "+---+--------+-------------+-------------+\n"
+            + "Total line number = 6\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT a, (SELECT SUM(b) FROM test.b WHERE test.b.a = test.a.a), "
+            + "(SELECT MAX(c) FROM test.c WHERE test.c.a > test.a.a), "
+            + "(SELECT MIN(b) FROM test.c WHERE test.c.a = test.a.a) FROM test.a;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+-------------+-------------+-------------+\n"
+            + "|key|test.a.a|sum(test.b.b)|max(test.c.c)|min(test.c.b)|\n"
+            + "+---+--------+-------------+-------------+-------------+\n"
+            + "|  1|       3|            4|         null|            2|\n"
+            + "|  2|       1|            5|          5.1|            2|\n"
+            + "|  3|       2|            4|          3.1|            2|\n"
+            + "|  4|       3|            4|         null|            2|\n"
+            + "|  5|       1|            5|          5.1|            2|\n"
+            + "|  6|       2|            4|          3.1|            2|\n"
+            + "+---+--------+-------------+-------------+-------------+\n"
+            + "Total line number = 6\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT a, (SELECT SUM(b) FROM test.b WHERE test.b.a = test.a.a) + "
+            + "(SELECT MAX(c) FROM test.c WHERE test.c.a > test.a.a) FROM test.a;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+-----------------------------+\n"
+            + "|key|test.a.a|sum(test.b.b) + max(test.c.c)|\n"
+            + "+---+--------+-----------------------------+\n"
+            + "|  1|       3|                         null|\n"
+            + "|  2|       1|                         10.1|\n"
+            + "|  3|       2|                          7.1|\n"
+            + "|  4|       3|                         null|\n"
+            + "|  5|       1|                         10.1|\n"
+            + "|  6|       2|                          7.1|\n"
+            + "+---+--------+-----------------------------+\n"
+            + "Total line number = 6\n";
+    executor.executeAndCompare(statement, expected);
   }
 
   @Test
@@ -5379,6 +5435,21 @@ public class SQLSessionIT {
             + "|  6|       2|       2|     5.1|    val3|\n"
             + "+---+--------+--------+--------+--------+\n"
             + "Total line number = 6\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 关联子查询之后再判断EXISTS
+    statement =
+        "SELECT a, c FROM test.a WHERE c >= (SELECT MAX(c) FROM test.b WHERE test.b.a = test.a.a) "
+            + "AND EXISTS (SELECT a FROM test.c WHERE test.c.a > test.a.a);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.c|\n"
+            + "+---+--------+--------+\n"
+            + "|  5|       1|     3.1|\n"
+            + "|  6|       2|     5.1|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 2\n";
     executor.executeAndCompare(statement, expected);
 
     statement =
