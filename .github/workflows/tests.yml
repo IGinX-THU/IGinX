@@ -47,6 +47,8 @@ jobs:
         uses: ./.github/workflows/security-test.yml
         with:
             full-regression: ${{ fromJSON(needs.test-plan.outputs.full) }}
+    # macOS: pull requests run only unit-test on macOS. The macOS halves of the other suites
+    # run weekly in etcd-and-mac-tests.yml, so every other job here names Linux and Windows.
     unit-test:
         needs: test-plan
         uses: ./.github/workflows/unit-test.yml
@@ -54,36 +56,43 @@ jobs:
         needs: test-plan
         if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/unit-mds.yml
+        with:
+            os-matrix: '["ubuntu-latest", "windows-latest"]'
     case-regression:
         needs: test-plan
         if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/case-regression.yml
         with:
             metadata-matrix: '["zookeeper"]'
+            os-matrix: '["ubuntu-latest", "windows-latest"]'
     standalone-test:
         needs: test-plan
         if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/standalone-test.yml
         with:
             metadata-matrix: '["zookeeper"]'
+            os-matrix: '["ubuntu-latest", "windows-latest"]'
     standalone-test-no-optimizer:
         needs: test-plan
         if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/standalone-test-no-optimizer.yml
         with:
             metadata-matrix: '["zookeeper"]'
+            os-matrix: '["ubuntu-latest", "windows-latest"]'
     db-ce:
         needs: test-plan
         if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/DB-CE.yml
         with:
             metadata-matrix: '["zookeeper"]'
+            os-matrix: '["ubuntu-latest", "windows-latest"]'
     db-ce-no-optimizer:
         needs: test-plan
         if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/DB-CE.yml
         with:
             metadata-matrix: '["zookeeper"]'
+            os-matrix: '["ubuntu-latest", "windows-latest"]'
             close-optimizer: "true"
     standalone-test-no-mac-relational:
         needs: test-plan
@@ -232,12 +241,15 @@ jobs:
         needs: test-plan
         if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/assembly-test.yml
+        with:
+            os-matrix: '["ubuntu-latest", "windows-latest"]'
     free-thread-test:
         needs: test-plan
         if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/free-thread-test.yml
         with:
             metadata-matrix: '["zookeeper"]'
+            os-matrix: '["ubuntu-latest", "windows-latest"]'
     tpc-h-test:
         needs: test-plan
         if: needs.test-plan.outputs.full == 'true'
@@ -249,10 +261,14 @@ jobs:
         needs: test-plan
         if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/cluster-test.yml
+        with:
+            os-matrix: '["ubuntu-latest", "windows-latest"]'
     restart-test:
         needs: test-plan
         if: needs.test-plan.outputs.full == 'true'
         uses: ./.github/workflows/restart-test.yml
+        with:
+            os-matrix: '["ubuntu-latest", "windows-latest"]'
     # FileLsm acceptance. test-plan selects these jobs when the PR changes the filesystem
     # engine, its startup script or its expansion tests.
     file-lsm-smoke:
