@@ -66,10 +66,10 @@ public class SubString implements RowMappingFunction {
 
     String path = params.getPaths().get(0);
     Value valueA = row.getAsValue(path);
-    if (valueA == null || valueA.isNull()) {
+    if (valueA == null) {
       return Row.EMPTY_ROW;
     }
-    if (valueA.getDataType() != DataType.BINARY) {
+    if (!valueA.isNull() && valueA.getDataType() != DataType.BINARY) {
       throw new IllegalArgumentException("Unexpected data type for substring function.");
     }
 
@@ -83,8 +83,10 @@ public class SubString implements RowMappingFunction {
 
     start = (Long) params.getArgs().get(0);
     length = (Long) params.getArgs().get(1);
-    byte[] original = valueA.getBinaryV();
-    byte[] ret = Arrays.copyOfRange(original, (int) (start - 1), (int) length);
+    byte[] ret = null; // 参数为空值时，结果也是空值
+    if (!valueA.isNull()) {
+      ret = Arrays.copyOfRange(valueA.getBinaryV(), (int) (start - 1), (int) length);
+    }
 
     Header newHeader =
         new Header(

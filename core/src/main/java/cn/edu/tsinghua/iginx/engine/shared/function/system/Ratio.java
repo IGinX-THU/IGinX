@@ -75,11 +75,10 @@ public class Ratio implements RowMappingFunction {
 
     valueA = ValueUtils.transformToDouble(valueA);
     valueB = ValueUtils.transformToDouble(valueB);
-    if (valueB.getDoubleV() == 0.0) {
-      return Row.EMPTY_ROW;
+    Double ret = null; // 参数为空值或除数为0时，结果是空值
+    if (!valueA.isNull() && !valueB.isNull() && valueB.getDoubleV() != 0.0) {
+      ret = valueA.getDoubleV() / valueB.getDoubleV();
     }
-
-    double ret = valueA.getDoubleV() / valueB.getDoubleV();
 
     Header newHeader =
         row.getHeader().hasKey()
