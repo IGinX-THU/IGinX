@@ -20,7 +20,10 @@ import sys, traceback
 sys.path.append('../session_py/')  # 将上一级目录添加到Python模块搜索路径中
 
 from iginx.iginx_pyclient.session import Session
-from iginx.iginx_pyclient.thrift.rpc.ttypes import StorageEngineType, StorageEngine, DataType, AggregateType, DebugInfoType
+from iginx.iginx_pyclient.thrift.rpc.ttypes import (
+    AggregateType, DataFlowType, DataType, DebugInfoType, ExportType, JobState, RemovedStorageEngineInfo, StorageEngine,
+    StorageEngineType, TagFilterType, TaskInfo, TaskType, TimePrecision
+)
 
 class Tests:
     def __init__(self):
@@ -102,8 +105,10 @@ class Tests:
             cluster_info = self.session.get_cluster_info()
             retStr += str(cluster_info) + "\n"
             # 删除加入的存储引擎
-            self.session.execute_sql('REMOVE STORAGEENGINE ("127.0.0.1", 6670, "", "") FOR ALL;')
-            self.session.execute_sql('REMOVE STORAGEENGINE ("127.0.0.1", 6671, "", "") FOR ALL;')
+            self.session.batch_remove_storage_engine([
+                RemovedStorageEngineInfo("127.0.0.1", 6670, "", ""),
+                RemovedStorageEngineInfo("127.0.0.1", 6671, "", ""),
+            ], for_all_iginx=True)
             # 删除新建的parquet文件
             os.remove('pq/dummy/example.parquet')
             # 删除新建的文件夹
@@ -503,3 +508,99 @@ class Tests:
         except Exception as e:
             print(e)
             exit(1)
+
+    # 以下测试的异常不在此处理，由 PySessionIT 报告
+
+    @staticmethod
+    def datasetToStr(dataset):
+        """不依赖列的顺序和 pandas 的输出格式"""
+        columns = [dict(zip(dataset.get_timestamps(), values)) for values in zip(*dataset.get_values())]
+        columns = [{key: value for key, value in column.items() if value is not None} for column in columns]
+        return "".join(f"{path}: {column}\n" for path, column in sorted(zip(dataset.get_paths(), columns)))
+
+    def insertUnorderedColumns(self):
+        # 序列和 key 都是乱序的，并且使用 bytes 和非默认的时间精度
+        self.session.insert_column_records(
+            ["pycolumn.c", "pycolumn.a", "pycolumn.b"], [3, 1, 2],
+            [[30, 10, 20], [b"a3", "a1", None], [3.5, 1.5, 2.5]],
+            [DataType.LONG, DataType.BINARY, DataType.DOUBLE], timePrecision=TimePrecision.US)
+        return self.datasetToStr(self.session.query(["pycolumn.*"], 0, 10, timePrecision=TimePrecision.US))
+
+    def insertTaggedColumns(self):
+        self.session.insert_column_records(
+            ["pytag.a", "pytag.a", "pytag.a"], [1, 2], [[1, 2], [3, 4], [5, 6]],
+            [DataType.LONG, DataType.LONG, DataType.LONG], [{"k": "v1"}, {"k": "v2"}, {"k": "v3"}])
+
+    def queryWithTags(self):
+        self.insertTaggedColumns()
+        tags = [{"k": ["v1"]}, {"k": ["v3"]}]
+        retStr = self.datasetToStr(self.session.query(["pytag.*"], 0, 10, tags_list=tags))
+        aggregate = self.session.aggregate_query(["pytag.*"], 0, 10, AggregateType.COUNT, tags_list=tags)
+        retStr += str(sorted(zip(aggregate.get_paths(), aggregate.get_values()))) + "\n"
+        downsample = self.session.downsample_query(["pytag.*"], 0, 10, AggregateType.COUNT, 10, tags_list=tags)
+        retStr += str(sorted(path for path in downsample.get_paths() if "pytag" in path)) + "\n"
+        last = self.session.last_query(["pytag.*"], 0, tags_list=tags)
+        retStr += str(sorted(last.get_values())) + "\n"
+        return retStr
+
+    def deleteWithTags(self):
+        self.insertTaggedColumns()
+        self.session.batch_delete_data(["pytag.*"], 1, 2, tags_list=[{"k": ["v1"]}])
+        retStr = self.datasetToStr(self.session.query(["pytag.*"], 0, 10))
+        self.session.batch_delete_time_series(["pytag.*"], [{"k": ["v1", "v2"]}], TagFilterType.Precise)
+        retStr += self.datasetToStr(self.session.query(["pytag.*"], 0, 10))
+        return retStr
+
+    def curveMatch(self):
+        self.session.insert_column_records(
+            ["pycurve.a", "pycurve.b"], list(range(8)),
+            [[0, 0, 0, 0, 0, 0, 0, 0], [0, 0, 1, 5, 1, 0, 0, 0]], [DataType.LONG, DataType.LONG])
+        # 区间内只有一个候选位置：存在多个距离相同的候选时，IGinX 返回哪一个是不确定的
+        return str(self.session.curve_match(["pycurve.b"], 2, 5, [1, 5, 1], 1)) + "\n"
+
+    def getFunctions(self):
+        tasks = self.session.execute_sql("SHOW FUNCTIONS;").registerTaskInfos
+        return sorted(task.name for task in tasks if task.name.startswith("py_session_"))
+
+    def registerTask(self):
+        path = "src/test/resources/udf/mock_udf.py"
+        statement = f'CREATE FUNCTION UDSF "%s" FROM "MockUDF" IN "{path}";'
+        retStr = ""
+        for name, register in {
+            "py_session_local": lambda s: self.session.execute_register_task(s, is_remote=False),
+            "py_session_remote": lambda s: self.session.execute_register_task(s, is_remote=True),
+            "py_session_sql": self.session.execute_sql,
+        }.items():
+            register(statement % name)
+            try:
+                retStr += str(self.getFunctions())
+            finally:
+                self.session.execute_sql(f'DROP FUNCTION "{name}";')
+        return retStr + str(self.getFunctions()) + "\n"
+
+    def waitForJob(self, jobId, expected):
+        import time
+        for _ in range(60):
+            state = self.session.query_transform_job_status(jobId)
+            if state == expected:
+                break
+            time.sleep(0.5)
+        assert jobId in self.session.show_eligible_job(state)[state]
+        return JobState._VALUES_TO_NAMES[state] + "\n"
+
+    def transformJob(self):
+        task = TaskInfo(TaskType.SQL, DataFlowType.STREAM, sqlList=["SELECT * FROM test;"])
+        yamlPath = "src/test/resources/transform/TransformScheduledEvery10sNoExport.yaml"
+
+        jobId = self.session.commit_transform_job([task], ExportType.LOG)
+        retStr = self.waitForJob(jobId, JobState.JOB_FINISHED)
+
+        for jobId in [
+            self.session.commit_transform_job([task], ExportType.LOG, schedule="every 10 second"),
+            self.session.commit_transform_job_by_yaml(yamlPath),
+            self.session.commit_transform_job_by_statement(f'COMMIT TRANSFORM JOB "{yamlPath}";'),
+        ]:
+            self.waitForJob(jobId, JobState.JOB_IDLE)
+            self.session.cancel_transform_job(jobId)
+            retStr += self.waitForJob(jobId, JobState.JOB_CLOSED)
+        return retStr
