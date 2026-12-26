@@ -175,6 +175,14 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
   /** 正在解析的查询，从内层到外层排列 */
   private final Deque<UnarySelectStatement> enclosingStatements = new ArrayDeque<>();
 
+  /** 条件中的子查询与外层的列重名时，为子查询的列生成的别名的前缀 */
+  private static final String SUB_QUERY_PREFIX = "&sub";
+
+  private int subQueryCount = 0;
+
+  /** 已经解析过的标量子查询的列名 */
+  private final Set<String> scalarSubQueryPaths = new HashSet<>();
+
   @Override
   public Statement visitSqlStatement(SqlStatementContext ctx) {
     return visit(ctx.statement());
@@ -1144,6 +1152,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
               expression -> {
                 String selectedPath =
                     expression.hasAlias() ? expression.getAlias() : expression.getColumnName();
+                scalarSubQueryPaths.add(selectedPath);
                 BaseExpression baseExpression = new BaseExpression(selectedPath);
                 ret.add(baseExpression);
               });
@@ -1868,7 +1877,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     } else if (ctx.subquery().size() == 1) {
       return parseScalarSubQueryComparisonFilter(ctx, statement, pos);
     } else {
-      return parseTwoScalarSubQueryComparisonFilter(ctx, statement);
+      return parseTwoScalarSubQueryComparisonFilter(ctx, statement, pos);
     }
   }
 
@@ -1903,9 +1912,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     FilterData filterData = new FilterData(new ValueFilter(markColumn, Op.E, new Value(true)));
 
     Filter filter;
-    Expression subQueryExpr = subStatement.getExpressions().get(0);
-    String subQueryPath =
-        subQueryExpr.hasAlias() ? subQueryExpr.getAlias() : subQueryExpr.getColumnName();
+    String subQueryPath = getSubQueryPath(subStatement, statement, pos, false);
     if (ctx.constant() != null) {
       Value value = new Value(parseValue(ctx.constant()));
       filter = new ValueFilter(subQueryPath, Op.E, value);
@@ -1915,7 +1922,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
         pathA = statement.getFromPart(0).getPrefix() + SQLConstant.DOT + pathA;
       }
       filter = new PathFilter(pathA, Op.E, subQueryPath);
-      subStatement.addFreeVariable(pathA);
+      addComparedColumn(subStatement, statement, pathA);
       filterData.addPaths(getOriginPaths(pathA, statement));
     } else {
       assert ctx.expression() != null;
@@ -1924,7 +1931,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
           pos == Pos.HavingClause
               ? new PathFilter(expr.getColumnName(), Op.E, subQueryPath)
               : new ExprFilter(expr, Op.E, new BaseExpression(subQueryPath));
-      subStatement.addFreeVariable(expr.getColumnName());
+      addComparedColumn(subStatement, statement, expr.getColumnName());
       filterData.addPaths(getPathsFromExpression(expr, statement));
     }
 
@@ -1947,9 +1954,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
     Filter filter;
     Op op = Op.str2Op(ctx.comparisonOperator().getText().trim().toLowerCase());
-    Expression subQueryExpr = subStatement.getExpressions().get(0);
-    String subQueryPath =
-        subQueryExpr.hasAlias() ? subQueryExpr.getAlias() : subQueryExpr.getColumnName();
+    String subQueryPath = getSubQueryPath(subStatement, statement, pos, false);
     if (ctx.constant() != null) {
       Value value = new Value(parseValue(ctx.constant()));
       // 条件写作“常量 op 子查询”，而ValueFilter中子查询的列在左侧，需要调换方向
@@ -1967,7 +1972,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
         op = Op.getOpposite(op);
       }
       filter = new PathFilter(pathA, op, subQueryPath);
-      subStatement.addFreeVariable(pathA);
+      addComparedColumn(subStatement, statement, pathA);
       filterData.addPaths(getOriginPaths(pathA, statement));
     } else {
       assert ctx.expression() != null;
@@ -1979,7 +1984,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
           pos == Pos.HavingClause
               ? new PathFilter(expr.getColumnName(), op, subQueryPath)
               : new ExprFilter(expr, op, new BaseExpression(subQueryPath));
-      subStatement.addFreeVariable(expr.getColumnName());
+      addComparedColumn(subStatement, statement, expr.getColumnName());
       filterData.addPaths(getPathsFromExpression(expr, statement));
     }
 
@@ -1996,6 +2001,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     SelectStatement subStatement = buildSubStatement(ctx, statement, 0, 1);
     // 计算子查询的自由变量
     subStatement.initFreeVariables();
+    String subQueryPath = getSubQueryPath(subStatement, statement, pos, true);
 
     Filter filter = new BoolFilter(true);
 
@@ -2005,9 +2011,6 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     FilterData filterData = new FilterData();
     filterData.addSubQueryFromPart(subQueryPart);
 
-    Expression subQueryExpr = subStatement.getExpressions().get(0);
-    String subQueryPath =
-        subQueryExpr.hasAlias() ? subQueryExpr.getAlias() : subQueryExpr.getColumnName();
     Op op = Op.str2Op(ctx.comparisonOperator().getText().trim().toLowerCase());
     if (ctx.children.get(0) instanceof SubqueryContext) {
       op = Op.getDirectionOpposite(op);
@@ -2038,16 +2041,70 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     return filterData;
   }
 
+  /**
+   * 获取条件中的子查询输出列的列名
+   *
+   * <p>子查询会和外层连接，条件通过列名引用两侧的列。如果外层已经有同名的列，就无法区分条件中的列来自哪一侧，因此需要给子查询的列起一个不会重复的别名
+   *
+   * @param subStatement 子查询，只有一个输出列
+   * @param statement 外层查询
+   * @param pos 条件所在的位置
+   * @param isScalar 是否为标量子查询。标量子查询的列在连接后会保留下来，后面的子查询不能再与它同名
+   */
+  private String getSubQueryPath(
+      SelectStatement subStatement, UnarySelectStatement statement, Pos pos, boolean isScalar) {
+    Expression expression = subStatement.getExpressions().get(0);
+    String path = expression.hasAlias() ? expression.getAlias() : expression.getColumnName();
+    if (path.contains("*")) {
+      return path;
+    }
+    int fromPartCount = statement.getFromParts().size();
+    boolean isDuplicate =
+        statement.hasAttribute(path, fromPartCount) || scalarSubQueryPaths.contains(path);
+    if (pos == Pos.HavingClause
+        && !expression.hasAlias()
+        && expression.getType() == Expression.ExpressionType.Function) {
+      // 分组后外层的列还包括聚合函数的结果，如sum(a.k)
+      isDuplicate |=
+          ExprUtils.getPathFromExpr(expression).stream()
+              .anyMatch(column -> statement.hasAttribute(column, fromPartCount));
+    }
+    if (isDuplicate) {
+      path = SUB_QUERY_PREFIX + subQueryCount;
+      subQueryCount += 1;
+      expression.setAlias(path);
+    }
+    if (isScalar) {
+      scalarSubQueryPaths.add(path);
+    }
+    return path;
+  }
+
+  /**
+   * 将与子查询比较的列加入子查询的自由变量
+   *
+   * <p>关联子查询去关联时，需要在外层的关联变量与子查询的连接中计算比较条件，因此关联变量要包括比较的列。 如果子查询与外层无关，就不能加入，否则子查询用到自己的同名列时，会被当成关联子查询
+   */
+  private static void addComparedColumn(
+      SelectStatement subStatement, UnarySelectStatement statement, String column) {
+    int fromPartCount = statement.getFromParts().size();
+    boolean isCorrelated =
+        subStatement.getFreeVariables().stream()
+            .anyMatch(variable -> statement.hasAttribute(variable, fromPartCount));
+    if (isCorrelated || statement.isFreeVariable(column)) {
+      subStatement.addFreeVariable(column);
+    }
+  }
+
   private FilterData parseTwoScalarSubQueryComparisonFilter(
-      PredicateWithSubqueryContext ctx, UnarySelectStatement statement) {
+      PredicateWithSubqueryContext ctx, UnarySelectStatement statement, Pos pos) {
     List<String> paths = new ArrayList<>();
     FilterData filterData = new FilterData();
     for (int i = 0; i < 2; i++) {
       SelectStatement subStatement = buildSubStatement(ctx, statement, i, 1);
       // 计算子查询的自由变量
       subStatement.initFreeVariables();
-      Expression expression = subStatement.getExpressions().get(0);
-      paths.add(expression.hasAlias() ? expression.getAlias() : expression.getColumnName());
+      paths.add(getSubQueryPath(subStatement, statement, pos, true));
 
       Filter filter = new BoolFilter(true);
 

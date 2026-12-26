@@ -116,6 +116,26 @@ public class ColumnPruningSubQueryTest {
     assertEquals(Arrays.asList("o.k", "o.v"), scanO.getPatterns());
   }
 
+  @Test
+  public void testSubQueryOnSameTableKeepsOuterColumns() {
+    // select v from i where exists (select k, v from i where k > 5)，MarkJoin不输出右侧的列
+    Project inner = scan("i.k", "i.v");
+    MarkJoin exists =
+        new MarkJoin(
+            new OperatorSource(scanI),
+            new OperatorSource(inner),
+            new BoolFilter(true),
+            "&mark",
+            false,
+            JoinAlgType.HashJoin);
+    Select select =
+        new Select(
+            new OperatorSource(exists), new ValueFilter("&mark", Op.E, new Value(true)), null);
+    prune(new Project(new OperatorSource(select), columns("i.v"), null));
+    assertEquals(Collections.singletonList("i.v"), scanI.getPatterns());
+    assertEquals(Arrays.asList("i.k", "i.v"), inner.getPatterns());
+  }
+
   /** 左侧是外层查询的关联变量o.k，与子查询连接后作为SingleJoin的右侧 */
   private static Operator subQueryOf(Operator subQuery) {
     OuterJoin correlated =

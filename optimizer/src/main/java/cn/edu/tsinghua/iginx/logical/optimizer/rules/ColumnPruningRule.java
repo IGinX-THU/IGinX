@@ -303,6 +303,8 @@ public class ColumnPruningRule extends Rule {
           MarkJoin markJoin = (MarkJoin) operator;
           // 在columns中找到&mark的列，删除，这是由于MarkFilter引入的列，不用于后续计算
           columns.removeIf(column -> column.startsWith(MarkJoin.MARK_PREFIX));
+          // 除标记列外，MarkJoin只输出左侧的列，因此上层需要的列都来自左侧，即使右侧有同名的列
+          leftColumns.addAll(columns);
           // MarkJoin的左侧是普通子树，右侧是WHERE关联子查询子树，我们只处理左侧，裁剪右侧的列会导致语义变化
           filter = markJoin.getFilter();
           extraJoinPath.addAll(markJoin.getExtraJoinPrefix());
