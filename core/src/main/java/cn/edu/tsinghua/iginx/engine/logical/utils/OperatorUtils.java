@@ -1039,28 +1039,10 @@ public class OperatorUtils {
     return renamedPatterns;
   }
 
-  // 判断是否Pattern a可以覆盖Pattern b
+  /** 判断Pattern a是否可以覆盖Pattern b，即b能匹配的列a都能匹配 */
   public static boolean covers(String a, String b) {
-    // 使用.*作为分隔符分割模式
-    String[] partsA = a.split("\\*");
-    String[] partsB = b.split("\\*");
-
-    int indexB = 0;
-    for (String part : partsA) {
-      boolean found = false;
-      while (indexB < partsB.length) {
-        if (partsB[indexB].contains(part)) {
-          found = true;
-          indexB++; // 移动到下一个部分
-          break;
-        }
-        indexB++;
-      }
-      if (!found) {
-        return false; // 如果任何部分未找到匹配，则模式a不能覆盖模式b
-      }
-    }
-    return true;
+    // b中的*代表任意字符串，只能被a中的*覆盖，因此可以把b当作普通字符串与a匹配
+    return StringUtils.match(b, a);
   }
 
   public static boolean isProjectFromConstant(Operator operator) {

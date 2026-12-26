@@ -130,7 +130,7 @@ jobs:
             metadata-matrix: '["zookeeper"]'
             os-matrix: '["ubuntu-latest"]'
             db-matrix: '["OceanBase"]'
-            timeout-minutes: 300
+            timeout-minutes: 60
     standalone-test-no-optimizer-oceanbase:
         needs: test-plan
         if: needs.test-plan.outputs.full == 'true'
@@ -139,7 +139,7 @@ jobs:
             metadata-matrix: '["zookeeper"]'
             os-matrix: '["ubuntu-latest"]'
             db-matrix: '["OceanBase"]'
-            timeout-minutes: 300
+            timeout-minutes: 60
     db-ce-dameng:
         needs: test-plan
         if: needs.test-plan.outputs.full == 'true'
@@ -170,7 +170,7 @@ jobs:
             os-matrix: '["ubuntu-latest"]'
             db-matrix: '["Oracle", "OceanBase"]'
             functest: "NewSessionIT,SQLCompareIT,TagIT,RestIT,TransformIT,UDFIT,RestAnnotationIT,SQLSessionIT,SQLSessionPoolIT,SessionV2IT,CompactionIT,TimePrecisionIT,PySessionIT"
-            timeout-minutes: 120
+            timeout-minutes: 90
     db-ce-no-optimizer-only-linux-relational:
         needs: test-plan
         if: needs.test-plan.outputs.full == 'true'
@@ -180,7 +180,7 @@ jobs:
             os-matrix: '["ubuntu-latest"]'
             db-matrix: '["Oracle", "OceanBase"]'
             functest: "NewSessionIT,SQLCompareIT,TagIT,RestIT,TransformIT,UDFIT,RestAnnotationIT,SQLSessionIT,SQLSessionPoolIT,SessionV2IT,CompactionIT,TimePrecisionIT,PySessionIT"
-            timeout-minutes: 120
+            timeout-minutes: 90
             close-optimizer: "true"
     standalone-test-vectordb:
         needs: test-plan
@@ -190,7 +190,7 @@ jobs:
             metadata-matrix: '["zookeeper"]'
             os-matrix: '["ubuntu-latest", "windows-latest"]'
             db-matrix: '["VectorDB"]'
-            timeout-minutes: 300
+            timeout-minutes: 120
     standalone-test-no-optimizer-vectordb:
         needs: test-plan
         if: needs.test-plan.outputs.full == 'true'
@@ -199,7 +199,7 @@ jobs:
             metadata-matrix: '["zookeeper"]'
             os-matrix: '["ubuntu-latest", "windows-latest"]'
             db-matrix: '["VectorDB"]'
-            timeout-minutes: 300
+            timeout-minutes: 120
     db-ce-vectordb:
         needs: test-plan
         if: needs.test-plan.outputs.full == 'true'
@@ -209,7 +209,7 @@ jobs:
             os-matrix: '["ubuntu-latest", "windows-latest"]'
             db-matrix: '["VectorDB"]'
             functest: "NewSessionIT,SQLCompareIT,TagIT,RestIT,TransformIT,UDFIT,RestAnnotationIT,SQLSessionIT,SQLSessionPoolIT,SessionV2IT,CompactionIT,TimePrecisionIT,PySessionIT"
-            timeout-minutes: 360
+            timeout-minutes: 130
     db-ce-no-optimizer-vectordb:
         needs: test-plan
         if: needs.test-plan.outputs.full == 'true'
@@ -219,7 +219,7 @@ jobs:
             os-matrix: '["ubuntu-latest", "windows-latest"]'
             db-matrix: '["VectorDB"]'
             functest: "NewSessionIT,SQLCompareIT,TagIT,RestIT,TransformIT,UDFIT,RestAnnotationIT,SQLSessionIT,SQLSessionPoolIT,SessionV2IT,CompactionIT,TimePrecisionIT,PySessionIT"
-            timeout-minutes: 360
+            timeout-minutes: 130
             close-optimizer: "true"
     remote-test:
         needs: test-plan

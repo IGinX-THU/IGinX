@@ -328,6 +328,9 @@ public class FilterUtils {
         OrFilter orFilter = (OrFilter) filter;
         orFilter.getChildren().forEach(child -> paths.addAll(getAllPathsFromFilter(child)));
         break;
+      case Not:
+        paths.addAll(getAllPathsFromFilter(((NotFilter) filter).getChild()));
+        break;
       case Value:
         ValueFilter valueFilter = (ValueFilter) filter;
         paths.add(valueFilter.getPath());
