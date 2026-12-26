@@ -37,7 +37,6 @@ import cn.edu.tsinghua.iginx.engine.shared.function.system.First;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Last;
 import cn.edu.tsinghua.iginx.engine.shared.operator.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
-import cn.edu.tsinghua.iginx.engine.shared.operator.tag.AndTagFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.source.ConstantSource;
@@ -151,11 +150,9 @@ public class ColumnPruningRule extends Rule {
           }
           Collections.sort(patterns);
           project.setPatterns(patterns);
-          if (tagFilter == null) {
-            tagFilter = project.getTagFilter();
-          } else if (!Objects.equals(tagFilter.toString(), project.getTagFilter().toString())) {
-            tagFilter = new AndTagFilter(Arrays.asList(tagFilter, project.getTagFilter()));
-          }
+          // 下层只需要满足该Project自身的TagFilter。上层的TagFilter作用于该Project的结果，不能再传给下层，
+          // 否则会提前去掉中间节点（如Select）还要用到的列
+          tagFilter = project.getTagFilter();
         }
         needAllColumns = false;
       } else if (operator.getType() == OperatorType.Rename) {
@@ -228,7 +225,9 @@ public class ColumnPruningRule extends Rule {
 
         // 如果有新列，且该节点的父节点不是Project,
         // 说明我们应该在该节点上方加入一个Project节点，来裁剪掉不需要的列
-        if (!visitedOperators.isEmpty() && !removeCoveredColumnList.isEmpty()) {
+        if (!visitedOperators.isEmpty()
+            && !removeCoveredColumnList.isEmpty()
+            && !isAboveFunction(operator)) {
           Operator parent = visitedOperators.get(visitedOperators.size() - 1);
           if (parent.getType() != OperatorType.Project
               && parent.getType() != OperatorType.Reorder) {
@@ -303,6 +302,8 @@ public class ColumnPruningRule extends Rule {
           MarkJoin markJoin = (MarkJoin) operator;
           // 在columns中找到&mark的列，删除，这是由于MarkFilter引入的列，不用于后续计算
           columns.removeIf(column -> column.startsWith(MarkJoin.MARK_PREFIX));
+          // 除标记列外，MarkJoin只输出左侧的列，因此上层需要的列都来自左侧，即使右侧有同名的列
+          leftColumns.addAll(columns);
           // MarkJoin的左侧是普通子树，右侧是WHERE关联子查询子树，我们只处理左侧，裁剪右侧的列会导致语义变化
           filter = markJoin.getFilter();
           extraJoinPath.addAll(markJoin.getExtraJoinPrefix());
@@ -621,6 +622,36 @@ public class ColumnPruningRule extends Rule {
       return new Pair<>(except.getLeftOrder(), except.getRightOrder());
     } else {
       throw new IllegalArgumentException("Operator is not a SetOperator");
+    }
+  }
+
+  /**
+   * 判断Select的输入是否为聚合等函数节点的结果，如HAVING对应的Select
+   *
+   * <p>此时上层收集到的是函数的参数（如t.v），而不是Select实际输出的结果列（如sum(t.v)），不能据此裁剪Select的输出
+   */
+  private static boolean isAboveFunction(Operator operator) {
+    while (operator.getType() == OperatorType.Select
+        || operator.getType() == OperatorType.MarkJoin
+        || operator.getType() == OperatorType.SingleJoin) {
+      Source source =
+          OperatorType.isUnaryOperator(operator.getType())
+              ? ((UnaryOperator) operator).getSource()
+              : ((BinaryOperator) operator).getSourceA();
+      if (!(source instanceof OperatorSource)) {
+        return false;
+      }
+      operator = ((OperatorSource) source).getOperator();
+    }
+    switch (operator.getType()) {
+      case GroupBy:
+      case Downsample:
+      case SetTransform:
+      case RowTransform:
+      case MappingTransform:
+        return true;
+      default:
+        return false;
     }
   }
 

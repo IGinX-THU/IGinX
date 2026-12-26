@@ -554,6 +554,105 @@ public class ParseTest {
   }
 
   @Test
+  public void testSubQueryColumnNamedLikeOuterColumn() {
+    // 子查询和外层都输出ta.k，条件中必须能区分两侧的列
+    assertEquals(new PathFilter("ta.k", Op.E, "&sub0"), joinFilter("k IN (SELECT k FROM ta)"));
+    assertEquals(new PathFilter("ta.k", Op.E, "&sub0"), joinFilter("k NOT IN (SELECT k FROM ta)"));
+    assertEquals(new PathFilter("ta.k", Op.L, "&sub0"), joinFilter("k < ANY (SELECT k FROM ta)"));
+    assertEquals(new PathFilter("ta.k", Op.L, "&sub0"), joinFilter("k >= ALL (SELECT k FROM ta)"));
+    assertEquals(
+        new ValueFilter("&sub0", Op.E, new Value(6L)), joinFilter("6 IN (SELECT k FROM ta)"));
+    // UNION的列名取自左侧
+    assertEquals(
+        new PathFilter("ta.k", Op.E, "&sub0"),
+        joinFilter("k IN (SELECT k FROM ta UNION SELECT w FROM tb)"));
+
+    UnarySelectStatement statement = parseWhere("k = (SELECT k FROM ta WHERE ta.v = 6)");
+    assertEquals(new PathFilter("ta.k", Op.E, "&sub0"), statement.getFilter());
+    assertEquals("&sub0", subQueryAlias(statement, 0));
+  }
+
+  @Test
+  public void testSubQueryAliasNamedLikeOuterColumn() {
+    String sql =
+        "SELECT c1 FROM (SELECT k AS c1 FROM ta) WHERE c1 IN (SELECT k AS c1 FROM tb) AND c1 IN (SELECT k AS c2 FROM tb);";
+    UnarySelectStatement statement = (UnarySelectStatement) TestUtils.buildStatement(sql);
+    assertEquals("&sub0", subQueryAlias(statement, 0));
+    // 没有同名的列时，保留用户指定的别名
+    assertEquals("c2", subQueryAlias(statement, 1));
+  }
+
+  @Test
+  public void testScalarSubQueriesWithSameColumn() {
+    // 标量子查询的列在连接后会保留下来，后面的子查询不能再使用相同的列名
+    String subQuery = "(SELECT MIN(w) FROM tb WHERE tb.k > %d)";
+    UnarySelectStatement statement =
+        parseWhere("k > " + String.format(subQuery, 1) + " AND v < " + String.format(subQuery, 2));
+    assertEquals(
+        new HashSet<>(Arrays.asList("ta.k", "min(tb.w)", "ta.v", "&sub0")),
+        new HashSet<>(FilterUtils.getAllPathsFromFilter(statement.getFilter())));
+
+    statement = parseWhere(String.format(subQuery, 1) + " < " + String.format(subQuery, 2));
+    assertEquals(new PathFilter("min(tb.w)", Op.L, "&sub0"), statement.getFilter());
+  }
+
+  @Test
+  public void testSubQueryColumnNamedLikeAggregate() {
+    UnarySelectStatement statement = parseHaving("SUM(v) > (SELECT SUM(v) FROM ta WHERE ta.k = 6)");
+    assertEquals(new PathFilter("sum(ta.v)", Op.G, "&sub0"), statement.getHavingFilter());
+
+    // SUM(v) * 2与外层的SUM(v)不同名
+    statement = parseHaving("SUM(v) > (SELECT SUM(v) * 2 FROM ta)");
+    SelectStatement subQuery = statement.getHavingSubQueryParts().get(0).getSubQuery();
+    assertFalse(subQuery.getExpressions().get(0).hasAlias());
+
+    statement = parseHaving("SUM(v) > (SELECT SUM(w) FROM tb)");
+    assertEquals(new PathFilter("sum(ta.v)", Op.G, "sum(tb.w)"), statement.getHavingFilter());
+  }
+
+  @Test
+  public void testSubQueryColumnWithDifferentName() {
+    assertEquals(new PathFilter("ta.k", Op.E, "tb.k"), joinFilter("k IN (SELECT k FROM tb)"));
+    assertEquals(new PathFilter("ta.k", Op.E, "c"), joinFilter("k IN (SELECT k AS c FROM ta)"));
+    assertEquals(
+        new PathFilter("ta.k", Op.E, "max(ta.k)"),
+        parseWhere("k = (SELECT MAX(k) FROM ta)").getFilter());
+  }
+
+  @Test
+  public void testComparedColumnIsFreeVariableOnlyWhenCorrelated() {
+    for (String condition :
+        Arrays.asList("v IN %s", "v NOT IN %s", "v > ANY %s", "v + 1 <= ALL %s")) {
+      // 子查询中的ta.v是它自己的列，不是外层的列
+      assertEquals(
+          Collections.emptyList(),
+          freeVariables(String.format(condition, "(SELECT k FROM ta WHERE ta.v > 5)")));
+      assertEquals(
+          Collections.emptyList(),
+          freeVariables(String.format(condition, "(SELECT w FROM tb WHERE tb.k > 5)")));
+
+      String column = condition.contains("+") ? "ta.v + 1" : "ta.v";
+      assertEquals(
+          new HashSet<>(Arrays.asList("ta.k", column)),
+          new HashSet<>(
+              freeVariables(String.format(condition, "(SELECT w FROM tb WHERE tb.k = ta.k)"))));
+    }
+  }
+
+  private static List<String> freeVariables(String condition) {
+    return parseWhere(condition).getWhereSubQueryParts().get(0).getSubQuery().getFreeVariables();
+  }
+
+  private static Filter joinFilter(String condition) {
+    return parseWhere(condition).getWhereSubQueryParts().get(0).getJoinCondition().getFilter();
+  }
+
+  private static String subQueryAlias(UnarySelectStatement statement, int index) {
+    SelectStatement subQuery = statement.getWhereSubQueryParts().get(index).getSubQuery();
+    return subQuery.getExpressions().get(0).getAlias();
+  }
+
+  @Test
   public void testPathsInExpressionFilterAreRead() {
     for (String from : Arrays.asList("ta", "ta AS o")) {
       String sql = "SELECT k FROM " + from + " WHERE v + x > 20;";
