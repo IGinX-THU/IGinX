@@ -74,12 +74,14 @@ def main():
     summary = paired_controls.verify(DIRECTORY, reference)
     import hashlib
     summary["server_classes"] = {}
-    for module, source in (("core", "cn/edu/tsinghua/iginx/IginxWorker.class"),
-                           ("optimizer", "cn/edu/tsinghua/iginx/physical/optimizer/naive/NaivePhysicalOptimizer.class")):
-        summary["server_classes"][module] = {
+    # The physical optimizer moved from the optimizer module to core after BASELINE.
+    for name, before, after, source in (
+            ("core", "core", "core", "cn/edu/tsinghua/iginx/IginxWorker.class"),
+            ("optimizer", "optimizer", "core", "cn/edu/tsinghua/iginx/physical/optimizer/naive/NaivePhysicalOptimizer.class")):
+        summary["server_classes"][name] = {
             phase: hashlib.sha256((folder / module / "target/classes" / source).read_bytes()).hexdigest()
-            for phase, folder in (("before", original), ("after", ROOT))}
-        assert len(set(summary["server_classes"][module].values())) == 2, "Baseline classes were substituted"
+            for phase, folder, module in (("before", original, before), ("after", ROOT, after))}
+        assert len(set(summary["server_classes"][name].values())) == 2, "Baseline classes were substituted"
     (DIRECTORY / "paired-controls-summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(f"{summary['controls']} exact runtime controls verified before and after the patch")
 
