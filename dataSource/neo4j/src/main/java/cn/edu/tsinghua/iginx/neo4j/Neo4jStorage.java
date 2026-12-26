@@ -126,26 +126,25 @@ public class Neo4jStorage implements IStorage {
     return false;
   }
 
+  private static Filter fragmentFilter(DataArea dataArea, Filter predicate) {
+    KeyInterval interval = dataArea.getKeyInterval();
+    List<Filter> terms = new ArrayList<>(3);
+    terms.add(new KeyFilter(Op.GE, interval.getStartKey()));
+    terms.add(new KeyFilter(Op.L, interval.getEndKey()));
+    if (predicate != null) {
+      terms.add(predicate.copy());
+    }
+    return new AndFilter(terms);
+  }
+
   @Override
   public TaskExecuteResult executeProject(Project project, DataArea dataArea) {
-    KeyInterval keyInterval = dataArea.getKeyInterval();
-    Filter filter =
-        new AndFilter(
-            Arrays.asList(
-                new KeyFilter(Op.GE, keyInterval.getStartKey()),
-                new KeyFilter(Op.L, keyInterval.getEndKey())));
-    return executeProjectWithFilter(project, filter, dataArea);
+    return executeProjectWithFilter(project, fragmentFilter(dataArea, null), dataArea);
   }
 
   @Override
   public TaskExecuteResult executeProjectDummy(Project project, DataArea dataArea) {
-    KeyInterval keyInterval = dataArea.getKeyInterval();
-    Filter filter =
-        new AndFilter(
-            Arrays.asList(
-                new KeyFilter(Op.GE, keyInterval.getStartKey()),
-                new KeyFilter(Op.L, keyInterval.getEndKey())));
-    return executeProjectDummyWithFilter(project, filter);
+    return executeProjectDummyWithFilter(project, fragmentFilter(dataArea, null));
   }
 
   private TaskExecuteResult executeProjectWithFilter(
@@ -214,13 +213,14 @@ public class Neo4jStorage implements IStorage {
   @Override
   public TaskExecuteResult executeProjectWithSelect(
       Project project, Select select, DataArea dataArea) {
-    return executeProjectWithFilter(project, select.getFilter(), dataArea);
+    return executeProjectWithFilter(
+        project, fragmentFilter(dataArea, select.getFilter()), dataArea);
   }
 
   @Override
   public TaskExecuteResult executeProjectDummyWithSelect(
       Project project, Select select, DataArea dataArea) {
-    return executeProjectDummyWithFilter(project, select.getFilter());
+    return executeProjectDummyWithFilter(project, fragmentFilter(dataArea, select.getFilter()));
   }
 
   @Override
@@ -228,27 +228,21 @@ public class Neo4jStorage implements IStorage {
     try (Session session = driver.session()) {
       List<String> paths = delete.getPatterns();
       TagFilter tagFilter = delete.getTagFilter();
-      if (delete.getKeyRanges() == null
-          || delete.getKeyRanges().isEmpty()
-          || (delete.getKeyRanges().size() == 1
-              && delete.getKeyRanges().get(0).getActualBeginKey() == 0
-              && delete.getKeyRanges().get(0).getEndKey() == Long.MAX_VALUE)) {
-        if (paths.size() == 1 && paths.get(0).equals("*") && delete.getTagFilter() == null) {
-          Neo4jClientUtils.clearDatabase(session);
-        } else {
-          Map<String, Map<String, String>> labelToProperties =
-              Neo4jClientUtils.determinePaths(
-                  session, paths, tagFilter, dataArea.getStorageUnit(), false);
-          for (Map.Entry<String, Map<String, String>> entry : labelToProperties.entrySet()) {
-            Neo4jClientUtils.removeProperties(session, entry.getKey(), entry.getValue().keySet());
-          }
-        }
+      if (delete.isDropColumns()
+          && paths.size() == 1
+          && paths.get(0).equals("*")
+          && tagFilter == null) {
+        Neo4jClientUtils.clearDatabase(session);
       } else {
         Map<String, Map<String, String>> labelToProperties =
-            Neo4jClientUtils.determinePaths(
-                session, paths, tagFilter, dataArea.getStorageUnit(), false);
+            Neo4jClientUtils.determineDeletePaths(
+                session, paths, tagFilter, dataArea.getStorageUnit());
 
         for (Map.Entry<String, Map<String, String>> entry : labelToProperties.entrySet()) {
+          if (delete.isDropColumns()) {
+            Neo4jClientUtils.removeProperties(session, entry.getKey(), entry.getValue().keySet());
+            continue;
+          }
           for (KeyRange keyRange : delete.getKeyRanges()) {
             Neo4jClientUtils.deleteByRange(
                 session, entry.getKey(), entry.getValue().keySet(), keyRange);
@@ -260,7 +254,7 @@ public class Neo4jStorage implements IStorage {
     } catch (Exception e) {
       LOGGER.error("unexpected error: ", e);
       return new TaskExecuteResult(
-          new PhysicalException(String.format("execute delete task in neo4j failure: %s", e)));
+          new PhysicalException("execute delete task in neo4j failure: " + e, e));
     }
   }
 

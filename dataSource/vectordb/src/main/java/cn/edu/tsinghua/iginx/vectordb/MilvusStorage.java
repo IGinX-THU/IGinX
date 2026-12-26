@@ -59,6 +59,7 @@ import io.milvus.v2.service.vector.response.UpsertResp;
 import io.reactivex.rxjava3.core.Flowable;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.Predicate;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -238,15 +239,23 @@ public class MilvusStorage implements IStorage {
     return false;
   }
 
+  static Filter fragmentFilter(DataArea dataArea, Filter predicate) {
+    KeyInterval interval = dataArea.getKeyInterval();
+    List<Filter> terms = new ArrayList<>(3);
+    terms.add(new KeyFilter(Op.GE, interval.getStartKey()));
+    terms.add(new KeyFilter(Op.L, interval.getEndKey()));
+    // Vector search recognizes vector predicates among the direct children of AND.
+    if (predicate instanceof AndFilter) {
+      terms.addAll(((AndFilter) predicate.copy()).getChildren());
+    } else if (predicate != null) {
+      terms.add(predicate.copy());
+    }
+    return new AndFilter(terms);
+  }
+
   @Override
   public TaskExecuteResult executeProject(Project project, DataArea dataArea) {
-    KeyInterval keyInterval = dataArea.getKeyInterval();
-    Filter filter =
-        new AndFilter(
-            Arrays.asList(
-                new KeyFilter(Op.GE, keyInterval.getStartKey()),
-                new KeyFilter(Op.L, keyInterval.getEndKey())));
-    return executeProjectWithFilter(project, filter, dataArea);
+    return executeProjectWithFilter(project, fragmentFilter(dataArea, null), dataArea);
   }
 
   private TaskExecuteResult executeProjectWithFilter(
@@ -313,13 +322,7 @@ public class MilvusStorage implements IStorage {
 
   @Override
   public TaskExecuteResult executeProjectDummy(Project project, DataArea dataArea) {
-    KeyInterval keyInterval = dataArea.getKeyInterval();
-    Filter filter =
-        new AndFilter(
-            Arrays.asList(
-                new KeyFilter(Op.GE, keyInterval.getStartKey()),
-                new KeyFilter(Op.L, keyInterval.getEndKey())));
-    return executeProjectDummyWithFilter(project, filter);
+    return executeProjectDummyWithFilter(project, fragmentFilter(dataArea, null));
   }
 
   private TaskExecuteResult executeProjectDummyWithFilter(Project project, Filter filter) {
@@ -393,13 +396,14 @@ public class MilvusStorage implements IStorage {
   @Override
   public TaskExecuteResult executeProjectWithSelect(
       Project project, Select select, DataArea dataArea) {
-    return executeProjectWithFilter(project, select.getFilter(), dataArea);
+    return executeProjectWithFilter(
+        project, fragmentFilter(dataArea, select.getFilter()), dataArea);
   }
 
   @Override
   public TaskExecuteResult executeProjectDummyWithSelect(
       Project project, Select select, DataArea dataArea) {
-    return executeProjectDummyWithFilter(project, select.getFilter());
+    return executeProjectDummyWithFilter(project, fragmentFilter(dataArea, select.getFilter()));
   }
 
   @Override
@@ -426,100 +430,93 @@ public class MilvusStorage implements IStorage {
     return null;
   }
 
+  // findPaths also returns descendants. Match the logical name, but delete the original
+  // collection (including its tags and type version).
+  static Set<String> selectDeleteCollections(
+      PathSystem pathSystem, List<String> patterns, TagFilter tagFilter) {
+    List<Predicate<String>> matchers = new ArrayList<>();
+    patterns.forEach(pattern -> matchers.add(StringUtils.toColumnMatcher(pattern)));
+    Set<String> result = new HashSet<>();
+    for (String collection : pathSystem.getColumns().keySet()) {
+      Pair<String, Map<String, String>> column =
+          splitFullName(getPathAndVersion(collection).getK());
+      if ((tagFilter == null || TagKVUtils.match(column.getV(), tagFilter))
+          && matchers.stream().anyMatch(matcher -> matcher.test(column.getK()))) {
+        result.add(collection);
+      }
+    }
+    return result;
+  }
+
+  static void checkDeleteResults(List<Future<Boolean>> results)
+      throws InterruptedException, ExecutionException, PhysicalException {
+    for (Future<Boolean> result : results) {
+      if (!Boolean.TRUE.equals(result.get())) {
+        throw new PhysicalException("Milvus failed to delete a collection");
+      }
+    }
+  }
+
   @Override
   public TaskExecuteResult executeDelete(Delete delete, DataArea dataArea) {
     String databaseName = dataArea.getStorageUnit();
-    try (MilvusPoolClient milvusClient = new MilvusPoolClient(this.milvusConnectPool)) {
-      MilvusClientV2 client = milvusClient.getClient();
+    try {
       List<String> paths = delete.getPatterns();
       TagFilter tagFilter = delete.getTagFilter();
-      PathSystem pathSystem =
-          pathSystemMap.computeIfAbsent(databaseName, s -> new MilvusPathSystem(databaseName));
-      if (delete.getKeyRanges() == null
-          || delete.getKeyRanges().isEmpty()
-          || (delete.getKeyRanges().size() == 1
-              && delete.getKeyRanges().get(0).getActualBeginKey() == 0
-              && delete.getKeyRanges().get(0).getEndKey() == Long.MAX_VALUE)) {
-        if (paths.size() == 1 && paths.get(0).equals("*") && delete.getTagFilter() == null) {
+      PathSystem pathSystem;
+      Set<String> collections;
+      // Release the discovery client before waiting for workers from the same pool.
+      try (MilvusPoolClient milvusClient = new MilvusPoolClient(this.milvusConnectPool)) {
+        MilvusClientV2 client = milvusClient.getClient();
+        if (delete.isDropColumns()
+            && paths.size() == 1
+            && paths.get(0).equals("*")
+            && tagFilter == null) {
           dropDatabase(client, databaseName);
           pathSystemMap.remove(databaseName);
-        } else {
-          MilvusClientUtils.useDatabase(client, databaseName);
-          Map<String, Set<String>> collectionToFields =
-              MilvusClientUtils.determinePaths(client, paths, tagFilter, pathSystem);
-
-          ExecutorCompletionService<Boolean> completionService =
-              new ExecutorCompletionService<>(TaskExecutor.getExecutorService());
-          for (Map.Entry<String, Set<String>> entry : collectionToFields.entrySet()) {
-            String collectionName = entry.getKey();
-            Callable<Boolean> task =
-                () -> {
-                  try (MilvusPoolClient c = new MilvusPoolClient(this.milvusConnectPool)) {
-                    pathSystem.deletePath(
-                        PathUtils.getPathUnescaped(databaseName, collectionName, ""));
-                    return MilvusClientUtils.dropCollection(
-                        c.getClient(), databaseName, collectionName, entry.getValue());
-                  } catch (Exception e) {
-                    LOGGER.error("Execute delete task in milvus : ", e);
-                  }
-                  return false;
-                };
-            completionService.submit(task);
-          }
-
-          for (int i = 0; i < collectionToFields.size(); i++) {
-            try {
-              completionService.take();
-            } catch (Exception e) {
-              LOGGER.error("Execute delete task in milvus : ", e);
-              return new TaskExecuteResult(
-                  new PhysicalException(
-                      String.format("Execute delete task in milvus failure: %s", e)));
-            }
-          }
+          return new TaskExecuteResult(null, null);
         }
-      } else {
         MilvusClientUtils.useDatabase(client, databaseName);
-        Map<String, Set<String>> collectionToFields =
-            MilvusClientUtils.determinePaths(client, paths, tagFilter, pathSystem);
-
-        ExecutorCompletionService<Long> completionService =
-            new ExecutorCompletionService<>(TaskExecutor.getExecutorService());
-        for (Map.Entry<String, Set<String>> entry : collectionToFields.entrySet()) {
-          String collectionName = entry.getKey();
-
-          Callable<Long> task =
-              () -> {
-                try (MilvusPoolClient c = new MilvusPoolClient(this.milvusConnectPool)) {
-                  long r = 0;
-                  for (KeyRange keyRange : delete.getKeyRanges()) {
-                    long deletedCount =
-                        deleteByRange(
-                            c.getClient(), databaseName, collectionName, keyRange, pathSystem);
-                    r += deletedCount;
-                  }
-                  return r;
-                }
-              };
-          completionService.submit(task);
-        }
-
-        for (int i = 0; i < collectionToFields.size(); i++) {
-          try {
-            completionService.take();
-          } catch (Exception e) {
-            LOGGER.error("Execute delete task in milvus : ", e);
-            return new TaskExecuteResult(
-                new PhysicalException(
-                    String.format("Execute delete task in milvus failure: %s", e)));
-          }
-        }
+        pathSystem =
+            pathSystemMap.computeIfAbsent(databaseName, s -> new MilvusPathSystem(databaseName));
+        collections =
+            selectDeleteCollections(PathUtils.getPathSystem(client, pathSystem), paths, tagFilter);
       }
+      List<Callable<Boolean>> tasks = new ArrayList<>();
+      for (String collectionName : collections) {
+        tasks.add(
+            () -> {
+              try (MilvusPoolClient c = new MilvusPoolClient(this.milvusConnectPool)) {
+                MilvusClientV2 client = c.getClient();
+                if (delete.isDropColumns()) {
+                  boolean dropped =
+                      MilvusClientUtils.dropCollection(
+                          client,
+                          databaseName,
+                          collectionName,
+                          Collections.singleton(MILVUS_DATA_FIELD_NAME));
+                  if (dropped) {
+                    // Invalidate both the trie and column index only after a successful drop.
+                    pathSystemMap.remove(databaseName);
+                  }
+                  return dropped;
+                }
+                for (KeyRange keyRange : delete.getKeyRanges()) {
+                  deleteByRange(client, databaseName, collectionName, keyRange, pathSystem);
+                }
+                return true;
+              }
+            });
+      }
+      checkDeleteResults(TaskExecutor.getExecutorService().invokeAll(tasks));
       return new TaskExecuteResult(null, null);
     } catch (Exception e) {
+      if (e instanceof InterruptedException) {
+        Thread.currentThread().interrupt();
+      }
       LOGGER.error("unexpected error: ", e);
       return new TaskExecuteResult(
-          new PhysicalException(String.format("execute delete task in milvus failure: %s", e)));
+          new PhysicalException("execute delete task in milvus failure: " + e, e));
     }
   }
 

@@ -19,8 +19,12 @@
  */
 package cn.edu.tsinghua.iginx.sql.statement;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
+
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RawData;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RawDataType;
+import cn.edu.tsinghua.iginx.engine.shared.exception.StatementExecutionException;
 import cn.edu.tsinghua.iginx.sql.SQLConstant;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Bitmap;
@@ -35,7 +39,8 @@ public class InsertStatement extends DataStatement {
   private Map<String, String> globalTags;
   private List<Map<String, String>> tagsList;
   private List<Long> keys;
-  private Object[] values; // 按列组织，每个元数是一列
+  private transient List<Long> csvRecordNumbers;
+  private Object[] values; // One vector per row or column, as specified by rawDataType.
   private List<DataType> types;
   private List<Bitmap> bitmaps;
 
@@ -88,7 +93,7 @@ public class InsertStatement extends DataStatement {
 
   public void setPath(String path, Map<String, String> tags) {
     this.paths.add(prefixPath + SQLConstant.DOT + path);
-    this.tagsList.add(tags);
+    this.tagsList.add(tags == null ? null : new HashMap<>(tags));
   }
 
   public Map<String, String> getGlobalTags() {
@@ -117,6 +122,16 @@ public class InsertStatement extends DataStatement {
 
   public void setKeys(List<Long> keys) {
     this.keys = keys;
+  }
+
+  public void setCsvRecordNumbers(List<Long> csvRecordNumbers) {
+    this.csvRecordNumbers = csvRecordNumbers;
+  }
+
+  public String describeKey(int row) {
+    return "key "
+        + keys.get(row)
+        + (csvRecordNumbers == null ? "" : " at CSV line: " + csvRecordNumbers.get(row));
   }
 
   public Object[] getValues() {
@@ -151,61 +166,154 @@ public class InsertStatement extends DataStatement {
     return keys.get(keys.size() - 1);
   }
 
-  public void sortData() {
-    Integer[] index = new Integer[keys.size()];
-    for (int i = 0; i < keys.size(); i++) {
-      index[i] = i;
-    }
-    Arrays.sort(index, Comparator.comparingLong(keys::get));
-    Collections.sort(keys);
-    for (int i = 0; i < values.length; i++) {
-      Object[] tmpValues = new Object[index.length];
-      for (int j = 0; j < index.length; j++) {
-        tmpValues[j] = ((Object[]) values[i])[index[j]];
-      }
-      values[i] = tmpValues;
-    }
+  public static boolean isWritableKey(long key) {
+    return key >= KEY_MIN_VAL && key < KEY_MAX_VAL;
+  }
 
-    index = new Integer[paths.size()];
-    for (int i = 0; i < paths.size(); i++) {
-      index[i] = i;
+  public static long offsetKey(long key, long offset) throws StatementExecutionException {
+    if (!isWritableKey(key)) {
+      throw new StatementExecutionException("Missing or reserved insert key: " + key);
     }
-    Arrays.sort(index, Comparator.comparing(paths::get));
-    Collections.sort(paths);
-    Object[] sortedValuesList = new Object[values.length];
-    List<DataType> sortedDataTypeList = new ArrayList<>();
-    List<Map<String, String>> sortedTagsList = new ArrayList<>();
-    for (int i = 0; i < values.length; i++) {
-      sortedValuesList[i] = values[index[i]];
-      sortedDataTypeList.add(types.get(index[i]));
-      if (!hasGlobalTags()) {
-        sortedTagsList.add(tagsList.get(index[i]));
-      }
+    long result;
+    try {
+      result = Math.addExact(key, offset);
+    } catch (ArithmeticException e) {
+      throw new StatementExecutionException("Insert key offset overflow: " + key + " + " + offset);
     }
+    if (!isWritableKey(result)) {
+      throw new StatementExecutionException("Insert key outside the writable range: " + result);
+    }
+    return result;
+  }
 
-    for (int i = 0; i < sortedValuesList.length; i++) {
-      Object[] values = (Object[]) sortedValuesList[i];
-      Bitmap bitmap = new Bitmap(keys.size());
-      for (int j = 0; j < keys.size(); j++) {
-        if (values[j] != null) {
-          bitmap.mark(j);
+  private static <T extends Comparable<T>> Integer[] orderOf(List<T> source) {
+    Integer[] order = new Integer[source.size()];
+    Arrays.setAll(order, i -> i);
+    Arrays.sort(order, Comparator.comparing(source::get));
+    return order;
+  }
+
+  private static <T> List<T> reorder(List<T> source, Integer[] order) {
+    List<T> result = new ArrayList<>(order.length);
+    for (int i : order) {
+      result.add(source.get(i));
+    }
+    return result;
+  }
+
+  private static <T extends Comparable<T>> boolean sorted(List<T> items) {
+    for (int i = 1; i < items.size(); i++) {
+      if (items.get(i - 1).compareTo(items.get(i)) > 0) return false;
+    }
+    return true;
+  }
+
+  /** RPC values are already compacted. Permute bitmap positions, not packed value indices. */
+  public void normalizeRpcOrder() {
+    boolean orderedColumns = sorted(paths);
+    boolean orderedRows = sorted(keys);
+    if (orderedColumns && orderedRows) return;
+    Integer[] columns = orderedColumns ? null : orderOf(paths);
+    Integer[] rows = orderedRows ? null : orderOf(keys);
+    if (columns != null) {
+      paths = reorder(paths, columns);
+      types = reorder(types, columns);
+      if (tagsList != null && !tagsList.isEmpty()) tagsList = reorder(tagsList, columns);
+    }
+    if (rows != null) keys = reorder(keys, rows);
+    boolean rowData = rawDataType == RawDataType.Row || rawDataType == RawDataType.NonAlignedRow;
+    Integer[] vectors = rowData ? rows : columns;
+    Integer[] positions = rowData ? columns : rows;
+    Object[] reordered = new Object[values.length];
+    List<Bitmap> masks = new ArrayList<>(values.length);
+    for (int i = 0; i < values.length; i++) {
+      int original = vectors == null ? i : vectors[i];
+      Bitmap mask = bitmaps.get(original);
+      Object[] packed = (Object[]) values[original];
+      if (positions == null) {
+        reordered[i] = packed;
+        masks.add(mask);
+        continue;
+      }
+      Object[] dense = new Object[positions.length];
+      int n = 0;
+      for (int j = 0; j < dense.length; j++) {
+        if (mask.get(j)) dense[j] = packed[n++];
+      }
+      Bitmap target = new Bitmap(positions.length);
+      n = 0;
+      for (int j = 0; j < positions.length; j++) {
+        if (mask.get(positions[j])) {
+          target.mark(j);
+          packed[n++] = dense[positions[j]];
         }
       }
+      reordered[i] = packed;
+      masks.add(target);
+    }
+    values = reordered;
+    bitmaps = masks;
+  }
+
+  /** Sort target metadata once, retaining the original field positions for every CSV batch. */
+  public Integer[] sortColumns() {
+    Integer[] columns = orderOf(paths);
+    paths = reorder(paths, columns);
+    tagsList = reorder(tagsList, columns);
+    return columns;
+  }
+
+  /** Literal VALUES arrive as dense columns. */
+  public void sortData() {
+    Integer[] columns = sortColumns();
+    Integer[] rows = orderOf(keys);
+    keys = reorder(keys, rows);
+    types = reorder(types, columns);
+    pack(columns, rows);
+  }
+
+  /** Query and CSV inputs are dense rows in declaration order, before any NULLs are removed. */
+  public void sortRows(Integer[] columns, boolean rejectDuplicateKeys)
+      throws StatementExecutionException {
+    Integer[] rows = orderOf(keys);
+    keys = reorder(keys, rows);
+    if (csvRecordNumbers != null) {
+      csvRecordNumbers = reorder(csvRecordNumbers, rows);
+    }
+    if (rejectDuplicateKeys) {
+      for (int i = 1; i < keys.size(); i++) {
+        if (keys.get(i).equals(keys.get(i - 1))) {
+          throw new StatementExecutionException("Duplicate insert key: " + keys.get(i));
+        }
+      }
+    }
+    types = reorder(types, columns);
+    pack(rows, columns);
+  }
+
+  // DataView uses bitmap positions for logical indices but indexes only non-null values.
+  private void pack(Integer[] vectors, Integer[] positions) {
+    Object[][] packed = new Object[vectors.length][];
+    bitmaps = new ArrayList<>(vectors.length);
+    for (int i = 0; i < vectors.length; i++) {
+      Object[] source = (Object[]) values[vectors[i]];
+      Object[] target = new Object[positions.length];
+      Bitmap bitmap = new Bitmap(positions.length);
+      int count = 0;
+      for (int j = 0; j < positions.length; j++) {
+        Object value = source[positions[j]];
+        if (value != null) {
+          bitmap.mark(j);
+          target[count++] = value;
+        }
+      }
+      packed[i] = count == target.length ? target : Arrays.copyOf(target, count);
       bitmaps.add(bitmap);
     }
-
-    values = sortedValuesList;
-    types = sortedDataTypeList;
-    tagsList = sortedTagsList;
+    values = packed;
   }
 
   public RawData getRawData() {
-    List<Map<String, String>> tagsList = this.tagsList;
-    if (globalTags != null) {
-      for (int i = 0; i < paths.size(); i++) {
-        tagsList.add(globalTags);
-      }
-    }
     return new RawData(paths, tagsList, keys, values, types, bitmaps, rawDataType);
   }
 }

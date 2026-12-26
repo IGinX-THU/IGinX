@@ -21,6 +21,7 @@ package cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.manager.dummy;
 
 import cn.edu.tsinghua.iginx.filesystem.format.parquet.IParquetWriter;
 import cn.edu.tsinghua.iginx.filesystem.format.parquet.IRecord;
+import cn.edu.tsinghua.iginx.filesystem.format.parquet.ParquetLayout;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.Constants;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.io.IOException;
@@ -93,10 +94,9 @@ public class Storer {
 
   public static MessageType getMessageTypeStartWithKey(String name, List<Field> header) {
     List<Type> fields = new ArrayList<>();
-    fields.add(getParquetType(KEY_FIELD_NAME, DataType.LONG, Type.Repetition.REQUIRED));
     for (Field field : header) {
       fields.add(getParquetType(field.getName(), field.getType(), Type.Repetition.OPTIONAL));
     }
-    return new MessageType(name, fields);
+    return ParquetLayout.schema(name, true, fields);
   }
 }

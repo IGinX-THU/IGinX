@@ -19,6 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.metadata.cache;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
 import static cn.edu.tsinghua.iginx.metadata.utils.IdUtils.generateDummyStorageUnitId;
 
 import cn.edu.tsinghua.iginx.conf.Config;
@@ -56,9 +57,10 @@ public class DefaultMetaCache implements IMetaCache {
 
   private final int fragmentCacheMaxSize;
 
-  private final boolean enableFragmentCacheControl = config.isEnableMetaCacheControl();
+  private final boolean enableFragmentCacheControl;
 
-  private long minKey = 0L;
+  // Exclusive upper bound of evicted history, not the smallest start of a resident fragment.
+  private volatile long minKey = KEY_MIN_VAL;
 
   private final ReadWriteLock fragmentLock;
 
@@ -100,14 +102,15 @@ public class DefaultMetaCache implements IMetaCache {
   private final Map<String, TransformJobMeta> jobMetaMap;
 
   private DefaultMetaCache() {
-    if (enableFragmentCacheControl) {
-      long sizeOfFragment = FragmentMeta.sizeOf();
-      fragmentCacheMaxSize =
-          (int) ((long) (config.getFragmentCacheThreshold() * 1024) / sizeOfFragment);
-      fragmentCacheSize = 0;
-    } else {
-      fragmentCacheMaxSize = -1;
-    }
+    this(
+        config.isEnableMetaCacheControl()
+            ? (int) ((long) (config.getFragmentCacheThreshold() * 1024) / FragmentMeta.sizeOf())
+            : -1);
+  }
+
+  DefaultMetaCache(int fragmentCacheMaxSize) {
+    this.fragmentCacheMaxSize = fragmentCacheMaxSize;
+    this.enableFragmentCacheControl = fragmentCacheMaxSize >= 0;
 
     // 分片相关
     sortedFragmentMetaLists = new ArrayList<>();
@@ -236,51 +239,63 @@ public class DefaultMetaCache implements IMetaCache {
     } finally {
       storageUnitLock.readLock().unlock();
     }
-    // 元数据存储不保证按起始键的数值排序，而按键查找与“最后一个是最新分片”都要求有序
-    fragmentListMap
-        .values()
-        .forEach(e -> e.sort(Comparator.comparingLong(f -> f.getKeyInterval().getStartKey())));
     fragmentLock.writeLock().lock();
     try {
-      sortedFragmentMetaLists.addAll(
-          fragmentListMap.entrySet().stream()
-              .sorted(Map.Entry.comparingByKey())
-              .map(e -> new Pair<>(e.getKey(), e.getValue()))
-              .collect(Collectors.toList()));
-      fragmentListMap.forEach(fragmentMetaListMap::put);
-      if (enableFragmentCacheControl) {
-        // 统计分片总数
-        fragmentCacheSize = sortedFragmentMetaLists.stream().mapToInt(e -> e.v.size()).sum();
-        while (fragmentCacheSize > fragmentCacheMaxSize) {
-          kickOffHistoryFragment();
-        }
-      }
+      sortedFragmentMetaLists.clear();
+      fragmentMetaListMap.clear();
+      minKey = KEY_MIN_VAL;
+      fragmentCacheSize = 0;
+      // 元数据存储不保证按起始键的数值排序，缓存淘汰也不能修改加载快照。
+      fragmentListMap.entrySet().stream()
+          .filter(e -> !e.getValue().isEmpty())
+          .sorted(Map.Entry.comparingByKey())
+          .forEach(
+              e -> {
+                List<FragmentMeta> list = new ArrayList<>(e.getValue());
+                list.sort(Comparator.comparingLong(f -> f.getKeyInterval().getStartKey()));
+                sortedFragmentMetaLists.add(new Pair<>(e.getKey(), list));
+                fragmentMetaListMap.put(e.getKey(), list);
+                fragmentCacheSize += list.size();
+              });
+      evictHistory();
     } finally {
       fragmentLock.writeLock().unlock();
     }
   }
 
-  private void kickOffHistoryFragment() {
-    long nextMinKey = 0L;
-    for (List<FragmentMeta> fragmentList : fragmentMetaListMap.values()) {
-      FragmentMeta fragment = fragmentList.get(0);
-      if (fragment.getKeyInterval().getStartKey() == minKey) {
-        fragmentList.remove(0);
-        nextMinKey = fragment.getKeyInterval().getEndKey();
-        fragmentCacheSize--;
+  private void evictHistory() {
+    while (enableFragmentCacheControl && fragmentCacheSize > fragmentCacheMaxSize) {
+      OptionalLong next =
+          sortedFragmentMetaLists.stream()
+              .mapToLong(e -> e.v.get(0).getKeyInterval().getEndKey())
+              .filter(end -> end != Long.MAX_VALUE)
+              .min();
+      if (!next.isPresent()) {
+        return; // Active fragments must stay resident, even if they alone exceed the limit.
+      }
+      minKey = Math.max(minKey, next.getAsLong());
+      Iterator<Pair<ColumnsInterval, List<FragmentMeta>>> iter = sortedFragmentMetaLists.iterator();
+      while (iter.hasNext()) {
+        Pair<ColumnsInterval, List<FragmentMeta>> entry = iter.next();
+        while (!entry.v.isEmpty() && entry.v.get(0).getKeyInterval().getEndKey() <= minKey) {
+          entry.v.remove(0);
+          fragmentCacheSize--;
+        }
+        if (entry.v.isEmpty()) {
+          fragmentMetaListMap.remove(entry.k);
+          iter.remove();
+        }
       }
     }
-    if (nextMinKey == 0L || nextMinKey == Long.MAX_VALUE) {
-      LOGGER.error("unexpected next min key {}!", nextMinKey);
-      System.exit(-1);
-    }
-    minKey = nextMinKey;
   }
 
   @Override
   public void addFragment(FragmentMeta fragmentMeta) {
     fragmentLock.writeLock().lock();
     try {
+      if (enableFragmentCacheControl && fragmentMeta.getKeyInterval().getEndKey() <= minKey) {
+        return; // Delayed watch event for an already evicted fragment.
+      }
       // 更新 fragmentMetaListMap
       List<FragmentMeta> fragmentMetaList =
           fragmentMetaListMap.computeIfAbsent(
@@ -297,15 +312,8 @@ public class DefaultMetaCache implements IMetaCache {
         index--;
       }
       fragmentMetaList.add(index, fragmentMeta);
-      if (enableFragmentCacheControl) {
-        if (fragmentMeta.getKeyInterval().getStartKey() < minKey) {
-          minKey = fragmentMeta.getKeyInterval().getStartKey();
-        }
-        fragmentCacheSize++;
-        while (fragmentCacheSize > fragmentCacheMaxSize) {
-          kickOffHistoryFragment();
-        }
-      }
+      fragmentCacheSize++;
+      evictHistory();
     } finally {
       fragmentLock.writeLock().unlock();
     }
@@ -346,9 +354,13 @@ public class DefaultMetaCache implements IMetaCache {
           fragmentMetaListMap.get(fragmentMeta.getColumnsInterval());
       // 按起始键定位：断线补发时，更新可能晚于后一个分片的创建，最后一个不一定是要更新的分片
       long startKey = fragmentMeta.getKeyInterval().getStartKey();
+      if (fragmentMetaList == null) {
+        return;
+      }
       for (int i = fragmentMetaList.size() - 1; i >= 0; i--) {
         if (fragmentMetaList.get(i).getKeyInterval().getStartKey() == startKey) {
           fragmentMetaList.set(i, fragmentMeta);
+          evictHistory();
           return;
         }
       }
@@ -387,18 +399,13 @@ public class DefaultMetaCache implements IMetaCache {
     try {
       // 更新 fragmentMetaListMap
       List<FragmentMeta> fragmentMetaList = fragmentMetaListMap.get(columnsInterval);
-      fragmentMetaList.remove(fragmentMeta);
+      if (fragmentMetaList == null || !fragmentMetaList.remove(fragmentMeta)) {
+        return;
+      }
+      fragmentCacheSize--;
       if (fragmentMetaList.size() == 0) {
         fragmentMetaListMap.remove(columnsInterval);
-      }
-      for (int index = 0; index < sortedFragmentMetaLists.size(); index++) {
-        if (sortedFragmentMetaLists.get(index).getK().equals(columnsInterval)) {
-          sortedFragmentMetaLists.get(index).getV().remove(fragmentMeta);
-          if (sortedFragmentMetaLists.get(index).getV().isEmpty()) {
-            sortedFragmentMetaLists.remove(index);
-          }
-          break;
-        }
+        sortedFragmentMetaLists.removeIf(e -> e.k.equals(columnsInterval));
       }
     } finally {
       fragmentLock.writeLock().unlock();
@@ -412,7 +419,7 @@ public class DefaultMetaCache implements IMetaCache {
     fragmentLock.readLock().lock();
     try {
       searchFragmentSeriesList(sortedFragmentMetaLists, columnsInterval)
-          .forEach(e -> resultMap.put(e.k, e.v));
+          .forEach(e -> resultMap.put(e.k, new ArrayList<>(e.v)));
     } finally {
       fragmentLock.readLock().unlock();
     }
@@ -609,7 +616,12 @@ public class DefaultMetaCache implements IMetaCache {
 
   @Override
   public boolean hasFragment() {
-    return !sortedFragmentMetaLists.isEmpty() || (enableFragmentCacheControl && minKey != 0L);
+    fragmentLock.readLock().lock();
+    try {
+      return !sortedFragmentMetaLists.isEmpty() || minKey > KEY_MIN_VAL;
+    } finally {
+      fragmentLock.readLock().unlock();
+    }
   }
 
   @Override

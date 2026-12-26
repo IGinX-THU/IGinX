@@ -210,6 +210,7 @@ public class FunctionUtils {
     List<Integer> indices = new ArrayList<>();
     for (int i = 0; i < fields.size(); i++) {
       Field field = fields.get(i);
+      if (table.getHeader().isJoinKey(field)) continue;
       Pattern pattern = field.getTags().isEmpty() ? patternNormal : patternTagKV;
       if (pattern.matcher(field.getFullName()).matches()) {
         String name = function.getIdentifier() + "(";

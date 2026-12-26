@@ -24,7 +24,6 @@ import static cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUti
 import static cn.edu.tsinghua.iginx.sql.SQLConstant.DOT;
 import static cn.edu.tsinghua.iginx.thrift.DataType.BOOLEAN;
 
-import cn.edu.tsinghua.iginx.constant.GlobalConstant;
 import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
@@ -51,6 +50,29 @@ import java.util.Objects;
 import java.util.Set;
 
 public class HeaderUtils {
+
+  public static boolean checkFragmentOverlap(Header left, Header right) throws PhysicalException {
+    boolean overlap = false;
+    for (Field field : left.getFields()) {
+      Field other = right.getFieldByName(field.getFullName());
+      if (other == null) {
+        continue;
+      }
+      if (field.getRole() == other.getRole()
+          && field.getType() != other.getType()
+          && right.indexOf(field) < 0) {
+        throw new PhysicalException(
+            "path "
+                + field.getFullName()
+                + " has two different types: "
+                + field.getType()
+                + ", "
+                + other.getType());
+      }
+      overlap = true;
+    }
+    return overlap;
+  }
 
   public static Header constructNewHead(Header header, String markColumn) {
     List<Field> fields = new ArrayList<>(header.getFields());
@@ -80,11 +102,11 @@ public class HeaderUtils {
       Header headerA, Header headerB, String prefixA, String prefixB) {
     List<Field> fields = new ArrayList<>();
     if (headerA.hasKey() && prefixA != null) {
-      fields.add(new Field(prefixA + "." + GlobalConstant.KEY_NAME, DataType.LONG));
+      fields.add(Field.sourceKey(prefixA));
     }
     fields.addAll(headerA.getFields());
     if (headerB.hasKey() && prefixB != null) {
-      fields.add(new Field(prefixB + "." + GlobalConstant.KEY_NAME, DataType.LONG));
+      fields.add(Field.sourceKey(prefixB));
     }
     fields.addAll(headerB.getFields());
     return new Header(fields);
@@ -94,11 +116,11 @@ public class HeaderUtils {
       Header headerA, Header headerB, String prefixA, String prefixB, List<String> extraJoinPaths) {
     List<Field> fields = new ArrayList<>();
     if (headerA.hasKey()) {
-      fields.add(new Field(prefixA + "." + GlobalConstant.KEY_NAME, DataType.LONG));
+      fields.add(Field.sourceKey(prefixA));
     }
     fields.addAll(headerA.getFields());
     if (headerB.hasKey()) {
-      fields.add(new Field(prefixB + "." + GlobalConstant.KEY_NAME, DataType.LONG));
+      fields.add(Field.sourceKey(prefixB));
     }
     headerB
         .getFields()
@@ -121,7 +143,7 @@ public class HeaderUtils {
       List<String> extraJoinPaths) {
     List<Field> fields = new ArrayList<>();
     if (headerA.hasKey() && prefixA != null) {
-      fields.add(new Field(prefixA + DOT + GlobalConstant.KEY_NAME, DataType.LONG));
+      fields.add(Field.sourceKey(prefixA));
     }
 
     if (cutRight) {
@@ -146,7 +168,7 @@ public class HeaderUtils {
     }
 
     if (headerB.hasKey() && prefixB != null) {
-      fields.add(new Field(prefixB + DOT + GlobalConstant.KEY_NAME, DataType.LONG));
+      fields.add(Field.sourceKey(prefixB));
     }
 
     if (cutRight) {
@@ -186,12 +208,12 @@ public class HeaderUtils {
 
     List<Field> fields = new ArrayList<>();
     if (headerA.hasKey()) {
-      fields.add(new Field(prefixA + "." + GlobalConstant.KEY_NAME, DataType.LONG));
+      fields.add(Field.sourceKey(prefixA));
     }
     if (cutRight) {
       fields.addAll(fieldsA);
       if (headerB.hasKey()) {
-        fields.add(new Field(prefixB + "." + GlobalConstant.KEY_NAME, DataType.LONG));
+        fields.add(Field.sourceKey(prefixB));
       }
       int i = 0;
       flag:
@@ -217,7 +239,7 @@ public class HeaderUtils {
         fields.add(fieldA);
       }
       if (headerB.hasKey()) {
-        fields.add(new Field(prefixB + "." + GlobalConstant.KEY_NAME, DataType.LONG));
+        fields.add(Field.sourceKey(prefixB));
       }
       fields.addAll(fieldsB);
     }

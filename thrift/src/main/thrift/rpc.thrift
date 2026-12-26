@@ -29,6 +29,13 @@ enum DataType {
     BINARY,
 }
 
+// In display order. Only ROW_KEY is stored separately in ExecuteSqlResp.
+enum ColumnRole {
+    ROW_KEY,
+    SOURCE_KEY,
+    VALUE,
+}
+
 enum StorageEngineType {
     unknown,
     iotdb12,
@@ -175,11 +182,13 @@ struct UDFClassPair {
 struct OpenSessionReq {
     1: optional string username
     2: optional string password
+    3: optional bool supportsOrderedProjection
 }
 
 struct OpenSessionResp {
     1: required Status status
     2: optional i64 sessionId
+    3: optional bool supportsOrderedProjection
 }
 
 struct CloseSessionReq {
@@ -407,6 +416,9 @@ struct ExecuteSqlResp {
     31: optional list<string> usernames
     32: optional list<UserType> userTypes
     33: optional list<set<AuthType>> auths
+    34: optional bool hasRowKey
+    35: optional list<ColumnRole> columnRoles
+    36: optional bool retainAllNullRows
 }
 
 struct UpdateUserReq {
@@ -497,6 +509,9 @@ struct ExecuteStatementResp {
     8: optional string warningMsg;
     9: optional string exportStreamDir
     10: optional ExportCSV exportCSV
+    11: optional bool hasRowKey
+    12: optional list<ColumnRole> columnRoles
+    13: optional bool retainAllNullRows
 }
 
 struct ExportCSV {

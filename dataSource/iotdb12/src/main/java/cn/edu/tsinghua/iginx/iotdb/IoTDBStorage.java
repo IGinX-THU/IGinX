@@ -313,16 +313,27 @@ public class IoTDBStorage implements IStorage {
     }
   }
 
+  static final class ScanFilters {
+    final Filter pushDown;
+    final Filter rowFilter;
+
+    ScanFilters(KeyInterval interval, Filter predicate) {
+      List<Filter> terms = new ArrayList<>(3);
+      terms.add(new KeyFilter(Op.GE, interval.getStartKey()));
+      terms.add(new KeyFilter(Op.L, interval.getEndKey()));
+      if (predicate != null) {
+        terms.add(predicate.copy());
+      }
+      rowFilter = new AndFilter(terms);
+      // IoTDB 0.12 pays for time predicates even when they cannot prune any valid key.
+      // Keep both bounds on readback to reject reserved timestamps in historical data.
+      pushDown = interval.equals(KeyInterval.getDefaultKeyInterval()) ? predicate : rowFilter;
+    }
+  }
+
   @Override
   public TaskExecuteResult executeProject(Project project, DataArea dataArea) {
-    String storageUnit = dataArea.getStorageUnit();
-    KeyInterval keyInterval = dataArea.getKeyInterval();
-    Filter filter =
-        new AndFilter(
-            Arrays.asList(
-                new KeyFilter(Op.GE, keyInterval.getStartKey()),
-                new KeyFilter(Op.L, keyInterval.getEndKey())));
-    return executeProjectWithFilter(project, filter, storageUnit);
+    return executeProjectWithFilter(project, null, dataArea);
   }
 
   @Override
@@ -333,9 +344,7 @@ public class IoTDBStorage implements IStorage {
   @Override
   public TaskExecuteResult executeProjectWithSelect(
       Project project, Select select, DataArea dataArea) {
-    String storageUnit = dataArea.getStorageUnit();
-    Filter filter = select.getFilter();
-    return executeProjectWithFilter(project, filter, storageUnit);
+    return executeProjectWithFilter(project, select.getFilter(), dataArea);
   }
 
   private boolean isContainWildcard(List<String> paths) {
@@ -348,7 +357,9 @@ public class IoTDBStorage implements IStorage {
   }
 
   private TaskExecuteResult executeProjectWithFilter(
-      Project project, Filter filter, String storageUnit) {
+      Project project, Filter predicate, DataArea dataArea) {
+    String storageUnit = dataArea.getStorageUnit();
+    ScanFilters filters = new ScanFilters(dataArea.getKeyInterval(), predicate);
     try {
       StringBuilder builder = new StringBuilder();
       boolean containWildcard = isContainWildcard(project.getPatterns());
@@ -367,7 +378,7 @@ public class IoTDBStorage implements IStorage {
       String statement =
           String.format(QUERY_DATA, builder.deleteCharAt(builder.length() - 1), storageUnit);
 
-      String filterStr = getFilterString(filter, storageUnit);
+      String filterStr = getFilterString(filters.pushDown, storageUnit);
       if (!filterStr.isEmpty()) {
         statement += String.format(QUERY_WHERE, filterStr);
       }
@@ -376,8 +387,19 @@ public class IoTDBStorage implements IStorage {
       RowStream rowStream =
           new ClearEmptyRowStreamWrapper(
               new IoTDBQueryRowStream(
-                  sessionPool.executeQueryStatement(statement), true, project, filter));
-      return new TaskExecuteResult(rowStream);
+                  sessionPool.executeQueryStatement(statement), true, project, filters.rowFilter));
+      // Empty historical fragments must not hold a session until all JOIN inputs are open.
+      // The wrapper caches the first visible row, so nonempty inputs remain streaming.
+      boolean handedOff = false;
+      try {
+        if (!rowStream.hasNext()) {
+          return new TaskExecuteResult(new EmptyRowStream(rowStream.getHeader()));
+        }
+        handedOff = true;
+        return new TaskExecuteResult(rowStream);
+      } finally {
+        if (!handedOff) rowStream.close();
+      }
     } catch (IoTDBConnectionException | StatementExecutionException | PhysicalException e) {
       return new TaskExecuteResult(
           new IoTDBTaskExecuteFailureException("execute project task in iotdb12 failure", e));
@@ -386,19 +408,13 @@ public class IoTDBStorage implements IStorage {
 
   @Override
   public TaskExecuteResult executeProjectDummy(Project project, DataArea dataArea) {
-    KeyInterval keyInterval = dataArea.getKeyInterval();
-    Filter filter =
-        new AndFilter(
-            Arrays.asList(
-                new KeyFilter(Op.GE, keyInterval.getStartKey()),
-                new KeyFilter(Op.L, keyInterval.getEndKey())));
-    return executeProjectDummyWithFilter(project, filter);
+    return executeProjectDummyWithFilter(project, null, dataArea);
   }
 
   @Override
   public TaskExecuteResult executeProjectDummyWithSelect(
       Project project, Select select, DataArea dataArea) {
-    return executeProjectDummyWithFilter(project, select.getFilter());
+    return executeProjectDummyWithFilter(project, select.getFilter(), dataArea);
   }
 
   @Override
@@ -424,7 +440,9 @@ public class IoTDBStorage implements IStorage {
     return null;
   }
 
-  private TaskExecuteResult executeProjectDummyWithFilter(Project project, Filter filter) {
+  private TaskExecuteResult executeProjectDummyWithFilter(
+      Project project, Filter predicate, DataArea dataArea) {
+    ScanFilters filters = new ScanFilters(dataArea.getKeyInterval(), predicate);
     try {
       StringBuilder builder = new StringBuilder();
       boolean containWildcard = isContainWildcard(project.getPatterns());
@@ -446,7 +464,7 @@ public class IoTDBStorage implements IStorage {
       String statement =
           String.format(QUERY_HISTORY_DATA, builder.deleteCharAt(builder.length() - 1));
 
-      String filterStr = getFilterString(filter, "");
+      String filterStr = getFilterString(filters.pushDown, "");
       if (!filterStr.isEmpty()) {
         statement += String.format(QUERY_WHERE, filterStr);
       }
@@ -455,7 +473,7 @@ public class IoTDBStorage implements IStorage {
       RowStream rowStream =
           new ClearEmptyRowStreamWrapper(
               new IoTDBQueryRowStream(
-                  sessionPool.executeQueryStatement(statement), false, project, filter));
+                  sessionPool.executeQueryStatement(statement), false, project, filters.rowFilter));
       return new TaskExecuteResult(rowStream);
     } catch (IoTDBConnectionException | StatementExecutionException | PhysicalException e) {
       return new TaskExecuteResult(
@@ -811,7 +829,7 @@ public class IoTDBStorage implements IStorage {
   @Override
   public TaskExecuteResult executeDelete(Delete delete, DataArea dataArea) {
     String storageUnit = dataArea.getStorageUnit();
-    if (delete.getKeyRanges() == null || delete.getKeyRanges().size() == 0) { // 没有传任何 time range
+    if (delete.isDropColumns()) {
       List<String> paths = delete.getPatterns();
       if (paths.size() == 1 && paths.get(0).equals("*") && delete.getTagFilter() == null) {
         try {
@@ -941,6 +959,9 @@ public class IoTDBStorage implements IStorage {
   }
 
   private String getFilterString(Filter filter, String storageUnit) throws PhysicalException {
+    if (filter == null) {
+      return "";
+    }
     List<Column> columns = new ArrayList<>();
     Map<String, String> columns2Fragment = new HashMap<>();
     getColumns2StorageUnit(columns, columns2Fragment, new HashSet<>(), null);

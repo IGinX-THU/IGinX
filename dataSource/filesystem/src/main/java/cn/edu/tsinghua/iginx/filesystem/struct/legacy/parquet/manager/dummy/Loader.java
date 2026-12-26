@@ -57,16 +57,23 @@ public class Loader {
     try (IParquetReader reader = builder.build()) {
       MessageType schema = reader.getSchema();
 
-      Integer keyIndex = getFieldIndex(schema, Storer.KEY_FIELD_NAME);
+      int keyIndex = reader.getLayout().keyIndex(schema);
       Map<List<Integer>, Integer> indexMap = new HashMap<>();
       List<Integer> schameIndexList = new ArrayList<>();
       List<String> typeNameList = new ArrayList<>();
       for (int i = 0; i < schema.getFieldCount(); i++) {
-        if (keyIndex != null && keyIndex == i) {
+        if (keyIndex == i) {
           continue;
         }
         schameIndexList.add(i);
-        putIndexMap(schema.getType(i), typeNameList, schameIndexList, table, indexMap);
+        Type type = schema.getType(i);
+        putIndexMap(
+            type,
+            reader.getLayout().logicalName(type.getName()),
+            typeNameList,
+            schameIndexList,
+            table,
+            indexMap);
         schameIndexList.clear();
       }
       return table.getHeader();
@@ -83,16 +90,23 @@ public class Loader {
     try (IParquetReader reader = builder.build()) {
       MessageType schema = reader.getSchema();
 
-      Integer keyIndex = getFieldIndex(schema, Storer.KEY_FIELD_NAME);
+      int keyIndex = reader.getLayout().keyIndex(schema);
       Map<List<Integer>, Integer> indexMap = new HashMap<>();
       List<Integer> schameIndexList = new ArrayList<>();
       List<String> typeNameList = new ArrayList<>();
       for (int i = 0; i < schema.getFieldCount(); i++) {
-        if (keyIndex != null && keyIndex == i) {
+        if (keyIndex == i) {
           continue;
         }
         schameIndexList.add(i);
-        putIndexMap(schema.getType(i), typeNameList, schameIndexList, table, indexMap);
+        Type type = schema.getType(i);
+        putIndexMap(
+            type,
+            reader.getLayout().logicalName(type.getName()),
+            typeNameList,
+            schameIndexList,
+            table,
+            indexMap);
         schameIndexList.clear();
       }
 
@@ -100,7 +114,7 @@ public class Loader {
       long cnt = 0;
       while ((record = reader.read()) != null) {
         Long key = null;
-        if (keyIndex != null) {
+        if (keyIndex >= 0) {
           for (Map.Entry<Integer, Object> entry : record) {
             Integer index = entry.getKey();
             Object value = entry.getValue();
@@ -109,7 +123,9 @@ public class Loader {
               break;
             }
           }
-          assert key != null;
+          if (key == null) {
+            throw new IOException("Missing Parquet row key");
+          }
         } else {
           key = cnt++;
         }
@@ -155,11 +171,12 @@ public class Loader {
 
   private static void putIndexMap(
       Type type,
+      String fieldName,
       List<String> typeNameList,
       List<Integer> indexList,
       Table table,
       Map<List<Integer>, Integer> indexMap) {
-    typeNameList.add(type.getName());
+    typeNameList.add(fieldName);
     if (type.isPrimitive()) {
       PrimitiveType primitiveType = type.asPrimitiveType();
       DataType iginxType = IParquetReader.toIginxType(primitiveType);
@@ -169,7 +186,8 @@ public class Loader {
       GroupType groupType = type.asGroupType();
       for (int i = 0; i < groupType.getFieldCount(); i++) {
         indexList.add(i);
-        putIndexMap(groupType.getType(i), typeNameList, indexList, table, indexMap);
+        Type child = groupType.getType(i);
+        putIndexMap(child, child.getName(), typeNameList, indexList, table, indexMap);
         indexList.remove(indexList.size() - 1);
       }
     }

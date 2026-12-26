@@ -25,8 +25,6 @@ import static cn.edu.tsinghua.iginx.transform.utils.Constants.UDF_FUNC;
 
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
-import cn.edu.tsinghua.iginx.constant.GlobalConstant;
-import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.function.manager.ThreadInterpreterManager;
 import cn.edu.tsinghua.iginx.transform.api.Writer;
 import cn.edu.tsinghua.iginx.transform.data.BatchData;
@@ -133,20 +131,13 @@ public class PemjaWorker {
     checkNotInterruptedOrTimedOut();
 
     List<List<Object>> data = new ArrayList<>();
-
-    List<Object> headerRow = new ArrayList<>();
-    Header header = batchData.getHeader();
-    if (header.hasKey()) {
-      headerRow.add(GlobalConstant.KEY_NAME);
-    }
-    header.getFields().forEach(field -> headerRow.add(field.getFullName()));
-    data.add(headerRow);
+    data.add(new ArrayList<>(batchData.getPythonColumnNames()));
 
     batchData
         .getRowList()
         .forEach(
             row -> {
-              if (row.getHeader().hasKey()) {
+              if (batchData.getHeader().hasKey()) {
                 List<Object> rowData = new ArrayList<>();
                 rowData.add(row.getKey());
                 rowData.addAll(Arrays.asList(row.getValues()));
@@ -161,7 +152,7 @@ public class PemjaWorker {
 
     PemjaReader reader = null;
     try {
-      reader = new PemjaReader(res, config.getBatchSize());
+      reader = new PemjaReader(res, config.getBatchSize(), batchData.hasPythonKey());
       while (reader.hasNextBatch()) {
         checkNotInterruptedOrTimedOut();
         BatchData nextBatchData = reader.loadNextBatch();

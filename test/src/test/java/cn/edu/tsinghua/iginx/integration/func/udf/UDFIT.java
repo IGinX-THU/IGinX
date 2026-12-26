@@ -318,7 +318,7 @@ public class UDFIT {
     String query =
         "SELECT * FROM (SELECT cos(s1) AS cos_s1 FROM test) AS t1, (SELECT cos(s2) AS cos_s2 FROM test) AS t2 LIMIT 10;";
     SessionExecuteSqlResult ret = tool.execute(query);
-    compareResult(4, ret.getPaths().size());
+    compareResult(2, ret.getPaths().size());
 
     List<Double> cosS1ExpectedValues =
         Arrays.asList(
@@ -346,13 +346,13 @@ public class UDFIT {
             0.7539022543433046);
 
     for (int i = 0; i < ret.getValues().size(); i++) {
-      compareResult(4, ret.getValues().get(i).size());
+      compareResult(2, ret.getValues().get(i).size());
       double expected = cosS1ExpectedValues.get(i);
       double actual = (double) ret.getValues().get(i).get(0);
       compareResult(expected, actual, delta);
 
       expected = cosS2ExpectedValues.get(i);
-      actual = (double) ret.getValues().get(i).get(2);
+      actual = (double) ret.getValues().get(i).get(1);
       compareResult(expected, actual, delta);
     }
   }

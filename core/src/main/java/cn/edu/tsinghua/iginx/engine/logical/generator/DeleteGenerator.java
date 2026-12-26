@@ -20,6 +20,7 @@
 package cn.edu.tsinghua.iginx.engine.logical.generator;
 
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
+import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.operator.CombineNonQuery;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Delete;
@@ -33,6 +34,7 @@ import cn.edu.tsinghua.iginx.metadata.IMetaManager;
 import cn.edu.tsinghua.iginx.metadata.entity.*;
 import cn.edu.tsinghua.iginx.policy.IPolicy;
 import cn.edu.tsinghua.iginx.policy.PolicyManager;
+import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.statement.DeleteStatement;
 import cn.edu.tsinghua.iginx.sql.statement.Statement;
 import cn.edu.tsinghua.iginx.utils.Pair;
@@ -40,10 +42,14 @@ import cn.edu.tsinghua.iginx.utils.SortUtils;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public class DeleteGenerator extends AbstractGenerator {
+  // Limit the complete routed plan, not the number of literals before normalization.
+  private static final int MAX_ROUTED_RANGES = 65_536;
+
   @SuppressWarnings("unused")
   private static final Logger LOGGER = LoggerFactory.getLogger(DeleteGenerator.class);
 
@@ -64,7 +70,7 @@ public class DeleteGenerator extends AbstractGenerator {
   @Override
   protected Operator generateRoot(Statement statement) {
     DeleteStatement deleteStatement = (DeleteStatement) statement;
-
+    deleteStatement.requireExecutable();
     policy.notify(deleteStatement);
 
     List<String> pathList =
@@ -97,41 +103,45 @@ public class DeleteGenerator extends AbstractGenerator {
 
     TagFilter tagFilter = deleteStatement.getTagFilter();
 
-    List<Delete> deleteList = new ArrayList<>();
-    fragments.forEach(
-        (k, v) ->
-            v.forEach(
-                fragmentMeta -> {
-                  KeyInterval keyInterval = fragmentMeta.getKeyInterval();
-                  if (deleteStatement.isDeleteAll()) {
-                    deleteList.add(
-                        new Delete(new FragmentSource(fragmentMeta), null, pathList, tagFilter));
-                  } else {
-                    List<KeyRange> overlapKeyRange =
-                        getOverlapTimeRange(keyInterval, deleteStatement.getKeyRanges());
-                    if (!overlapKeyRange.isEmpty()) {
-                      deleteList.add(
-                          new Delete(
-                              new FragmentSource(fragmentMeta),
-                              overlapKeyRange,
-                              pathList,
-                              tagFilter));
-                    }
-                  }
-                }));
-
+    WritePreflight preflight = new WritePreflight(metaManager::getStorageEngine);
     List<Source> sources = new ArrayList<>();
-    deleteList.forEach(operator -> sources.add(new OperatorSource(operator)));
+    int remainingRanges = MAX_ROUTED_RANGES;
+    for (List<FragmentMeta> group : fragments.values()) {
+      for (FragmentMeta fragment : group) {
+        List<String> targets =
+            pathList.stream()
+                .filter(fragment.getColumnsInterval()::isContain)
+                .collect(Collectors.toList());
+        if (targets.isEmpty()) continue;
+        List<KeyRange> ranges = deleteStatement.getKeyRanges();
+        if (!deleteStatement.isDeleteAll()) {
+          ranges = getOverlapTimeRange(fragment.getKeyInterval(), ranges);
+          if (ranges.isEmpty()) {
+            continue;
+          }
+          remainingRanges -= ranges.size();
+          if (remainingRanges < 0) {
+            throw new SQLParserException("DELETE exceeds the routed key range limit.");
+          }
+        }
+        preflight.delete(fragment, ranges, targets, tagFilter);
+        Delete delete =
+            new Delete(
+                new FragmentSource(fragment),
+                ranges,
+                targets,
+                tagFilter,
+                deleteStatement.getState());
+        sources.add(new OperatorSource(delete));
+      }
+    }
+    if (sources.isEmpty()) {
+      throw new SQLParserException(DeleteStatement.EMPTY_DELETE);
+    }
     return new CombineNonQuery(sources);
   }
 
   private List<KeyRange> getOverlapTimeRange(KeyInterval interval, List<KeyRange> keyRanges) {
-    List<KeyRange> res = new ArrayList<>();
-    for (KeyRange range : keyRanges) {
-      if (interval.getStartKey() > range.getEndKey() || interval.getEndKey() < range.getBeginKey())
-        continue;
-      res.add(range);
-    }
-    return res;
+    return DeleteKeyRanges.overlap(interval, keyRanges);
   }
 }

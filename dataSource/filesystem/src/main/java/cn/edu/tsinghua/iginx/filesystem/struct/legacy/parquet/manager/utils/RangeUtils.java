@@ -19,29 +19,16 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.manager.utils;
 
+import cn.edu.tsinghua.iginx.filesystem.common.Ranges;
 import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
-import com.google.common.collect.BoundType;
 import com.google.common.collect.Range;
 
 public class RangeUtils {
   public static KeyInterval toKeyInterval(Range<Long> span) {
-    if (span.isEmpty()) {
+    Range<Long> closed = Ranges.toClosedLongRange(span);
+    if (closed.isEmpty()) {
       return new KeyInterval(0, 0);
     }
-
-    long begin = 0, end = Long.MAX_VALUE;
-    if (span.hasLowerBound()) {
-      begin = span.lowerEndpoint();
-      if (span.lowerBoundType() == BoundType.OPEN) {
-        begin = Math.max(begin, begin + 1);
-      }
-    }
-    if (span.hasUpperBound()) {
-      end = span.upperEndpoint();
-      if (span.upperBoundType() == BoundType.CLOSED) {
-        end = Math.max(end, end + 1);
-      }
-    }
-    return new KeyInterval(begin, end);
+    return new KeyInterval(closed.lowerEndpoint(), closed.upperEndpoint() + 1);
   }
 }

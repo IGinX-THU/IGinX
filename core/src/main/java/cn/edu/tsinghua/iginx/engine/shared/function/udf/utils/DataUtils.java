@@ -36,8 +36,11 @@ public class DataUtils {
   private static final Logger LOGGER = LoggerFactory.getLogger(DataUtils.class);
 
   public static List<List<Object>> dataFromTable(Table table, List<String> paths) {
-    List<Object> colNames = new ArrayList<>(Collections.singletonList("key"));
-    List<Object> colTypes = new ArrayList<>(Collections.singletonList(DataType.LONG.toString()));
+    // Legacy UDFs slice data[...][1:] even for keyless inputs. Keep slot zero reserved,
+    // but do not pass the engine's missing-key sentinel as an actual key.
+    List<Object> colNames = new ArrayList<>(Collections.singletonList(PythonColumns.KEY));
+    String keyType = table.getHeader().hasKey() ? DataType.LONG.name() : PythonColumns.NO_KEY_TYPE;
+    List<Object> colTypes = new ArrayList<>(Collections.singletonList(keyType));
     List<Integer> indices = new ArrayList<>();
 
     for (String target : paths) {
@@ -47,7 +50,7 @@ public class DataUtils {
         for (int i = 0; i < table.getHeader().getFieldSize(); i++) {
           Field field = table.getHeader().getField(i);
           if (pattern.matcher(field.getName()).matches()) {
-            colNames.add(field.getName());
+            colNames.add(PythonColumns.encodeValue(field.getName()));
             colTypes.add(field.getType().toString());
             indices.add(i);
             found = true;
@@ -57,7 +60,7 @@ public class DataUtils {
         for (int i = 0; i < table.getHeader().getFieldSize(); i++) {
           Field field = table.getHeader().getField(i);
           if (target.equals(field.getName())) {
-            colNames.add(field.getName());
+            colNames.add(PythonColumns.encodeValue(field.getName()));
             colTypes.add(field.getType().toString());
             indices.add(i);
             found = true;
@@ -80,7 +83,7 @@ public class DataUtils {
     data.add(colTypes);
     for (Row row : table.getRows()) {
       List<Object> rowData = new ArrayList<>();
-      rowData.add(row.getKey());
+      rowData.add(table.getHeader().hasKey() ? row.getKey() : null);
       for (Integer idx : indices) {
         rowData.add(row.getValues()[idx]);
       }
@@ -90,50 +93,6 @@ public class DataUtils {
   }
 
   public static List<List<Object>> dataFromRow(Row row, List<String> paths) {
-    List<Object> colNames = new ArrayList<>(Collections.singletonList("key"));
-    List<Object> colTypes = new ArrayList<>(Collections.singletonList(DataType.LONG.toString()));
-    List<Object> rowData = new ArrayList<>(Collections.singletonList(row.getKey()));
-
-    for (String target : paths) {
-      boolean found = false;
-      if (StringUtils.isPattern(target)) {
-        Pattern pattern = Pattern.compile(StringUtils.reformatPath(target));
-        for (int i = 0; i < row.getHeader().getFieldSize(); i++) {
-          Field field = row.getHeader().getField(i);
-          if (pattern.matcher(field.getName()).matches()) {
-            colNames.add(field.getName());
-            colTypes.add(field.getType().toString());
-            rowData.add(row.getValues()[i]);
-            found = true;
-          }
-        }
-      } else {
-        for (int i = 0; i < row.getHeader().getFieldSize(); i++) {
-          Field field = row.getHeader().getField(i);
-          if (target.equals(field.getName())) {
-            colNames.add(field.getName());
-            colTypes.add(field.getType().toString());
-            rowData.add(row.getValues()[i]);
-            found = true;
-            break;
-          }
-        }
-      }
-      if (!found) {
-        LOGGER.error("Cannot find function data for path:{}", target);
-        return null;
-      }
-    }
-
-    if (colNames.size() == 1) {
-      return null;
-    }
-
-    List<List<Object>> data = new ArrayList<>();
-    data.add(colNames);
-    data.add(colTypes);
-    data.add(rowData);
-
-    return data;
+    return dataFromTable(new Table(row), paths);
   }
 }

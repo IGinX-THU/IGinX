@@ -103,6 +103,7 @@ public class Table {
     private final List<Map<Integer, Object>> valuesList;
     private String measurement;
     private long key;
+    private boolean keySet;
 
     private Map<Integer, Object> currentValues;
 
@@ -114,7 +115,6 @@ public class Table {
       this.keys = new ArrayList<>();
       this.valuesList = new ArrayList<>();
 
-      this.key = -1;
       this.currentValues = new HashMap<>();
     }
 
@@ -147,19 +147,21 @@ public class Table {
 
     public Table.Builder key(long key) {
       this.key = key;
+      this.keySet = true;
       return this;
     }
 
     public Table.Builder next() {
-      if (key == -1) {
+      if (!keySet) {
         throw new IllegalStateException("timestamp for current row hasn't set.");
       }
+      Arguments.checkRowKey(key);
       if (currentValues.isEmpty()) {
         throw new IllegalStateException("current row is empty.");
       }
       this.keys.add(key);
       this.valuesList.add(currentValues);
-      this.key = -1;
+      this.keySet = false;
       this.currentValues = new HashMap<>();
       return this;
     }
@@ -278,9 +280,8 @@ public class Table {
     }
 
     public Table build() {
-      if (key != -1 && !currentValues.isEmpty()) {
-        this.keys.add(key);
-        this.valuesList.add(currentValues);
+      if (keySet || !currentValues.isEmpty()) {
+        next();
       }
       List<String> measurements = new ArrayList<>(fieldIndexMap.keySet());
       List<Map<String, String>> tagsList = new ArrayList<>();
@@ -305,7 +306,7 @@ public class Table {
         }
         valuesList.add(values);
       }
-      return new Table(this.keys, measurements, tagsList, dataTypes, valuesList);
+      return new Table(new ArrayList<>(keys), measurements, tagsList, dataTypes, valuesList);
     }
   }
 }

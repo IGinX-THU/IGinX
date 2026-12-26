@@ -73,6 +73,36 @@ public class Session {
 
   private static final TimePrecision timeUnit = TimePrecision.NS;
 
+  private static long[] copyInsertKeys(long[] keys, TimePrecision precision) {
+    // Null preserves the server's configured unit; ContextBuilder checks it after conversion.
+    long scale = precision == null ? 1L : TimeUtils.getTimeInNs(1L, precision);
+    for (long key : keys) {
+      long ns = Math.multiplyExact(key, scale);
+      if (ns == Long.MIN_VALUE || ns == Long.MAX_VALUE) {
+        throw new IllegalArgumentException("Reserved row key: " + ns);
+      }
+    }
+    return Arrays.copyOf(keys, keys.length);
+  }
+
+  // Only sort the private key copy. SessionPool may retry with the original keys and columns.
+  private static Object[][] sortColumnValues(long[] keys, Object[] columns) {
+    Integer[] order = new Integer[keys.length];
+    for (int i = 0; i < keys.length; i++) {
+      order[i] = i;
+    }
+    Arrays.sort(order, Comparator.comparingLong(i -> keys[i]));
+    Arrays.sort(keys);
+    Object[][] sorted = new Object[columns.length][keys.length];
+    for (int i = 0; i < columns.length; i++) {
+      Object[] column = (Object[]) columns[i];
+      for (int j = 0; j < keys.length; j++) {
+        sorted[i][j] = column[order[j]];
+      }
+    }
+    return sorted;
+  }
+
   public Session(String host, int port) {
     this(host, port, USERNAME, PASSWORD);
   }
@@ -170,6 +200,7 @@ public class Session {
     OpenSessionReq req = new OpenSessionReq();
     req.setUsername(username);
     req.setPassword(password);
+    req.setSupportsOrderedProjection(true);
 
     return client.openSession(req);
   }
@@ -352,24 +383,11 @@ public class Session {
       return;
     }
 
-    long[] sortedKeys = Arrays.copyOf(keys, keys.length);
-    Integer[] index = new Integer[sortedKeys.length];
-    for (int i = 0; i < sortedKeys.length; i++) {
-      index[i] = i;
-    }
-    Arrays.sort(
-        index, Comparator.comparingLong(Arrays.asList(ArrayUtils.toObject(sortedKeys))::get));
-    Arrays.sort(sortedKeys);
-    for (int i = 0; i < valuesList.length; i++) {
-      Object[] values = new Object[index.length];
-      for (int j = 0; j < index.length; j++) {
-        values[j] = ((Object[]) valuesList[i])[index[j]];
-      }
-      valuesList[i] = values;
-    }
+    long[] sortedKeys = copyInsertKeys(keys, precision);
+    Object[][] columns = sortColumnValues(sortedKeys, valuesList);
 
     List<String> sortedPaths = new ArrayList<>(paths);
-    index = new Integer[sortedPaths.size()];
+    Integer[] index = new Integer[sortedPaths.size()];
     for (int i = 0; i < sortedPaths.size(); i++) {
       index[i] = i;
     }
@@ -379,7 +397,7 @@ public class Session {
     List<DataType> sortedDataTypeList = new ArrayList<>();
     List<Map<String, String>> sortedTagsList = new ArrayList<>();
     for (int i = 0; i < valuesList.length; i++) {
-      sortedValuesList[i] = valuesList[index[i]];
+      sortedValuesList[i] = columns[index[i]];
       sortedDataTypeList.add(dataTypeList.get(index[i]));
     }
     if (tagsList != null && !tagsList.isEmpty()) {
@@ -456,24 +474,11 @@ public class Session {
       return;
     }
 
-    long[] sortedKeys = Arrays.copyOf(keys, keys.length);
-    Integer[] index = new Integer[sortedKeys.length];
-    for (int i = 0; i < sortedKeys.length; i++) {
-      index[i] = i;
-    }
-    Arrays.sort(
-        index, Comparator.comparingLong(Arrays.asList(ArrayUtils.toObject(sortedKeys))::get));
-    Arrays.sort(sortedKeys);
-    for (int i = 0; i < valuesList.length; i++) {
-      Object[] values = new Object[index.length];
-      for (int j = 0; j < index.length; j++) {
-        values[j] = ((Object[]) valuesList[i])[index[j]];
-      }
-      valuesList[i] = values;
-    }
+    long[] sortedKeys = copyInsertKeys(keys, precision);
+    Object[][] columns = sortColumnValues(sortedKeys, valuesList);
 
     List<String> sortedPaths = new ArrayList<>(paths);
-    index = new Integer[sortedPaths.size()];
+    Integer[] index = new Integer[sortedPaths.size()];
     for (int i = 0; i < sortedPaths.size(); i++) {
       index[i] = i;
     }
@@ -483,7 +488,7 @@ public class Session {
     List<DataType> sortedDataTypeList = new ArrayList<>();
     List<Map<String, String>> sortedTagsList = new ArrayList<>();
     for (int i = 0; i < valuesList.length; i++) {
-      sortedValuesList[i] = valuesList[index[i]];
+      sortedValuesList[i] = columns[index[i]];
       sortedDataTypeList.add(dataTypeList.get(index[i]));
     }
     if (tagsList != null && !tagsList.isEmpty()) {
@@ -558,7 +563,7 @@ public class Session {
       return;
     }
 
-    long[] sortedKeys = Arrays.copyOf(keys, keys.length);
+    long[] sortedKeys = copyInsertKeys(keys, precision);
     Integer[] index = new Integer[sortedKeys.length];
     for (int i = 0; i < sortedKeys.length; i++) {
       index[i] = i;
@@ -668,7 +673,7 @@ public class Session {
       return;
     }
 
-    long[] sortedKeys = Arrays.copyOf(keys, keys.length);
+    long[] sortedKeys = copyInsertKeys(keys, precision);
     Integer[] index = new Integer[sortedKeys.length];
     for (int i = 0; i < sortedKeys.length; i++) {
       index[i] = i;
@@ -742,9 +747,20 @@ public class Session {
     deleteDataInColumns(paths, startKey, endKey);
   }
 
+  public void deleteDataInColumn(String path, long startKey, long endKey, TimePrecision precision)
+      throws SessionException {
+    deleteDataInColumns(Collections.singletonList(path), startKey, endKey, precision);
+  }
+
   public void deleteDataInColumns(List<String> paths, long startKey, long endKey)
       throws SessionException {
     deleteDataInColumns(paths, startKey, endKey, null, null);
+  }
+
+  public void deleteDataInColumns(
+      List<String> paths, long startKey, long endKey, TimePrecision precision)
+      throws SessionException {
+    deleteDataInColumns(paths, startKey, endKey, null, null, precision);
   }
 
   public void deleteDataInColumns(
@@ -754,8 +770,21 @@ public class Session {
       List<Map<String, List<String>>> tagsList,
       TagFilterType type)
       throws SessionException {
+    // Match raw-key inserts and queries. Explicit null still requests the server's unit.
+    deleteDataInColumns(paths, startKey, endKey, tagsList, type, timeUnit);
+  }
+
+  public void deleteDataInColumns(
+      List<String> paths,
+      long startKey,
+      long endKey,
+      List<Map<String, List<String>>> tagsList,
+      TagFilterType type,
+      TimePrecision precision)
+      throws SessionException {
     DeleteDataInColumnsReq req =
         new DeleteDataInColumnsReq(sessionId, mergeAndSortPaths(paths), startKey, endKey);
+    req.setTimePrecision(precision);
 
     if (tagsList != null && !tagsList.isEmpty()) {
       req.setTagsList(tagsList);
@@ -1029,6 +1058,9 @@ public class Session {
   }
 
   public QueryDataSet executeQuery(String statement, int fetchSize) throws SessionException {
+    if (fetchSize <= 0) {
+      throw new IllegalArgumentException("fetchSize must be positive");
+    }
     ExecuteStatementReq req = new ExecuteStatementReq(sessionId, statement);
     req.setFetchSize(fetchSize);
     Reference<ExecuteStatementResp> ref = new Reference<>();
@@ -1048,11 +1080,15 @@ public class Session {
         columns,
         dataTypes,
         fetchSize,
-        dataSetV2.valuesList,
-        dataSetV2.bitmapList,
+        dataSetV2 == null ? null : dataSetV2.valuesList,
+        dataSetV2 == null ? null : dataSetV2.bitmapList,
         warningMessage,
         dir,
-        exportCSV);
+        exportCSV,
+        ref.resp.getTagsList(),
+        ref.resp.getColumnRoles(),
+        ref.resp.isSetHasRowKey() ? ref.resp.isHasRowKey() : null,
+        ref.resp.isRetainAllNullRows());
   }
 
   Pair<QueryDataSetV2, Boolean> fetchResult(long queryId, int fetchSize) throws SessionException {

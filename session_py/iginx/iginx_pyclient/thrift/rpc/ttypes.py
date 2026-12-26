@@ -63,6 +63,24 @@ class DataType(object):
     }
 
 
+class ColumnRole(object):
+    ROW_KEY = 0
+    SOURCE_KEY = 1
+    VALUE = 2
+
+    _VALUES_TO_NAMES = {
+        0: "ROW_KEY",
+        1: "SOURCE_KEY",
+        2: "VALUE",
+    }
+
+    _NAMES_TO_VALUES = {
+        "ROW_KEY": 0,
+        "SOURCE_KEY": 1,
+        "VALUE": 2,
+    }
+
+
 class StorageEngineType(object):
     unknown = 0
     iotdb12 = 1
@@ -638,13 +656,15 @@ class OpenSessionReq(object):
     Attributes:
      - username
      - password
+     - supportsOrderedProjection
 
     """
 
 
-    def __init__(self, username=None, password=None,):
+    def __init__(self, username=None, password=None, supportsOrderedProjection=None,):
         self.username = username
         self.password = password
+        self.supportsOrderedProjection = supportsOrderedProjection
 
     def read(self, iprot):
         if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
@@ -665,6 +685,11 @@ class OpenSessionReq(object):
                     self.password = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
                 else:
                     iprot.skip(ftype)
+            elif fid == 3:
+                if ftype == TType.BOOL:
+                    self.supportsOrderedProjection = iprot.readBool()
+                else:
+                    iprot.skip(ftype)
             else:
                 iprot.skip(ftype)
             iprot.readFieldEnd()
@@ -682,6 +707,10 @@ class OpenSessionReq(object):
         if self.password is not None:
             oprot.writeFieldBegin('password', TType.STRING, 2)
             oprot.writeString(self.password.encode('utf-8') if sys.version_info[0] == 2 else self.password)
+            oprot.writeFieldEnd()
+        if self.supportsOrderedProjection is not None:
+            oprot.writeFieldBegin('supportsOrderedProjection', TType.BOOL, 3)
+            oprot.writeBool(self.supportsOrderedProjection)
             oprot.writeFieldEnd()
         oprot.writeFieldStop()
         oprot.writeStructEnd()
@@ -706,13 +735,15 @@ class OpenSessionResp(object):
     Attributes:
      - status
      - sessionId
+     - supportsOrderedProjection
 
     """
 
 
-    def __init__(self, status=None, sessionId=None,):
+    def __init__(self, status=None, sessionId=None, supportsOrderedProjection=None,):
         self.status = status
         self.sessionId = sessionId
+        self.supportsOrderedProjection = supportsOrderedProjection
 
     def read(self, iprot):
         if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
@@ -734,6 +765,11 @@ class OpenSessionResp(object):
                     self.sessionId = iprot.readI64()
                 else:
                     iprot.skip(ftype)
+            elif fid == 3:
+                if ftype == TType.BOOL:
+                    self.supportsOrderedProjection = iprot.readBool()
+                else:
+                    iprot.skip(ftype)
             else:
                 iprot.skip(ftype)
             iprot.readFieldEnd()
@@ -751,6 +787,10 @@ class OpenSessionResp(object):
         if self.sessionId is not None:
             oprot.writeFieldBegin('sessionId', TType.I64, 2)
             oprot.writeI64(self.sessionId)
+            oprot.writeFieldEnd()
+        if self.supportsOrderedProjection is not None:
+            oprot.writeFieldBegin('supportsOrderedProjection', TType.BOOL, 3)
+            oprot.writeBool(self.supportsOrderedProjection)
             oprot.writeFieldEnd()
         oprot.writeFieldStop()
         oprot.writeStructEnd()
@@ -3980,11 +4020,14 @@ class ExecuteSqlResp(object):
      - usernames
      - userTypes
      - auths
+     - hasRowKey
+     - columnRoles
+     - retainAllNullRows
 
     """
 
 
-    def __init__(self, status=None, type=None, paths=None, tagsList=None, dataTypeList=None, queryDataSet=None, keys=None, valuesList=None, replicaNum=None, pointsNum=None, aggregateType=None, parseErrorMsg=None, limit=None, offset=None, orderByPath=None, ascending=None, iginxInfos=None, storageEngineInfos=None, metaStorageInfos=None, localMetaStorageInfo=None, registerTaskInfos=None, jobId=None, jobState=None, jobStateMap=None, jobYamlPath=None, configs=None, loadCsvPath=None, sessionIDList=None, rules=None, UDFModulePath=None, usernames=None, userTypes=None, auths=None,):
+    def __init__(self, status=None, type=None, paths=None, tagsList=None, dataTypeList=None, queryDataSet=None, keys=None, valuesList=None, replicaNum=None, pointsNum=None, aggregateType=None, parseErrorMsg=None, limit=None, offset=None, orderByPath=None, ascending=None, iginxInfos=None, storageEngineInfos=None, metaStorageInfos=None, localMetaStorageInfo=None, registerTaskInfos=None, jobId=None, jobState=None, jobStateMap=None, jobYamlPath=None, configs=None, loadCsvPath=None, sessionIDList=None, rules=None, UDFModulePath=None, usernames=None, userTypes=None, auths=None, hasRowKey=None, columnRoles=None, retainAllNullRows=None,):
         self.status = status
         self.type = type
         self.paths = paths
@@ -4018,6 +4061,9 @@ class ExecuteSqlResp(object):
         self.usernames = usernames
         self.userTypes = userTypes
         self.auths = auths
+        self.hasRowKey = hasRowKey
+        self.columnRoles = columnRoles
+        self.retainAllNullRows = retainAllNullRows
 
     def read(self, iprot):
         if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
@@ -4289,6 +4335,26 @@ class ExecuteSqlResp(object):
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
+            elif fid == 34:
+                if ftype == TType.BOOL:
+                    self.hasRowKey = iprot.readBool()
+                else:
+                    iprot.skip(ftype)
+            elif fid == 35:
+                if ftype == TType.LIST:
+                    self.columnRoles = []
+                    (_etype661, _size658) = iprot.readListBegin()
+                    for _i662 in range(_size658):
+                        _elem663 = iprot.readI32()
+                        self.columnRoles.append(_elem663)
+                    iprot.readListEnd()
+                else:
+                    iprot.skip(ftype)
+            elif fid == 36:
+                if ftype == TType.BOOL:
+                    self.retainAllNullRows = iprot.readBool()
+                else:
+                    iprot.skip(ftype)
             else:
                 iprot.skip(ftype)
             iprot.readFieldEnd()
@@ -4310,26 +4376,26 @@ class ExecuteSqlResp(object):
         if self.paths is not None:
             oprot.writeFieldBegin('paths', TType.LIST, 3)
             oprot.writeListBegin(TType.STRING, len(self.paths))
-            for iter658 in self.paths:
-                oprot.writeString(iter658.encode('utf-8') if sys.version_info[0] == 2 else iter658)
+            for iter664 in self.paths:
+                oprot.writeString(iter664.encode('utf-8') if sys.version_info[0] == 2 else iter664)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.tagsList is not None:
             oprot.writeFieldBegin('tagsList', TType.LIST, 4)
             oprot.writeListBegin(TType.MAP, len(self.tagsList))
-            for iter659 in self.tagsList:
-                oprot.writeMapBegin(TType.STRING, TType.STRING, len(iter659))
-                for kiter660, viter661 in iter659.items():
-                    oprot.writeString(kiter660.encode('utf-8') if sys.version_info[0] == 2 else kiter660)
-                    oprot.writeString(viter661.encode('utf-8') if sys.version_info[0] == 2 else viter661)
+            for iter665 in self.tagsList:
+                oprot.writeMapBegin(TType.STRING, TType.STRING, len(iter665))
+                for kiter666, viter667 in iter665.items():
+                    oprot.writeString(kiter666.encode('utf-8') if sys.version_info[0] == 2 else kiter666)
+                    oprot.writeString(viter667.encode('utf-8') if sys.version_info[0] == 2 else viter667)
                 oprot.writeMapEnd()
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.dataTypeList is not None:
             oprot.writeFieldBegin('dataTypeList', TType.LIST, 5)
             oprot.writeListBegin(TType.I32, len(self.dataTypeList))
-            for iter662 in self.dataTypeList:
-                oprot.writeI32(iter662)
+            for iter668 in self.dataTypeList:
+                oprot.writeI32(iter668)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.queryDataSet is not None:
@@ -4379,22 +4445,22 @@ class ExecuteSqlResp(object):
         if self.iginxInfos is not None:
             oprot.writeFieldBegin('iginxInfos', TType.LIST, 17)
             oprot.writeListBegin(TType.STRUCT, len(self.iginxInfos))
-            for iter663 in self.iginxInfos:
-                iter663.write(oprot)
+            for iter669 in self.iginxInfos:
+                iter669.write(oprot)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.storageEngineInfos is not None:
             oprot.writeFieldBegin('storageEngineInfos', TType.LIST, 18)
             oprot.writeListBegin(TType.STRUCT, len(self.storageEngineInfos))
-            for iter664 in self.storageEngineInfos:
-                iter664.write(oprot)
+            for iter670 in self.storageEngineInfos:
+                iter670.write(oprot)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.metaStorageInfos is not None:
             oprot.writeFieldBegin('metaStorageInfos', TType.LIST, 19)
             oprot.writeListBegin(TType.STRUCT, len(self.metaStorageInfos))
-            for iter665 in self.metaStorageInfos:
-                iter665.write(oprot)
+            for iter671 in self.metaStorageInfos:
+                iter671.write(oprot)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.localMetaStorageInfo is not None:
@@ -4404,8 +4470,8 @@ class ExecuteSqlResp(object):
         if self.registerTaskInfos is not None:
             oprot.writeFieldBegin('registerTaskInfos', TType.LIST, 21)
             oprot.writeListBegin(TType.STRUCT, len(self.registerTaskInfos))
-            for iter666 in self.registerTaskInfos:
-                iter666.write(oprot)
+            for iter672 in self.registerTaskInfos:
+                iter672.write(oprot)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.jobId is not None:
@@ -4419,11 +4485,11 @@ class ExecuteSqlResp(object):
         if self.jobStateMap is not None:
             oprot.writeFieldBegin('jobStateMap', TType.MAP, 24)
             oprot.writeMapBegin(TType.I32, TType.LIST, len(self.jobStateMap))
-            for kiter667, viter668 in self.jobStateMap.items():
-                oprot.writeI32(kiter667)
-                oprot.writeListBegin(TType.I64, len(viter668))
-                for iter669 in viter668:
-                    oprot.writeI64(iter669)
+            for kiter673, viter674 in self.jobStateMap.items():
+                oprot.writeI32(kiter673)
+                oprot.writeListBegin(TType.I64, len(viter674))
+                for iter675 in viter674:
+                    oprot.writeI64(iter675)
                 oprot.writeListEnd()
             oprot.writeMapEnd()
             oprot.writeFieldEnd()
@@ -4434,9 +4500,9 @@ class ExecuteSqlResp(object):
         if self.configs is not None:
             oprot.writeFieldBegin('configs', TType.MAP, 26)
             oprot.writeMapBegin(TType.STRING, TType.STRING, len(self.configs))
-            for kiter670, viter671 in self.configs.items():
-                oprot.writeString(kiter670.encode('utf-8') if sys.version_info[0] == 2 else kiter670)
-                oprot.writeString(viter671.encode('utf-8') if sys.version_info[0] == 2 else viter671)
+            for kiter676, viter677 in self.configs.items():
+                oprot.writeString(kiter676.encode('utf-8') if sys.version_info[0] == 2 else kiter676)
+                oprot.writeString(viter677.encode('utf-8') if sys.version_info[0] == 2 else viter677)
             oprot.writeMapEnd()
             oprot.writeFieldEnd()
         if self.loadCsvPath is not None:
@@ -4446,16 +4512,16 @@ class ExecuteSqlResp(object):
         if self.sessionIDList is not None:
             oprot.writeFieldBegin('sessionIDList', TType.LIST, 28)
             oprot.writeListBegin(TType.I64, len(self.sessionIDList))
-            for iter672 in self.sessionIDList:
-                oprot.writeI64(iter672)
+            for iter678 in self.sessionIDList:
+                oprot.writeI64(iter678)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.rules is not None:
             oprot.writeFieldBegin('rules', TType.MAP, 29)
             oprot.writeMapBegin(TType.STRING, TType.BOOL, len(self.rules))
-            for kiter673, viter674 in self.rules.items():
-                oprot.writeString(kiter673.encode('utf-8') if sys.version_info[0] == 2 else kiter673)
-                oprot.writeBool(viter674)
+            for kiter679, viter680 in self.rules.items():
+                oprot.writeString(kiter679.encode('utf-8') if sys.version_info[0] == 2 else kiter679)
+                oprot.writeBool(viter680)
             oprot.writeMapEnd()
             oprot.writeFieldEnd()
         if self.UDFModulePath is not None:
@@ -4465,26 +4531,41 @@ class ExecuteSqlResp(object):
         if self.usernames is not None:
             oprot.writeFieldBegin('usernames', TType.LIST, 31)
             oprot.writeListBegin(TType.STRING, len(self.usernames))
-            for iter675 in self.usernames:
-                oprot.writeString(iter675.encode('utf-8') if sys.version_info[0] == 2 else iter675)
+            for iter681 in self.usernames:
+                oprot.writeString(iter681.encode('utf-8') if sys.version_info[0] == 2 else iter681)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.userTypes is not None:
             oprot.writeFieldBegin('userTypes', TType.LIST, 32)
             oprot.writeListBegin(TType.I32, len(self.userTypes))
-            for iter676 in self.userTypes:
-                oprot.writeI32(iter676)
+            for iter682 in self.userTypes:
+                oprot.writeI32(iter682)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.auths is not None:
             oprot.writeFieldBegin('auths', TType.LIST, 33)
             oprot.writeListBegin(TType.SET, len(self.auths))
-            for iter677 in self.auths:
-                oprot.writeSetBegin(TType.I32, len(iter677))
-                for iter678 in iter677:
-                    oprot.writeI32(iter678)
+            for iter683 in self.auths:
+                oprot.writeSetBegin(TType.I32, len(iter683))
+                for iter684 in iter683:
+                    oprot.writeI32(iter684)
                 oprot.writeSetEnd()
             oprot.writeListEnd()
+            oprot.writeFieldEnd()
+        if self.hasRowKey is not None:
+            oprot.writeFieldBegin('hasRowKey', TType.BOOL, 34)
+            oprot.writeBool(self.hasRowKey)
+            oprot.writeFieldEnd()
+        if self.columnRoles is not None:
+            oprot.writeFieldBegin('columnRoles', TType.LIST, 35)
+            oprot.writeListBegin(TType.I32, len(self.columnRoles))
+            for iter685 in self.columnRoles:
+                oprot.writeI32(iter685)
+            oprot.writeListEnd()
+            oprot.writeFieldEnd()
+        if self.retainAllNullRows is not None:
+            oprot.writeFieldBegin('retainAllNullRows', TType.BOOL, 36)
+            oprot.writeBool(self.retainAllNullRows)
             oprot.writeFieldEnd()
         oprot.writeFieldStop()
         oprot.writeStructEnd()
@@ -4552,10 +4633,10 @@ class UpdateUserReq(object):
             elif fid == 4:
                 if ftype == TType.SET:
                     self.auths = set()
-                    (_etype682, _size679) = iprot.readSetBegin()
-                    for _i683 in range(_size679):
-                        _elem684 = iprot.readI32()
-                        self.auths.add(_elem684)
+                    (_etype689, _size686) = iprot.readSetBegin()
+                    for _i690 in range(_size686):
+                        _elem691 = iprot.readI32()
+                        self.auths.add(_elem691)
                     iprot.readSetEnd()
                 else:
                     iprot.skip(ftype)
@@ -4584,8 +4665,8 @@ class UpdateUserReq(object):
         if self.auths is not None:
             oprot.writeFieldBegin('auths', TType.SET, 4)
             oprot.writeSetBegin(TType.I32, len(self.auths))
-            for iter685 in self.auths:
-                oprot.writeI32(iter685)
+            for iter692 in self.auths:
+                oprot.writeI32(iter692)
             oprot.writeSetEnd()
             oprot.writeFieldEnd()
         oprot.writeFieldStop()
@@ -4654,10 +4735,10 @@ class AddUserReq(object):
             elif fid == 4:
                 if ftype == TType.SET:
                     self.auths = set()
-                    (_etype689, _size686) = iprot.readSetBegin()
-                    for _i690 in range(_size686):
-                        _elem691 = iprot.readI32()
-                        self.auths.add(_elem691)
+                    (_etype696, _size693) = iprot.readSetBegin()
+                    for _i697 in range(_size693):
+                        _elem698 = iprot.readI32()
+                        self.auths.add(_elem698)
                     iprot.readSetEnd()
                 else:
                     iprot.skip(ftype)
@@ -4686,8 +4767,8 @@ class AddUserReq(object):
         if self.auths is not None:
             oprot.writeFieldBegin('auths', TType.SET, 4)
             oprot.writeSetBegin(TType.I32, len(self.auths))
-            for iter692 in self.auths:
-                oprot.writeI32(iter692)
+            for iter699 in self.auths:
+                oprot.writeI32(iter699)
             oprot.writeSetEnd()
             oprot.writeFieldEnd()
         oprot.writeFieldStop()
@@ -4818,10 +4899,10 @@ class GetUserReq(object):
             elif fid == 2:
                 if ftype == TType.LIST:
                     self.usernames = []
-                    (_etype696, _size693) = iprot.readListBegin()
-                    for _i697 in range(_size693):
-                        _elem698 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
-                        self.usernames.append(_elem698)
+                    (_etype703, _size700) = iprot.readListBegin()
+                    for _i704 in range(_size700):
+                        _elem705 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
+                        self.usernames.append(_elem705)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
@@ -4842,8 +4923,8 @@ class GetUserReq(object):
         if self.usernames is not None:
             oprot.writeFieldBegin('usernames', TType.LIST, 2)
             oprot.writeListBegin(TType.STRING, len(self.usernames))
-            for iter699 in self.usernames:
-                oprot.writeString(iter699.encode('utf-8') if sys.version_info[0] == 2 else iter699)
+            for iter706 in self.usernames:
+                oprot.writeString(iter706.encode('utf-8') if sys.version_info[0] == 2 else iter706)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         oprot.writeFieldStop()
@@ -4901,35 +4982,35 @@ class GetUserResp(object):
             elif fid == 2:
                 if ftype == TType.LIST:
                     self.usernames = []
-                    (_etype703, _size700) = iprot.readListBegin()
-                    for _i704 in range(_size700):
-                        _elem705 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
-                        self.usernames.append(_elem705)
+                    (_etype710, _size707) = iprot.readListBegin()
+                    for _i711 in range(_size707):
+                        _elem712 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
+                        self.usernames.append(_elem712)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
             elif fid == 3:
                 if ftype == TType.LIST:
                     self.userTypes = []
-                    (_etype709, _size706) = iprot.readListBegin()
-                    for _i710 in range(_size706):
-                        _elem711 = iprot.readI32()
-                        self.userTypes.append(_elem711)
+                    (_etype716, _size713) = iprot.readListBegin()
+                    for _i717 in range(_size713):
+                        _elem718 = iprot.readI32()
+                        self.userTypes.append(_elem718)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
             elif fid == 4:
                 if ftype == TType.LIST:
                     self.auths = []
-                    (_etype715, _size712) = iprot.readListBegin()
-                    for _i716 in range(_size712):
-                        _elem717 = set()
-                        (_etype721, _size718) = iprot.readSetBegin()
-                        for _i722 in range(_size718):
-                            _elem723 = iprot.readI32()
-                            _elem717.add(_elem723)
+                    (_etype722, _size719) = iprot.readListBegin()
+                    for _i723 in range(_size719):
+                        _elem724 = set()
+                        (_etype728, _size725) = iprot.readSetBegin()
+                        for _i729 in range(_size725):
+                            _elem730 = iprot.readI32()
+                            _elem724.add(_elem730)
                         iprot.readSetEnd()
-                        self.auths.append(_elem717)
+                        self.auths.append(_elem724)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
@@ -4950,24 +5031,24 @@ class GetUserResp(object):
         if self.usernames is not None:
             oprot.writeFieldBegin('usernames', TType.LIST, 2)
             oprot.writeListBegin(TType.STRING, len(self.usernames))
-            for iter724 in self.usernames:
-                oprot.writeString(iter724.encode('utf-8') if sys.version_info[0] == 2 else iter724)
+            for iter731 in self.usernames:
+                oprot.writeString(iter731.encode('utf-8') if sys.version_info[0] == 2 else iter731)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.userTypes is not None:
             oprot.writeFieldBegin('userTypes', TType.LIST, 3)
             oprot.writeListBegin(TType.I32, len(self.userTypes))
-            for iter725 in self.userTypes:
-                oprot.writeI32(iter725)
+            for iter732 in self.userTypes:
+                oprot.writeI32(iter732)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.auths is not None:
             oprot.writeFieldBegin('auths', TType.LIST, 4)
             oprot.writeListBegin(TType.SET, len(self.auths))
-            for iter726 in self.auths:
-                oprot.writeSetBegin(TType.I32, len(iter726))
-                for iter727 in iter726:
-                    oprot.writeI32(iter727)
+            for iter733 in self.auths:
+                oprot.writeSetBegin(TType.I32, len(iter733))
+                for iter734 in iter733:
+                    oprot.writeI32(iter734)
                 oprot.writeSetEnd()
             oprot.writeListEnd()
             oprot.writeFieldEnd()
@@ -5462,33 +5543,33 @@ class GetClusterInfoResp(object):
             elif fid == 2:
                 if ftype == TType.LIST:
                     self.iginxInfos = []
-                    (_etype731, _size728) = iprot.readListBegin()
-                    for _i732 in range(_size728):
-                        _elem733 = IginxInfo()
-                        _elem733.read(iprot)
-                        self.iginxInfos.append(_elem733)
+                    (_etype738, _size735) = iprot.readListBegin()
+                    for _i739 in range(_size735):
+                        _elem740 = IginxInfo()
+                        _elem740.read(iprot)
+                        self.iginxInfos.append(_elem740)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
             elif fid == 3:
                 if ftype == TType.LIST:
                     self.storageEngineInfos = []
-                    (_etype737, _size734) = iprot.readListBegin()
-                    for _i738 in range(_size734):
-                        _elem739 = StorageEngineInfo()
-                        _elem739.read(iprot)
-                        self.storageEngineInfos.append(_elem739)
+                    (_etype744, _size741) = iprot.readListBegin()
+                    for _i745 in range(_size741):
+                        _elem746 = StorageEngineInfo()
+                        _elem746.read(iprot)
+                        self.storageEngineInfos.append(_elem746)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
             elif fid == 4:
                 if ftype == TType.LIST:
                     self.metaStorageInfos = []
-                    (_etype743, _size740) = iprot.readListBegin()
-                    for _i744 in range(_size740):
-                        _elem745 = MetaStorageInfo()
-                        _elem745.read(iprot)
-                        self.metaStorageInfos.append(_elem745)
+                    (_etype750, _size747) = iprot.readListBegin()
+                    for _i751 in range(_size747):
+                        _elem752 = MetaStorageInfo()
+                        _elem752.read(iprot)
+                        self.metaStorageInfos.append(_elem752)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
@@ -5515,22 +5596,22 @@ class GetClusterInfoResp(object):
         if self.iginxInfos is not None:
             oprot.writeFieldBegin('iginxInfos', TType.LIST, 2)
             oprot.writeListBegin(TType.STRUCT, len(self.iginxInfos))
-            for iter746 in self.iginxInfos:
-                iter746.write(oprot)
+            for iter753 in self.iginxInfos:
+                iter753.write(oprot)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.storageEngineInfos is not None:
             oprot.writeFieldBegin('storageEngineInfos', TType.LIST, 3)
             oprot.writeListBegin(TType.STRUCT, len(self.storageEngineInfos))
-            for iter747 in self.storageEngineInfos:
-                iter747.write(oprot)
+            for iter754 in self.storageEngineInfos:
+                iter754.write(oprot)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.metaStorageInfos is not None:
             oprot.writeFieldBegin('metaStorageInfos', TType.LIST, 4)
             oprot.writeListBegin(TType.STRUCT, len(self.metaStorageInfos))
-            for iter748 in self.metaStorageInfos:
-                iter748.write(oprot)
+            for iter755 in self.metaStorageInfos:
+                iter755.write(oprot)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.localMetaStorageInfo is not None:
@@ -5664,11 +5745,14 @@ class ExecuteStatementResp(object):
      - warningMsg
      - exportStreamDir
      - exportCSV
+     - hasRowKey
+     - columnRoles
+     - retainAllNullRows
 
     """
 
 
-    def __init__(self, status=None, type=None, queryId=None, columns=None, tagsList=None, dataTypeList=None, queryDataSet=None, warningMsg=None, exportStreamDir=None, exportCSV=None,):
+    def __init__(self, status=None, type=None, queryId=None, columns=None, tagsList=None, dataTypeList=None, queryDataSet=None, warningMsg=None, exportStreamDir=None, exportCSV=None, hasRowKey=None, columnRoles=None, retainAllNullRows=None,):
         self.status = status
         self.type = type
         self.queryId = queryId
@@ -5679,6 +5763,9 @@ class ExecuteStatementResp(object):
         self.warningMsg = warningMsg
         self.exportStreamDir = exportStreamDir
         self.exportCSV = exportCSV
+        self.hasRowKey = hasRowKey
+        self.columnRoles = columnRoles
+        self.retainAllNullRows = retainAllNullRows
 
     def read(self, iprot):
         if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
@@ -5708,36 +5795,36 @@ class ExecuteStatementResp(object):
             elif fid == 4:
                 if ftype == TType.LIST:
                     self.columns = []
-                    (_etype752, _size749) = iprot.readListBegin()
-                    for _i753 in range(_size749):
-                        _elem754 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
-                        self.columns.append(_elem754)
+                    (_etype759, _size756) = iprot.readListBegin()
+                    for _i760 in range(_size756):
+                        _elem761 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
+                        self.columns.append(_elem761)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
             elif fid == 5:
                 if ftype == TType.LIST:
                     self.tagsList = []
-                    (_etype758, _size755) = iprot.readListBegin()
-                    for _i759 in range(_size755):
-                        _elem760 = {}
-                        (_ktype762, _vtype763, _size761) = iprot.readMapBegin()
-                        for _i765 in range(_size761):
-                            _key766 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
-                            _val767 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
-                            _elem760[_key766] = _val767
+                    (_etype765, _size762) = iprot.readListBegin()
+                    for _i766 in range(_size762):
+                        _elem767 = {}
+                        (_ktype769, _vtype770, _size768) = iprot.readMapBegin()
+                        for _i772 in range(_size768):
+                            _key773 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
+                            _val774 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
+                            _elem767[_key773] = _val774
                         iprot.readMapEnd()
-                        self.tagsList.append(_elem760)
+                        self.tagsList.append(_elem767)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
             elif fid == 6:
                 if ftype == TType.LIST:
                     self.dataTypeList = []
-                    (_etype771, _size768) = iprot.readListBegin()
-                    for _i772 in range(_size768):
-                        _elem773 = iprot.readI32()
-                        self.dataTypeList.append(_elem773)
+                    (_etype778, _size775) = iprot.readListBegin()
+                    for _i779 in range(_size775):
+                        _elem780 = iprot.readI32()
+                        self.dataTypeList.append(_elem780)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
@@ -5761,6 +5848,26 @@ class ExecuteStatementResp(object):
                 if ftype == TType.STRUCT:
                     self.exportCSV = ExportCSV()
                     self.exportCSV.read(iprot)
+                else:
+                    iprot.skip(ftype)
+            elif fid == 11:
+                if ftype == TType.BOOL:
+                    self.hasRowKey = iprot.readBool()
+                else:
+                    iprot.skip(ftype)
+            elif fid == 12:
+                if ftype == TType.LIST:
+                    self.columnRoles = []
+                    (_etype784, _size781) = iprot.readListBegin()
+                    for _i785 in range(_size781):
+                        _elem786 = iprot.readI32()
+                        self.columnRoles.append(_elem786)
+                    iprot.readListEnd()
+                else:
+                    iprot.skip(ftype)
+            elif fid == 13:
+                if ftype == TType.BOOL:
+                    self.retainAllNullRows = iprot.readBool()
                 else:
                     iprot.skip(ftype)
             else:
@@ -5788,26 +5895,26 @@ class ExecuteStatementResp(object):
         if self.columns is not None:
             oprot.writeFieldBegin('columns', TType.LIST, 4)
             oprot.writeListBegin(TType.STRING, len(self.columns))
-            for iter774 in self.columns:
-                oprot.writeString(iter774.encode('utf-8') if sys.version_info[0] == 2 else iter774)
+            for iter787 in self.columns:
+                oprot.writeString(iter787.encode('utf-8') if sys.version_info[0] == 2 else iter787)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.tagsList is not None:
             oprot.writeFieldBegin('tagsList', TType.LIST, 5)
             oprot.writeListBegin(TType.MAP, len(self.tagsList))
-            for iter775 in self.tagsList:
-                oprot.writeMapBegin(TType.STRING, TType.STRING, len(iter775))
-                for kiter776, viter777 in iter775.items():
-                    oprot.writeString(kiter776.encode('utf-8') if sys.version_info[0] == 2 else kiter776)
-                    oprot.writeString(viter777.encode('utf-8') if sys.version_info[0] == 2 else viter777)
+            for iter788 in self.tagsList:
+                oprot.writeMapBegin(TType.STRING, TType.STRING, len(iter788))
+                for kiter789, viter790 in iter788.items():
+                    oprot.writeString(kiter789.encode('utf-8') if sys.version_info[0] == 2 else kiter789)
+                    oprot.writeString(viter790.encode('utf-8') if sys.version_info[0] == 2 else viter790)
                 oprot.writeMapEnd()
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.dataTypeList is not None:
             oprot.writeFieldBegin('dataTypeList', TType.LIST, 6)
             oprot.writeListBegin(TType.I32, len(self.dataTypeList))
-            for iter778 in self.dataTypeList:
-                oprot.writeI32(iter778)
+            for iter791 in self.dataTypeList:
+                oprot.writeI32(iter791)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.queryDataSet is not None:
@@ -5825,6 +5932,21 @@ class ExecuteStatementResp(object):
         if self.exportCSV is not None:
             oprot.writeFieldBegin('exportCSV', TType.STRUCT, 10)
             self.exportCSV.write(oprot)
+            oprot.writeFieldEnd()
+        if self.hasRowKey is not None:
+            oprot.writeFieldBegin('hasRowKey', TType.BOOL, 11)
+            oprot.writeBool(self.hasRowKey)
+            oprot.writeFieldEnd()
+        if self.columnRoles is not None:
+            oprot.writeFieldBegin('columnRoles', TType.LIST, 12)
+            oprot.writeListBegin(TType.I32, len(self.columnRoles))
+            for iter792 in self.columnRoles:
+                oprot.writeI32(iter792)
+            oprot.writeListEnd()
+            oprot.writeFieldEnd()
+        if self.retainAllNullRows is not None:
+            oprot.writeFieldBegin('retainAllNullRows', TType.BOOL, 13)
+            oprot.writeBool(self.retainAllNullRows)
             oprot.writeFieldEnd()
         oprot.writeFieldStop()
         oprot.writeStructEnd()
@@ -6010,20 +6132,20 @@ class QueryDataSetV2(object):
             if fid == 1:
                 if ftype == TType.LIST:
                     self.valuesList = []
-                    (_etype782, _size779) = iprot.readListBegin()
-                    for _i783 in range(_size779):
-                        _elem784 = iprot.readBinary()
-                        self.valuesList.append(_elem784)
+                    (_etype796, _size793) = iprot.readListBegin()
+                    for _i797 in range(_size793):
+                        _elem798 = iprot.readBinary()
+                        self.valuesList.append(_elem798)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
             elif fid == 2:
                 if ftype == TType.LIST:
                     self.bitmapList = []
-                    (_etype788, _size785) = iprot.readListBegin()
-                    for _i789 in range(_size785):
-                        _elem790 = iprot.readBinary()
-                        self.bitmapList.append(_elem790)
+                    (_etype802, _size799) = iprot.readListBegin()
+                    for _i803 in range(_size799):
+                        _elem804 = iprot.readBinary()
+                        self.bitmapList.append(_elem804)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
@@ -6040,15 +6162,15 @@ class QueryDataSetV2(object):
         if self.valuesList is not None:
             oprot.writeFieldBegin('valuesList', TType.LIST, 1)
             oprot.writeListBegin(TType.STRING, len(self.valuesList))
-            for iter791 in self.valuesList:
-                oprot.writeBinary(iter791)
+            for iter805 in self.valuesList:
+                oprot.writeBinary(iter805)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.bitmapList is not None:
             oprot.writeFieldBegin('bitmapList', TType.LIST, 2)
             oprot.writeListBegin(TType.STRING, len(self.bitmapList))
-            for iter792 in self.bitmapList:
-                oprot.writeBinary(iter792)
+            for iter806 in self.bitmapList:
+                oprot.writeBinary(iter806)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         oprot.writeFieldStop()
@@ -6444,10 +6566,10 @@ class LoadCSVResp(object):
             elif fid == 2:
                 if ftype == TType.LIST:
                     self.columns = []
-                    (_etype796, _size793) = iprot.readListBegin()
-                    for _i797 in range(_size793):
-                        _elem798 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
-                        self.columns.append(_elem798)
+                    (_etype810, _size807) = iprot.readListBegin()
+                    for _i811 in range(_size807):
+                        _elem812 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
+                        self.columns.append(_elem812)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
@@ -6478,8 +6600,8 @@ class LoadCSVResp(object):
         if self.columns is not None:
             oprot.writeFieldBegin('columns', TType.LIST, 2)
             oprot.writeListBegin(TType.STRING, len(self.columns))
-            for iter799 in self.columns:
-                oprot.writeString(iter799.encode('utf-8') if sys.version_info[0] == 2 else iter799)
+            for iter813 in self.columns:
+                oprot.writeString(iter813.encode('utf-8') if sys.version_info[0] == 2 else iter813)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.recordsNum is not None:
@@ -6736,10 +6858,10 @@ class TaskInfo(object):
             elif fid == 4:
                 if ftype == TType.LIST:
                     self.sqlList = []
-                    (_etype803, _size800) = iprot.readListBegin()
-                    for _i804 in range(_size800):
-                        _elem805 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
-                        self.sqlList.append(_elem805)
+                    (_etype817, _size814) = iprot.readListBegin()
+                    for _i818 in range(_size814):
+                        _elem819 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
+                        self.sqlList.append(_elem819)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
@@ -6778,8 +6900,8 @@ class TaskInfo(object):
         if self.sqlList is not None:
             oprot.writeFieldBegin('sqlList', TType.LIST, 4)
             oprot.writeListBegin(TType.STRING, len(self.sqlList))
-            for iter806 in self.sqlList:
-                oprot.writeString(iter806.encode('utf-8') if sys.version_info[0] == 2 else iter806)
+            for iter820 in self.sqlList:
+                oprot.writeString(iter820.encode('utf-8') if sys.version_info[0] == 2 else iter820)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.pyTaskName is not None:
@@ -6852,11 +6974,11 @@ class CommitTransformJobReq(object):
             elif fid == 2:
                 if ftype == TType.LIST:
                     self.taskList = []
-                    (_etype810, _size807) = iprot.readListBegin()
-                    for _i811 in range(_size807):
-                        _elem812 = TaskInfo()
-                        _elem812.read(iprot)
-                        self.taskList.append(_elem812)
+                    (_etype824, _size821) = iprot.readListBegin()
+                    for _i825 in range(_size821):
+                        _elem826 = TaskInfo()
+                        _elem826.read(iprot)
+                        self.taskList.append(_elem826)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
@@ -6903,8 +7025,8 @@ class CommitTransformJobReq(object):
         if self.taskList is not None:
             oprot.writeFieldBegin('taskList', TType.LIST, 2)
             oprot.writeListBegin(TType.STRUCT, len(self.taskList))
-            for iter813 in self.taskList:
-                iter813.write(oprot)
+            for iter827 in self.taskList:
+                iter827.write(oprot)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.exportType is not None:
@@ -7067,10 +7189,10 @@ class Email(object):
             elif fid == 6:
                 if ftype == TType.LIST:
                     self.toAddrs = []
-                    (_etype817, _size814) = iprot.readListBegin()
-                    for _i818 in range(_size814):
-                        _elem819 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
-                        self.toAddrs.append(_elem819)
+                    (_etype831, _size828) = iprot.readListBegin()
+                    for _i832 in range(_size828):
+                        _elem833 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
+                        self.toAddrs.append(_elem833)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
@@ -7107,8 +7229,8 @@ class Email(object):
         if self.toAddrs is not None:
             oprot.writeFieldBegin('toAddrs', TType.LIST, 6)
             oprot.writeListBegin(TType.STRING, len(self.toAddrs))
-            for iter820 in self.toAddrs:
-                oprot.writeString(iter820.encode('utf-8') if sys.version_info[0] == 2 else iter820)
+            for iter834 in self.toAddrs:
+                oprot.writeString(iter834.encode('utf-8') if sys.version_info[0] == 2 else iter834)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         oprot.writeFieldStop()
@@ -7460,16 +7582,16 @@ class ShowEligibleJobResp(object):
             elif fid == 2:
                 if ftype == TType.MAP:
                     self.jobStateMap = {}
-                    (_ktype822, _vtype823, _size821) = iprot.readMapBegin()
-                    for _i825 in range(_size821):
-                        _key826 = iprot.readI32()
-                        _val827 = []
-                        (_etype831, _size828) = iprot.readListBegin()
-                        for _i832 in range(_size828):
-                            _elem833 = iprot.readI64()
-                            _val827.append(_elem833)
+                    (_ktype836, _vtype837, _size835) = iprot.readMapBegin()
+                    for _i839 in range(_size835):
+                        _key840 = iprot.readI32()
+                        _val841 = []
+                        (_etype845, _size842) = iprot.readListBegin()
+                        for _i846 in range(_size842):
+                            _elem847 = iprot.readI64()
+                            _val841.append(_elem847)
                         iprot.readListEnd()
-                        self.jobStateMap[_key826] = _val827
+                        self.jobStateMap[_key840] = _val841
                     iprot.readMapEnd()
                 else:
                     iprot.skip(ftype)
@@ -7490,11 +7612,11 @@ class ShowEligibleJobResp(object):
         if self.jobStateMap is not None:
             oprot.writeFieldBegin('jobStateMap', TType.MAP, 2)
             oprot.writeMapBegin(TType.I32, TType.LIST, len(self.jobStateMap))
-            for kiter834, viter835 in self.jobStateMap.items():
-                oprot.writeI32(kiter834)
-                oprot.writeListBegin(TType.I64, len(viter835))
-                for iter836 in viter835:
-                    oprot.writeI64(iter836)
+            for kiter848, viter849 in self.jobStateMap.items():
+                oprot.writeI32(kiter848)
+                oprot.writeListBegin(TType.I64, len(viter849))
+                for iter850 in viter849:
+                    oprot.writeI64(iter850)
                 oprot.writeListEnd()
             oprot.writeMapEnd()
             oprot.writeFieldEnd()
@@ -7635,21 +7757,21 @@ class RegisterTaskReq(object):
             elif fid == 3:
                 if ftype == TType.LIST:
                     self.UDFClassPairs = []
-                    (_etype840, _size837) = iprot.readListBegin()
-                    for _i841 in range(_size837):
-                        _elem842 = UDFClassPair()
-                        _elem842.read(iprot)
-                        self.UDFClassPairs.append(_elem842)
+                    (_etype854, _size851) = iprot.readListBegin()
+                    for _i855 in range(_size851):
+                        _elem856 = UDFClassPair()
+                        _elem856.read(iprot)
+                        self.UDFClassPairs.append(_elem856)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
             elif fid == 4:
                 if ftype == TType.LIST:
                     self.types = []
-                    (_etype846, _size843) = iprot.readListBegin()
-                    for _i847 in range(_size843):
-                        _elem848 = iprot.readI32()
-                        self.types.append(_elem848)
+                    (_etype860, _size857) = iprot.readListBegin()
+                    for _i861 in range(_size857):
+                        _elem862 = iprot.readI32()
+                        self.types.append(_elem862)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
@@ -7684,15 +7806,15 @@ class RegisterTaskReq(object):
         if self.UDFClassPairs is not None:
             oprot.writeFieldBegin('UDFClassPairs', TType.LIST, 3)
             oprot.writeListBegin(TType.STRUCT, len(self.UDFClassPairs))
-            for iter849 in self.UDFClassPairs:
-                iter849.write(oprot)
+            for iter863 in self.UDFClassPairs:
+                iter863.write(oprot)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.types is not None:
             oprot.writeFieldBegin('types', TType.LIST, 4)
             oprot.writeListBegin(TType.I32, len(self.types))
-            for iter850 in self.types:
-                oprot.writeI32(iter850)
+            for iter864 in self.types:
+                oprot.writeI32(iter864)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.moduleFile is not None:
@@ -7982,11 +8104,11 @@ class RegisterTaskInfo(object):
             elif fid == 4:
                 if ftype == TType.LIST:
                     self.ipPortPair = []
-                    (_etype854, _size851) = iprot.readListBegin()
-                    for _i855 in range(_size851):
-                        _elem856 = IpPortPair()
-                        _elem856.read(iprot)
-                        self.ipPortPair.append(_elem856)
+                    (_etype868, _size865) = iprot.readListBegin()
+                    for _i869 in range(_size865):
+                        _elem870 = IpPortPair()
+                        _elem870.read(iprot)
+                        self.ipPortPair.append(_elem870)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
@@ -8020,8 +8142,8 @@ class RegisterTaskInfo(object):
         if self.ipPortPair is not None:
             oprot.writeFieldBegin('ipPortPair', TType.LIST, 4)
             oprot.writeListBegin(TType.STRUCT, len(self.ipPortPair))
-            for iter857 in self.ipPortPair:
-                iter857.write(oprot)
+            for iter871 in self.ipPortPair:
+                iter871.write(oprot)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.type is not None:
@@ -8087,11 +8209,11 @@ class GetRegisterTaskInfoResp(object):
             elif fid == 2:
                 if ftype == TType.LIST:
                     self.registerTaskInfoList = []
-                    (_etype861, _size858) = iprot.readListBegin()
-                    for _i862 in range(_size858):
-                        _elem863 = RegisterTaskInfo()
-                        _elem863.read(iprot)
-                        self.registerTaskInfoList.append(_elem863)
+                    (_etype875, _size872) = iprot.readListBegin()
+                    for _i876 in range(_size872):
+                        _elem877 = RegisterTaskInfo()
+                        _elem877.read(iprot)
+                        self.registerTaskInfoList.append(_elem877)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
@@ -8112,8 +8234,8 @@ class GetRegisterTaskInfoResp(object):
         if self.registerTaskInfoList is not None:
             oprot.writeFieldBegin('registerTaskInfoList', TType.LIST, 2)
             oprot.writeListBegin(TType.STRUCT, len(self.registerTaskInfoList))
-            for iter864 in self.registerTaskInfoList:
-                iter864.write(oprot)
+            for iter878 in self.registerTaskInfoList:
+                iter878.write(oprot)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         oprot.writeFieldStop()
@@ -8174,10 +8296,10 @@ class CurveMatchReq(object):
             elif fid == 2:
                 if ftype == TType.LIST:
                     self.paths = []
-                    (_etype868, _size865) = iprot.readListBegin()
-                    for _i869 in range(_size865):
-                        _elem870 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
-                        self.paths.append(_elem870)
+                    (_etype882, _size879) = iprot.readListBegin()
+                    for _i883 in range(_size879):
+                        _elem884 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
+                        self.paths.append(_elem884)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
@@ -8194,10 +8316,10 @@ class CurveMatchReq(object):
             elif fid == 5:
                 if ftype == TType.LIST:
                     self.curveQuery = []
-                    (_etype874, _size871) = iprot.readListBegin()
-                    for _i875 in range(_size871):
-                        _elem876 = iprot.readDouble()
-                        self.curveQuery.append(_elem876)
+                    (_etype888, _size885) = iprot.readListBegin()
+                    for _i889 in range(_size885):
+                        _elem890 = iprot.readDouble()
+                        self.curveQuery.append(_elem890)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
@@ -8223,8 +8345,8 @@ class CurveMatchReq(object):
         if self.paths is not None:
             oprot.writeFieldBegin('paths', TType.LIST, 2)
             oprot.writeListBegin(TType.STRING, len(self.paths))
-            for iter877 in self.paths:
-                oprot.writeString(iter877.encode('utf-8') if sys.version_info[0] == 2 else iter877)
+            for iter891 in self.paths:
+                oprot.writeString(iter891.encode('utf-8') if sys.version_info[0] == 2 else iter891)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.startKey is not None:
@@ -8238,8 +8360,8 @@ class CurveMatchReq(object):
         if self.curveQuery is not None:
             oprot.writeFieldBegin('curveQuery', TType.LIST, 5)
             oprot.writeListBegin(TType.DOUBLE, len(self.curveQuery))
-            for iter878 in self.curveQuery:
-                oprot.writeDouble(iter878)
+            for iter892 in self.curveQuery:
+                oprot.writeDouble(iter892)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.curveUnit is not None:
@@ -8738,33 +8860,33 @@ class GetMetaResp(object):
             if fid == 1:
                 if ftype == TType.LIST:
                     self.fragments = []
-                    (_etype882, _size879) = iprot.readListBegin()
-                    for _i883 in range(_size879):
-                        _elem884 = Fragment()
-                        _elem884.read(iprot)
-                        self.fragments.append(_elem884)
+                    (_etype896, _size893) = iprot.readListBegin()
+                    for _i897 in range(_size893):
+                        _elem898 = Fragment()
+                        _elem898.read(iprot)
+                        self.fragments.append(_elem898)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
             elif fid == 2:
                 if ftype == TType.LIST:
                     self.storages = []
-                    (_etype888, _size885) = iprot.readListBegin()
-                    for _i889 in range(_size885):
-                        _elem890 = Storage()
-                        _elem890.read(iprot)
-                        self.storages.append(_elem890)
+                    (_etype902, _size899) = iprot.readListBegin()
+                    for _i903 in range(_size899):
+                        _elem904 = Storage()
+                        _elem904.read(iprot)
+                        self.storages.append(_elem904)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
             elif fid == 3:
                 if ftype == TType.LIST:
                     self.storageUnits = []
-                    (_etype894, _size891) = iprot.readListBegin()
-                    for _i895 in range(_size891):
-                        _elem896 = StorageUnit()
-                        _elem896.read(iprot)
-                        self.storageUnits.append(_elem896)
+                    (_etype908, _size905) = iprot.readListBegin()
+                    for _i909 in range(_size905):
+                        _elem910 = StorageUnit()
+                        _elem910.read(iprot)
+                        self.storageUnits.append(_elem910)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
@@ -8781,22 +8903,22 @@ class GetMetaResp(object):
         if self.fragments is not None:
             oprot.writeFieldBegin('fragments', TType.LIST, 1)
             oprot.writeListBegin(TType.STRUCT, len(self.fragments))
-            for iter897 in self.fragments:
-                iter897.write(oprot)
+            for iter911 in self.fragments:
+                iter911.write(oprot)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.storages is not None:
             oprot.writeFieldBegin('storages', TType.LIST, 2)
             oprot.writeListBegin(TType.STRUCT, len(self.storages))
-            for iter898 in self.storages:
-                iter898.write(oprot)
+            for iter912 in self.storages:
+                iter912.write(oprot)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.storageUnits is not None:
             oprot.writeFieldBegin('storageUnits', TType.LIST, 3)
             oprot.writeListBegin(TType.STRUCT, len(self.storageUnits))
-            for iter899 in self.storageUnits:
-                iter899.write(oprot)
+            for iter913 in self.storageUnits:
+                iter913.write(oprot)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         oprot.writeFieldStop()
@@ -9096,11 +9218,11 @@ class RemoveStorageEngineReq(object):
             elif fid == 2:
                 if ftype == TType.LIST:
                     self.removedStorageEngineInfoList = []
-                    (_etype903, _size900) = iprot.readListBegin()
-                    for _i904 in range(_size900):
-                        _elem905 = RemovedStorageEngineInfo()
-                        _elem905.read(iprot)
-                        self.removedStorageEngineInfoList.append(_elem905)
+                    (_etype917, _size914) = iprot.readListBegin()
+                    for _i918 in range(_size914):
+                        _elem919 = RemovedStorageEngineInfo()
+                        _elem919.read(iprot)
+                        self.removedStorageEngineInfoList.append(_elem919)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
@@ -9126,8 +9248,8 @@ class RemoveStorageEngineReq(object):
         if self.removedStorageEngineInfoList is not None:
             oprot.writeFieldBegin('removedStorageEngineInfoList', TType.LIST, 2)
             oprot.writeListBegin(TType.STRUCT, len(self.removedStorageEngineInfoList))
-            for iter906 in self.removedStorageEngineInfoList:
-                iter906.write(oprot)
+            for iter920 in self.removedStorageEngineInfoList:
+                iter920.write(oprot)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         if self.forAllIginx is not None:
@@ -9248,10 +9370,10 @@ class ShowSessionIDResp(object):
             elif fid == 2:
                 if ftype == TType.LIST:
                     self.sessionIDList = []
-                    (_etype910, _size907) = iprot.readListBegin()
-                    for _i911 in range(_size907):
-                        _elem912 = iprot.readI64()
-                        self.sessionIDList.append(_elem912)
+                    (_etype924, _size921) = iprot.readListBegin()
+                    for _i925 in range(_size921):
+                        _elem926 = iprot.readI64()
+                        self.sessionIDList.append(_elem926)
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
@@ -9272,8 +9394,8 @@ class ShowSessionIDResp(object):
         if self.sessionIDList is not None:
             oprot.writeFieldBegin('sessionIDList', TType.LIST, 2)
             oprot.writeListBegin(TType.I64, len(self.sessionIDList))
-            for iter913 in self.sessionIDList:
-                oprot.writeI64(iter913)
+            for iter927 in self.sessionIDList:
+                oprot.writeI64(iter927)
             oprot.writeListEnd()
             oprot.writeFieldEnd()
         oprot.writeFieldStop()
@@ -9388,11 +9510,11 @@ class ShowRulesResp(object):
             elif fid == 2:
                 if ftype == TType.MAP:
                     self.rules = {}
-                    (_ktype915, _vtype916, _size914) = iprot.readMapBegin()
-                    for _i918 in range(_size914):
-                        _key919 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
-                        _val920 = iprot.readBool()
-                        self.rules[_key919] = _val920
+                    (_ktype929, _vtype930, _size928) = iprot.readMapBegin()
+                    for _i932 in range(_size928):
+                        _key933 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
+                        _val934 = iprot.readBool()
+                        self.rules[_key933] = _val934
                     iprot.readMapEnd()
                 else:
                     iprot.skip(ftype)
@@ -9413,9 +9535,9 @@ class ShowRulesResp(object):
         if self.rules is not None:
             oprot.writeFieldBegin('rules', TType.MAP, 2)
             oprot.writeMapBegin(TType.STRING, TType.BOOL, len(self.rules))
-            for kiter921, viter922 in self.rules.items():
-                oprot.writeString(kiter921.encode('utf-8') if sys.version_info[0] == 2 else kiter921)
-                oprot.writeBool(viter922)
+            for kiter935, viter936 in self.rules.items():
+                oprot.writeString(kiter935.encode('utf-8') if sys.version_info[0] == 2 else kiter935)
+                oprot.writeBool(viter936)
             oprot.writeMapEnd()
             oprot.writeFieldEnd()
         oprot.writeFieldStop()
@@ -9470,11 +9592,11 @@ class SetRulesReq(object):
             elif fid == 2:
                 if ftype == TType.MAP:
                     self.rulesChange = {}
-                    (_ktype924, _vtype925, _size923) = iprot.readMapBegin()
-                    for _i927 in range(_size923):
-                        _key928 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
-                        _val929 = iprot.readBool()
-                        self.rulesChange[_key928] = _val929
+                    (_ktype938, _vtype939, _size937) = iprot.readMapBegin()
+                    for _i941 in range(_size937):
+                        _key942 = iprot.readString().decode('utf-8', errors='replace') if sys.version_info[0] == 2 else iprot.readString()
+                        _val943 = iprot.readBool()
+                        self.rulesChange[_key942] = _val943
                     iprot.readMapEnd()
                 else:
                     iprot.skip(ftype)
@@ -9495,9 +9617,9 @@ class SetRulesReq(object):
         if self.rulesChange is not None:
             oprot.writeFieldBegin('rulesChange', TType.MAP, 2)
             oprot.writeMapBegin(TType.STRING, TType.BOOL, len(self.rulesChange))
-            for kiter930, viter931 in self.rulesChange.items():
-                oprot.writeString(kiter930.encode('utf-8') if sys.version_info[0] == 2 else kiter930)
-                oprot.writeBool(viter931)
+            for kiter944, viter945 in self.rulesChange.items():
+                oprot.writeString(kiter944.encode('utf-8') if sys.version_info[0] == 2 else kiter944)
+                oprot.writeBool(viter945)
             oprot.writeMapEnd()
             oprot.writeFieldEnd()
         oprot.writeFieldStop()
@@ -9709,12 +9831,14 @@ OpenSessionReq.thrift_spec = (
     None,  # 0
     (1, TType.STRING, 'username', 'UTF8', None, ),  # 1
     (2, TType.STRING, 'password', 'UTF8', None, ),  # 2
+    (3, TType.BOOL, 'supportsOrderedProjection', None, None, ),  # 3
 )
 all_structs.append(OpenSessionResp)
 OpenSessionResp.thrift_spec = (
     None,  # 0
     (1, TType.STRUCT, 'status', [Status, None], None, ),  # 1
     (2, TType.I64, 'sessionId', None, None, ),  # 2
+    (3, TType.BOOL, 'supportsOrderedProjection', None, None, ),  # 3
 )
 all_structs.append(CloseSessionReq)
 CloseSessionReq.thrift_spec = (
@@ -9966,6 +10090,9 @@ ExecuteSqlResp.thrift_spec = (
     (31, TType.LIST, 'usernames', (TType.STRING, 'UTF8', False), None, ),  # 31
     (32, TType.LIST, 'userTypes', (TType.I32, None, False), None, ),  # 32
     (33, TType.LIST, 'auths', (TType.SET, (TType.I32, None, False), False), None, ),  # 33
+    (34, TType.BOOL, 'hasRowKey', None, None, ),  # 34
+    (35, TType.LIST, 'columnRoles', (TType.I32, None, False), None, ),  # 35
+    (36, TType.BOOL, 'retainAllNullRows', None, None, ),  # 36
 )
 all_structs.append(UpdateUserReq)
 UpdateUserReq.thrift_spec = (
@@ -10069,6 +10196,9 @@ ExecuteStatementResp.thrift_spec = (
     (8, TType.STRING, 'warningMsg', 'UTF8', None, ),  # 8
     (9, TType.STRING, 'exportStreamDir', 'UTF8', None, ),  # 9
     (10, TType.STRUCT, 'exportCSV', [ExportCSV, None], None, ),  # 10
+    (11, TType.BOOL, 'hasRowKey', None, None, ),  # 11
+    (12, TType.LIST, 'columnRoles', (TType.I32, None, False), None, ),  # 12
+    (13, TType.BOOL, 'retainAllNullRows', None, None, ),  # 13
 )
 all_structs.append(ExportCSV)
 ExportCSV.thrift_spec = (

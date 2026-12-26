@@ -49,12 +49,19 @@ public class RawFormatRowStream extends FileSystemRowStream {
 
   public RawFormatRowStream(Header header, Path path, long pageSize, RangeSet<Long> keyRanges)
       throws IOException {
+    if (pageSize <= 0 || pageSize > Integer.MAX_VALUE) {
+      throw new IllegalArgumentException("Invalid raw file page size: " + pageSize);
+    }
     this.header = header;
     this.channel = FileChannel.open(path, StandardOpenOption.READ);
     this.pageSize = pageSize;
 
+    // Clip before multiplying: even a positive key can wrap to byte offset zero.
+    long size = channel.size();
+    long pageCount = size == 0 ? 0 : (size - 1) / pageSize + 1;
+    Range<Long> pages = Range.closedOpen(0L, pageCount);
     this.keyRanges = new ArrayDeque<>(keyRanges.asRanges().size());
-    for (Range<Long> range : keyRanges.asRanges()) {
+    for (Range<Long> range : keyRanges.subRangeSet(pages).asRanges()) {
       Range<Long> closedRange = Ranges.toClosedLongRange(range);
       if (!closedRange.isEmpty()) {
         this.keyRanges.add(closedRange);
@@ -122,7 +129,7 @@ public class RawFormatRowStream extends FileSystemRowStream {
     long currentKey = nextFetchKey++;
     byte[] data = new byte[Math.toIntExact(pageSize)];
     ByteBuffer buffer = ByteBuffer.wrap(data);
-    channel.position(currentKey * pageSize);
+    channel.position(Math.multiplyExact(currentKey, pageSize));
     channel.read(buffer);
     if (buffer.remaining() > 0) {
       eof = true;

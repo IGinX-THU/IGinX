@@ -24,6 +24,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.filesystem.format.parquet.IParquetReader;
 import cn.edu.tsinghua.iginx.filesystem.format.parquet.IParquetWriter;
 import cn.edu.tsinghua.iginx.filesystem.format.parquet.IRecord;
+import cn.edu.tsinghua.iginx.filesystem.format.parquet.ParquetLayout;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.lsm.api.ReadWriter;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.lsm.api.TableMeta;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.lsm.table.DeletedTableMeta;
@@ -137,15 +138,12 @@ public class ParquetReadWriter implements ReadWriter {
 
   private static MessageType getMessageType(Map<String, DataType> schema) {
     List<Type> fields = new ArrayList<>();
-    fields.add(
-        Storer.getParquetType(Constants.KEY_FIELD_NAME, DataType.LONG, Type.Repetition.REQUIRED));
     for (Map.Entry<String, DataType> entry : schema.entrySet()) {
       String name = entry.getKey();
       DataType type = entry.getValue();
       fields.add(Storer.getParquetType(name, type, Type.Repetition.OPTIONAL));
     }
-    MessageType parquetSchema = new MessageType(Constants.RECORD_FIELD_NAME, fields);
-    return parquetSchema;
+    return ParquetLayout.schema(Constants.RECORD_FIELD_NAME, true, fields);
   }
 
   @Override
@@ -297,9 +295,6 @@ public class ParquetReadWriter implements ReadWriter {
     TombstoneStorage.State state = tombstoneStorage.getState(name);
     Set<String> fields = meta.getSchema().keySet();
     Range<Long> span = meta.getKeyRange();
-    if (span.isEmpty() && meta.getRowCount() > 0) {
-      span = Range.all(); // no key statistics
-    }
     long rowCount = meta.getRowCount();
     boolean keysWorthUsing =
         rowCount <= maxIndexedRows() && TableTombstones.deletesKeys(areas, fields);
@@ -426,7 +421,7 @@ public class ParquetReadWriter implements ReadWriter {
     int size = 0;
     try (IParquetReader reader =
         IParquetReader.builder(path).project(Collections.emptySet()).build(meta.getMeta())) {
-      int keyIndex = reader.getSchema().getFieldIndex(Constants.KEY_FIELD_NAME);
+      int keyIndex = reader.getLayout().keyIndex(reader.getSchema());
       IRecord record;
       while ((record = reader.read()) != null) {
         for (Map.Entry<Integer, Object> entry : record) {
@@ -587,15 +582,19 @@ public class ParquetReadWriter implements ReadWriter {
         }
         Map<String, Object> map = new HashMap<>();
         MessageType parquetSchema = reader.getSchema();
-        int keyIndex = parquetSchema.getFieldIndex(Constants.KEY_FIELD_NAME);
+        int keyIndex = reader.getLayout().keyIndex(parquetSchema);
+        key = null;
         for (Map.Entry<Integer, Object> entry : record) {
           int index = entry.getKey();
           Object value = entry.getValue();
           if (index == keyIndex) {
             key = (Long) value;
           } else {
-            map.put(parquetSchema.getType(index).getName(), value);
+            map.put(reader.getLayout().logicalName(parquetSchema.getType(index).getName()), value);
           }
+        }
+        if (key == null) {
+          throw new IOException("Missing row key in Parquet data");
         }
         rowScanner = new IteratorScanner<>(map.entrySet().iterator());
         return true;
@@ -627,17 +626,22 @@ public class ParquetReadWriter implements ReadWriter {
       Map<String, Range<Long>> rangeMap = new HashMap<>();
       Map<String, Long> countMap = new HashMap<>();
       MessageType parquetSchema = meta.getFileMetaData().getSchema();
+      ParquetLayout layout = ParquetLayout.read(meta);
+      if (layout.keyName() == null) {
+        throw new IllegalArgumentException("Managed Parquet table requires a row key");
+      }
 
       Range<Long> ranges = IParquetReader.getRangeOf(meta);
 
       for (int i = 0; i < parquetSchema.getFieldCount(); i++) {
         Type type = parquetSchema.getType(i);
-        if (type.getName().equals(Constants.KEY_FIELD_NAME)) {
+        String logical = layout.logicalName(type.getName());
+        if (logical == null) {
           continue;
         }
         DataType iginxType = IParquetReader.toIginxType(type.asPrimitiveType());
-        schemaDst.put(type.getName(), iginxType);
-        rangeMap.put(type.getName(), ranges);
+        schemaDst.put(logical, iginxType);
+        rangeMap.put(logical, ranges);
       }
 
       Map<ColumnPath, Long> columnPathMap = IParquetReader.getCountsOf(meta);
@@ -647,27 +651,30 @@ public class ParquetReadWriter implements ReadWriter {
             if (columnPathArray.length != 1) {
               throw new IllegalStateException("invalid column path: " + columnPath);
             }
-            String name = columnPath.toArray()[0];
-            countMap.put(name, count);
+            String name = layout.logicalName(columnPathArray[0]);
+            if (name != null) {
+              countMap.put(name, count);
+            }
           });
 
-      return new ParquetTableMeta(schemaDst, rangeMap, countMap, meta);
+      return new ParquetTableMeta(schemaDst, rangeMap, countMap, meta, ranges);
     }
 
     ParquetTableMeta(
         Map<String, DataType> schemaDst,
         Map<String, Range<Long>> rangeMap,
         Map<String, Long> countMap,
-        ParquetMetadata meta) {
+        ParquetMetadata meta,
+        Range<Long> keyRange) {
       this.schemaDst = schemaDst;
       this.rangeMap = rangeMap;
       this.countMap = countMap;
       this.meta = meta;
-      this.keyRange = IParquetReader.getRangeOf(meta);
+      this.keyRange = keyRange;
       this.rowCount = IParquetReader.getRowCountOf(meta);
     }
 
-    /** The closed range from the smallest to the largest key, empty if unknown. */
+    /** Encloses all keys; full LONG range if unknown, empty only for zero rows. */
     public Range<Long> getKeyRange() {
       return keyRange;
     }

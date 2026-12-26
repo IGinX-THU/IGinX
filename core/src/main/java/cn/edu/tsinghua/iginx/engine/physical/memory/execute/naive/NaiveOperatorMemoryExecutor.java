@@ -216,22 +216,8 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
   }
 
   private RowStream executeProjectFromOperator(Project project, Table table) {
-    Pair<Header, List<Integer>> pair =
-        table.getHeader().projectedHeader(project.getPatterns(), project.isRemainKey());
-    Header targetHeader = pair.getK();
-    List<Integer> indexList = pair.getV();
-    List<Field> targetFields = targetHeader.getFields();
-    List<Row> targetRows = new ArrayList<>();
-    table.reset();
-    while (table.hasNext()) {
-      Row row = table.next();
-      Object[] objects = new Object[targetFields.size()];
-      for (int i = 0; i < targetFields.size(); i++) {
-        objects[i] = row.getValue(indexList.get(i));
-      }
-      targetRows.add(new Row(targetHeader, row.getKey(), objects));
-    }
-    return new Table(targetHeader, targetRows);
+    return RowUtils.project(
+        table.getHeader(), table.getRows(), project.getPatterns(), project.isRemainKey());
   }
 
   private RowStream executeSelect(Select select, Table table) throws PhysicalException {
@@ -294,7 +280,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       for (Map.Entry<Long, List<Row>> entry : groups.entrySet()) {
         tmpHeader = functable.getHeader();
         long windowStartKey = entry.getKey();
-        long windowEndKey = windowStartKey + precision - 1;
+        long windowEndKey = Math.addExact(windowStartKey, precision - 1);
         List<Row> group = entry.getValue();
 
         if (params.isDistinct()) {
@@ -445,24 +431,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
   }
 
   private RowStream executeAddSchemaPrefix(AddSchemaPrefix addSchemaPrefix, Table table) {
-    Header header = table.getHeader();
-    String schemaPrefix = addSchemaPrefix.getSchemaPrefix();
-
-    List<Field> fields = new ArrayList<>();
-    header
-        .getFields()
-        .forEach(
-            field -> {
-              if (schemaPrefix != null) {
-                fields.add(
-                    new Field(
-                        schemaPrefix + "." + field.getName(), field.getType(), field.getTags()));
-              } else {
-                fields.add(new Field(field.getName(), field.getType(), field.getTags()));
-              }
-            });
-
-    Header newHeader = new Header(header.getKey(), fields);
+    Header newHeader = table.getHeader().withSchemaPrefix(addSchemaPrefix.getSchemaPrefix());
 
     List<Row> rows = new ArrayList<>();
     table
@@ -529,7 +498,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     List<Field> targetFields = res.getTargetFields();
     Map<Integer, Integer> reorderMap = res.getReorderMap();
 
-    if (targetFields.isEmpty()) {
+    if (targetFields.isEmpty() && !newHeader.isRetainAllNullRows()) {
       return table.getEmptyTable();
     }
 
@@ -580,17 +549,17 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     }
 
     int remainColumnSize = remainIndexes.size();
-    if (remainColumnSize == fieldSize) { // 没有空列
+    if (remainColumnSize == fieldSize) {
       return table;
     } else if (remainIndexes.isEmpty()) { // 全是空列
-      return rows.isEmpty() ? table : table.getEmptyTable();
+      return rows.isEmpty() || header.isRetainAllNullRows() ? table : table.getEmptyTable();
     }
 
     List<Field> newFields = new ArrayList<>(remainColumnSize);
     for (int index : remainIndexes) {
       newFields.add(header.getField(index));
     }
-    Header newHeader = new Header(header.getKey(), newFields);
+    Header newHeader = new Header(header.getKey(), newFields, null, header.isRetainAllNullRows());
 
     List<Row> newRows = new ArrayList<>();
     for (Row row : rows) {
@@ -631,26 +600,9 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
   }
 
   private RowStream executeJoin(Join join, Table tableA, Table tableB) throws PhysicalException {
-    boolean hasIntersect = false;
     Header headerA = tableA.getHeader();
     Header headerB = tableB.getHeader();
-    // 检查 field，暂时不需要
-    for (Field field : headerA.getFields()) {
-      Field relatedField = headerB.getFieldByName(field.getFullName());
-      if (relatedField != null) {
-        if (relatedField.getType() != field.getType()) {
-          throw new PhysicalException(
-              "path "
-                  + field.getFullName()
-                  + " has two different types: "
-                  + field.getType()
-                  + ", "
-                  + relatedField.getType());
-        }
-        hasIntersect = true;
-      }
-    }
-    if (hasIntersect) {
+    if (HeaderUtils.checkFragmentOverlap(headerA, headerB)) {
       return executeIntersectJoin(join, tableA, tableB);
     }
     // 目前只支持使用时间戳和顺序
@@ -758,7 +710,12 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     List<Field> newFields = new ArrayList<>();
     newFields.addAll(headerA.getFields());
     newFields.addAll(headerB.getFields());
-    Header newHeader = new Header(Field.KEY, newFields);
+    Header newHeader =
+        new Header(
+            Field.KEY,
+            newFields,
+            null,
+            headerA.isRetainAllNullRows() || headerB.isRetainAllNullRows());
     List<Row> newRows = new ArrayList<>();
 
     int index1 = 0, index2 = 0;
@@ -2112,37 +2069,12 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     return hash;
   }
 
-  private static void writeToNewRow(Object[] values, Row row, Map<Field, Integer> fieldIndices) {
-    List<Field> fields = row.getHeader().getFields();
-    for (int i = 0; i < fields.size(); i++) {
-      if (row.getValue(i) == null) {
-        continue;
-      }
-      values[fieldIndices.get(fields.get(i))] = row.getValue(i);
-    }
-  }
-
   private RowStream executeIntersectJoin(Join join, Table tableA, Table tableB)
       throws PhysicalException {
     Header headerA = tableA.getHeader();
     Header headerB = tableB.getHeader();
-    List<Field> newFields = new ArrayList<>();
-    Map<Field, Integer> fieldIndices = new HashMap<>();
+    Header newHeader = Header.mergeFragments(Arrays.asList(headerA, headerB));
     boolean containOverlappedKeys = false;
-    for (Field field : headerA.getFields()) {
-      if (fieldIndices.containsKey(field)) {
-        continue;
-      }
-      fieldIndices.put(field, newFields.size());
-      newFields.add(field);
-    }
-    for (Field field : headerB.getFields()) {
-      if (fieldIndices.containsKey(field)) {
-        continue;
-      }
-      fieldIndices.put(field, newFields.size());
-      newFields.add(field);
-    }
 
     // 目前只支持使用时间戳和顺序
     if (join.getJoinBy().equals(Constants.KEY)) {
@@ -2151,7 +2083,6 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
         throw new InvalidOperatorParameterException(
             "row streams for join operator by time should have timestamp.");
       }
-      Header newHeader = new Header(Field.KEY, newFields);
       List<Row> newRows = new ArrayList<>();
 
       int index1 = 0, index2 = 0;
@@ -2164,17 +2095,17 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
             containOverlappedKeys = true;
           }
           timestamp = rowA.getKey();
-          writeToNewRow(values, rowA, fieldIndices);
-          writeToNewRow(values, rowB, fieldIndices);
+          RowUtils.writeFragment(values, rowA, newHeader);
+          RowUtils.writeFragment(values, rowB, newHeader);
           index1++;
           index2++;
         } else if (rowA.getKey() < rowB.getKey()) {
           timestamp = rowA.getKey();
-          writeToNewRow(values, rowA, fieldIndices);
+          RowUtils.writeFragment(values, rowA, newHeader);
           index1++;
         } else {
           timestamp = rowB.getKey();
-          writeToNewRow(values, rowB, fieldIndices);
+          RowUtils.writeFragment(values, rowB, newHeader);
           index2++;
         }
         newRows.add(new Row(newHeader, timestamp, values));
@@ -2183,14 +2114,14 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       for (; index1 < tableA.getRowSize(); index1++) {
         Row rowA = tableA.getRow(index1);
         Object[] values = new Object[newHeader.getFieldSize()];
-        writeToNewRow(values, rowA, fieldIndices);
+        RowUtils.writeFragment(values, rowA, newHeader);
         newRows.add(new Row(newHeader, rowA.getKey(), values));
       }
 
       for (; index2 < tableB.getRowSize(); index2++) {
         Row rowB = tableB.getRow(index2);
         Object[] values = new Object[newHeader.getFieldSize()];
-        writeToNewRow(values, rowB, fieldIndices);
+        RowUtils.writeFragment(values, rowB, newHeader);
         newRows.add(new Row(newHeader, rowB.getKey(), values));
       }
       Table table = new Table(newHeader, newRows);
@@ -2211,15 +2142,14 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
         throw new InvalidOperatorParameterException(
             "row streams for join operator by ordinal shouldn't have timestamp.");
       }
-      Header newHeader = new Header(newFields);
       List<Row> newRows = new ArrayList<>();
 
       int index1 = 0, index2 = 0;
       while (index1 < tableA.getRowSize() && index2 < tableB.getRowSize()) {
         Row rowA = tableA.getRow(index1), rowB = tableB.getRow(index2);
         Object[] values = new Object[newHeader.getFieldSize()];
-        writeToNewRow(values, rowA, fieldIndices);
-        writeToNewRow(values, rowB, fieldIndices);
+        RowUtils.writeFragment(values, rowA, newHeader);
+        RowUtils.writeFragment(values, rowB, newHeader);
         index1++;
         index2++;
         newRows.add(new Row(newHeader, values));
@@ -2227,14 +2157,14 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       for (; index1 < tableA.getRowSize(); index1++) {
         Row rowA = tableA.getRow(index1);
         Object[] values = new Object[newHeader.getFieldSize()];
-        writeToNewRow(values, rowA, fieldIndices);
+        RowUtils.writeFragment(values, rowA, newHeader);
         newRows.add(new Row(newHeader, values));
       }
 
       for (; index2 < tableB.getRowSize(); index2++) {
         Row rowB = tableB.getRow(index2);
         Object[] values = new Object[newHeader.getFieldSize()];
-        writeToNewRow(values, rowB, fieldIndices);
+        RowUtils.writeFragment(values, rowB, newHeader);
         newRows.add(new Row(newHeader, values));
       }
       return new Table(newHeader, newRows);
@@ -2258,14 +2188,9 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       throw new InvalidOperatorParameterException("row stream to be union must have same fields");
     }
     boolean hasKey = headerA.hasKey();
-    Set<Field> targetFieldSet = new HashSet<>();
-    targetFieldSet.addAll(headerA.getFields());
-    targetFieldSet.addAll(headerB.getFields());
-    List<Field> targetFields = new ArrayList<>(targetFieldSet);
-    Header targetHeader;
+    Header targetHeader = Header.mergeFragments(Arrays.asList(headerA, headerB));
     List<Row> rows = new ArrayList<>();
     if (!hasKey) {
-      targetHeader = new Header(targetFields);
       for (Row row : tableA.getRows()) {
         rows.add(RowUtils.transform(row, targetHeader));
       }
@@ -2273,12 +2198,15 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
         rows.add(RowUtils.transform(row, targetHeader));
       }
     } else {
-      targetHeader = new Header(Field.KEY, targetFields);
       int index1 = 0, index2 = 0;
       while (index1 < tableA.getRowSize() && index2 < tableB.getRowSize()) {
         Row row1 = tableA.getRow(index1);
         Row row2 = tableB.getRow(index2);
-        if (row1.getKey() <= row2.getKey()) {
+        if (row1.getKey() == row2.getKey()) {
+          rows.add(RowUtils.mergePathUnionRows(row1, row2, targetHeader));
+          index1++;
+          index2++;
+        } else if (row1.getKey() < row2.getKey()) {
           rows.add(RowUtils.transform(row1, targetHeader));
           index1++;
         } else {

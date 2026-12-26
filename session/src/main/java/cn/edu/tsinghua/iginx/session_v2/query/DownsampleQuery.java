@@ -142,9 +142,6 @@ public class DownsampleQuery extends Query {
     }
 
     public DownsampleQuery.Builder startKey(long startKey) {
-      if (startKey < 0) {
-        throw new IllegalArgumentException("startKey must greater than zero.");
-      }
       if (startKey >= endKey) {
         throw new IllegalArgumentException("startKey must less than endKey.");
       }
@@ -153,9 +150,6 @@ public class DownsampleQuery extends Query {
     }
 
     public DownsampleQuery.Builder endKey(long endKey) {
-      if (endKey < 0) {
-        throw new IllegalArgumentException("endKey must greater than zero.");
-      }
       if (endKey <= startKey) {
         throw new IllegalArgumentException("endKey must greater than startKey.");
       }

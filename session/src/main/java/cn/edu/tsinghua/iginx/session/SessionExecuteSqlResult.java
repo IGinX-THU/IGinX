@@ -19,21 +19,60 @@
  */
 package cn.edu.tsinghua.iginx.session;
 
-import static cn.edu.tsinghua.iginx.utils.ByteUtils.getLongArrayFromByteBuffer;
-import static cn.edu.tsinghua.iginx.utils.ByteUtils.getValuesFromBufferAndBitmaps;
-
 import cn.edu.tsinghua.iginx.constant.GlobalConstant;
 import cn.edu.tsinghua.iginx.thrift.*;
 import cn.edu.tsinghua.iginx.utils.FormatUtils;
+import cn.edu.tsinghua.iginx.utils.TimeUtils;
+import java.nio.ByteBuffer;
+import java.time.DateTimeException;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.regex.Pattern;
 
 public class SessionExecuteSqlResult {
+
+  // Older ordered responses also quoted the last node of a qualified path.
+  private static final Pattern QUOTED_KEY = Pattern.compile("(?i)^([^{}]*\\.)?`(key)`(?=\\{|$)");
+  private static final Pattern BARE_KEY = Pattern.compile("(?i)^(key)(?=\\{|$)");
+
+  static String displayLabel(String label, ColumnRole role) {
+    if (role != ColumnRole.VALUE) {
+      return role == ColumnRole.ROW_KEY ? GlobalConstant.KEY_NAME : label;
+    }
+    String path = label.indexOf('`') < 0 ? label : QUOTED_KEY.matcher(label).replaceFirst("$1$2");
+    return BARE_KEY.matcher(path).replaceFirst("`$1`");
+  }
+
+  /** Interpret a raw key in the requested display unit, without changing its stored value. */
+  public static String formatRowKey(long key, String pattern, String precision) {
+    long scale = TimeUtils.getTimeInNs(1, TimeUtils.strToTimePrecision(precision));
+    try {
+      Instant instant;
+      if (scale <= 1_000_000_000L) {
+        long perSecond = 1_000_000_000L / scale;
+        instant =
+            Instant.ofEpochSecond(
+                Math.floorDiv(key, perSecond), Math.floorMod(key, perSecond) * scale);
+      } else {
+        instant = Instant.ofEpochSecond(Math.multiplyExact(key, scale / 1_000_000_000L));
+      }
+      return DateTimeFormatter.ofPattern(pattern).withZone(ZoneId.systemDefault()).format(instant);
+    } catch (ArithmeticException | DateTimeException e) {
+      return Long.toString(key); // A valid LONG may be outside the calendar's range.
+    }
+  }
 
   private SqlType sqlType;
   private long[] keys;
   private List<String> paths;
+  private List<String> displayPaths;
   private List<List<Object>> values;
   private List<DataType> dataTypeList;
+  private List<Map<String, String>> tagsList;
+  private List<ColumnRole> columnRoles;
+  private boolean retainAllNullRows;
   private int replicaNum;
   private long pointsNum;
   private String parseErrorMsg;
@@ -135,21 +174,112 @@ public class SessionExecuteSqlResult {
   }
 
   private void constructQueryResult(ExecuteSqlResp resp) {
-    this.paths = resp.getPaths();
-    this.dataTypeList = resp.getDataTypeList();
+    paths = resp.isSetPaths() ? resp.getPaths() : Collections.emptyList();
+    dataTypeList =
+        resp.isSetDataTypeList() ? resp.getDataTypeList() : Collections.nCopies(paths.size(), null);
+    tagsList = resp.getTagsList();
+    retainAllNullRows = resp.isRetainAllNullRows();
+    boolean keyed = resp.isSetHasRowKey() ? resp.isHasRowKey() : resp.isSetKeys();
+    if (resp.isSetColumnRoles()) {
+      columnRoles = Collections.unmodifiableList(new ArrayList<>(resp.getColumnRoles()));
+      int keyCount = Collections.frequency(columnRoles, ColumnRole.ROW_KEY);
+      if (columnRoles.size() - keyCount != paths.size()
+          || paths.size() != dataTypeList.size()
+          || (tagsList != null && paths.size() != tagsList.size())
+          || (resp.isSetHasRowKey() && keyed != (keyCount > 0))) {
+        throw new IllegalArgumentException("Inconsistent SQL column layout");
+      }
+      keyed = keyCount > 0;
 
-    if (resp.keys != null) {
-      this.keys = getLongArrayFromByteBuffer(resp.keys);
+      // The path API exposes physical names; only SQL labels disambiguate bare VALUE names.
+      List<String> labels = paths;
+      displayPaths = new ArrayList<>(labels.size());
+      paths = new ArrayList<>(labels.size());
+      for (ColumnRole role : columnRoles) {
+        if (role == ColumnRole.ROW_KEY) {
+          continue;
+        }
+        String label = displayLabel(labels.get(paths.size()), role);
+        displayPaths.add(label);
+        paths.add(
+            role == ColumnRole.VALUE && label.indexOf('`') >= 0
+                ? QUOTED_KEY.matcher(label).replaceFirst("$1$2")
+                : label);
+      }
     }
 
-    // parse values
-    if (resp.getQueryDataSet() != null) {
-      this.values =
-          getValuesFromBufferAndBitmaps(
-              resp.dataTypeList, resp.queryDataSet.valuesList, resp.queryDataSet.bitmapList);
-    } else {
-      this.values = new ArrayList<>();
+    cn.edu.tsinghua.iginx.thrift.QueryDataSet data = resp.getQueryDataSet();
+    if (keyed) {
+      ByteBuffer buffer = resp.keys;
+      if (buffer == null && data != null) {
+        buffer = data.keys;
+      }
+      keys = new long[buffer == null ? 0 : buffer.remaining() / Long.BYTES];
+      if (buffer != null) {
+        buffer.asLongBuffer().get(keys);
+      }
     }
+    values = new ArrayList<>();
+    if (data != null) {
+      for (int i = 0; i < data.valuesList.size(); i++) {
+        values.add(
+            Arrays.asList(
+                QueryDataSet.decodeRow(
+                    dataTypeList, data.valuesList.get(i), data.bitmapList.get(i))));
+      }
+    }
+    if (keyed && keys.length != values.size()) {
+      throw new IllegalArgumentException("SQL row key and value counts differ");
+    }
+  }
+
+  public List<ColumnRole> getColumnRoles() {
+    if (columnRoles != null) {
+      return columnRoles;
+    }
+    List<ColumnRole> roles = new ArrayList<>();
+    if (keys != null) {
+      roles.add(ColumnRole.ROW_KEY);
+    }
+    roles.addAll(Collections.nCopies(paths == null ? 0 : paths.size(), ColumnRole.VALUE));
+    return Collections.unmodifiableList(roles);
+  }
+
+  public boolean hasRowKey() {
+    return getColumnRoles().contains(ColumnRole.ROW_KEY);
+  }
+
+  public boolean isRetainAllNullRows() {
+    return retainAllNullRows;
+  }
+
+  // getPaths/getDataTypeList/getValues retain the original split-key API.
+  private <T> List<T> inDisplayOrder(List<T> fields, T key) {
+    List<ColumnRole> roles = getColumnRoles();
+    List<T> displayed = new ArrayList<>(roles.size());
+    int field = 0;
+    for (ColumnRole role : roles) {
+      displayed.add(role == ColumnRole.ROW_KEY ? key : fields.get(field++));
+    }
+    return displayed;
+  }
+
+  public List<String> getColumnList() {
+    return inDisplayOrder(displayPaths == null ? paths : displayPaths, GlobalConstant.KEY_NAME);
+  }
+
+  public List<DataType> getDisplayDataTypes() {
+    return inDisplayOrder(dataTypeList, DataType.LONG);
+  }
+
+  public List<Map<String, String>> getDisplayTags() {
+    List<Map<String, String>> tags =
+        tagsList == null ? Collections.nCopies(paths.size(), Collections.emptyMap()) : tagsList;
+    return inDisplayOrder(tags, Collections.emptyMap());
+  }
+
+  public List<Object> getDisplayRow(int row) {
+    return inDisplayOrder(values.get(row), keys == null ? null : keys[row]);
   }
 
   public List<List<String>> getResultInList(
@@ -235,54 +365,30 @@ public class SessionExecuteSqlResult {
   private List<List<String>> cacheResult(
       boolean needFormatTime, String timeFormat, String timePrecision) {
     List<List<String>> cache = new ArrayList<>();
-    List<String> label = new ArrayList<>();
-    int annotationPathIndex = -1;
-    if (keys != null) {
-      label.add(GlobalConstant.KEY_NAME);
-    }
-    for (int i = 0; i < paths.size(); i++) {
-      String path = paths.get(i);
-      if (!path.equals("title.description")) { // TODO 不展示系统级时间序列
-        label.add(path);
-      } else {
-        annotationPathIndex = i;
-      }
-    }
-
+    List<ColumnRole> roles = getColumnRoles();
+    cache.add(getColumnList());
     for (int i = 0; i < values.size(); i++) {
-      List<String> rowCache = new ArrayList<>();
-      if (keys != null) {
-        if (keys[i] == Long.MAX_VALUE - 1 || keys[i] == Long.MAX_VALUE - 2) {
-          continue;
-        }
-        String timeValue;
-        if (needFormatTime) {
-          timeValue = FormatUtils.formatTime(keys[i], timeFormat, timePrecision);
+      // Check the split fields before inserting ROW_KEY slots. A key-only row has no fields.
+      List<Object> fields = values.get(i);
+      if (!retainAllNullRows && !fields.isEmpty() && fields.stream().allMatch(Objects::isNull)) {
+        continue;
+      }
+      List<Object> row = getDisplayRow(i);
+      List<String> rowCache = new ArrayList<>(roles.size());
+      for (int j = 0; j < roles.size(); j++) {
+        if (needFormatTime && roles.get(j) == ColumnRole.ROW_KEY) {
+          long key = (Long) row.get(j);
+          // Pre-layout results retain their legacy timestamp presentation.
+          rowCache.add(
+              columnRoles == null
+                  ? FormatUtils.formatTime(key, timeFormat, timePrecision)
+                  : formatRowKey(key, timeFormat, timePrecision));
         } else {
-          timeValue = String.valueOf(keys[i]);
-        }
-        rowCache.add(timeValue);
-      }
-
-      List<Object> rowData = values.get(i);
-      boolean isNull = !rowData.isEmpty();
-      for (int j = 0; j < rowData.size(); j++) {
-        if (j == annotationPathIndex) {
-          continue;
-        }
-        String rowValue = FormatUtils.valueToString(rowData.get(j));
-        rowCache.add(rowValue);
-        if (!rowValue.equalsIgnoreCase("null")) {
-          isNull = false;
+          rowCache.add(FormatUtils.valueToString(row.get(j)));
         }
       }
-      if (!isNull) {
-        cache.add(rowCache);
-      }
+      cache.add(rowCache);
     }
-
-    cache.add(0, label);
-
     return cache;
   }
 
@@ -577,6 +683,7 @@ public class SessionExecuteSqlResult {
 
   public void setPaths(List<String> paths) {
     this.paths = paths;
+    this.displayPaths = null;
   }
 
   public List<List<Object>> getValues() {

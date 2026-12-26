@@ -22,7 +22,6 @@ package cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.arrow;
 import cn.edu.tsinghua.iginx.engine.physical.storage.domain.ColumnKey;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.util.AreaSet;
 import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.manager.utils.TagKVUtils;
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.Constants;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.Collections;
 import java.util.List;
@@ -37,6 +36,11 @@ import org.apache.arrow.vector.types.pojo.FieldType;
 
 public class ArrowFields {
 
+  // The key vector is separate from value vectors. Never infer its role from Arrow name,
+  // nullability or user metadata: a non-null LONG value column may have exactly the same fields.
+  public static final Field KEY =
+      new Field(ColumnKey.KEY.getPath(), ArrowFieldTypes.nonnull(DataType.LONG), null);
+
   public static Field of(
       boolean nullable,
       ColumnKey columnKey,
@@ -45,6 +49,10 @@ public class ArrowFields {
       @Nullable List<Field> children) {
     Preconditions.checkNotNull(columnKey, "columnKey");
     Preconditions.checkNotNull(type, "type");
+    if (columnKey.isRowKey()) {
+      Preconditions.checkArgument(!nullable && type == DataType.LONG);
+      return KEY;
+    }
 
     Map<String, String> tags = columnKey.getTags();
     Map<String, String> metadata = tags.isEmpty() ? null : tags;
@@ -57,17 +65,15 @@ public class ArrowFields {
   }
 
   public static Field of(ColumnKey columnKey, DataType type) {
-    return of(true, columnKey, type);
+    return of(!columnKey.isRowKey(), columnKey, type);
   }
 
   public static ColumnKey toColumnKey(Field field) {
     Preconditions.checkNotNull(field, "field");
     Preconditions.checkArgument(!field.getType().isComplex());
 
-    return new ColumnKey(field.getName(), field.getMetadata());
+    return field == KEY ? ColumnKey.KEY : new ColumnKey(field.getName(), field.getMetadata());
   }
-
-  public static Field KEY = of(false, new ColumnKey(Constants.KEY_FIELD_NAME), DataType.LONG);
 
   public static Set<Field> of(Map<String, DataType> schema) {
     return schema.entrySet().stream()

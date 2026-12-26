@@ -19,6 +19,9 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.common;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
+
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import com.google.common.collect.BoundType;
 import com.google.common.collect.Range;
@@ -30,27 +33,29 @@ public class Ranges {
   private Ranges() {}
 
   public static Range<Long> toClosedLongRange(Range<Long> range) {
-    long lower = Long.MIN_VALUE;
-    if (range.hasLowerBound()) {
-      lower = range.lowerEndpoint();
-      if (BoundType.OPEN.equals(range.lowerBoundType())) {
-        lower++;
-      }
+    Range<Long> domain = Range.closed(KEY_MIN_VAL, KEY_MAX_VAL - 1);
+    if (!range.isConnected(domain)) {
+      return Range.closedOpen(KEY_MIN_VAL, KEY_MIN_VAL);
     }
-    long upper = Long.MAX_VALUE;
-    if (range.hasUpperBound()) {
-      upper = range.upperEndpoint();
-      if (BoundType.OPEN.equals(range.upperBoundType())) {
-        upper--;
-      }
+    range = range.intersection(domain);
+    long lower = range.lowerEndpoint();
+    if (range.lowerBoundType() == BoundType.OPEN) {
+      lower++;
     }
-    return Range.closed(lower, upper);
+    long upper = range.upperEndpoint();
+    if (range.upperBoundType() == BoundType.OPEN) {
+      upper--;
+    }
+    return lower > upper ? Range.closedOpen(lower, lower) : Range.closed(lower, upper);
   }
 
   public static List<KeyRange> toKeyRanges(RangeSet<Long> rangeset) {
     List<KeyRange> keyRanges = new ArrayList<>();
     for (Range<Long> range : rangeset.asRanges()) {
       Range<Long> closedRange = toClosedLongRange(range);
+      if (closedRange.isEmpty()) {
+        continue;
+      }
       KeyRange keyRange =
           new KeyRange(closedRange.lowerEndpoint(), true, closedRange.upperEndpoint(), true);
       keyRanges.add(keyRange);

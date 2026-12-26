@@ -18,6 +18,7 @@
 # Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
 #
 
+import operator
 import struct
 
 from .bitmap import Bitmap
@@ -115,7 +116,9 @@ def column_values_to_bytes(values, type):
             format_str_list.append("d")
             values_to_be_packed.append(value)
         elif type == DataType.BINARY:
-            value_bytes = bytes(value, "utf-8")
+            if not isinstance(value, (str, bytes)):
+                raise RuntimeError(f"Can't resolve value:{value} to binary")
+            value_bytes = value.encode("utf-8") if isinstance(value, str) else value
             format_str_list.append("i")
             format_str_list.append(str(len(value_bytes)))
             format_str_list.append("s")
@@ -138,7 +141,11 @@ def bitmap_to_bytes(values):
 
 
 def timestamps_to_bytes(values):
-    return row_values_to_bytes(values, [DataType.LONG for i in range(len(values))])
+    # Row keys are never nullable. Do not silently skip a missing key like a sparse value.
+    keys = [operator.index(value) for value in values]
+    if any(not -(2**63) < key < 2**63 - 1 for key in keys):
+        raise ValueError("Row key outside the writable range")
+    return struct.pack(f">{len(keys)}q", *keys)
 
 
 class BytesParser(object):

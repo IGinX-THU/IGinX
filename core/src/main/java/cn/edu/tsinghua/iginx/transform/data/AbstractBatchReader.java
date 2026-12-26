@@ -58,6 +58,10 @@ public abstract class AbstractBatchReader implements Reader {
   /** Returns the next row and advances the read position. */
   protected abstract Row nextRow() throws ReadBatchException;
 
+  protected BatchData newBatch(Header header) {
+    return new BatchData(header);
+  }
+
   @Override
   public final boolean hasNextBatch() throws ReadBatchException {
     if (pendingBatch == null && !exhausted) {
@@ -84,7 +88,7 @@ public abstract class AbstractBatchReader implements Reader {
     if (delivered && !hasNextRow()) {
       return null;
     }
-    BatchData batchData = new BatchData(header);
+    BatchData batchData = newBatch(header);
     int count = 0;
     while (count < batchSize && hasNextRow()) {
       batchData.appendRow(nextRow());

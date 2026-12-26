@@ -33,7 +33,6 @@ import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.ExprUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
 import cn.edu.tsinghua.iginx.engine.shared.Constants;
-import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RawDataType;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
@@ -148,6 +147,7 @@ import cn.edu.tsinghua.iginx.sql.SqlParser.TimeIntervalContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.TimeValueContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.WithClauseContext;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
+import cn.edu.tsinghua.iginx.sql.key.KeyQuery;
 import cn.edu.tsinghua.iginx.sql.statement.*;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.CteFromPart;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.FromPart;
@@ -166,11 +166,13 @@ import cn.edu.tsinghua.iginx.thrift.*;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.utils.StringUtils;
 import cn.edu.tsinghua.iginx.utils.TimeUtils;
+import java.time.DateTimeException;
 import java.time.Instant;
 import java.util.*;
 import java.util.stream.Collectors;
 
 public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
+  private final Instant statementTime = Instant.now();
 
   @Override
   public Statement visitSqlStatement(SqlStatementContext ctx) {
@@ -192,16 +194,19 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
     InsertValuesSpecContext valuesSpecContext = ctx.insertValuesSpec();
     if (hasSubQuery) {
+      boolean bound =
+          KeyQuery.requiresBinding(valuesSpecContext)
+              || valuesSpecContext.orderByClause() != null
+              || valuesSpecContext.limitClause() != null;
       List<CommonTableExpression> cteList = new ArrayList<>();
-      if (ctx.insertValuesSpec().cteClause() != null) {
+      if (!bound && ctx.insertValuesSpec().cteClause() != null) {
         parseCteClause(ctx.insertValuesSpec().cteClause(), cteList);
       }
       SelectStatement selectStatement =
-          parseQueryClause(ctx.insertValuesSpec().queryClause(), cteList, false);
-      long timeOffset =
-          valuesSpecContext.TIME_OFFSET() == null
-              ? 0
-              : Long.parseLong(valuesSpecContext.INT().getText());
+          bound
+              ? KeyQuery.compile(valuesSpecContext)
+              : parseQueryClause(ctx.insertValuesSpec().queryClause(), cteList, false);
+      long timeOffset = parseKeyOffset(valuesSpecContext.signedInteger());
       return new InsertFromSelectStatement(timeOffset, selectStatement, insertStatement);
     } else {
       // parse keys, values and types
@@ -223,12 +228,25 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       parsePartialPathSpec(ctx.path(), ctx.tagList(), insertStatement);
     else parseInsertFullPathSpec(ctx.insertFullPathSpec(), insertStatement);
 
-    long keyBase = ctx.keyBase == null ? 0 : Long.parseLong(ctx.keyBase.getText());
-    String keyCol =
-        ctx.keyName == null
-            ? null
-            : ctx.keyName.getText().substring(1, ctx.keyName.getText().length() - 1);
+    long keyBase = parseKeyOffset(ctx.keyBase);
+    String keyCol = ctx.keyName == null ? null : unescapeStringLiteral(ctx.keyName.getText());
     return new InsertFromCsvStatement(importFile, insertStatement, keyBase, keyCol);
+  }
+
+  private static long parseKeyOffset(SqlParser.SignedIntegerContext offset) {
+    return offset == null ? 0 : parseLongLiteral(offset.getText());
+  }
+
+  private static long parseLongLiteral(String text) {
+    try {
+      return Long.parseLong(text);
+    } catch (NumberFormatException e) {
+      throw new SQLParserException("Out-of-range LONG literal: " + text);
+    }
+  }
+
+  static boolean isBareKey(PathContext path) {
+    return path.nodeName().size() == 1 && path.nodeName(0).getStart().getType() == SqlParser.KEY;
   }
 
   private void parsePartialPathSpec(
@@ -249,12 +267,22 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       Map<String, String> globalTags = parseTagList(ctx.tagList());
       insertStatement.setGlobalTags(globalTags);
     }
-    // parse paths
+    // The grammar requires a bare KEY first. Also reject an inserted token after error recovery.
+    SqlParser.InsertColumnsSpecContext columns = ctx.insertColumnsSpec();
+    if (columns.KEY() == null
+        || columns.KEY().getSymbol().getTokenIndex() < 0
+        || columns.insertPath().isEmpty()) {
+      throw new SQLParserException("An insert requires KEY followed by at least one value column.");
+    }
     Set<Pair<String, Map<String, String>>> columnsSet = new HashSet<>();
-    ctx.insertColumnsSpec()
+    columns
         .insertPath()
         .forEach(
             e -> {
+              if (isBareKey(e.path())) {
+                throw new SQLParserException(
+                    "Only the first insert column may be KEY. Quote ordinary columns with backticks.");
+              }
               String path = parsePath(e.path());
               Map<String, String> tags;
               if (e.tagList() != null) {
@@ -339,32 +367,31 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     DeleteStatement deleteStatement = new DeleteStatement();
     // parse delete paths
     ctx.path().forEach(e -> deleteStatement.addPath(parsePath(e)));
-    // parse time range
-    if (ctx.whereClause() != null) {
-      Filter filter =
-          parseOrExpression(ctx.whereClause().orExpression(), deleteStatement).getFilter();
-      deleteStatement.setKeyRangesByFilter(filter);
-    } else {
-      List<KeyRange> keyRanges =
-          new ArrayList<>(Collections.singletonList(new KeyRange(0, Long.MAX_VALUE)));
-      deleteStatement.setKeyRanges(keyRanges);
-    }
     // parse tag filter
     if (ctx.withClause() != null) {
       TagFilter tagFilter = parseWithClause(ctx.withClause());
       deleteStatement.setTagFilter(tagFilter);
+    }
+    if (ctx.whereClause() == null) {
+      deleteStatement.setDeleteAllData();
+    } else if (DeletePredicate.hasSubquery(ctx)) {
+      deleteStatement.setPendingDelete(ctx);
+    } else {
+      deleteStatement.setStaticPredicate(new DeletePredicate(ctx).evaluate());
     }
     return deleteStatement;
   }
 
   @Override
   public Statement visitSelectStatement(SelectStatementContext ctx) {
+    boolean bound = KeyQuery.requiresBinding(ctx);
     List<CommonTableExpression> cteList = new ArrayList<>();
-    if (ctx.cteClause() != null) {
+    if (!bound && ctx.cteClause() != null) {
       parseCteClause(ctx.cteClause(), cteList);
     }
 
-    SelectStatement selectStatement = parseQueryClause(ctx.queryClause(), cteList, false);
+    SelectStatement selectStatement =
+        bound ? KeyQuery.compile(ctx) : parseQueryClause(ctx.queryClause(), cteList, false);
     if (ctx.EXPLAIN() != null) {
       if (ctx.PHYSICAL() != null) {
         selectStatement.setNeedPhysicalExplain(true);
@@ -372,10 +399,10 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
         selectStatement.setNeedLogicalExplain(true);
       }
     }
-    if (ctx.orderByClause() != null) {
+    if (!bound && ctx.orderByClause() != null) {
       parseOrderByClause(ctx.orderByClause(), selectStatement);
     }
-    if (ctx.limitClause() != null) {
+    if (!bound && ctx.limitClause() != null) {
       parseLimitClause(ctx.limitClause(), selectStatement);
     }
     if (ctx.exportFileClause() != null) {
@@ -602,7 +629,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     return parseShowColumnsOptions(ctx.showColumnsOptions());
   }
 
-  private ShowColumnsStatement parseShowColumnsOptions(ShowColumnsOptionsContext ctx) {
+  public ShowColumnsStatement parseShowColumnsOptions(ShowColumnsOptionsContext ctx) {
     ShowColumnsStatement showColumnsStatement = new ShowColumnsStatement();
     if (ctx != null) {
       for (PathContext pathRegex : ctx.path()) {
@@ -984,6 +1011,20 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     return new ShowRulesStatement();
   }
 
+  public static boolean hasKeyReplacement(SelectClauseContext ctx) {
+    boolean found = false;
+    for (SelectSublistContext item : ctx.selectSublist()) {
+      if (item.asKeyClause() == null) {
+        continue;
+      }
+      if (found) {
+        throw new SQLParserException("Only one 'AS KEY' can be used in each select at most.");
+      }
+      found = true;
+    }
+    return found;
+  }
+
   private void parseSelectPaths(SelectClauseContext ctx, UnarySelectStatement selectStatement) {
     if (ctx.VALUE2META() != null) {
       parseSelectPathsWithValue2Meta(ctx, selectStatement);
@@ -994,7 +1035,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       selectStatement.setDistinct(true);
     }
 
-    int asKeyCnt = 0;
+    hasKeyReplacement(ctx);
     for (SelectSublistContext select : ctx.selectSublist()) {
       List<Expression> ret;
       if (select.expression() != null) {
@@ -1017,13 +1058,9 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
           ret.get(0).setAlias(parseIdentifier(select.asClause().identifier()));
         } else if (select.asKeyClause() != null) {
           ret.get(0).setAlias(Constants.KEY);
-          asKeyCnt++;
         }
       }
       ret.forEach(selectStatement::addSelectClauseExpression);
-    }
-    if (asKeyCnt > 1) {
-      throw new SQLParserException("Only one 'AS KEY' can be used in each select at most.");
     }
   }
 
@@ -1345,10 +1382,11 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
           "CASE WHEN is not supported to be selected when sql is downsample.");
     }
     long precision = parseAggLen(ctx.aggLen(0));
-    Pair<Long, Long> timeInterval =
-        ctx.timeInterval() == null ? null : parseTimeInterval(ctx.timeInterval());
-    long startKey = timeInterval == null ? KEY_MIN_VAL : timeInterval.k;
-    long endKey = timeInterval == null ? KEY_MAX_VAL : timeInterval.v;
+    // An explicit full-domain interval has the same scan bounds but a different window origin.
+    selectStatement.setImplicitDownsampleInterval(ctx.timeInterval() == null);
+    Pair<Long, Long> timeInterval = parseTimeInterval(ctx.timeInterval());
+    long startKey = timeInterval.k;
+    long endKey = timeInterval.v;
     selectStatement.setStartKey(startKey);
     selectStatement.setEndKey(endKey);
     selectStatement.setPrecision(precision);
@@ -1593,45 +1631,36 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     selectStatement.setAscending(ctx.DESC() == null);
   }
 
-  private long parseAggLen(AggLenContext ctx) {
-    if (ctx.TIME_WITH_UNIT() != null) {
-      String durationStr = ctx.TIME_WITH_UNIT().getText();
-      return TimeUtils.convertTimeWithUnitStrToLong(0, durationStr);
-    } else {
-      return Integer.parseInt(ctx.INT().getText());
+  public long parseAggLen(AggLenContext ctx) {
+    try {
+      return ctx.TIME_WITH_UNIT() == null
+          ? Integer.parseInt(ctx.INT().getText())
+          : TimeUtils.convertTimeWithUnitStrToLong(0, ctx.TIME_WITH_UNIT().getText());
+    } catch (IllegalArgumentException | ArithmeticException | DateTimeException e) {
+      throw new SQLParserException("Invalid or out-of-range window length: " + ctx.getText());
     }
   }
 
-  private Pair<Long, Long> parseTimeInterval(TimeIntervalContext interval) {
-    long startKey, endKey;
-
+  public Pair<Long, Long> parseTimeInterval(TimeIntervalContext interval) {
     if (interval == null) {
-      startKey = 0;
-      endKey = Long.MAX_VALUE;
-    } else {
-      // use index +- 1 to implement [start, end], [start, end),
-      // (start, end), (start, end] range in [start, end) interface.
-      if (interval.LR_BRACKET() != null) { // (
-        startKey = parseTime(interval.startTime) + 1;
-      } else {
-        startKey = parseTime(interval.startTime);
-      }
-
-      if (interval.RR_BRACKET() != null) { // )
-        endKey = parseTime(interval.endTime);
-      } else {
-        endKey = parseTime(interval.endTime) + 1;
-      }
+      return new Pair<>(KEY_MIN_VAL, KEY_MAX_VAL);
     }
-
+    long startKey = parseTime(interval.startTime);
+    long endKey = parseTime(interval.endTime);
+    // The successor of the exclusive domain limit clips to that limit, never to MIN_VALUE.
+    if (interval.LR_BRACKET() != null && startKey < KEY_MAX_VAL) {
+      startKey++;
+    }
+    if (interval.RS_BRACKET() != null && endKey < KEY_MAX_VAL) {
+      endKey++;
+    }
     if (startKey > endKey) {
       throw new SQLParserException("start key should be smaller than end key in key interval.");
     }
-
-    return new Pair<>(startKey, endKey);
+    return new Pair<>(Math.max(startKey, KEY_MIN_VAL), Math.max(endKey, KEY_MIN_VAL));
   }
 
-  private TagFilter parseWithClause(WithClauseContext ctx) {
+  public TagFilter parseWithClause(WithClauseContext ctx) {
     if (ctx.WITHOUT() != null) {
       return new WithoutTagFilter();
     } else if (ctx.orTagExpression() != null) {
@@ -1706,7 +1735,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
   private FilterData parsePredicate(PredicateContext ctx, Statement statement, Pos pos) {
     if (ctx.orExpression() != null) {
-      FilterData filterData = parseOrExpression(ctx.orExpression(), statement);
+      FilterData filterData = parseOrExpression(ctx.orExpression(), statement, pos);
       if (ctx.NOT() != null || ctx.EXCLAMATION() != null) {
         filterData.setFilter(new NotFilter(filterData.getFilter()));
       }
@@ -2128,15 +2157,24 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     List<InsertMultiValueContext> insertMultiValues = ctx.insertMultiValue();
 
     int size = insertMultiValues.size();
-    int vSize = insertMultiValues.get(0).constant().size();
+    if (size == 0) {
+      throw new SQLParserException("INSERT VALUES requires at least one row.");
+    }
+    int vSize = insertStatement.getPaths().size();
     Long[] times = new Long[size];
     Object[][] values = new Object[vSize][size];
     DataType[] types = new DataType[vSize];
 
     for (int i = 0; i < insertMultiValues.size(); i++) {
-      times[i] = parseTime(insertMultiValues.get(i).timeValue());
-
       List<ConstantContext> constants = insertMultiValues.get(i).constant();
+      if (constants.size() != vSize) {
+        throw new SQLParserException("Insert path size and value size must be equal.");
+      }
+      TimeValueContext key = insertMultiValues.get(i).timeValue();
+      times[i] = parseTime(key);
+      if (!InsertStatement.isWritableKey(times[i])) {
+        throw new SQLParserException("Insert key outside the writable range: " + key.getText());
+      }
       for (int j = 0; j < constants.size(); j++) {
         values[j][i] = parseValue(constants.get(j));
       }
@@ -2165,7 +2203,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     insertStatement.setTypes(new ArrayList<>(Arrays.asList(types)));
   }
 
-  private Object parseValue(ConstantContext ctx) {
+  public Object parseValue(ConstantContext ctx) {
     if (ctx.booleanClause() != null) {
       return Boolean.parseBoolean(ctx.booleanClause().getText());
     } else if (ctx.dateExpression() != null) {
@@ -2180,7 +2218,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       return Double.parseDouble(ctx.getText());
     } else if (ctx.INT() != null) {
       // INT() may NOT IN [-2147483648, 2147483647], see Sql.g4 for more details.
-      return Long.parseLong(ctx.getText());
+      return parseLongLiteral(ctx.getText());
     } else {
       return null;
     }
@@ -2207,7 +2245,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
   private long parseTime(TimeValueContext time) {
     long timeInNs;
     if (time.INT() != null) {
-      timeInNs = Long.parseLong(time.INT().getText());
+      timeInNs = parseLongLiteral(time.getText());
     } else if (time.dateExpression() != null) {
       timeInNs = parseDateExpression(time.dateExpression());
     } else if (time.dateFormat() != null) {
@@ -2221,32 +2259,29 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
   }
 
   private long parseDateExpression(DateExpressionContext ctx) {
-    long time;
-    time = parseTimeFormat(ctx.dateFormat());
-    for (int i = 1; i < ctx.getChildCount(); i = i + 2) {
-      if (ctx.getChild(i).getText().equals(SQLConstant.PLUS)) {
-        time += TimeUtils.convertTimeWithUnitStrToLong(time, ctx.getChild(i + 1).getText());
-      } else {
-        time -= TimeUtils.convertTimeWithUnitStrToLong(time, ctx.getChild(i + 1).getText());
+    long time = parseTimeFormat(ctx.dateFormat());
+    try {
+      for (int i = 1; i < ctx.getChildCount(); i += 2) {
+        boolean subtract = !SQLConstant.PLUS.equals(ctx.getChild(i).getText());
+        time = TimeUtils.applyTimeOffset(time, ctx.getChild(i + 1).getText(), subtract);
       }
+      return time;
+    } catch (IllegalArgumentException | ArithmeticException | DateTimeException e) {
+      throw new SQLParserException("Invalid or out-of-range time expression: " + ctx.getText());
     }
-    return time;
   }
 
   private long parseTimeFormat(DateFormatContext ctx) throws SQLParserException {
-    if (ctx.NOW() != null) {
-      // keys parsed from SQL are epoch timestamps in nanoseconds (see convertDatetimeStrToLong),
-      // so now() must be the current epoch time in ns, not the JVM-relative System.nanoTime().
-      Instant now = Instant.now();
-      return now.getEpochSecond() * 1_000_000_000L + now.getNano();
-    }
-    if (ctx.TIME_WITH_UNIT() != null) {
-      return TimeUtils.convertTimeWithUnitStrToLong(0, ctx.getText());
-    }
     try {
+      if (ctx.NOW() != null) {
+        return TimeUtils.toEpochNanos(statementTime);
+      }
+      if (ctx.TIME_WITH_UNIT() != null) {
+        return TimeUtils.convertTimeWithUnitStrToLong(0, ctx.getText());
+      }
       return TimeUtils.convertDatetimeStrToLong(ctx.getText());
-    } catch (Exception e) {
-      throw new SQLParserException(String.format("Input time format %s error. ", ctx.getText()));
+    } catch (IllegalArgumentException | ArithmeticException | DateTimeException e) {
+      throw new SQLParserException("Invalid or out-of-range timestamp: " + ctx.getText());
     }
   }
 

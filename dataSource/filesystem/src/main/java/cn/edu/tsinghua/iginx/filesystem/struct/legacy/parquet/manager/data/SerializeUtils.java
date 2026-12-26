@@ -31,6 +31,8 @@ import javax.json.spi.JsonProvider;
 public class SerializeUtils {
 
   private static final String ALL_FIELD_NAME = Constants.KEY_FIELD_NAME;
+  private static final String ALL_RANGES = "all";
+  private static final String COLUMN_RANGES = "column";
   private static final String RANGE_UPPER_NAME = "upper";
   private static final String RANGE_LOWER_NAME = "lower";
   private static final String RANGE_BOUND_NAME = "bound";
@@ -45,13 +47,17 @@ public class SerializeUtils {
   public static <K extends Comparable<K>, F> String serialize(
       AreaSet<K, F> o, ObjectFormat<K> keyFormat, ObjectFormat<F> fieldFormat) {
     JsonObjectBuilder rootBuilder = BUILDERS.createObjectBuilder();
+    JsonValue conflict = null;
     for (F f : o.getFields()) {
       String field = fieldFormat.format(f);
-      rootBuilder.addNull(field);
+      if (ALL_FIELD_NAME.equals(field)) {
+        conflict = JsonValue.NULL;
+      } else {
+        rootBuilder.addNull(field);
+      }
     }
 
     JsonArrayBuilder allFieldRangeBuilder = jsonBuild(o.getKeys().asRanges(), keyFormat);
-    rootBuilder.add(ALL_FIELD_NAME, allFieldRangeBuilder);
 
     for (Map.Entry<F, RangeSet<K>> entry : o.getSegments().entrySet()) {
       F f = entry.getKey();
@@ -59,9 +65,25 @@ public class SerializeUtils {
 
       RangeSet<K> ranges = entry.getValue();
       JsonArrayBuilder builder = jsonBuild(ranges.asRanges(), keyFormat);
-      rootBuilder.add(field, builder);
+      if (ALL_FIELD_NAME.equals(field)) {
+        conflict = builder.build();
+      } else {
+        rootBuilder.add(field, builder);
+      }
     }
 
+    // Legacy tombstones use an array at "key" for whole-row deletions. Only the collision
+    // needs an object, so a single-column tombstone can never turn into a whole-row deletion.
+    if (conflict == null) {
+      rootBuilder.add(ALL_FIELD_NAME, allFieldRangeBuilder);
+    } else {
+      rootBuilder.add(
+          ALL_FIELD_NAME,
+          BUILDERS
+              .createObjectBuilder()
+              .add(ALL_RANGES, allFieldRangeBuilder)
+              .add(COLUMN_RANGES, conflict));
+    }
     JsonObject object = rootBuilder.build();
     return object.toString();
   }
@@ -108,17 +130,24 @@ public class SerializeUtils {
 
     for (Map.Entry<String, JsonValue> entry : object.entrySet()) {
       String fieldStr = entry.getKey();
-      F field = fieldFormat.parse(fieldStr);
       JsonValue value = entry.getValue();
+      if (ALL_FIELD_NAME.equals(fieldStr)) {
+        if (value instanceof JsonArray) {
+          areas.add(jsonParseRangeSet((JsonArray) value, keyFormat));
+          continue;
+        }
+        if (value instanceof JsonObject) {
+          JsonObject ranges = (JsonObject) value;
+          areas.add(jsonParseRangeSet(ranges.getJsonArray(ALL_RANGES), keyFormat));
+          value = ranges.get(COLUMN_RANGES);
+        }
+      }
+      F field = fieldFormat.parse(fieldStr);
       if (value.getValueType() == JsonValue.ValueType.NULL) {
         areas.add(Collections.singleton(field));
         continue;
       }
       RangeSet<K> rangeSet = jsonParseRangeSet((JsonArray) value, keyFormat);
-      if (field.equals(ALL_FIELD_NAME)) {
-        areas.add(rangeSet);
-        continue;
-      }
       areas.add(Collections.singleton(field), rangeSet);
     }
     return areas;

@@ -19,20 +19,30 @@
  */
 package cn.edu.tsinghua.iginx.sql.statement;
 
-import cn.edu.tsinghua.iginx.engine.logical.utils.LogicalFilterUtils;
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
+
+import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Delete.State;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
+import cn.edu.tsinghua.iginx.sql.SqlParser;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 public class DeleteStatement extends DataStatement {
 
-  private boolean deleteAll; // delete data & path
+  public static final String EMPTY_DELETE = "This clause delete nothing, check your filter again.";
+  // The routed plan has a separate budget that includes duplication across fragments.
+  public static final int MAX_KEY_RANGES = 65_536;
 
-  private List<String> paths;
-  private List<KeyRange> keyRanges;
+  private State state = State.EMPTY;
+  private transient SqlParser.DeleteStatementContext pendingDelete;
+  private final List<String> paths = new ArrayList<>();
+  private List<KeyRange> keyRanges = Collections.emptyList();
   private TagFilter tagFilter;
 
   private boolean involveDummyData;
@@ -40,23 +50,13 @@ public class DeleteStatement extends DataStatement {
 
   public DeleteStatement() {
     this.statementType = StatementType.DELETE;
-    this.paths = new ArrayList<>();
-    this.keyRanges = new ArrayList<>();
-    this.deleteAll = false;
-    this.tagFilter = null;
-    this.involveDummyData = false;
-    this.noWritableFragment = false;
   }
 
   public DeleteStatement(List<String> paths, long startKey, long endKey) {
-    this.statementType = StatementType.DELETE;
-    this.paths = paths;
-    this.keyRanges = new ArrayList<>();
-    this.keyRanges.add(new KeyRange(startKey, endKey));
-    this.deleteAll = false;
-    this.tagFilter = null;
-    this.involveDummyData = false;
-    this.noWritableFragment = false;
+    this();
+    this.paths.addAll(paths);
+    setNormalizedKeyRanges(
+        DeleteKeyRanges.normalize(Collections.singletonList(new KeyRange(startKey, endKey))));
   }
 
   public DeleteStatement(List<String> paths) {
@@ -64,13 +64,10 @@ public class DeleteStatement extends DataStatement {
   }
 
   public DeleteStatement(List<String> paths, TagFilter tagFilter) {
-    this.statementType = StatementType.DELETE;
-    this.paths = paths;
-    this.keyRanges = new ArrayList<>();
-    this.deleteAll = true;
+    this();
+    this.paths.addAll(paths);
+    this.state = State.DROP_COLUMNS;
     this.tagFilter = tagFilter;
-    this.involveDummyData = false;
-    this.noWritableFragment = false;
   }
 
   public List<String> getPaths() {
@@ -86,7 +83,81 @@ public class DeleteStatement extends DataStatement {
   }
 
   public void setKeyRanges(List<KeyRange> keyRanges) {
-    this.keyRanges = keyRanges;
+    reset();
+    setNormalizedKeyRanges(DeleteKeyRanges.normalize(keyRanges));
+  }
+
+  public void setStaticPredicate(List<KeyRange> matches) {
+    setKeyRanges(matches);
+    requireExecutable();
+  }
+
+  private void setNormalizedKeyRanges(List<KeyRange> normalized) {
+    if (normalized.size() > MAX_KEY_RANGES) {
+      throw new SQLParserException("DELETE exceeds the exact key range limit.");
+    }
+    this.keyRanges = normalized;
+    if (!this.keyRanges.isEmpty()) {
+      state = State.EXACT;
+    }
+  }
+
+  public State getState() {
+    return state;
+  }
+
+  public SqlParser.DeleteStatementContext getPendingDelete() {
+    return pendingDelete;
+  }
+
+  /** Publish a complete read result only for the pending condition that produced it. */
+  public void resolvePendingDelete(
+      SqlParser.DeleteStatementContext condition, List<KeyRange> ranges) {
+    if (state != State.PENDING || condition == null || condition != pendingDelete) {
+      throw new SQLParserException("DELETE condition changed during subquery evaluation.");
+    }
+    setKeyRanges(ranges);
+    requireExecutable();
+  }
+
+  /** Resolving via setKeyRanges also clears the pending parse tree. */
+  public void setPendingDelete(SqlParser.DeleteStatementContext pendingDelete) {
+    if (pendingDelete == null && state != State.PENDING) {
+      return;
+    }
+    reset();
+    if (pendingDelete != null) {
+      this.pendingDelete = pendingDelete;
+      state = State.PENDING;
+    }
+  }
+
+  private void reset() {
+    pendingDelete = null;
+    keyRanges = Collections.emptyList();
+    state = State.EMPTY;
+  }
+
+  /** DELETE FROM without WHERE covers the whole signed domain but never drops columns. */
+  public void setDeleteAllData() {
+    if (state != State.EMPTY) {
+      throw new IllegalStateException(
+          "Cannot replace a DELETE predicate with an unrestricted delete.");
+    }
+    keyRanges = Collections.singletonList(new KeyRange(KEY_MIN_VAL, KEY_MAX_VAL));
+    state = State.DELETE_ALL_DATA;
+  }
+
+  public void requireExecutable() {
+    if (state == State.PENDING) {
+      throw new SQLParserException("Unresolved DELETE subquery.");
+    }
+    if (state == State.EMPTY || (state != State.DROP_COLUMNS && keyRanges.isEmpty())) {
+      throw new SQLParserException(EMPTY_DELETE);
+    }
+    if (paths.isEmpty()) {
+      throw new SQLParserException("Missing DELETE target.");
+    }
   }
 
   public TagFilter getTagFilter() {
@@ -114,19 +185,26 @@ public class DeleteStatement extends DataStatement {
   }
 
   public void setKeyRangesByFilter(Filter filter) {
-    if (filter != null) {
-      this.keyRanges = LogicalFilterUtils.getKeyRangesFromFilter(filter);
-      if (keyRanges.isEmpty()) {
-        throw new SQLParserException("This clause delete nothing, check your filter again.");
-      }
+    reset();
+    setKeyRanges(DeleteKeyRanges.fromFilter(filter).matches());
+    if (state == State.EMPTY) {
+      throw new SQLParserException(EMPTY_DELETE);
     }
   }
 
+  /** Legacy flag: delete data and paths (DELETE COLUMNS / CLEAR DATA). */
   public boolean isDeleteAll() {
-    return deleteAll;
+    return state == State.DROP_COLUMNS;
   }
 
   public void setDeleteAll(boolean deleteAll) {
-    this.deleteAll = deleteAll;
+    if (deleteAll && state != State.EMPTY && state != State.DROP_COLUMNS) {
+      throw new IllegalStateException("Cannot promote a data DELETE to DROP_COLUMNS.");
+    }
+    if (deleteAll) {
+      state = State.DROP_COLUMNS;
+    } else if (isDeleteAll()) {
+      reset();
+    }
   }
 }

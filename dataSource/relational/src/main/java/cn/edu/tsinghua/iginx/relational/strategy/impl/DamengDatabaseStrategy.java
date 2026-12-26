@@ -75,6 +75,24 @@ public class DamengDatabaseStrategy extends AbstractDatabaseStrategyWithoutUpser
   }
 
   @Override
+  public boolean foldsColumnCase(Connection connection) {
+    // DM8 reports mixed-case quoted identifiers even for CASE_SENSITIVE=0.
+    try (Statement stmt = connection.createStatement();
+        ResultSet rows = stmt.executeQuery("SELECT SF_GET_CASE_SENSITIVE_FLAG()")) {
+      if (rows.next()) {
+        int flag = rows.getInt(1);
+        if (!rows.wasNull() && (flag == 0 || flag == 1)) {
+          return flag == 0;
+        }
+      }
+      LOGGER.warn("Dameng returned no valid case sensitivity flag, assuming insensitive columns");
+    } catch (SQLException e) {
+      LOGGER.warn("Cannot determine Dameng case sensitivity, assuming insensitive columns", e);
+    }
+    return true;
+  }
+
+  @Override
   public String getUrl(String databaseName) {
     return getConnectUrl();
   }

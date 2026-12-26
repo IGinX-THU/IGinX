@@ -19,6 +19,9 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.service.storage;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
+
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
 import cn.edu.tsinghua.iginx.filesystem.common.DataUnits;
@@ -228,8 +231,7 @@ public class StorageService implements Service {
     return boundariesForEachUnit;
   }
 
-  private static final DataBoundary DATA_BOUNDARY =
-      new DataBoundary(Long.MIN_VALUE, Long.MAX_VALUE);
+  private static final DataBoundary DATA_BOUNDARY = new DataBoundary(KEY_MIN_VAL, KEY_MAX_VAL);
   private volatile DataBoundary dummyBoundary = null;
   private volatile String lastPrefix = null;
 

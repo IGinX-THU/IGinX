@@ -224,6 +224,11 @@ public interface IMetaStorage {
 
   long getMaxActiveEndKeyStatistics() throws MetaStorageException;
 
+  /** Legacy backends used different valid keys (0 or -1) for an absent statistic. */
+  default long getMaxActiveEndKeyStatisticsOrDefault(long absent) throws MetaStorageException {
+    return getMaxActiveEndKeyStatistics();
+  }
+
   void releaseMaxActiveEndKeyStatistics() throws MetaStorageException;
 
   void registerMaxActiveEndKeyStatisticsChangeHook(MaxActiveEndKeyStatisticsChangeHook hook)

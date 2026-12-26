@@ -62,6 +62,8 @@ public class UnarySelectStatement extends SelectStatement {
   private final WhereClause whereClause;
   private final GroupByClause groupByClause;
   private final HavingClause havingClause;
+  private boolean retainAllNullColumns;
+  private boolean implicitDownsampleInterval;
 
   public UnarySelectStatement() {
     this(false);
@@ -172,6 +174,15 @@ public class UnarySelectStatement extends SelectStatement {
     setHasValueFilter(true);
   }
 
+  /** Internal scans can bind columns even when none of the scanned rows has a value. */
+  public void setRetainAllNullColumns(boolean retainAllNullColumns) {
+    this.retainAllNullColumns = retainAllNullColumns;
+  }
+
+  public boolean isRetainAllNullColumns() {
+    return retainAllNullColumns;
+  }
+
   public boolean isDistinct() {
     return selectClause.isDistinct();
   }
@@ -194,6 +205,14 @@ public class UnarySelectStatement extends SelectStatement {
 
   public void setHasDownsample(boolean hasDownsample) {
     this.groupByClause.setHasDownsample(hasDownsample);
+  }
+
+  public boolean isImplicitDownsampleInterval() {
+    return implicitDownsampleInterval;
+  }
+
+  public void setImplicitDownsampleInterval(boolean implicitDownsampleInterval) {
+    this.implicitDownsampleInterval = implicitDownsampleInterval;
   }
 
   public boolean hasGroupBy() {

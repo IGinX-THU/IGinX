@@ -33,6 +33,8 @@ from .cluster_info import ClusterInfo
 from .dataset import column_dataset_from_df, QueryDataSet, AggregateQueryDataSet, StatementExecuteDataSet
 from .thrift.rpc.IService import Client
 from .thrift.rpc.ttypes import (
+    ColumnRole,
+    TimePrecision,
     OpenSessionReq,
     CloseSessionReq,
     AddUserReq,
@@ -70,6 +72,17 @@ logger = logging.getLogger("IginX")
 # key value boundary for IGinX(defined in shared.GlobalConstant)
 MAX_KEY = 9223372036854775807
 MIN_KEY = -9223372036854775807
+
+
+def _time_precision(unit):
+    # None delegates time interpretation to the server; raw keys use TimePrecision.NS.
+    if unit is None:
+        return None
+    if isinstance(unit, str):
+        unit = TimePrecision._NAMES_TO_VALUES.get(unit.upper())
+    if type(unit) is not int or unit not in TimePrecision._VALUES_TO_NAMES:
+        raise ValueError("Invalid timePrecision")
+    return unit
 
 
 def isPyReg(statement:str):
@@ -117,7 +130,7 @@ class Session(object):
 
         self.__client = Client(TBinaryProtocol.TBinaryProtocol(self.__transport))
 
-        req = OpenSessionReq(self.__user, self.__password)
+        req = OpenSessionReq(self.__user, self.__password, supportsOrderedProjection=True)
 
         try:
             resp = self.__client.openSession(req)
@@ -187,8 +200,7 @@ class Session(object):
             raise RuntimeError("the sizes of timestamps and values_list should be equal")
         if tags_list is not None and len(tags_list) != len(paths):
             raise RuntimeError("the sizes of paths, values_list, tags_list and data_type_list should be equal")
-        if timePrecision is not None and len(timePrecision) == 0:
-            raise RuntimeError("invalid timePrecision")
+        timePrecision = _time_precision(timePrecision)
 
         # 保证时间戳递增
         index = [x for x in range(len(timestamps))]
@@ -247,8 +259,7 @@ class Session(object):
             raise RuntimeError("the sizes of timestamps and values_list should be equal")
         if tags_list is not None and len(tags_list) != len(paths):
             raise RuntimeError("the sizes of paths, values_list, tags_list and data_type_list should be equal")
-        if timePrecision is not None and len(timePrecision) == 0:
-            raise RuntimeError("invalid timePrecision")
+        timePrecision = _time_precision(timePrecision)
 
         # 保证时间戳递增
         index = [x for x in range(len(timestamps))]
@@ -298,63 +309,17 @@ class Session(object):
         Session.verify_status(status)
 
     def insert_column_records(self, paths, timestamps, values_list, data_type_list, tags_list=None, timePrecision=None):
-        if len(paths) == 0 or len(timestamps) == 0 or len(values_list) == 0 or len(data_type_list) == 0:
-            raise RuntimeError("invalid insert request")
-        if len(paths) != len(data_type_list):
-            raise RuntimeError("the sizes of paths and data_type_list should be equal")
-        if len(paths) != len(values_list):
-            raise RuntimeError("the sizes of paths and values_list should be equal")
-        if tags_list is not None and len(paths) != len(tags_list):
-            raise RuntimeError("the sizes of paths, valuesList, dataTypeList and tagsList should be equal")
-        if timePrecision is not None and len(timePrecision) == 0:
-            raise RuntimeError("invalid timePrecision")
-
-        # 保证时间戳递增
-        index = [x for x in range(len(timestamps))]
-        index = sorted(index, key=lambda x: timestamps[x])
-        timestamps = sorted(timestamps)
-        for i in range(len(values_list)):
-            values = []
-            for j in range(len(timestamps)):
-                values.append(values_list[i][index[j]])
-            values_list[i] = values
-
-        # 保证序列递增
-        index = [x for x in range(len(paths))]
-        index = sorted(index, key=lambda x: paths[x])
-        paths = sorted(paths)
-        # 重排数据类型
-        sorted_values_list = []
-        sorted_data_type_list = []
-        sorted_tags_list = []
-        for i in index:
-            sorted_values_list.append(values_list[index[i]])
-            sorted_data_type_list.append(data_type_list[index[i]])
-        if tags_list is not None:
-            for i in index:
-                sorted_tags_list.append(tags_list[i])
-
-        values_buffer_list = []
-        bitmap_buffer_list = []
-        for i in range(len(paths)):
-            values = sorted_values_list[i]
-            values_buffer_list.append(column_values_to_bytes(values, sorted_data_type_list[i]))
-            bitmap = Bitmap(len(timestamps))
-            for j in range(len(timestamps)):
-                if values[j] is not None:
-                    bitmap.set(j)
-            bitmap_buffer_list.append(bitmap_to_bytes(bitmap.get_bytes()))
-
-        req = InsertColumnRecordsReq(sessionId=self.__session_id, paths=paths,
-                                     keys=timestamps_to_bytes(timestamps),
-                                     valuesList=values_buffer_list,
-                                     bitmapList=bitmap_buffer_list, dataTypeList=sorted_data_type_list,
-                                     tagsList=sorted_tags_list, timePrecision=timePrecision)
-        status = self.__client.insertColumnRecords(req)
-        Session.verify_status(status)
+        req = self._column_insert_request(InsertColumnRecordsReq, paths, timestamps, values_list,
+                                          data_type_list, tags_list, timePrecision)
+        Session.verify_status(self.__client.insertColumnRecords(req))
 
     def insert_non_aligned_column_records(self, paths, timestamps, values_list, data_type_list, tags_list=None,
                                           timePrecision=None):
+        req = self._column_insert_request(InsertNonAlignedColumnRecordsReq, paths, timestamps, values_list,
+                                          data_type_list, tags_list, timePrecision)
+        Session.verify_status(self.__client.insertNonAlignedColumnRecords(req))
+
+    def _column_insert_request(self, request_type, paths, timestamps, values_list, data_type_list, tags_list, timePrecision):
         if len(paths) == 0 or len(timestamps) == 0 or len(values_list) == 0 or len(data_type_list) == 0:
             raise RuntimeError("invalid insert request")
         if len(paths) != len(data_type_list):
@@ -363,67 +328,45 @@ class Session(object):
             raise RuntimeError("the sizes of paths and values_list should be equal")
         if tags_list is not None and len(paths) != len(tags_list):
             raise RuntimeError("the sizes of paths, valuesList, dataTypeList and tagsList should be equal")
-        if timePrecision is not None and len(timePrecision) == 0:
-            raise RuntimeError("invalid timePrecision")
+        timePrecision = _time_precision(timePrecision)
 
-        # 保证时间戳递增
-        index = [x for x in range(len(timestamps))]
-        index = sorted(index, key=lambda x: timestamps[x])
-        timestamps = sorted(timestamps)
-        for i in range(len(values_list)):
-            values = []
-            for j in range(len(timestamps)):
-                values.append(values_list[i][index[j]])
-            values_list[i] = values
-
-        # 保证序列递增
-        index = [x for x in range(len(paths))]
-        index = sorted(index, key=lambda x: paths[x])
-        paths = sorted(paths)
-        # 重排数据类型
-        sorted_values_list = []
-        sorted_data_type_list = []
-        sorted_tags_list = []
-        for i in index:
-            sorted_values_list.append(values_list[index[i]])
-            sorted_data_type_list.append(data_type_list[index[i]])
-        if tags_list is not None:
-            for i in index:
-                sorted_tags_list.append(tags_list[i])
-
+        # Apply each permutation once, leaving the caller's columns intact for retries.
+        rows = sorted(range(len(timestamps)), key=timestamps.__getitem__)
+        columns = sorted(range(len(paths)), key=paths.__getitem__)
         values_buffer_list = []
         bitmap_buffer_list = []
-        for i in range(len(paths)):
-            values = sorted_values_list[i]
-            values_buffer_list.append(column_values_to_bytes(values, sorted_data_type_list[i]))
+        for i in columns:
+            values = [values_list[i][j] for j in rows]
+            values_buffer_list.append(column_values_to_bytes(values, data_type_list[i]))
             bitmap = Bitmap(len(timestamps))
-            for j in range(len(timestamps)):
-                if values[j] is not None:
+            for j, value in enumerate(values):
+                if value is not None:
                     bitmap.set(j)
             bitmap_buffer_list.append(bitmap_to_bytes(bitmap.get_bytes()))
 
-        req = InsertNonAlignedColumnRecordsReq(sessionId=self.__session_id, paths=paths,
-                                               keys=timestamps_to_bytes(timestamps),
-                                               valuesList=values_buffer_list,
-                                               bitmapList=bitmap_buffer_list, dataTypeList=sorted_data_type_list,
-                                               tagsList=sorted_tags_list, timePrecision=timePrecision)
-        status = self.__client.insertNonAlignedColumnRecords(req)
-        Session.verify_status(status)
+        return request_type(sessionId=self.__session_id, paths=[paths[i] for i in columns],
+                            keys=timestamps_to_bytes([timestamps[j] for j in rows]),
+                            valuesList=values_buffer_list, bitmapList=bitmap_buffer_list,
+                            dataTypeList=[data_type_list[i] for i in columns],
+                            tagsList=[tags_list[i] for i in columns] if tags_list is not None else [],
+                            timePrecision=timePrecision)
 
-    def insert_df(self, df: pd.DataFrame, prefix: str = ""):
+    def insert_df(self, df: pd.DataFrame, prefix: str = "", key_index="auto", timePrecision=None):
         """
         insert dataframe data into IGinX
         :param df: dataframe that contains data
         :param prefix: (optional) path names in IGinX
                must contain '.'. If columns in dataframe does not meet the requirement, a prefix can be used
+        :param key_index: zero-based position, None to generate keys, or 'auto' for a unique 'key' label
+        :param timePrecision: server unit by default, or TimePrecision.NS to preserve raw integer keys
         """
-        dataset = column_dataset_from_df(df, prefix)
+        dataset = column_dataset_from_df(df, prefix, key_index)
         paths, keys, value_list, type_list = dataset.get_insert_args()
-        self.insert_column_records(paths, keys, value_list, type_list)
+        self.insert_column_records(paths, keys, value_list, type_list, timePrecision=timePrecision)
 
     def query(self, paths, start_time, end_time, timePrecision=None):
         req = QueryDataReq(sessionId=self.__session_id, paths=Session.merge_and_sort_paths(paths),
-                           startKey=start_time, endKey=end_time, timePrecision=timePrecision)
+                           startKey=start_time, endKey=end_time, timePrecision=_time_precision(timePrecision))
         resp = self.__client.queryData(req)
         Session.verify_status(resp.status)
         paths = resp.paths
@@ -431,12 +374,15 @@ class Session(object):
         raw_data_set = resp.queryDataSet
         return QueryDataSet(paths, data_types, raw_data_set.keys, raw_data_set.valuesList, raw_data_set.bitmapList)
 
-    def last_query(self, paths, start_time=0, timePrecision=None):
+    def last_query(self, paths, start_time=None, timePrecision=None):
         if len(paths) == 0:
             logger.warning("paths shouldn't be empty")
             return None
+        unit = _time_precision(timePrecision)
+        if start_time is None:
+            start_time, unit = MIN_KEY, TimePrecision.NS
         req = LastQueryReq(sessionId=self.__session_id, paths=Session.merge_and_sort_paths(paths), startKey=start_time,
-                           timePrecision=timePrecision)
+                           timePrecision=unit)
         resp = self.__client.lastQuery(req)
         Session.verify_status(resp.status)
         paths = resp.paths
@@ -452,7 +398,7 @@ class Session(object):
     def downsample_query(self, paths, start_time, end_time, type, precision, timePrecision=None):
         req = DownsampleQueryReq(sessionId=self.__session_id, paths=paths, startKey=start_time, endKey=end_time,
                                  aggregateType=type,
-                                 precision=precision, timePrecision=timePrecision)
+                                 precision=precision, timePrecision=_time_precision(timePrecision))
         resp = self.__client.downsampleQuery(req)
         Session.verify_status(resp.status)
         paths = resp.paths
@@ -463,7 +409,7 @@ class Session(object):
 
     def aggregate_query(self, paths, start_time, end_time, type, timePrecision=None):
         req = AggregateQueryReq(sessionId=self.__session_id, paths=paths, startKey=start_time, endKey=end_time,
-                                aggregateType=type, timePrecision=timePrecision)
+                                aggregateType=type, timePrecision=_time_precision(timePrecision))
         resp = self.__client.aggregateQuery(req)
         Session.verify_status(resp.status)
         return AggregateQueryDataSet(resp=resp, type=type)
@@ -473,7 +419,7 @@ class Session(object):
 
     def batch_delete_data(self, paths, start_time, end_time, timePrecision=None):
         req = DeleteDataInColumnsReq(sessionId=self.__session_id, paths=paths, startKey=start_time, endKey=end_time,
-                                     timePrecision=timePrecision)
+                                     timePrecision=_time_precision(timePrecision))
         status = self.__client.deleteDataInColumns(req)
         Session.verify_status(status)
 
@@ -502,21 +448,26 @@ class Session(object):
         Session.verify_status(resp.status)
         return ClusterInfo(resp)
 
-    def execute_sql(self, statement):
+    def execute_sql(self, statement, as_dataset=False):
+        """Return the original RPC response, or an ordered QueryDataSet for SQL queries."""
         if isPyReg(statement):
             statement = process_py_reg(statement)
         req = ExecuteSqlReq(sessionId=self.__session_id, statement=statement)
         resp = self.__client.executeSql(req)
         Session.verify_status(resp.status)
-        return resp
+        return QueryDataSet.from_sql_response(resp) if as_dataset else resp
 
     def execute_statement(self, statement, fetch_size=2147483647):
+        if fetch_size <= 0:
+            raise ValueError("fetch_size must be positive")
         req = ExecuteStatementReq(sessionId=self.__session_id, statement=statement, fetchSize=fetch_size)
         resp = self.__client.executeStatement(req)
         Session.verify_status(resp.status)
+        data = resp.queryDataSet
         return StatementExecuteDataSet(self, resp.queryId, resp.columns, resp.dataTypeList, fetch_size,
-                                       resp.queryDataSet.valuesList, resp.queryDataSet.bitmapList, resp.exportStreamDir,
-                                       resp.exportCSV)
+                                       data.valuesList if data else None, data.bitmapList if data else None,
+                                       resp.exportStreamDir, resp.exportCSV, resp.columnRoles, resp.hasRowKey,
+                                       resp.retainAllNullRows, resp.tagsList)
 
     def load_csv(self, statement):
         req = ExecuteSqlReq(sessionId=self.__session_id, statement=statement)
@@ -602,14 +553,21 @@ class Session(object):
         self.insert_row_records(paths=[data_path], timestamps=[index], values_list=[[chunk]],
                                 data_type_list=[DataType.BINARY])
 
-    def export_to_file(self, statement):
+    def export_to_file(self, statement, *, lossless=False):
+        """Export display CSV by default. Use lossless=True for raw keys and reloadable NULLs."""
         resp = self.execute_statement(statement)
-        if resp.get_export_stream_dir():
-            self.export_stream(resp)
-        if resp.get_export_csv():
-            self.export_csv(resp)
+        try:
+            if resp.get_export_stream_dir():
+                self.export_stream(resp)
+            if resp.get_export_csv():
+                self.export_csv(resp, lossless=lossless)
+        finally:
+            resp.close()
 
     def export_stream(self, resp):
+        columns = [name for name, role in zip(resp.columns(), resp.column_roles()) if role != ColumnRole.ROW_KEY]
+        if not columns:
+            raise ValueError("AS STREAM requires a non-row-key column.")
         dir_path = resp.get_export_stream_dir()
 
         if not os.path.exists(dir_path):
@@ -617,17 +575,10 @@ class Session(object):
         if not os.path.isdir(dir_path):
             raise ValueError(f"{dir_path} is not a directory!")
 
-        final_cnt = len(resp.columns())
-        columns = list(resp.columns())
         count_map = {}
 
         for i in range(len(columns)):
             origin_column = columns[i]
-            if origin_column == "key":
-                columns[i] = ""
-                final_cnt -= 1
-                continue
-
             count = count_map.get(origin_column, 0)
             count += 1
             count_map[origin_column] = count
@@ -646,9 +597,7 @@ class Session(object):
             cache = self.cache_result_byte_array(resp, True)
             self.export_byte_stream(cache, columns)
 
-        resp.close()
-
-        print(f"Successfully wrote {final_cnt} file(s) to directory: \"{os.path.abspath(dir_path)}\".")
+        print(f"Successfully wrote {len(columns)} file(s) to directory: \"{os.path.abspath(dir_path)}\".")
 
     def export_byte_stream(self, binary_data_list, columns):
         for i, column in enumerate(columns):
@@ -661,7 +610,7 @@ class Session(object):
                 with open(column, mode) as fos:
                     for value in binary_data_list:
                         # 写入对应列的数据
-                        fos.write(value[i-1])
+                        fos.write(value[i])
             except IOError as e:
                 raise RuntimeError(f"Encounter an error when writing file {column}, because {e}")
 
@@ -669,19 +618,35 @@ class Session(object):
         cache = []
         row_index = 0
         fetch_size = 1000
-        types = list(dataset.types())
-        if remove_key:
-            types.pop(0)
-
-        while dataset.has_more() and row_index < fetch_size:
-            byte_value = dataset.next_row_as_bytes(True)
-            if byte_value:
+        while row_index < fetch_size and dataset.has_more():
+            byte_value = dataset.next_row_as_bytes(remove_key)
+            if byte_value is not None:
                 cache.append(byte_value)
             row_index += 1
         return cache
 
-    # 仿照java代码编写，未经测试，需要注意
-    def export_csv(self, resp):
+    @staticmethod
+    def _format_value(value, role, format_time=True):
+        if format_time and role == ColumnRole.ROW_KEY and value is not None:
+            try:
+                return datetime.fromtimestamp(value).strftime("%Y-%m-%d %H:%M:%S")
+            except (OverflowError, OSError, ValueError):
+                pass  # Long keys need not represent a valid date.
+        return value.decode("utf-8") if isinstance(value, bytes) else str(value)
+
+    @staticmethod
+    def _csv_value(value, quoted, role=ColumnRole.VALUE):
+        if value is None:
+            return "null"
+        value = Session._format_value(value, role, format_time=False)
+        # Escape before CSV quoting, as in IginxClient.csvValue and CsvInsertReader.
+        if quoted and value == "NULL":
+            return value
+        prefix = "~iginx~"
+        return prefix + value if not value or value.lower() == "null" or value.startswith(prefix) else value
+
+    def export_csv(self, resp, *, lossless=True):
+        """Write a query dataset for re-import, or use the legacy time/None display format."""
         export_csv = resp.get_export_csv()
 
         path = export_csv.exportCsvPath
@@ -692,28 +657,32 @@ class Session(object):
         if os.path.exists(path):
             os.remove(path)
         directory = os.path.dirname(path)
-        if not os.path.exists(directory):
+        if directory and not os.path.exists(directory):
             os.makedirs(directory)
-        with open(path, 'w', newline='') as file:  # newline='' 是为了防止在Windows上写入额外的空行
-            writer = csv.writer(file)
-            has_key = resp.columns()[0] == "key"
+        with open(path, 'w', encoding='utf-8', newline='') as file:
+            quote = chr(export_csv.quote) if export_csv.quote else None
+            escaped = chr(export_csv.escaped) if export_csv.escaped else None
+            quoting = csv.QUOTE_NONNUMERIC if export_csv.isOptionallyQuote else csv.QUOTE_ALL
+            writer = csv.writer(file, delimiter=export_csv.delimiter, quotechar=quote, escapechar=escaped,
+                                quoting=quoting if quote else csv.QUOTE_NONE, lineterminator=export_csv.recordSeparator)
 
             if export_csv.isExportHeader:
-                header_names = ["key"] if not has_key else []
-                header_names.extend(resp.columns())
-                writer.writerow(header_names)
+                writer.writerow(resp.columns())
 
+            roles = resp.column_roles()
             index = 0
             while resp.has_more():
+                if index % 1000 == 0:
+                    print(f"Writing #{index // 1000 + 1} 1000 records into file: {os.path.abspath(path)}...")
+                writer.writerow(self._csv_value(value, quote is not None, role) if lossless
+                                else self._format_value(value, role)
+                                for role, value in zip(roles, resp.next()))
                 index += 1
-                print(f"Writing #{index} 1000 records into file: {os.path.abspath(path)}...")
-                cache = self.cache_result(resp, True)
-                writer.writerows(cache)
 
         print(f"Successfully wrote csv file: \"{os.path.abspath(path)}\".")
 
-    def cache_result(self, dataset, skip_header):
-        has_key = dataset.columns()[0] == "key"
+    def cache_result(self, dataset, skip_header, format_time=True):
+        roles = dataset.column_roles()
         cache = []
         if not skip_header:
             cache.append(dataset.columns())
@@ -721,21 +690,10 @@ class Session(object):
         row_index = 0
         fetch_size = 1000
 
-        while dataset.has_more() and row_index < fetch_size:
+        while row_index < fetch_size and dataset.has_more():
             row = dataset.next()
-            if row:
-                str_row = []
-                if has_key:
-                    key = datetime.fromtimestamp(row[0]).strftime("%Y-%m-%d %H:%M:%S")
-                    str_row.append(key)
-                    for i in range(1, len(row)):
-                        if isinstance(row[i], bytes):
-                            str_row.append(row[i].decode("utf-8"))
-                        else:
-                            str_row.append(str(row[i]))
-                else:
-                    str_row = [value.decode("utf-8") if isinstance(value, bytes) else str(value) for value in row]
-                cache.append(str_row)
+            if row is not None:
+                cache.append([self._format_value(value, role, format_time) for role, value in zip(roles, row)])
                 row_index += 1
 
         return cache

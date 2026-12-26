@@ -35,7 +35,6 @@ import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 public class LogicalFilterUtils {
 
@@ -370,190 +369,42 @@ public class LogicalFilterUtils {
   }
 
   public static List<KeyRange> getKeyRangesFromFilter(final Filter filter) {
-    // 先将filter中的非keyfilter全部去掉，否则toDNF可能会指数爆炸
-    Filter copy = removeExceptKeyFilter(filter.copy());
-    if (copy == null || copy.getType() == FilterType.Bool) return new ArrayList<>();
-    copy = toDNF(copy);
-    List<KeyRange> keyRanges = new ArrayList<>();
-    extractKeyRange(keyRanges, copy);
-    return unionKeyRanges(keyRanges);
+    // Existing scan callers treat an empty list as "do not prune", never as a DELETE target.
+    DeleteKeyRanges ranges = scanRanges(filter, false);
+    return ranges == null ? new ArrayList<>() : new ArrayList<>(ranges.matches());
   }
 
   /**
-   * 去除所有非KeyFilter、AndFilter、OrFilter,以在toDNF时不会指数爆炸
-   *
-   * @param filter 待处理的filter
-   * @return 处理后的filter
+   * Compute a superset of possible keys. Push negation down before ignoring residual predicates:
+   * NOT(key = 1 AND v = 2) cannot exclude key 1. A null result means no usable key constraint.
    */
-  private static Filter removeExceptKeyFilter(Filter filter) {
-    switch (filter.getType()) {
-      case And:
-        // AndFilter可以把所有的非KeyFilter、OrFilter去掉
-        AndFilter andFilter = (AndFilter) filter;
-        // 展开所有的AndFilter children,并去除所有非Or、KeyFilter
-        List<Filter> andChildren =
-            andFilter.getChildren().stream()
-                .flatMap(
-                    child -> {
-                      if (child.getType() == FilterType.And) {
-                        return ((AndFilter) child).getChildren().stream();
-                      }
-                      return Stream.of(child);
-                    })
-                .map(LogicalFilterUtils::removeExceptKeyFilter)
-                .filter(f -> f.getType() == FilterType.Key || f.getType() == FilterType.Or)
-                .collect(Collectors.toList());
-
-        if (andChildren.isEmpty()) return new BoolFilter(true);
-        if (andChildren.size() == 1) return andChildren.get(0);
-        return new AndFilter(andChildren);
-      case Or:
-        // 如果orFilter中有非KeyFilter/AndFilter,则返回True,因为有可能仅命中非KeyFilter，那就不受keyfilter的约束
-        OrFilter orFilter = (OrFilter) filter;
-        List<Filter> children = orFilter.getChildren();
-        // 展开所有的OrFilter children
-        children =
-            children.stream()
-                .flatMap(
-                    child -> {
-                      if (child.getType() == FilterType.Or) {
-                        return ((OrFilter) child).getChildren().stream();
-                      }
-                      return Stream.of(child);
-                    })
-                .collect(Collectors.toList());
-
-        // 如果所有的children都是KeyFilter或者AndFilter,则返回一个新的OrFilter,否则返回True
-        if (children.stream()
-            .map(LogicalFilterUtils::removeExceptKeyFilter)
-            .allMatch(f -> f.getType() == FilterType.Key || f.getType() == FilterType.And)) {
-          return new OrFilter(children);
-        }
-        return new BoolFilter(true);
-
-      case Key:
-        return filter;
-      default:
-        return new BoolFilter(true);
+  private static DeleteKeyRanges scanRanges(Filter filter, boolean negated) {
+    if (filter instanceof NotFilter) {
+      return scanRanges(((NotFilter) filter).getChild(), !negated);
     }
-  }
-
-  private static void extractKeyRange(List<KeyRange> keyRanges, Filter f) {
-    FilterType type = f.getType();
-    switch (type) {
-      case Not:
-      case Value:
-      case Path:
-      case Bool:
-      case Expr:
-      case In:
-        break;
-      case Key:
-        keyRanges.add(getKeyRangesFromKeyFilter((KeyFilter) f));
-        break;
-      case And:
-        KeyRange range = getKeyRangeFromAndFilter((AndFilter) f);
-        if (range != null) keyRanges.add(range);
-        break;
-      case Or:
-        List<KeyRange> ranges = getKeyRangeFromOrFilter((OrFilter) f);
-        if (!ranges.isEmpty()) {
-          keyRanges.addAll(ranges);
-        }
-        break;
-      default:
-        throw new SQLParserException(String.format("Illegal token [%s] in extractKeyRange.", type));
+    if (filter instanceof KeyFilter) {
+      DeleteKeyRanges ranges = DeleteKeyRanges.fromFilter(filter);
+      return negated ? ranges.not() : ranges;
     }
-  }
-
-  private static List<KeyRange> getKeyRangeFromOrFilter(OrFilter filter) {
-    List<KeyRange> keyRanges = new ArrayList<>();
-    filter.getChildren().forEach(f -> extractKeyRange(keyRanges, f));
-    return unionKeyRanges(keyRanges);
-  }
-
-  private static KeyRange getKeyRangeFromAndFilter(AndFilter filter) {
-    List<KeyRange> keyRanges = new ArrayList<>();
-    filter.getChildren().forEach(f -> extractKeyRange(keyRanges, f));
-    return intersectKeyRanges(keyRanges);
-  }
-
-  private static KeyRange getKeyRangesFromKeyFilter(KeyFilter filter) {
-    switch (filter.getOp()) {
-      case L:
-      case L_AND:
-        return new KeyRange(0, filter.getValue());
-      case LE:
-      case LE_AND:
-        return new KeyRange(0, filter.getValue() + 1);
-      case G:
-      case G_AND:
-        return new KeyRange(filter.getValue() + 1, Long.MAX_VALUE);
-      case GE:
-      case GE_AND:
-        return new KeyRange(filter.getValue(), Long.MAX_VALUE);
-      case E:
-      case E_AND:
-        return new KeyRange(filter.getValue(), filter.getValue() + 1);
-      case NE:
-      case NE_AND:
-        throw new SQLParserException("Not support [!=] in delete clause.");
-      default:
-        throw new SQLParserException(
-            String.format("Unknown op [%s] in getKeyRangesFromKeyFilter.", filter.getOp()));
+    boolean and = filter instanceof AndFilter;
+    if (!and && !(filter instanceof OrFilter)) {
+      return null;
     }
-  }
-
-  private static List<KeyRange> unionKeyRanges(List<KeyRange> keyRanges) {
-    if (keyRanges == null || keyRanges.isEmpty()) return new ArrayList<>();
-    keyRanges.sort(
-        (tr1, tr2) -> {
-          long diff = tr1.getBeginKey() - tr2.getBeginKey();
-          return diff == 0 ? 0 : diff > 0 ? 1 : -1;
-        });
-
-    List<KeyRange> res = new ArrayList<>();
-
-    KeyRange cur = keyRanges.get(0);
-    for (int i = 1; i < keyRanges.size(); i++) {
-      KeyRange union = unionTwoKeyRanges(cur, keyRanges.get(i));
-      if (union == null) {
-        res.add(cur);
-        cur = keyRanges.get(i);
+    List<Filter> children =
+        and ? ((AndFilter) filter).getChildren() : ((OrFilter) filter).getChildren();
+    boolean intersect = and != negated;
+    DeleteKeyRanges result = null;
+    for (Filter child : children) {
+      DeleteKeyRanges next = scanRanges(child, negated);
+      if (next == null) {
+        if (!intersect) return null;
+      } else if (result == null) {
+        result = next;
       } else {
-        cur = union;
+        result = intersect ? result.and(next) : result.or(next);
       }
     }
-    res.add(cur);
-    return res;
-  }
-
-  private static KeyRange unionTwoKeyRanges(KeyRange first, KeyRange second) {
-    if (first.getEndKey() < second.getBeginKey() || first.getBeginKey() > second.getEndKey()) {
-      return null;
-    }
-    long begin = Math.min(first.getBeginKey(), second.getBeginKey());
-    long end = Math.max(first.getEndKey(), second.getEndKey());
-    return new KeyRange(begin, end);
-  }
-
-  private static KeyRange intersectKeyRanges(List<KeyRange> keyRanges) {
-    if (keyRanges == null || keyRanges.isEmpty()) return null;
-    KeyRange ret = keyRanges.get(0);
-    for (int i = 1; i < keyRanges.size(); i++) {
-      ret = intersectTwoKeyRanges(ret, keyRanges.get(i));
-    }
-    return ret;
-  }
-
-  private static KeyRange intersectTwoKeyRanges(KeyRange first, KeyRange second) {
-    if (first == null || second == null) return null;
-    if (first.getEndKey() < second.getBeginKey() || first.getBeginKey() > second.getEndKey())
-      return null;
-
-    long begin = Math.max(first.getBeginKey(), second.getBeginKey());
-    long end = Math.min(first.getEndKey(), second.getEndKey());
-    return new KeyRange(begin, end);
+    return result;
   }
 
   public static Filter getSubFilterFromPatterns(Filter filter, List<String> patterns) {

@@ -20,7 +20,6 @@
 package cn.edu.tsinghua.iginx.filesystem.format.parquet;
 
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.Constants;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import com.google.common.collect.Range;
@@ -46,7 +45,6 @@ import shaded.iginx.org.apache.parquet.io.LocalInputFile;
 import shaded.iginx.org.apache.parquet.io.SeekableInputStream;
 import shaded.iginx.org.apache.parquet.schema.MessageType;
 import shaded.iginx.org.apache.parquet.schema.PrimitiveType;
-import shaded.iginx.org.apache.parquet.schema.Type;
 
 public class IParquetReader implements Closeable {
   private static final Logger LOGGER = LoggerFactory.getLogger(IParquetReader.class);
@@ -54,14 +52,23 @@ public class IParquetReader implements Closeable {
   private final ParquetRecordReader<IRecord> internalReader;
   private final MessageType schema;
   private final ParquetMetadata metadata;
+  private final ParquetLayout layout;
 
   private long count = 0;
 
   private IParquetReader(
-      ParquetRecordReader<IRecord> internalReader, MessageType schema, ParquetMetadata metadata) {
+      ParquetRecordReader<IRecord> internalReader,
+      MessageType schema,
+      ParquetMetadata metadata,
+      ParquetLayout layout) {
     this.internalReader = internalReader;
     this.schema = schema;
     this.metadata = metadata;
+    this.layout = layout;
+  }
+
+  public ParquetLayout getLayout() {
+    return layout;
   }
 
   public static Builder builder(Path path) {
@@ -70,16 +77,22 @@ public class IParquetReader implements Closeable {
 
   public static Map<ColumnPath, Long> getCountsOf(ParquetMetadata meta) {
     Map<ColumnPath, Long> counts = new HashMap<>();
+    Set<ColumnPath> unknown = new HashSet<>();
     for (BlockMetaData block : meta.getBlocks()) {
       List<ColumnChunkMetaData> columns = block.getColumns();
       for (ColumnChunkMetaData column : columns) {
         ColumnPath path = column.getPath();
         long count = column.getValueCount();
-        long nulls = column.getStatistics().getNumNulls();
-        long nonNulls = count - nulls;
-        counts.compute(path, (k, v) -> v == null ? nonNulls : v + nonNulls);
+        long nulls = column.getStatistics() == null ? -1 : column.getStatistics().getNumNulls();
+        if (nulls < 0 || nulls > count) {
+          unknown.add(path);
+        } else {
+          counts.merge(path, count - nulls, Long::sum);
+        }
       }
     }
+    // A missing count makes TableStorage scan the column instead of using a partial total.
+    counts.keySet().removeAll(unknown);
     return counts;
   }
 
@@ -127,38 +140,46 @@ public class IParquetReader implements Closeable {
   }
 
   public static Range<Long> getRangeOf(ParquetMetadata metadata) {
-    MessageType schema = metadata.getFileMetaData().getSchema();
-    if (schema.containsPath(new String[] {Constants.KEY_FIELD_NAME})) {
-      Type type = schema.getType(Constants.KEY_FIELD_NAME);
-      if (type.isPrimitive()) {
-        PrimitiveType primitiveType = type.asPrimitiveType();
-        if (primitiveType.getPrimitiveTypeName() == PrimitiveType.PrimitiveTypeName.INT64) {
-          return getKeyRangeOf(metadata);
-        }
-      }
+    String keyName = ParquetLayout.read(metadata).keyName();
+    if (keyName == null) {
+      return Range.closedOpen(0L, getRowCountOf(metadata));
     }
-    return Range.closedOpen(0L, getRowCountOf(metadata));
-  }
-
-  private static Range<Long> getKeyRangeOf(ParquetMetadata metadata) {
+    ColumnPath keyPath = ColumnPath.get(keyName);
     long min = Long.MAX_VALUE;
     long max = Long.MIN_VALUE;
 
     for (BlockMetaData block : metadata.getBlocks()) {
-      for (ColumnChunkMetaData column : block.getColumns()) {
-        if (column.getPath().toDotString().equals(Constants.KEY_FIELD_NAME)) {
-          LongStatistics statistics = (LongStatistics) column.getStatistics();
-          min = Math.min(min, statistics.genericGetMin());
-          max = Math.max(max, statistics.genericGetMax());
+      if (block.getRowCount() == 0) {
+        continue;
+      }
+      LongStatistics statistics = keyStatistics(block, keyPath);
+      if (statistics == null || !statistics.hasNonNullValue()) {
+        // Unknown is not empty. The table index needs bounded endpoints, even for a full scan.
+        min = Long.MIN_VALUE;
+        max = Long.MAX_VALUE;
+      } else {
+        if (statistics.getMin() > statistics.getMax()) {
+          throw new IllegalArgumentException("Invalid Parquet row key bounds: " + keyName);
         }
+        min = Math.min(min, statistics.getMin());
+        max = Math.max(max, statistics.getMax());
       }
     }
 
-    if (min == Long.MAX_VALUE || max == Long.MIN_VALUE) {
+    if (min > max) {
       return Range.closedOpen(0L, 0L);
     }
 
     return Range.closed(min, max);
+  }
+
+  private static LongStatistics keyStatistics(BlockMetaData block, ColumnPath keyPath) {
+    for (ColumnChunkMetaData column : block.getColumns()) {
+      if (column.getPath().equals(keyPath)) {
+        return (LongStatistics) column.getStatistics();
+      }
+    }
+    throw new IllegalArgumentException("Missing Parquet row key chunk: " + keyPath);
   }
 
   public ParquetMetadata getMeta() {
@@ -196,9 +217,9 @@ public class IParquetReader implements Closeable {
 
     private final ParquetReadOptions.Builder optionsBuilder = ParquetReadOptions.builder();
     private final InputFile localInputfile;
-    private boolean skip = false;
     private Set<String> fields;
     private boolean hasKey;
+    private Filter filter;
 
     public Builder(LocalInputFile localInputFile) {
       this.localInputfile = localInputFile;
@@ -221,23 +242,30 @@ public class IParquetReader implements Closeable {
     private IParquetReader build(ParquetMetadata footer, ParquetReadOptions options)
         throws IOException {
       MessageType schema = footer.getFileMetaData().getSchema();
+      ParquetLayout layout = ParquetLayout.read(footer);
       MessageType requestedSchema;
       if (fields == null) {
         requestedSchema = schema;
       } else {
-        requestedSchema = ProjectUtils.projectMessageType(schema, fields, hasKey);
+        requestedSchema = ProjectUtils.projectMessageType(schema, fields, hasKey, layout);
         LOGGER.debug("project schema with {} as {}", fields, requestedSchema);
       }
 
-      if (skip) {
-        return new IParquetReader(null, requestedSchema, footer);
+      if (filter != null) {
+        Pair<FilterPredicate, Boolean> predicate =
+            new FilterUtils(layout.keyName()).convert(filter);
+        if (predicate.k != null) {
+          options = optionsBuilder.withRecordFilter(FilterCompat.get(predicate.k)).build();
+        } else if (!predicate.v) {
+          return new IParquetReader(null, requestedSchema, footer, layout);
+        }
       }
 
       ParquetFileReader reader = new ParquetFileReader(localInputfile, footer, options);
       reader.setRequestedSchema(requestedSchema);
       ParquetRecordReader<IRecord> internalReader =
           new ParquetRecordReader<>(new IRecordMaterializer(requestedSchema), reader, options);
-      return new IParquetReader(internalReader, requestedSchema, footer);
+      return new IParquetReader(internalReader, requestedSchema, footer, layout);
     }
 
     @Override
@@ -261,13 +289,7 @@ public class IParquetReader implements Closeable {
     }
 
     public Builder filter(Filter filter) {
-      Pair<FilterPredicate, Boolean> filterPredicate =
-          FilterUtils.toFilterPredicate(Objects.requireNonNull(filter));
-      if (filterPredicate.k != null) {
-        optionsBuilder.withRecordFilter(FilterCompat.get(filterPredicate.k));
-      } else {
-        skip = !filterPredicate.v;
-      }
+      this.filter = Objects.requireNonNull(filter);
       return this;
     }
 

@@ -1174,7 +1174,10 @@ public class ETCDMetaStorage implements IMetaStorage {
     try {
       fragmentLeaseLock.lock();
       fragmentLease = client.getLeaseClient().grant(MAX_LOCK_TIME).get().getID();
-      client.getLockClient().lock(ByteSequence.from(FRAGMENT_LOCK_NODE.getBytes()), fragmentLease);
+      client
+          .getLockClient()
+          .lock(ByteSequence.from(FRAGMENT_LOCK_NODE.getBytes()), fragmentLease)
+          .get();
     } catch (Exception e) {
       fragmentLeaseLock.unlock();
       throw new MetaStorageException("acquire fragment mutex error: ", e);
@@ -1206,7 +1209,7 @@ public class ETCDMetaStorage implements IMetaStorage {
           (o1, o2) -> {
             long s1 = o1.getKeyInterval().getStartKey();
             long s2 = o2.getKeyInterval().getStartKey();
-            return Long.compare(s2, s1);
+            return Long.compare(s1, s2);
           });
       return fragments;
     } catch (ExecutionException | InterruptedException e) {
@@ -1250,9 +1253,9 @@ public class ETCDMetaStorage implements IMetaStorage {
                       }));
       return fragmentsMap;
     } catch (ExecutionException | InterruptedException e) {
-      LOGGER.error("got error when get fragments by columnName and keyInterval: ", e);
+      if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+      throw new IllegalStateException("Cannot restore evicted fragment metadata from etcd", e);
     }
-    return new HashMap<>();
   }
 
   @Override
@@ -2570,6 +2573,11 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public long getMaxActiveEndKeyStatistics() throws MetaStorageException {
+    return getMaxActiveEndKeyStatisticsOrDefault(0L);
+  }
+
+  @Override
+  public long getMaxActiveEndKeyStatisticsOrDefault(long absent) throws MetaStorageException {
     try {
       // etcd keys are byte strings, not a ZooKeeper parent/child listing.
       GetResponse response =
@@ -2579,7 +2587,7 @@ public class ETCDMetaStorage implements IMetaStorage {
                   ByteSequence.from(
                       MAX_ACTIVE_END_TIME_STATISTICS_NODE.getBytes(StandardCharsets.UTF_8)))
               .get();
-      if (response.getKvs().isEmpty()) return 0L;
+      if (response.getKvs().isEmpty()) return absent;
       return JsonUtils.fromJson(response.getKvs().get(0).getValue().getBytes(), Long.class);
     } catch (Exception e) {
       throw new MetaStorageException("encounter error when get max active end time: ", e);

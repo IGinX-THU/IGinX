@@ -42,6 +42,7 @@ import cn.edu.tsinghua.iginx.neo4j.entity.Column;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.*;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
 import org.neo4j.driver.Record;
@@ -121,10 +122,23 @@ public class Neo4jClientUtils {
       TagFilter tagFilter,
       String databaseName,
       boolean dummyOnly) {
+    return filterByTags(
+        splitAndMergeQueryPatterns(session, patterns, databaseName, dummyOnly), tagFilter);
+  }
+
+  public static Map<String, Map<String, String>> determineDeletePaths(
+      Session session, Collection<String> patterns, TagFilter tagFilter, String databaseName) {
+    if (patterns == null || patterns.isEmpty()) {
+      return Collections.emptyMap();
+    }
+    return filterByTags(
+        splitAndMergeQueryPatterns(session, patterns, databaseName, false, true), tagFilter);
+  }
+
+  private static Map<String, Map<String, String>> filterByTags(
+      Map<String, Map<String, String>> labelToProperties, TagFilter tagFilter) {
     Map<String, Map<String, String>> result = new HashMap<>();
 
-    Map<String, Map<String, String>> labelToProperties =
-        splitAndMergeQueryPatterns(session, patterns, databaseName, dummyOnly);
     // iterate labels
     for (Map.Entry<String, Map<String, String>> entry : labelToProperties.entrySet()) {
       // iterate properties
@@ -146,6 +160,27 @@ public class Neo4jClientUtils {
 
   public static Map<String, Map<String, String>> splitAndMergeQueryPatterns(
       Session session, Collection<String> patterns, String databaseName, boolean dummyOnly) {
+    return splitAndMergeQueryPatterns(session, patterns, databaseName, dummyOnly, false);
+  }
+
+  // Schema lookup deliberately uses a prefix regex for tag suffixes. DELETE needs a full match.
+  static Predicate<LabelProperty> deletePathMatcher(String databaseName, String pattern) {
+    String prefix = databaseName + DOT;
+    Predicate<String> matches = cn.edu.tsinghua.iginx.utils.StringUtils.toColumnMatcher(pattern);
+    return column -> {
+      String label = column.getLabelName();
+      String property = splitFullName(column.getPropertyName()).getK();
+      return label.startsWith(prefix)
+          && matches.test(label.substring(prefix.length()) + DOT + property);
+    };
+  }
+
+  private static Map<String, Map<String, String>> splitAndMergeQueryPatterns(
+      Session session,
+      Collection<String> patterns,
+      String databaseName,
+      boolean dummyOnly,
+      boolean forDelete) {
     // label name -> (property names -> property type)
     // 1 -> n
     Map<String, Map<String, String>> labelToProperties = new HashMap<>();
@@ -187,8 +222,13 @@ public class Neo4jClientUtils {
       }
 
       Map<String, String> keyPropertyMap = new HashMap<>();
+      Predicate<LabelProperty> matches =
+          forDelete ? deletePathMatcher(databaseName, pattern) : column -> true;
       List<LabelProperty> columnFieldList = getProperties(session, label, property);
       for (LabelProperty labelProperty : columnFieldList) {
+        if (!matches.test(labelProperty)) {
+          continue;
+        }
         String curlabelName = validateLabelName(labelProperty.getLabelName());
 
         if (dummyOnly && !isDummy(curlabelName)) {
@@ -268,8 +308,7 @@ public class Neo4jClientUtils {
 
       return list;
     } catch (Exception e) {
-      LOGGER.error("unexpected error: ", e);
-      return new ArrayList<>();
+      throw new IllegalStateException("Failed to resolve Neo4j properties", e);
     }
   }
 
@@ -282,7 +321,11 @@ public class Neo4jClientUtils {
                 Result result = tx.run(query, parameters("label", label));
                 return result.list();
               });
-      List<LabelProperty> propertiesList = getProperties(session, label, ".*");
+      if (records.isEmpty()) {
+        return null;
+      }
+      // SHOW CONSTRAINTS takes a literal label, whereas getProperties takes a regex.
+      List<LabelProperty> propertiesList = getProperties(session, escapeRegex(label), ".*");
       Map<String, String> properties = new HashMap<>();
       for (LabelProperty labelProperty : propertiesList) {
         properties.put(labelProperty.getPropertyName(), labelProperty.getPropertyType());
@@ -295,8 +338,7 @@ public class Neo4jClientUtils {
       }
       return null;
     } catch (Exception e) {
-      LOGGER.error("unexpected error: ", e);
-      return null;
+      throw new IllegalStateException("Failed to identify Neo4j key for " + label, e);
     }
   }
 
@@ -395,8 +437,7 @@ public class Neo4jClientUtils {
 
       return columns;
     } catch (Exception e) {
-      LOGGER.error("unexpected error: ", e);
-      return new ArrayList<>();
+      throw new IllegalStateException("Failed to read Neo4j columns", e);
     }
   }
 
@@ -542,8 +583,7 @@ public class Neo4jClientUtils {
 
       return columns;
     } catch (Exception e) {
-      LOGGER.error("unexpected error: ", e);
-      return new ArrayList<>();
+      throw new IllegalStateException("Failed to read Neo4j columns", e);
     }
   }
 
