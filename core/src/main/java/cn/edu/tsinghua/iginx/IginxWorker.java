@@ -58,7 +58,6 @@ import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.file.*;
 import java.util.*;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import org.apache.thrift.TException;
@@ -1485,12 +1484,7 @@ public class IginxWorker implements IService.Iface {
       }
     }
 
-    List<Double> queryList =
-        CurveMatchUtils.norm(
-            CurveMatchUtils.calcShapePattern(req.getCurveQuery(), true, true, true, 0.1, 0.05));
-    int maxWarpingWindow = (int) Math.ceil(queryList.size() / 4.0);
-    List<Double> upper = CurveMatchUtils.getWindow(queryList, maxWarpingWindow, true);
-    List<Double> lower = CurveMatchUtils.getWindow(queryList, maxWarpingWindow, false);
+    CurveMatcher matcher = new CurveMatcher(req.getCurveQuery(), req.getCurveUnit());
 
     List<String> paths = queryDataResp.getPaths();
     long[] queryTimestamps = getLongArrayFromByteBuffer(queryDataResp.getQueryDataSet().keys);
@@ -1507,42 +1501,18 @@ public class IginxWorker implements IService.Iface {
     for (int i = 0; i < paths.size(); i++) {
       List<Long> timestamps = new ArrayList<>();
       List<Double> value = new ArrayList<>();
-      List<Integer> timestampsIndex = new ArrayList<>();
-      int cnt = 0;
       for (int j = 0; j < queryTimestamps.length; j++) {
         if (values.get(j).get(i) != null) {
           timestamps.add(queryTimestamps[j]);
           value.add(ValueUtils.transformToDouble(values.get(j).get(i)));
-          timestampsIndex.add(cnt);
-          cnt++;
         }
       }
-      List<Double> bestResultList = new CopyOnWriteArrayList<>();
-      List<Long> matchedTimestampList = new CopyOnWriteArrayList<>();
-      Collections.synchronizedList(timestampsIndex).stream()
-          .parallel()
-          .forEach(
-              item -> {
-                List<Double> fetchedValueList =
-                    CurveMatchUtils.fetch(
-                        timestamps, value, item, req.getCurveUnit(), req.getCurveQuerySize());
-                if (fetchedValueList.size() == req.getCurveQuerySize()) {
-                  List<Double> valueList =
-                      CurveMatchUtils.calcShapePattern(
-                          fetchedValueList, true, true, true, 0.1, 0.05);
-                  double result =
-                      CurveMatchUtils.calcDTW(
-                          queryList, valueList, maxWarpingWindow, Double.MAX_VALUE, upper, lower);
-                  bestResultList.add(result);
-                  matchedTimestampList.add(timestamps.get(item));
-                }
-              });
-      for (int j = 0; j < bestResultList.size(); j++) {
-        if (bestResultList.get(j) < globalBestResult) {
-          globalBestResult = bestResultList.get(j);
-          globalMatchedKey = matchedTimestampList.get(j);
-          globalMatchedPath = paths.get(i);
-        }
+      Optional<CurveMatcher.Match> match = matcher.findBestMatch(timestamps, value);
+      // on equal distances, the first path wins
+      if (match.isPresent() && match.get().getDistance() < globalBestResult) {
+        globalBestResult = match.get().getDistance();
+        globalMatchedKey = match.get().getKey();
+        globalMatchedPath = paths.get(i);
       }
     }
 

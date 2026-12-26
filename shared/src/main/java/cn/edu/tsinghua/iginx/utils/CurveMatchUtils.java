@@ -166,7 +166,7 @@ public class CurveMatchUtils {
     return ret;
   }
 
-  public static synchronized double calcDTW(
+  public static double calcDTW(
       List<Double> query,
       List<Double> sequence,
       int maxWarpingWindow,
@@ -184,7 +184,8 @@ public class CurveMatchUtils {
       return Double.MAX_VALUE;
     }
 
-    double[][] dis = new double[maxQuerySize][maxQuerySize];
+    int size = Math.min(n, maxQuerySize);
+    double[][] dis = new double[size][size];
     dis[0][0] = Math.pow(query.get(0) - sequence.get(0), 2);
 
     if (upper.get(0) < sequence.get(0)) {
