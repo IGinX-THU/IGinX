@@ -1,4 +1,4 @@
-# The IGinX Polystore System
+# The IGinX Multi-Modal Data System
 
 [IGinX](https://github.com/IGinX-THU/IGinX) is an open-source multimodal data software system. It provides an integrated data management and processing service over a set of one or more potentially heterogeneous database/storage engines, serving heterogeneous workloads.
 
