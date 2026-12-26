@@ -210,3 +210,22 @@ jobs:
         uses: ./.github/workflows/restart-test.yml
         with:
             os-matrix: '["macos-latest"]'
+    # Pull requests select the FileLsm jobs only when they change the filesystem engine.
+    # Their macOS halves run here every week.
+    mac-file-lsm-smoke:
+        uses: ./.github/workflows/file-lsm-smoke.yml
+        with:
+            os-matrix: '["macos-latest"]'
+    mac-file-lsm-expansion:
+        strategy:
+            fail-fast: false
+            matrix:
+                history: [PARQUET, ARROW, MIXED]
+        uses: ./.github/workflows/DB-CE.yml
+        with:
+            db-matrix: '["FileSystem"]'
+            metadata-matrix: '["zookeeper"]'
+            os-matrix: '["macos-latest"]'
+            test-way-matrix: '["oriHasDataExpHasData"]'
+            filesystem-history: ${{ matrix.history }}
+            functest: "SQLSessionIT"

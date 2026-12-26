@@ -89,6 +89,7 @@ class CiWorkflowFixesTests(unittest.TestCase):
             ".github/workflows/remote-test.yml",
             ".github/workflows/assembly-test.yml",
             ".github/workflows/tpc-h.yml",
+            ".github/workflows/file-lsm-smoke.yml",
             ".github/workflows/lints.yml",
             ".github/actions/tpchSingleTest/action.yml",
             ".github/scripts/test/test_union.sh",
