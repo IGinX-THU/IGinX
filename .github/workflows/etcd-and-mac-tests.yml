@@ -1,9 +1,12 @@
-name: ETCD Based Test
+name: ETCD and macOS Tests
 
-# Pull requests already run the complete regression with ZooKeeper metadata (tests.yml),
-# and run cluster-test and restart-test with both ZooKeeper and etcd. This workflow runs
-# the remaining metadata-dependent suites with etcd only, so nothing is tested twice.
-# Keep every job's inputs identical to its namesake in tests.yml apart from the metadata.
+# Pull requests run the complete regression with ZooKeeper metadata on Linux and Windows
+# (tests.yml). They run cluster-test and restart-test with both ZooKeeper and etcd, and on
+# macOS they run only unit-test. This workflow runs what is left, so nothing is tested twice:
+#   - the metadata-dependent suites with etcd on every operating system, and
+#   - the macOS halves of the pull request matrix, in the mac-* jobs at the end.
+# Keep every job's inputs identical to its namesake in tests.yml apart from the metadata and
+# the operating systems.
 
 on:
     schedule:
@@ -158,3 +161,97 @@ jobs:
         with:
             os-matrix: '["ubuntu-latest"]'
             metadata-matrix: '["etcd"]'
+    # FileLsm with etcd. db-ce above already covers the DEFAULT history layout.
+    file-lsm-expansion:
+        strategy:
+            fail-fast: false
+            matrix:
+                history: [PARQUET, ARROW, MIXED]
+        uses: ./.github/workflows/DB-CE.yml
+        with:
+            db-matrix: '["FileSystem"]'
+            metadata-matrix: '["etcd"]'
+            test-way-matrix: '["oriHasDataExpHasData"]'
+            filesystem-history: ${{ matrix.history }}
+            functest: "SQLSessionIT"
+    file-lsm-binary:
+        strategy:
+            fail-fast: false
+            matrix:
+                format: [PARQUET, ARROW]
+        uses: ./.github/workflows/DB-CE.yml
+        with:
+            db-matrix: '["FileSystem"]'
+            metadata-matrix: '["etcd"]'
+            os-matrix: '["ubuntu-latest"]'
+            test-way-matrix: '["oriNoDataExpNoData"]'
+            filesystem-history: ${{ matrix.format }}
+            functest: "BinaryMixedIT"
+    # macOS halves of the pull request matrix. Each job is its namesake in tests.yml with
+    # macOS in place of Linux and Windows.
+    mac-unit-mds:
+        uses: ./.github/workflows/unit-mds.yml
+        with:
+            os-matrix: '["macos-latest"]'
+    mac-case-regression:
+        uses: ./.github/workflows/case-regression.yml
+        with:
+            metadata-matrix: '["zookeeper"]'
+            os-matrix: '["macos-latest"]'
+    mac-standalone-test:
+        uses: ./.github/workflows/standalone-test.yml
+        with:
+            metadata-matrix: '["zookeeper"]'
+            os-matrix: '["macos-latest"]'
+    mac-standalone-test-no-optimizer:
+        uses: ./.github/workflows/standalone-test-no-optimizer.yml
+        with:
+            metadata-matrix: '["zookeeper"]'
+            os-matrix: '["macos-latest"]'
+    mac-db-ce:
+        uses: ./.github/workflows/DB-CE.yml
+        with:
+            metadata-matrix: '["zookeeper"]'
+            os-matrix: '["macos-latest"]'
+    mac-db-ce-no-optimizer:
+        uses: ./.github/workflows/DB-CE.yml
+        with:
+            metadata-matrix: '["zookeeper"]'
+            os-matrix: '["macos-latest"]'
+            close-optimizer: "true"
+    mac-assembly-test:
+        uses: ./.github/workflows/assembly-test.yml
+        with:
+            os-matrix: '["macos-latest"]'
+    mac-free-thread-test:
+        uses: ./.github/workflows/free-thread-test.yml
+        with:
+            metadata-matrix: '["zookeeper"]'
+            os-matrix: '["macos-latest"]'
+    mac-cluster-test:
+        uses: ./.github/workflows/cluster-test.yml
+        with:
+            os-matrix: '["macos-latest"]'
+    mac-restart-test:
+        uses: ./.github/workflows/restart-test.yml
+        with:
+            os-matrix: '["macos-latest"]'
+    # Pull requests select the FileLsm jobs only when they change the filesystem engine.
+    # Their macOS halves run here every week.
+    mac-file-lsm-smoke:
+        uses: ./.github/workflows/file-lsm-smoke.yml
+        with:
+            os-matrix: '["macos-latest"]'
+    mac-file-lsm-expansion:
+        strategy:
+            fail-fast: false
+            matrix:
+                history: [PARQUET, ARROW, MIXED]
+        uses: ./.github/workflows/DB-CE.yml
+        with:
+            db-matrix: '["FileSystem"]'
+            metadata-matrix: '["zookeeper"]'
+            os-matrix: '["macos-latest"]'
+            test-way-matrix: '["oriHasDataExpHasData"]'
+            filesystem-history: ${{ matrix.history }}
+            functest: "SQLSessionIT"

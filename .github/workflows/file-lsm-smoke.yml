@@ -1,0 +1,54 @@
+name: "FileLsm Smoke Test"
+
+on:
+    workflow_call:
+        inputs:
+            os-matrix:
+                description: "The operating system to run the test on"
+                type: string
+                required: false
+                default: '["ubuntu-latest", "macos-latest", "windows-latest"]'
+
+jobs:
+    FileLsm-Smoke:
+        name: FileLsm on ${{ matrix.os }}
+        runs-on: ${{ matrix.os }}
+        timeout-minutes: 35
+        strategy:
+            fail-fast: false
+            matrix:
+                os: ${{ fromJSON(inputs.os-matrix) }}
+        steps:
+            - name: Record job deadline
+              shell: bash
+              run: echo "IGINX_CI_DEADLINE=$(($(date +%s) + 60 * 35))" >> "$GITHUB_ENV"
+            - uses: actions/checkout@v5
+            - uses: actions/setup-python@v5
+              with:
+                  python-version: "3.11"
+            - uses: actions/setup-java@v5
+              with:
+                  java-version: 8
+                  # Temurin has no JDK 8 for the arm64 macOS runner. Same choice as actions/dependence.
+                  distribution: ${{ runner.os == 'macOS' && 'liberica' || 'temurin' }}
+                  cache: maven
+            - name: Verify both file formats and prepare the benchmark classpath
+              shell: bash
+              run: |
+                  python .github/scripts/test/run_bounded.py --timeout 1400 --label filesystem-storage --retry-downloads 2 -- mvn -B -ntp -P-format -pl dependency,dataSource/filesystem -am test -Dtest=FileLsmTest -DfailIfNoTests=false -Dmaven.test.failure.ignore=false -Duser.timezone=Asia/Shanghai dependency:build-classpath -Dmdep.outputFile=target/lab.classpath
+                  python .github/scripts/test/assert_test_reports.py "dataSource/filesystem/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsmTest.xml:48"
+            - uses: actions/setup-java@v5
+              with:
+                  java-version: 21
+                  distribution: temurin
+            - name: Compare synchronous FileLsm Parquet and Arrow on the same filesystem
+              run: python dataSource/filesystem/benchmarks/smoke.py target/file-lsm-smoke
+            - uses: actions/upload-artifact@v4
+              if: always()
+              with:
+                  name: file-lsm-${{ matrix.os }}
+                  path: |
+                      target/file-lsm-smoke/*.csv
+                      target/file-lsm-smoke/*.log
+            - uses: ./.github/actions/testDiagnostics
+              if: failure() || cancelled()
