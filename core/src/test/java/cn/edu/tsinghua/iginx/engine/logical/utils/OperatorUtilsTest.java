@@ -375,7 +375,34 @@ public class OperatorUtilsTest {
     subQuery = new SetTransform(new OperatorSource(subQuery("test.b")), max("test.b.v"));
     padding = (OuterJoin) sourceOf(rightOf(translateSingleJoin(subQuery)));
     distinct = (Distinct) leftOf(padding);
-    assertEquals(columns("*"), distinct.getPatterns());
+    assertEquals(columns("test.a.a"), distinct.getPatterns());
+    assertEquals(columns("test.a.a"), ((Project) sourceOf(distinct)).getPatterns());
+  }
+
+  @Test
+  public void correlatedValuesAreDistinct() {
+    // select b, (select v from test.b where test.b.a = test.a.a) from test.a
+    // test.a.a相同的行只计算一次子查询，否则子查询的结果重复，标量子查询会被当作返回多行
+    Operator root = translateSingleJoin(subQuery("test.b"));
+    assertDistinctOnCorrelatedColumn(leftOf(findJoin(rightOf(root))));
+
+    // where b in (select v from test.b where test.b.a = test.a.a)
+    root = translateMarkJoin(subQuery("test.b"), "test.b.v");
+    Distinct distinct = (Distinct) leftOf(findJoin(rightOf(root)));
+    assertEquals(columns("test.a.a", "test.a.b"), distinct.getPatterns());
+
+    // 聚合只按关联变量去重。外层查询是连接时，Project保留的key列各不相同，按所有列去重没有效果，sum会重复计算
+    root =
+        translateSingleJoin(
+            new SetTransform(new OperatorSource(subQuery("test.b")), max("test.b.v")));
+    assertDistinctOnCorrelatedColumn(leftOf(findJoin(rightOf(root))));
+    root = translateSingleJoin(groupBy(subQuery("test.b")));
+    assertDistinctOnCorrelatedColumn(leftOf(findJoin(rightOf(root))));
+  }
+
+  private static void assertDistinctOnCorrelatedColumn(Operator operator) {
+    Distinct distinct = (Distinct) operator;
+    assertEquals(columns("test.a.a"), distinct.getPatterns());
     assertEquals(columns("test.a.a"), ((Project) sourceOf(distinct)).getPatterns());
   }
 
