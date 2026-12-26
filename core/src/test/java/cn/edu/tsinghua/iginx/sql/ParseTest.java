@@ -27,6 +27,7 @@ import cn.edu.tsinghua.iginx.engine.shared.expr.KeyExpression;
 import cn.edu.tsinghua.iginx.engine.shared.function.MappingType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
+import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.statement.*;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.FromPartType;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.SubQueryFromPart;
@@ -43,6 +44,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 import org.junit.Test;
 
 public class ParseTest {
@@ -116,6 +118,10 @@ public class ParseTest {
     assertEquals(new HashSet<>(Collections.singletonList("root.a")), statement.getPathSet());
     assertEquals("root.a > 100", statement.getFilter().toString());
 
+    selectStr = "SELECT a FROM root WHERE b + 1 > 100;";
+    statement = (UnarySelectStatement) TestUtils.buildStatement(selectStr);
+    assertEquals(new HashSet<>(Arrays.asList("root.a", "root.b")), statement.getPathSet());
+
     selectStr = "SELECT a, b FROM root WHERE a > b;";
     statement = (UnarySelectStatement) TestUtils.buildStatement(selectStr);
     assertEquals(new HashSet<>(Arrays.asList("root.a", "root.b")), statement.getPathSet());
@@ -129,6 +135,77 @@ public class ParseTest {
     assertEquals(100, statement.getStartKey());
     assertEquals(1000, statement.getEndKey());
     assertEquals(10L, statement.getPrecision());
+  }
+
+  @Test
+  public void testParseHavingFunctionNotInSelect() {
+    // HAVING中的聚合函数和它的列都不在SELECT中
+    checkHaving("SELECT k, SUM(x) FROM a GROUP BY k HAVING AVG(v) > 6;", "avg(a.v)");
+    checkHaving("SELECT k, SUM(x) FROM a GROUP BY k HAVING (AVG(v) > 6);", "avg(a.v)");
+    checkHaving("SELECT k, SUM(x) FROM a GROUP BY k HAVING NOT (AVG(v) > 6);", "avg(a.v)");
+    checkHaving("SELECT k, SUM(x) FROM a GROUP BY k HAVING COUNT(v) IN (3);", "count(a.v)");
+    checkHaving(
+        "SELECT k, SUM(x) FROM a GROUP BY k HAVING COUNT(DISTINCT v) > 1;", "count(distinct a.v)");
+    // 嵌套在表达式、行函数参数和CASE WHEN中，SELECT中已有的和重复的不再计算
+    checkHaving(
+        "SELECT k, SUM(x) FROM a GROUP BY k HAVING AVG(v) > 6 AND 1 + AVG(v) * MAX(v) < 9 OR SUM(x) > 1;",
+        "avg(a.v)",
+        "max(a.v)");
+    checkHaving(
+        "SELECT k, SUM(x) FROM a GROUP BY k HAVING ratio(SUM(v), COUNT(v)) > 7;",
+        "sum(a.v)",
+        "count(a.v)");
+    checkHaving(
+        "SELECT k, SUM(x) FROM a GROUP BY k HAVING CASE WHEN AVG(v) > 6 THEN MAX(v) ELSE MIN(v) END = 1;",
+        "avg(a.v)",
+        "max(a.v)",
+        "min(a.v)");
+    // 与子查询比较
+    checkHaving(
+        "SELECT k, SUM(x) FROM a GROUP BY k HAVING AVG(v) > (SELECT MIN(w) FROM b);", "avg(a.v)");
+    checkHaving(
+        "SELECT k, SUM(x) FROM a GROUP BY k HAVING AVG(v) IN (SELECT w FROM b);", "avg(a.v)");
+    checkHaving(
+        "SELECT k, SUM(x) FROM a GROUP BY k HAVING AVG(v) > SOME (SELECT w FROM b);", "avg(a.v)");
+    // SELECT中的通配符已经包含HAVING中的函数
+    String wildcard = "SELECT k, COUNT(*) FROM a GROUP BY k HAVING COUNT(v) > 1;";
+    UnarySelectStatement statement = (UnarySelectStatement) TestUtils.buildStatement(wildcard);
+    assertTrue(statement.getHavingOnlyFuncExprList().isEmpty());
+  }
+
+  private static void checkHaving(String sql, String... havingOnlyFunctions) {
+    UnarySelectStatement statement = (UnarySelectStatement) TestUtils.buildStatement(sql);
+    assertEquals(new HashSet<>(Arrays.asList("a.k", "a.x", "a.v")), statement.getPathSet());
+    assertEquals(
+        Arrays.asList(havingOnlyFunctions),
+        statement.getHavingOnlyFuncExprList().stream()
+            .map(FuncExpression::getColumnName)
+            .collect(Collectors.toList()));
+    List<FuncExpression> selected = statement.getTargetTypeFuncExprList(MappingType.SetMapping);
+    assertEquals(1, selected.size());
+    assertEquals("sum(a.x)", selected.get(0).getColumnName());
+    // 函数的结果列由查询自身计算，不是来自外层查询的变量
+    statement.initFreeVariables();
+    assertEquals(Collections.emptyList(), statement.getFreeVariables());
+  }
+
+  @Test
+  public void testParseHavingUnsupportedFunction() {
+    checkHavingError("SELECT k FROM a GROUP BY k HAVING AVG(SUM(v)) > 6;", "can not be nested");
+    checkHavingError("SELECT k FROM a GROUP BY k HAVING FIRST(v) > 6;", "SetToSet");
+    checkHavingError("SELECT k, COUNT(*) FROM a GROUP BY k HAVING COUNT(*) > 1;", "wildcard");
+    checkHavingError("SELECT k, SUM(*) FROM a GROUP BY k HAVING SUM(v * 2) > 1;", "conflicts");
+    // IN可以用通配符匹配SELECT中函数的多个结果列
+    TestUtils.buildStatement("SELECT k, COUNT(*) FROM a GROUP BY k HAVING COUNT(*) IN (3);");
+  }
+
+  private static void checkHavingError(String sql, String message) {
+    try {
+      TestUtils.buildStatement(sql);
+      fail(sql);
+    } catch (SQLParserException e) {
+      assertTrue(e.getMessage(), e.getMessage().contains(message));
+    }
   }
 
   @Test

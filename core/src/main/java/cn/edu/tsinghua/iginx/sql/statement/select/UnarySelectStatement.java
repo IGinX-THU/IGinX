@@ -232,6 +232,39 @@ public class UnarySelectStatement extends SelectStatement {
     return selectClause.getTargetTypeFuncExprList(mappingType);
   }
 
+  /**
+   * 获取只在HAVING子句中出现的聚合函数。GroupBy需要计算它们，但它们不在查询结果中
+   *
+   * @return 函数列表，按结果列名去重
+   */
+  public List<FuncExpression> getHavingOnlyFuncExprList() {
+    List<FuncExpression> selected = getTargetTypeFuncExprList(MappingType.SetMapping);
+    Set<String> columnNames = new HashSet<>();
+    List<FuncExpression> ret = new ArrayList<>();
+    for (FuncExpression expression :
+        havingClause.getTargetTypeFuncExprList(MappingType.SetMapping)) {
+      if (selected.stream().noneMatch(e -> coversFunction(e, expression))
+          && columnNames.add(expression.getColumnName())) {
+        ret.add(expression);
+      }
+    }
+    return ret;
+  }
+
+  /** 判断selected的结果列是否包含expression的结果列，selected可以带通配符，如count(a.*)包含count(a.v) */
+  private static boolean coversFunction(FuncExpression selected, FuncExpression expression) {
+    if (selected.getColumnName().equals(expression.getColumnName())) {
+      return true;
+    }
+    // sum(a.*)的列名能匹配sum(a.v × 2)，但结果列不包含它，因此还要求参数都是列
+    return StringUtils.match(expression.getColumnName(), selected.getColumnName())
+        && selected.isDistinct() == expression.isDistinct()
+        && selected.getArgs().equals(expression.getArgs())
+        && selected.getKvargs().equals(expression.getKvargs())
+        && selected.getExpressions().size() == expression.getExpressions().size()
+        && expression.getExpressions().stream().allMatch(e -> e instanceof BaseExpression);
+  }
+
   public List<BaseExpression> getBaseExpressionList() {
     return getBaseExpressionList(false);
   }
@@ -320,6 +353,10 @@ public class UnarySelectStatement extends SelectStatement {
 
   public List<SubQueryFromPart> getHavingSubQueryParts() {
     return havingClause.getHavingSubQueryParts();
+  }
+
+  public void addHavingExpression(Expression expression) {
+    havingClause.addExpression(expression);
   }
 
   public void addHavingSubQueryPart(SubQueryFromPart havingSubQueryPart) {
@@ -563,6 +600,12 @@ public class UnarySelectStatement extends SelectStatement {
         });
     toBeRemove.forEach(set::remove);
 
+    // HAVING子句中聚合函数的结果列由当前查询的GroupBy计算
+    for (FuncExpression expression :
+        havingClause.getTargetTypeFuncExprList(MappingType.SetMapping)) {
+      set.remove(expression.getColumnName());
+    }
+
     freeVariables = new ArrayList<>(set);
   }
 
@@ -679,6 +722,7 @@ public class UnarySelectStatement extends SelectStatement {
       if (typeList.contains(MappingType.Mapping)) {
         throw new SQLParserException("Group by can not use SetToSet functions.");
       }
+      checkHavingFunctions();
       setQueryType(QueryType.GroupByQuery);
       return;
     }
@@ -715,6 +759,35 @@ public class UnarySelectStatement extends SelectStatement {
       setQueryType(QueryType.MappingQuery);
     } else {
       setQueryType(QueryType.SimpleQuery);
+    }
+  }
+
+  /** 检查HAVING子句中的函数能否由GroupBy计算，不能则抛出异常 */
+  private void checkHavingFunctions() {
+    if (!havingClause.getTargetTypeFuncExprList(MappingType.Mapping).isEmpty()) {
+      throw new SQLParserException("Having can not use SetToSet functions.");
+    }
+    for (FuncExpression expression :
+        havingClause.getTargetTypeFuncExprList(MappingType.SetMapping)) {
+      ExpressionUtils.getExprMappingType(expression); // 检查参数中是否嵌套了聚合函数
+      // 带通配符的函数会得到多列，无法作为一个值参与比较
+      if (expression.getColumnName().contains("*")) {
+        throw new SQLParserException(
+            String.format(
+                "Function '%s' with wildcard can not be compared in HAVING clause.",
+                expression.getColumnName()));
+      }
+    }
+    // Reorder按列名去掉只在HAVING子句中出现的函数，如果SELECT子句中的通配符能匹配它，就无法去掉
+    for (FuncExpression expression : getHavingOnlyFuncExprList()) {
+      for (FuncExpression selected : getTargetTypeFuncExprList(MappingType.SetMapping)) {
+        if (StringUtils.match(expression.getColumnName(), selected.getColumnName())) {
+          throw new SQLParserException(
+              String.format(
+                  "Function '%s' in HAVING clause conflicts with '%s' in SELECT clause.",
+                  expression.getColumnName(), selected.getColumnName()));
+        }
+      }
     }
   }
 

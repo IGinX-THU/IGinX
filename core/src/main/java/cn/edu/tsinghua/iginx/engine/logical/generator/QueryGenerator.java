@@ -24,6 +24,7 @@ import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.logical.optimizer.LogicalOptimizerManager;
 import cn.edu.tsinghua.iginx.engine.logical.utils.MetaUtils;
 import cn.edu.tsinghua.iginx.engine.logical.utils.OperatorUtils;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.ExprUtils;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.FromValueExpression;
@@ -674,6 +675,13 @@ public class QueryGenerator extends AbstractGenerator {
     }
     List<FunctionCall> functionCallList =
         getFunctionCallList(selectStatement, MappingType.SetMapping);
+    // HAVING子句可以使用SELECT子句中没有的聚合函数，它们的结果列会在Reorder中去掉
+    // HAVING条件引用了同一个表达式，这里复制一份，避免优化规则修改表达式时互相影响
+    List<FuncExpression> havingOnlyFunctions =
+        selectStatement.getHavingOnlyFuncExprList().stream()
+            .map(expression -> (FuncExpression) ExprUtils.copy(expression))
+            .collect(Collectors.toList());
+    functionCallList.addAll(getFunctionCallList(havingOnlyFunctions));
     return new GroupBy(
         new OperatorSource(root), selectStatement.getGroupByExpressions(), functionCallList);
   }
@@ -732,21 +740,12 @@ public class QueryGenerator extends AbstractGenerator {
    */
   private static Operator buildReorder(UnarySelectStatement selectStatement, Operator root) {
     boolean hasUDFWithArgs =
-        selectStatement.getExpressions().stream()
-            .anyMatch(
-                expression -> {
-                  if (!(expression instanceof FuncExpression)) {
-                    return false;
-                  }
-                  FuncExpression funcExpression = ((FuncExpression) expression);
-                  return funcExpression.isPyUDF()
-                      && (!funcExpression.getArgs().isEmpty()
-                          || !funcExpression.getKvargs().isEmpty());
-                });
+        selectStatement.getExpressions().stream().anyMatch(QueryGenerator::isUDFWithArgs);
+    boolean hasHavingOnlyFunc = !selectStatement.getHavingOnlyFuncExprList().isEmpty();
 
     if (selectStatement.isLastFirst()) {
       root = new Reorder(new OperatorSource(root), Arrays.asList("path", "value"));
-    } else if (hasUDFWithArgs) {
+    } else if (hasUDFWithArgs && !hasHavingOnlyFunc) {
       root = new Reorder(new OperatorSource(root), new ArrayList<>(Collections.singletonList("*")));
     } else {
       List<String> order = new ArrayList<>();
@@ -763,7 +762,11 @@ public class QueryGenerator extends AbstractGenerator {
                 } else {
                   isPyUDF.add(false);
                 }
-                String colName = expression.getColumnName();
+                // 带参数的UDF的结果列名中没有参数，只能按函数名匹配
+                String colName =
+                    isUDFWithArgs(expression)
+                        ? ((FuncExpression) expression).getFuncName() + "(*)"
+                        : expression.getColumnName();
                 order.add(colName);
               });
       root =
@@ -771,6 +774,15 @@ public class QueryGenerator extends AbstractGenerator {
               new OperatorSource(root), order, isPyUDF, selectStatement.hasValueToSelectedPath());
     }
     return root;
+  }
+
+  private static boolean isUDFWithArgs(Expression expression) {
+    if (!(expression instanceof FuncExpression)) {
+      return false;
+    }
+    FuncExpression funcExpression = (FuncExpression) expression;
+    return funcExpression.isPyUDF()
+        && (!funcExpression.getArgs().isEmpty() || !funcExpression.getKvargs().isEmpty());
   }
 
   /**
@@ -1026,9 +1038,12 @@ public class QueryGenerator extends AbstractGenerator {
   /** 获取对应类型的FunctionCall */
   private static List<FunctionCall> getFunctionCallList(
       UnarySelectStatement selectStatement, MappingType mappingType) {
+    return getFunctionCallList(selectStatement.getTargetTypeFuncExprList(mappingType));
+  }
+
+  private static List<FunctionCall> getFunctionCallList(List<FuncExpression> expressions) {
     List<FunctionCall> functionCallList = new ArrayList<>();
-    List<FuncExpression> target = selectStatement.getTargetTypeFuncExprList(mappingType);
-    target.forEach(
+    expressions.forEach(
         expression -> {
           Function function = functionManager.getFunction(expression.getFuncName());
           FunctionParams params = getFunctionParams(expression.getFuncName(), expression);

@@ -19,8 +19,12 @@
  */
 package cn.edu.tsinghua.iginx.sql.statement.select.subclause;
 
+import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
+import cn.edu.tsinghua.iginx.engine.shared.expr.FuncExpression;
+import cn.edu.tsinghua.iginx.engine.shared.function.MappingType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.SubQueryFromPart;
+import cn.edu.tsinghua.iginx.sql.utils.ExpressionUtils;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -29,11 +33,14 @@ import java.util.Set;
 public class HavingClause {
   private Filter havingFilter;
   private final List<SubQueryFromPart> havingSubQueryParts;
+  // HAVING条件中的表达式，havingFilter中有的只保留了列名
+  private final List<Expression> expressions;
 
   private final Set<String> pathSet;
 
   public HavingClause() {
     this.havingSubQueryParts = new ArrayList<>();
+    this.expressions = new ArrayList<>();
     this.pathSet = new HashSet<>();
   }
 
@@ -55,6 +62,18 @@ public class HavingClause {
 
   public boolean hasSubQuery() {
     return !havingSubQueryParts.isEmpty();
+  }
+
+  public void addExpression(Expression expression) {
+    expressions.add(expression);
+  }
+
+  public List<FuncExpression> getTargetTypeFuncExprList(MappingType mappingType) {
+    List<FuncExpression> ret = new ArrayList<>();
+    for (Expression expression : expressions) {
+      ret.addAll(ExpressionUtils.getFuncExpressionList(expression, mappingType));
+    }
+    return ret;
   }
 
   public Set<String> getPathSet() {
