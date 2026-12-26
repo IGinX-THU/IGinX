@@ -161,6 +161,32 @@ jobs:
         with:
             os-matrix: '["ubuntu-latest"]'
             metadata-matrix: '["etcd"]'
+    # FileLsm with etcd. db-ce above already covers the DEFAULT history layout.
+    file-lsm-expansion:
+        strategy:
+            fail-fast: false
+            matrix:
+                history: [PARQUET, ARROW, MIXED]
+        uses: ./.github/workflows/DB-CE.yml
+        with:
+            db-matrix: '["FileSystem"]'
+            metadata-matrix: '["etcd"]'
+            test-way-matrix: '["oriHasDataExpHasData"]'
+            filesystem-history: ${{ matrix.history }}
+            functest: "SQLSessionIT"
+    file-lsm-binary:
+        strategy:
+            fail-fast: false
+            matrix:
+                format: [PARQUET, ARROW]
+        uses: ./.github/workflows/DB-CE.yml
+        with:
+            db-matrix: '["FileSystem"]'
+            metadata-matrix: '["etcd"]'
+            os-matrix: '["ubuntu-latest"]'
+            test-way-matrix: '["oriNoDataExpNoData"]'
+            filesystem-history: ${{ matrix.format }}
+            functest: "BinaryMixedIT"
     # macOS halves of the pull request matrix. Each job is its namesake in tests.yml with
     # macOS in place of Linux and Windows.
     mac-unit-mds:
