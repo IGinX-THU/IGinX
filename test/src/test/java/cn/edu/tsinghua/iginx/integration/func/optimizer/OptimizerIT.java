@@ -931,6 +931,8 @@ public class OptimizerIT {
     String sql6 =
         "explain select test.a.a, test.a.b from \n"
             + "(select a,b,c,d from test.a WHERE test.a.a < 50000 INTERSECT select f,g,h,i from test.b WHERE test.b.f > 30000);";
+    String sql7 =
+        "explain select test.a.b from (select a,b,c from test.a UNION ALL select f,g,h from test.b);";
 
     String expect1 =
         "ResultSets:\n"
@@ -1099,41 +1101,59 @@ public class OptimizerIT {
 
     expect5 =
         "ResultSets:\n"
-            + "+--------------------+-------------+-----------------------------------------------------------------------------+\n"
-            + "|        Logical Tree|Operator Type|                                                                Operator Info|\n"
-            + "+--------------------+-------------+-----------------------------------------------------------------------------+\n"
-            + "|Reorder             |      Reorder|                                                     Order: test.a.a,test.a.b|\n"
-            + "|  +--Project        |      Project|                                                  Patterns: test.a.a,test.a.b|\n"
-            + "|    +--Union        |        Union|LeftOrder: test.a.a,test.a.b, RightOrder: test.b.f,test.b.g, isDistinct: true|\n"
-            + "|      +--Reorder    |      Reorder|                                                     Order: test.a.a,test.a.b|\n"
-            + "|        +--Project  |      Project|                                                  Patterns: test.a.a,test.a.b|\n"
-            + "|          +--Project|      Project|                       Patterns: test.a.a,test.a.b, Target DU: unit0000000002|\n"
-            + "|      +--Reorder    |      Reorder|                                                     Order: test.b.f,test.b.g|\n"
-            + "|        +--Project  |      Project|                                                  Patterns: test.b.f,test.b.g|\n"
-            + "|          +--Project|      Project|                       Patterns: test.b.f,test.b.g, Target DU: unit0000000002|\n"
-            + "+--------------------+-------------+-----------------------------------------------------------------------------+\n"
+            + "+--------------------+-------------+-----------------------------------------------------------------------------------------------+\n"
+            + "|        Logical Tree|Operator Type|                                                                                  Operator Info|\n"
+            + "+--------------------+-------------+-----------------------------------------------------------------------------------------------+\n"
+            + "|Reorder             |      Reorder|                                                                       Order: test.a.a,test.a.b|\n"
+            + "|  +--Project        |      Project|                                                                    Patterns: test.a.a,test.a.b|\n"
+            + "|    +--Union        |        Union|LeftOrder: test.a.*, RightOrder: test.b.f,test.b.g,test.b.h,test.b.i,test.b.j, isDistinct: true|\n"
+            + "|      +--Reorder    |      Reorder|                                                                                Order: test.a.*|\n"
+            + "|        +--Project  |      Project|                                                                             Patterns: test.a.*|\n"
+            + "|          +--Project|      Project|                                                  Patterns: test.a.*, Target DU: unit0000000002|\n"
+            + "|      +--Reorder    |      Reorder|                                            Order: test.b.f,test.b.g,test.b.h,test.b.i,test.b.j|\n"
+            + "|        +--Project  |      Project|                                         Patterns: test.b.f,test.b.g,test.b.h,test.b.i,test.b.j|\n"
+            + "|          +--Project|      Project|              Patterns: test.b.f,test.b.g,test.b.h,test.b.i,test.b.j, Target DU: unit0000000002|\n"
+            + "+--------------------+-------------+-----------------------------------------------------------------------------------------------+\n"
             + "Total line number = 9\n";
     executor.executeAndCompare(sql5, expect5);
 
     expect6 =
         "ResultSets:\n"
-            + "+----------------------+-------------+-----------------------------------------------------------------------------+\n"
-            + "|          Logical Tree|Operator Type|                                                                Operator Info|\n"
-            + "+----------------------+-------------+-----------------------------------------------------------------------------+\n"
-            + "|Reorder               |      Reorder|                                                     Order: test.a.a,test.a.b|\n"
-            + "|  +--Project          |      Project|                                                  Patterns: test.a.a,test.a.b|\n"
-            + "|    +--Intersect      |    Intersect|LeftOrder: test.a.a,test.a.b, RightOrder: test.b.f,test.b.g, isDistinct: true|\n"
-            + "|      +--Reorder      |      Reorder|                                                     Order: test.a.a,test.a.b|\n"
-            + "|        +--Project    |      Project|                                                  Patterns: test.a.a,test.a.b|\n"
-            + "|          +--Select   |       Select|                                                     Filter: test.a.a < 50000|\n"
-            + "|            +--Project|      Project|                       Patterns: test.a.a,test.a.b, Target DU: unit0000000002|\n"
-            + "|      +--Reorder      |      Reorder|                                                     Order: test.b.f,test.b.g|\n"
-            + "|        +--Project    |      Project|                                                  Patterns: test.b.f,test.b.g|\n"
-            + "|          +--Select   |       Select|                                                     Filter: test.b.f > 30000|\n"
-            + "|            +--Project|      Project|                       Patterns: test.b.f,test.b.g, Target DU: unit0000000002|\n"
-            + "+----------------------+-------------+-----------------------------------------------------------------------------+\n"
+            + "+----------------------+-------------+-----------------------------------------------------------------------------------------------------------------+\n"
+            + "|          Logical Tree|Operator Type|                                                                                                    Operator Info|\n"
+            + "+----------------------+-------------+-----------------------------------------------------------------------------------------------------------------+\n"
+            + "|Reorder               |      Reorder|                                                                                         Order: test.a.a,test.a.b|\n"
+            + "|  +--Project          |      Project|                                                                                      Patterns: test.a.a,test.a.b|\n"
+            + "|    +--Intersect      |    Intersect|LeftOrder: test.a.a,test.a.b,test.a.c,test.a.d, RightOrder: test.b.f,test.b.g,test.b.h,test.b.i, isDistinct: true|\n"
+            + "|      +--Reorder      |      Reorder|                                                                       Order: test.a.a,test.a.b,test.a.c,test.a.d|\n"
+            + "|        +--Project    |      Project|                                                                    Patterns: test.a.a,test.a.b,test.a.c,test.a.d|\n"
+            + "|          +--Select   |       Select|                                                                                         Filter: test.a.a < 50000|\n"
+            + "|            +--Project|      Project|                                         Patterns: test.a.a,test.a.b,test.a.c,test.a.d, Target DU: unit0000000002|\n"
+            + "|      +--Reorder      |      Reorder|                                                                       Order: test.b.f,test.b.g,test.b.h,test.b.i|\n"
+            + "|        +--Project    |      Project|                                                                    Patterns: test.b.f,test.b.g,test.b.h,test.b.i|\n"
+            + "|          +--Select   |       Select|                                                                                         Filter: test.b.f > 30000|\n"
+            + "|            +--Project|      Project|                                         Patterns: test.b.f,test.b.g,test.b.h,test.b.i, Target DU: unit0000000002|\n"
+            + "+----------------------+-------------+-----------------------------------------------------------------------------------------------------------------+\n"
             + "Total line number = 11\n";
     executor.executeAndCompare(sql6, expect6);
+
+    String expect7 =
+        "ResultSets:\n"
+            + "+--------------------+-------------+------------------------------------------------------------+\n"
+            + "|        Logical Tree|Operator Type|                                               Operator Info|\n"
+            + "+--------------------+-------------+------------------------------------------------------------+\n"
+            + "|Reorder             |      Reorder|                                             Order: test.a.b|\n"
+            + "|  +--Project        |      Project|                                          Patterns: test.a.b|\n"
+            + "|    +--Union        |        Union|LeftOrder: test.a.b, RightOrder: test.b.g, isDistinct: false|\n"
+            + "|      +--Reorder    |      Reorder|                                             Order: test.a.b|\n"
+            + "|        +--Project  |      Project|                                          Patterns: test.a.b|\n"
+            + "|          +--Project|      Project|               Patterns: test.a.b, Target DU: unit0000000002|\n"
+            + "|      +--Reorder    |      Reorder|                                             Order: test.b.g|\n"
+            + "|        +--Project  |      Project|                                          Patterns: test.b.g|\n"
+            + "|          +--Project|      Project|               Patterns: test.b.g, Target DU: unit0000000002|\n"
+            + "+--------------------+-------------+------------------------------------------------------------+\n"
+            + "Total line number = 9\n";
+    executor.executeAndCompare(sql7, expect7);
   }
 
   @Test

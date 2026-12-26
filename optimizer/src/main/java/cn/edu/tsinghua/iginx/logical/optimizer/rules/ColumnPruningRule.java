@@ -60,8 +60,6 @@ public class ColumnPruningRule extends Rule {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(ColumnPruningRule.class);
 
-  private static final FunctionManager functionManager = FunctionManager.getInstance();
-
   public ColumnPruningRule() {
     /*
      * we want to match the topology like:
@@ -160,7 +158,8 @@ public class ColumnPruningRule extends Rule {
         for (Expression groupByExpr : groupBy.getGroupByExpressions()) {
           functionCallList.add(
               new FunctionCall(
-                  functionManager.getFunction(ARITHMETIC_EXPR), new FunctionParams(groupByExpr)));
+                  FunctionManager.getInstance().getFunction(ARITHMETIC_EXPR),
+                  new FunctionParams(groupByExpr)));
         }
       } else if (operator.getType() == OperatorType.Downsample) {
         Downsample downsample = (Downsample) operator;
@@ -172,7 +171,8 @@ public class ColumnPruningRule extends Rule {
           if (!(sortByExpr instanceof KeyExpression)) {
             functionCallList.add(
                 new FunctionCall(
-                    functionManager.getFunction(ARITHMETIC_EXPR), new FunctionParams(sortByExpr)));
+                    FunctionManager.getInstance().getFunction(ARITHMETIC_EXPR),
+                    new FunctionParams(sortByExpr)));
           }
         }
       } else if (operator.getType() == OperatorType.AddSchemaPrefix) {
@@ -353,16 +353,17 @@ public class ColumnPruningRule extends Rule {
       } else if (OperatorType.isSetOperator(operator.getType())) {
         Pair<List<String>, List<String>> orderPair = getSetOperatorOrder(operator);
         List<String> leftOrder = orderPair.getK(), rightOrder = orderPair.getV();
-        // 如果左侧将要替换的columns和右侧order有*的话，我们无法确定具体*对应的列数，因此不裁剪，继续往下递归
-        if (hasPatternOperator(visitedOperators)
-            && !(columns.isEmpty() || hasWildCard(columns) || hasWildCard(rightOrder))) {
-          // SetOperator要求左右两侧的列数相同，我们只对左侧进行列裁剪，然后右侧相应减少对应的列（有顺序要求）
-          List<String> newLeftOrder = getOrderListFromColumns(columns, leftOrder);
-          List<String> newRightOrder = new ArrayList<>();
-          // 去除右侧，索引超出左侧的列
-          for (int i = 0; i < newLeftOrder.size(); i++) {
-            newRightOrder.add(rightOrder.get(i));
-          }
+        // SetOperator按位置对应左右两侧的列，因此裁剪左侧的列时，右侧要去掉相同位置的列
+        List<Integer> neededPositions =
+            hasPatternOperator(visitedOperators)
+                    && canPruneSetOperator(operator, columns, leftOrder, rightOrder)
+                ? getNeededPositions(columns, leftOrder)
+                : Collections.emptyList();
+        if (!neededPositions.isEmpty()) {
+          List<String> newLeftOrder =
+              neededPositions.stream().map(leftOrder::get).collect(Collectors.toList());
+          List<String> newRightOrder =
+              neededPositions.stream().map(rightOrder::get).collect(Collectors.toList());
           setSetOperatorOrder(operator, newLeftOrder, newRightOrder);
           leftColumns.addAll(newLeftOrder);
           rightColumns.addAll(newRightOrder);
@@ -527,29 +528,42 @@ public class ColumnPruningRule extends Rule {
   }
 
   /**
-   * 裁剪order中的列，如果order中的列在columns中，保留，如果带*，则找到columns中能匹配的列，并按字典序排序
+   * 检查SetOperator的列能否裁剪
    *
-   * @param columns 列列表
-   * @param order SetOperator中提取的order列表
-   * @return 裁剪后的order列表
+   * @param operator SetOperator
+   * @param columns 上层需要的列
+   * @param leftOrder 左侧的列
+   * @param rightOrder 右侧的列
+   * @return 能否裁剪
    */
-  private static List<String> getOrderListFromColumns(Set<String> columns, List<String> order) {
-    List<String> result = new ArrayList<>();
-    for (String orderColumn : order) {
-      if (columns.contains(orderColumn)) {
-        result.add(orderColumn);
-      } else if (orderColumn.contains("*")) {
-        List<String> columnsList = new ArrayList<>();
-        for (String column : columns) {
-          if (StringUtils.match(column, orderColumn)) {
-            columnsList.add(column);
-          }
-        }
-        Collections.sort(columnsList);
-        result.addAll(columnsList);
+  private static boolean canPruneSetOperator(
+      Operator operator, Set<String> columns, List<String> leftOrder, List<String> rightOrder) {
+    // 除了UNION ALL，其他SetOperator都要比较整行，裁剪列会改变去重和匹配的结果
+    if (operator.getType() != OperatorType.Union || ((Union) operator).isDistinct()) {
+      return false;
+    }
+    // 有通配符时，无法确定左右两侧的列如何对应
+    return leftOrder.size() == rightOrder.size()
+        && !hasWildCard(columns)
+        && !hasWildCard(leftOrder)
+        && !hasWildCard(rightOrder);
+  }
+
+  /**
+   * 获取上层需要的列在order中的位置
+   *
+   * @param columns 上层需要的列
+   * @param order SetOperator中提取的order列表
+   * @return 需要保留的位置，从小到大排列
+   */
+  private static List<Integer> getNeededPositions(Set<String> columns, List<String> order) {
+    List<Integer> positions = new ArrayList<>();
+    for (int i = 0; i < order.size(); i++) {
+      if (columns.contains(order.get(i))) {
+        positions.add(i);
       }
     }
-    return result;
+    return positions;
   }
 
   private static void setSetOperatorOrder(
