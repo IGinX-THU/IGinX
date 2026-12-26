@@ -30,9 +30,13 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OuterJoinType;
 import cn.edu.tsinghua.iginx.engine.shared.source.OperatorSource;
+import cn.edu.tsinghua.iginx.engine.shared.source.Source;
+import cn.edu.tsinghua.iginx.engine.shared.source.SourceType;
 import cn.edu.tsinghua.iginx.logical.optimizer.core.RuleCall;
+import cn.edu.tsinghua.iginx.utils.StringUtils;
 import com.google.auto.service.AutoService;
 import java.util.*;
+import java.util.stream.Collectors;
 
 @AutoService(Rule.class)
 public class FilterPushOutJoinConditionRule extends Rule {
@@ -73,9 +77,9 @@ public class FilterPushOutJoinConditionRule extends Rule {
         remainFilter = new ArrayList<>();
 
     List<String> leftPatterns =
-        OperatorUtils.findPathList(((OperatorSource) join.getSourceA()).getOperator());
+        findVisiblePaths(((OperatorSource) join.getSourceA()).getOperator());
     List<String> rightPatterns =
-        OperatorUtils.findPathList(((OperatorSource) join.getSourceB()).getOperator());
+        findVisiblePaths(((OperatorSource) join.getSourceB()).getOperator());
 
     for (Filter filter : splitFilter) {
       Filter filterA = LogicalFilterUtils.getSubFilterFromPatterns(filter.copy(), leftPatterns);
@@ -119,6 +123,53 @@ public class FilterPushOutJoinConditionRule extends Rule {
     call.setContext(new Object[] {pushFilterA, pushFilterB, remainFilter});
 
     return true;
+  }
+
+  /**
+   * 找到operator的输出中，仍然可以使用原列名访问的列。与OperatorUtils.findPathList不同，不包括已经被重命名的列
+   *
+   * <p>例如子查询(select k as c1 from a) as t中的a.k已经改名为t.c1，此时Join条件里的a.k来自另一侧，不能下推到子查询中
+   */
+  private static List<String> findVisiblePaths(Operator operator) {
+    OperatorType type = operator.getType();
+    if (type == OperatorType.Project
+        || type == OperatorType.Reorder
+        || OperatorType.isHasFunction(type)) {
+      return OperatorUtils.findPathList(operator);
+    }
+
+    if (OperatorType.isUnaryOperator(type)) {
+      Source source = ((UnaryOperator) operator).getSource();
+      if (source.getType() != SourceType.Operator) {
+        return Collections.emptyList();
+      }
+      List<String> paths = findVisiblePaths(((OperatorSource) source).getOperator());
+      return type == OperatorType.Rename ? removeRenamedPaths((Rename) operator, paths) : paths;
+    } else if (OperatorType.isBinaryOperator(type)) {
+      BinaryOperator binaryOperator = (BinaryOperator) operator;
+      List<String> paths =
+          new ArrayList<>(
+              findVisiblePaths(((OperatorSource) binaryOperator.getSourceA()).getOperator()));
+      if (!OperatorType.isSetOperator(type)) {
+        // SetOperator的结果使用左侧的列名，右侧的列名不可见
+        paths.addAll(
+            findVisiblePaths(((OperatorSource) binaryOperator.getSourceB()).getOperator()));
+      }
+      return paths;
+    }
+    return OperatorUtils.findPathList(operator);
+  }
+
+  private static List<String> removeRenamedPaths(Rename rename, List<String> paths) {
+    return paths.stream()
+        .filter(
+            path ->
+                rename.getIgnorePatterns().stream()
+                        .anyMatch(pattern -> StringUtils.match(path, pattern))
+                    || rename.getAliasList().stream()
+                        .noneMatch(
+                            alias -> !alias.k.equals(alias.v) && StringUtils.match(path, alias.k)))
+        .collect(Collectors.toList());
   }
 
   @Override
