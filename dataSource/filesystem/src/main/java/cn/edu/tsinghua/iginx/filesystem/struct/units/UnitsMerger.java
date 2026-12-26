@@ -20,12 +20,12 @@
 package cn.edu.tsinghua.iginx.filesystem.struct.units;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
-import cn.edu.tsinghua.iginx.engine.shared.data.read.MergeFieldRowStreamWrapper;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
 import cn.edu.tsinghua.iginx.filesystem.struct.DataTarget;
 import cn.edu.tsinghua.iginx.filesystem.struct.FileManager;
 import cn.edu.tsinghua.iginx.filesystem.struct.exception.NoSuchUnitException;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.ScanExecutor;
 import cn.edu.tsinghua.iginx.filesystem.thrift.DataBoundary;
 import cn.edu.tsinghua.iginx.filesystem.thrift.DataUnit;
 import cn.edu.tsinghua.iginx.thrift.AggregateType;
@@ -110,7 +110,7 @@ public class UnitsMerger implements FileManager {
           LOGGER.warn("Unit {} is not found", entry.getKey());
         }
       }
-      return new MergeFieldRowStreamWrapper(streams);
+      return ScanExecutor.union(streams);
     } catch (IOException | PhysicalException e) {
       IOException ex = new IOException("Failed to query data from UnitsMerger", e);
       AutoCloseables.close(ex, streams);

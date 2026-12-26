@@ -23,6 +23,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
@@ -30,7 +31,6 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.KeyFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.OrFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.ValueFilter;
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.Constants;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.Arrays;
 import org.junit.Test;
@@ -41,7 +41,7 @@ import shaded.iginx.org.apache.parquet.filter2.predicate.Operators;
 /** Pushing IGinX key filters down to parquet record filters. */
 public class FilterUtilsTest {
 
-  private static final Operators.LongColumn KEY = FilterApi.longColumn(Constants.KEY_FIELD_NAME);
+  private static final Operators.LongColumn KEY = FilterApi.longColumn(Constants.KEY);
 
   @Test
   public void orOfKeyFiltersIsADisjunction() {

@@ -80,8 +80,7 @@ public class Constants {
    * ALTER STORAGEENGINE: these option keys cannot be modified (structural/identity). Stored in
    * lowercase; comparison with user-provided keys is case-insensitive. - ip, port, data_prefix,
    * schema_prefix: address and data layout - has_data, is_read_only: meta semantics (policy,
-   * routing) - engine: relational backend type (driver/strategy choice) - dummy_dir,
-   * embedded_prefix, iginx_port: embedded engine identity
+   * routing) - engine: relational backend type (driver/strategy choice)
    */
   public static final Set<String> ALTER_ENGINE_IMMUTABLE_PARAMS =
       Collections.unmodifiableSet(

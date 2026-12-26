@@ -47,12 +47,13 @@ import cn.edu.tsinghua.iginx.filesystem.common.FileSystemException;
 import cn.edu.tsinghua.iginx.filesystem.common.Filters;
 import cn.edu.tsinghua.iginx.filesystem.service.FileSystemConfig;
 import cn.edu.tsinghua.iginx.filesystem.service.FileSystemService;
+import cn.edu.tsinghua.iginx.filesystem.service.Service;
 import cn.edu.tsinghua.iginx.filesystem.service.storage.StorageConfig;
+import cn.edu.tsinghua.iginx.filesystem.service.storage.StorageService;
 import cn.edu.tsinghua.iginx.filesystem.struct.DataTarget;
 import cn.edu.tsinghua.iginx.filesystem.struct.FileStructure;
 import cn.edu.tsinghua.iginx.filesystem.struct.FileStructureManager;
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.LegacyParquet;
-import cn.edu.tsinghua.iginx.filesystem.struct.tree.FileTreeConfig;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.external.FileTreeConfig;
 import cn.edu.tsinghua.iginx.filesystem.thrift.DataBoundary;
 import cn.edu.tsinghua.iginx.filesystem.thrift.DataUnit;
 import cn.edu.tsinghua.iginx.metadata.entity.ColumnsInterval;
@@ -84,11 +85,9 @@ public class FileSystemStorage implements IStorage {
 
   private final FileSystemService service;
 
-  private final FileSystemConfig fileSystemConfig;
-
   private final ExecutorService executor = Executors.newCachedThreadPool();
 
-  private final boolean isLegacyParquet;
+  private final boolean supportsCount;
 
   static {
     Collection<FileStructure> structures = FileStructureManager.getInstance().getAll();
@@ -102,12 +101,15 @@ public class FileSystemStorage implements IStorage {
 
     String dataStructPath =
         String.join(".", FileSystemConfig.Fields.data, StorageConfig.Fields.struct);
-    isLegacyParquet =
-        LegacyParquet.NAME.equals(
-            meta.getExtraParams().getOrDefault(dataStructPath, LegacyParquet.NAME));
+    FileStructure structure =
+        FileStructureManager.getInstance()
+            .getByName(
+                meta.getExtraParams()
+                    .getOrDefault(dataStructPath, FileSystemConfig.DEFAULT_DATA_STRUCT));
+    supportsCount = structure != null && structure.supportsCount();
 
     InetSocketAddress address = new InetSocketAddress(meta.getIp(), meta.getPort());
-    this.fileSystemConfig = toFileSystemConfig(meta);
+    FileSystemConfig fileSystemConfig = toFileSystemConfig(meta);
     try {
       this.service = new FileSystemService(address, fileSystemConfig);
     } catch (FileSystemException e) {
@@ -118,9 +120,9 @@ public class FileSystemStorage implements IStorage {
   static FileSystemConfig toFileSystemConfig(StorageEngineMeta meta)
       throws StorageInitializationException {
     Config rawConfig = toConfig(meta);
-    LOGGER.debug("storage of {} config: {}", meta, rawConfig);
+
     FileSystemConfig fileSystemConfig = FileSystemConfig.of(rawConfig);
-    LOGGER.debug("storage of {} will be initialized with {}", meta, fileSystemConfig);
+
     List<AbstractConfig.ValidationProblem> problems = fileSystemConfig.validate();
     if (!problems.isEmpty()) {
       throw new StorageInitializationException("invalided config: " + problems);
@@ -150,7 +152,7 @@ public class FileSystemStorage implements IStorage {
         meta.getExtraParams().get("dummy_dir"),
         FileSystemConfig.Fields.dummy,
         StorageConfig.Fields.root);
-    Configs.put(
+    Configs.putIfAbsent(
         reshaped,
         meta.getExtraParams().get("embedded_prefix"),
         FileSystemConfig.Fields.dummy,
@@ -167,6 +169,16 @@ public class FileSystemStorage implements IStorage {
         FileSystemConfig.Fields.dummy,
         StorageConfig.Fields.struct);
 
+    if (meta.isHasData() && "LegacyFilesystem".equals(reshaped.get("dummy.struct"))) {
+      throw new StorageInitializationException(
+          "Remove dummy.struct=LegacyFilesystem to read external files, or specify dummy.struct=FileTree");
+    }
+    // Only the side that is actually opened decides. A read-only mount ignores data.struct.
+    if ((meta.isHasData() && "LegacyParquet".equals(reshaped.get("dummy.struct")))
+        || (!meta.isReadOnly() && "LegacyParquet".equals(reshaped.get("data.struct")))) {
+      throw new StorageInitializationException(
+          "LegacyParquet has been removed. Open an existing LegacyParquet library with a release that still provides it. New libraries use data.struct=FileLsm, and FileLsm libraries are mounted with dummy.struct=FileLsm");
+    }
     Config config = ConfigFactory.parseMap(reshaped, "storage engine initialization parameters");
 
     if (!meta.isHasData()) {
@@ -210,7 +222,14 @@ public class FileSystemStorage implements IStorage {
 
   @Override
   public TaskExecuteResult executeProjectDummy(Project project, DataArea dataArea) {
-    return executeQuery(unitOfDummy(), getDataTargetOf(project, dataArea), null);
+    // Raw fields are addressed by byte offset. Once pages have been materialized, a row
+    // filter alone cannot trim them to the requested range when pushdown is disabled.
+    DataTarget target = getDataTargetOf(project, dataArea);
+    if (dataArea.getReadFilter() != null) {
+      Filter keys = Filters.superSet(dataArea.getReadFilter(), Filters.nonKeyFilter());
+      target = target.withFilter(Filters.nullableAnd(target.getFilter(), keys));
+    }
+    return executeQuery(unitOfDummy(), target, null);
   }
 
   @Override
@@ -253,7 +272,7 @@ public class FileSystemStorage implements IStorage {
 
   @Override
   public boolean isSupportProjectWithAgg(Operator agg, DataArea dataArea, boolean isDummy) {
-    if (!isLegacyParquet) {
+    if (!supportsCount) {
       return false;
     }
 
@@ -363,6 +382,29 @@ public class FileSystemStorage implements IStorage {
 
   @Override
   public Pair<ColumnsInterval, KeyInterval> getBoundaryOfStorage(String prefix)
+      throws PhysicalException {
+    return boundaryOf(service, prefix);
+  }
+
+  @Override
+  public boolean reloadReadOnly(
+      StorageEngineMeta candidate,
+      java.util.function.Predicate<Pair<ColumnsInterval, KeyInterval>> publish)
+      throws PhysicalException {
+    FileSystemConfig config = toFileSystemConfig(candidate);
+    if (!config.isServe() || config.getData() != null || config.getDummy() == null) return false;
+    StorageService staged = new StorageService(null, config.getDummy());
+    boolean installed = false;
+    try {
+      Pair<ColumnsInterval, KeyInterval> boundary = boundaryOf(staged, candidate.getDataPrefix());
+      installed = service.replaceReadOnly(staged, () -> publish.test(boundary));
+      return installed;
+    } finally {
+      if (!installed) staged.close();
+    }
+  }
+
+  private static Pair<ColumnsInterval, KeyInterval> boundaryOf(Service service, String prefix)
       throws PhysicalException {
     Map<DataUnit, DataBoundary> units = service.getUnits(Strings.emptyToNull(prefix));
     DataBoundary boundary = units.get(unitOfDummy());

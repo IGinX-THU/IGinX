@@ -19,8 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.format.parquet;
 
+import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.util.Constants;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import com.google.common.collect.Range;
@@ -128,8 +128,8 @@ public class IParquetReader implements Closeable {
 
   public static Range<Long> getRangeOf(ParquetMetadata metadata) {
     MessageType schema = metadata.getFileMetaData().getSchema();
-    if (schema.containsPath(new String[] {Constants.KEY_FIELD_NAME})) {
-      Type type = schema.getType(Constants.KEY_FIELD_NAME);
+    if (schema.containsPath(new String[] {Constants.KEY})) {
+      Type type = schema.getType(Constants.KEY);
       if (type.isPrimitive()) {
         PrimitiveType primitiveType = type.asPrimitiveType();
         if (primitiveType.getPrimitiveTypeName() == PrimitiveType.PrimitiveTypeName.INT64) {
@@ -146,7 +146,7 @@ public class IParquetReader implements Closeable {
 
     for (BlockMetaData block : metadata.getBlocks()) {
       for (ColumnChunkMetaData column : block.getColumns()) {
-        if (column.getPath().toDotString().equals(Constants.KEY_FIELD_NAME)) {
+        if (column.getPath().toDotString().equals(Constants.KEY)) {
           LongStatistics statistics = (LongStatistics) column.getStatistics();
           min = Math.min(min, statistics.genericGetMin());
           max = Math.max(max, statistics.genericGetMax());
@@ -169,7 +169,16 @@ public class IParquetReader implements Closeable {
     if (primitiveType.getRepetition().equals(PrimitiveType.Repetition.REPEATED)) {
       return DataType.BINARY;
     }
+    if (primitiveType.getDecimalMetadata() != null) {
+      return primitiveType.getDecimalMetadata().getPrecision() <= 15
+          ? DataType.DOUBLE
+          : DataType.BINARY;
+    }
     switch (primitiveType.getPrimitiveTypeName()) {
+      case INT96:
+        return DataType.LONG;
+      case FIXED_LEN_BYTE_ARRAY:
+        return DataType.BINARY;
       case BOOLEAN:
         return DataType.BOOLEAN;
       case INT32:
@@ -194,7 +203,8 @@ public class IParquetReader implements Closeable {
 
   public static class Builder {
 
-    private final ParquetReadOptions.Builder optionsBuilder = ParquetReadOptions.builder();
+    private final ParquetReadOptions.Builder optionsBuilder =
+        ParquetReadOptions.builder().withCodecFactory(new ParquetCodecs());
     private final InputFile localInputfile;
     private boolean skip = false;
     private Set<String> fields;
@@ -202,6 +212,12 @@ public class IParquetReader implements Closeable {
 
     public Builder(LocalInputFile localInputFile) {
       this.localInputfile = localInputFile;
+    }
+
+    public ParquetMetadata footer() throws IOException {
+      try (SeekableInputStream in = localInputfile.newStream()) {
+        return ParquetFileReader.readFooter(localInputfile, optionsBuilder.build(), in);
+      }
     }
 
     public IParquetReader build() throws IOException {

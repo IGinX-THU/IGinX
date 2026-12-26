@@ -28,6 +28,7 @@ import cn.edu.tsinghua.iginx.metadata.entity.*;
 import cn.edu.tsinghua.iginx.policy.simple.ColumnCalDO;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -80,7 +81,7 @@ public class DefaultMetaCache implements IMetaCache {
   private final Map<Long, StorageEngineMeta> storageEngineMetaMap;
 
   // iginx 和数据后端连接关系的缓存
-  private final Map<Long, Set<Long>> storageConnectionMap;
+  private volatile Map<Long, Set<Long>> storageConnectionMap;
 
   // user 的缓存
   private final Map<String, UserMeta> userMetaMap;
@@ -726,13 +727,24 @@ public class DefaultMetaCache implements IMetaCache {
     storageUnitLock.writeLock().lock();
     fragmentLock.writeLock().lock();
     try {
-      if (!storageEngineMetaMap.containsKey(storageEngineMeta.getId())) {
+      StorageEngineMeta previous = storageEngineMetaMap.get(storageEngineMeta.getId());
+      if (previous == null || storageEngineMeta.getMountRevision() > previous.getMountRevision()) {
         storageEngineMetaMap.put(storageEngineMeta.getId(), storageEngineMeta);
         if (storageEngineMeta.isHasData()) {
           StorageUnitMeta dummyStorageUnit = storageEngineMeta.getDummyStorageUnit();
           FragmentMeta dummyFragment = storageEngineMeta.getDummyFragment();
           dummyFragment.setMasterStorageUnit(dummyStorageUnit);
           dummyStorageUnitMetaMap.put(dummyStorageUnit.getId(), dummyStorageUnit);
+          // FileLsm can publish new keys after registration. Keep the physical snapshot bounds
+          // in metadata, but route queries across all keys, including for previously mounted units.
+          if (storageEngineMeta.getStorageEngine() == StorageEngineType.filesystem
+              && "FileLsm".equals(storageEngineMeta.getExtraParams().get("dummy.struct"))) {
+            dummyFragment = dummyFragment.withKeyInterval(KeyInterval.getDefaultKeyInterval());
+          }
+          if (previous != null) {
+            dummyFragments.removeIf(
+                f -> dummyStorageUnit.getId().equals(f.getMasterStorageUnitId()));
+          }
           dummyFragments.add(dummyFragment);
         }
       }
@@ -761,7 +773,10 @@ public class DefaultMetaCache implements IMetaCache {
         if (forAllIginx) {
           storageEngineMetaMap.remove(storageEngineId);
         }
-        storageConnectionMap.get(iginxId).remove(storageEngineId);
+        Set<Long> connections = storageConnectionMap.get(iginxId);
+        if (connections != null) {
+          connections.remove(storageEngineId);
+        }
       }
     } finally {
       fragmentLock.writeLock().unlock();
@@ -798,8 +813,15 @@ public class DefaultMetaCache implements IMetaCache {
 
   @Override
   public void updateStorageConnections(Map<Long, Set<Long>> connections) {
-    storageConnectionMap.clear();
-    storageConnectionMap.putAll(connections);
+    // Publish one complete snapshot so dispatchers never reconnect during a clear/putAll gap.
+    Map<Long, Set<Long>> snapshot = new ConcurrentHashMap<>();
+    connections.forEach(
+        (id, ids) -> {
+          Set<Long> copy = ConcurrentHashMap.newKeySet();
+          copy.addAll(ids);
+          snapshot.put(id, copy);
+        });
+    storageConnectionMap = snapshot;
   }
 
   @Override

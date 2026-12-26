@@ -50,11 +50,24 @@ public class ParquetFormat implements FileFormat {
   }
 
   @Override
+  public void validate(Config config) throws IOException {
+    FileFormat.checkOptions(config, "nested");
+    FileFormat.checkNested(config);
+  }
+
+  @Override
   public Reader newReader(@Nullable String prefix, Path path, Config config) throws IOException {
     IParquetReader.Builder builder = IParquetReader.builder(path);
-    ParquetMetadata footer;
-    try (IParquetReader reader = builder.build()) {
-      footer = reader.getMeta();
+    ParquetMetadata footer = builder.footer();
+    for (shaded.iginx.org.apache.parquet.schema.Type type :
+        footer.getFileMetaData().getSchema().getFields()) {
+      if (!type.isPrimitive()) {
+        if (config.hasPath("nested") && "FAIL".equalsIgnoreCase(config.getString("nested"))) {
+          throw new IOException("Unsupported nested column " + type.getName() + " in " + path);
+        }
+        org.slf4j.LoggerFactory.getLogger(ParquetFormat.class)
+            .warn("Skipping nested column {} in {}", type.getName(), path);
+      }
     }
 
     return new ParquetFormatReader(prefix, builder, footer);

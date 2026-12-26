@@ -19,7 +19,6 @@
  */
 package cn.edu.tsinghua.iginx.integration.expansion.filesystem;
 
-import static cn.edu.tsinghua.iginx.integration.expansion.constant.Constant.IGINX_DATA_PATH_PREFIX_NAME;
 import static cn.edu.tsinghua.iginx.integration.expansion.constant.Constant.PORT_TO_ROOT;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
@@ -27,12 +26,16 @@ import cn.edu.tsinghua.iginx.filesystem.common.FileSystemException;
 import cn.edu.tsinghua.iginx.filesystem.service.FileSystemConfig;
 import cn.edu.tsinghua.iginx.filesystem.service.storage.StorageConfig;
 import cn.edu.tsinghua.iginx.filesystem.service.storage.StorageService;
+import cn.edu.tsinghua.iginx.filesystem.struct.FileManager;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsm;
 import cn.edu.tsinghua.iginx.filesystem.thrift.DataUnit;
 import cn.edu.tsinghua.iginx.integration.expansion.BaseHistoryDataGenerator;
 import cn.edu.tsinghua.iginx.integration.expansion.utils.DataViewGenerator;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import com.google.common.io.MoreFiles;
 import com.google.common.io.RecursiveDeleteOption;
+import com.typesafe.config.ConfigFactory;
+import java.io.Closeable;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -54,6 +57,21 @@ public class FileSystemHistoryDataGenerator extends BaseHistoryDataGenerator {
 
   protected static final boolean isOnWin =
       System.getProperty("os.name").toLowerCase().contains("win");
+
+  enum Layout {
+    DEFAULT,
+    PARQUET,
+    ARROW,
+    MIXED;
+
+    String structure() {
+      return this == DEFAULT ? FileSystemConfig.DEFAULT_DATA_STRUCT : FileLsm.NAME;
+    }
+  }
+
+  static Layout layout() {
+    return Layout.valueOf(System.getenv().getOrDefault("IGINX_FS_HISTORY_FORMAT", "DEFAULT"));
+  }
 
   public FileSystemHistoryDataGenerator() {}
 
@@ -82,26 +100,8 @@ public class FileSystemHistoryDataGenerator extends BaseHistoryDataGenerator {
           keyList.get(keyList.size() - 1));
     }
 
-    StorageConfig config = new StorageConfig();
-    config.setRoot(PORT_TO_ROOT.get(port));
-    config.setStruct(FileSystemConfig.DEFAULT_DATA_STRUCT);
-
-    LOGGER.debug("config root {}", Paths.get(config.getRoot()).toFile().getAbsolutePath());
-
-    DataUnit dataUnit = new DataUnit();
-    dataUnit.setDummy(false);
-    dataUnit.setName("test0001");
-
-    DataView dataView =
-        DataViewGenerator.genRowDataView(pathList, dataTypeList, keyList, valuesList);
-
-    try (StorageService storageService = new StorageService(config, null)) {
-      storageService.insert(dataUnit, dataView);
-    } catch (FileSystemException e) {
-      LOGGER.error("create storage service failure", e);
-    }
-
     Path rootPath = Paths.get(PORT_TO_ROOT.get(port));
+    write(rootPath, layout(), pathList, dataTypeList, keyList, valuesList);
     LOGGER.debug("walk start from {}", rootPath.toFile().getAbsolutePath());
     try (Stream<Path> pathStream = Files.walk(rootPath)) {
       pathStream.forEach(path -> LOGGER.debug(path.toFile().getAbsolutePath()));
@@ -111,24 +111,89 @@ public class FileSystemHistoryDataGenerator extends BaseHistoryDataGenerator {
     LOGGER.debug("walk end");
   }
 
+  static void write(
+      Path root,
+      Layout layout,
+      List<String> paths,
+      List<DataType> types,
+      List<Long> keys,
+      List<List<Object>> values) {
+    LOGGER.info("Writing {} filesystem history in {}", layout, root);
+    if (layout == Layout.MIXED) {
+      // Use separate writer configurations for adjacent column ranges in the same directory.
+      int split = (paths.size() + 1) / 2;
+      for (int i = 0; i < 2; i++) {
+        int start = i == 0 ? 0 : split, end = i == 0 ? split : paths.size();
+        if (start == end) continue;
+        List<List<Object>> subset = new ArrayList<>();
+        for (List<Object> row : values) subset.add(row.subList(start, end));
+        FileLsm structure = new FileLsm();
+        try (Closeable shared =
+                structure.newShared(
+                    ConfigFactory.parseString(
+                        "db.storage.fileFormat=" + (i == 0 ? "PARQUET" : "ARROW")));
+            FileManager writer =
+                structure.newWriter(root.resolve("iginx_test000" + (i + 1)), shared)) {
+          writer.insert(
+              DataViewGenerator.genRowDataView(
+                  paths.subList(start, end), types.subList(start, end), keys, subset));
+        } catch (IOException e) {
+          throw new AssertionError("Failed to write mixed filesystem history", e);
+        }
+      }
+      return;
+    }
+    StorageConfig config = new StorageConfig();
+    config.setRoot(root.toString());
+    config.setStruct(layout.structure());
+    if (layout != Layout.DEFAULT)
+      config.setConfig(ConfigFactory.parseString("db.storage.fileFormat=" + layout));
+    DataUnit dataUnit = new DataUnit(false);
+    dataUnit.setName("test0001");
+    DataView dataView = DataViewGenerator.genRowDataView(paths, types, keys, values);
+    try (StorageService service = new StorageService(config, null)) {
+      service.insert(dataUnit, dataView);
+    } catch (FileSystemException e) {
+      throw new AssertionError("Failed to write " + layout + " filesystem history", e);
+    }
+  }
+
   @Override
   public void clearHistoryDataForGivenPort(int port) {
-    Path rootPath;
-    for (int i = 0; i < 2; i++) {
-      if (i == 0) {
-        rootPath = Paths.get(PORT_TO_ROOT.get(port));
-      } else {
-        rootPath = Paths.get(IGINX_DATA_PATH_PREFIX_NAME + PORT_TO_ROOT.get(port));
-      }
-      LOGGER.info("clear path {}", rootPath.toFile().getAbsolutePath());
-      if (!rootPath.toFile().exists()) {
-        continue;
-      }
-      try {
-        MoreFiles.deleteRecursively(rootPath, RecursiveDeleteOption.ALLOW_INSECURE);
+    // The writable iginx_* sibling belongs to a running server. In particular its LOCK
+    // and MANIFEST must survive the transition from expansion tests to the normal suite.
+    Path history = Paths.get(PORT_TO_ROOT.get(port));
+    if (Files.exists(history)) {
+      // Between normal ITs, publish a valid empty generation for the still-mounted archive.
+      // No SQL session may see a missing MANIFEST or a half-removed snapshot.
+      clearManagedHistory(history, layout());
+    } else {
+      clearHistoryDirectory(history);
+    }
+  }
+
+  static void clearManagedHistory(Path history, Layout layout) {
+    FileLsm structure = new FileLsm();
+    for (int i = 1; i <= (layout == Layout.MIXED ? 2 : 1); i++) {
+      Path unit = history.resolve("iginx_test000" + i);
+      if (!Files.exists(unit)) continue;
+      String format = layout == Layout.ARROW || i == 2 ? "ARROW" : "PARQUET";
+      try (Closeable shared =
+              structure.newShared(ConfigFactory.parseString("db.storage.fileFormat=" + format));
+          FileManager writer = structure.newWriter(unit, shared)) {
+        writer.delete(new cn.edu.tsinghua.iginx.filesystem.struct.DataTarget(null, null, null));
       } catch (IOException e) {
-        LOGGER.error("delete {} failure", rootPath, e);
+        throw new AssertionError("Cannot clear " + unit, e);
       }
+    }
+  }
+
+  static void clearHistoryDirectory(Path history) {
+    if (!Files.exists(history)) return;
+    try {
+      MoreFiles.deleteRecursively(history, RecursiveDeleteOption.ALLOW_INSECURE);
+    } catch (IOException e) {
+      throw new AssertionError("Cannot remove generated history at " + history, e);
     }
   }
 

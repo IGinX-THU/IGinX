@@ -39,6 +39,8 @@ import io.milvus.response.QueryResultsWrapper;
 import io.milvus.v2.client.MilvusClientV2;
 import io.milvus.v2.common.ConsistencyLevel;
 import io.milvus.v2.common.IndexParam;
+import io.milvus.v2.exception.ErrorCode;
+import io.milvus.v2.exception.MilvusClientException;
 import io.milvus.v2.service.collection.request.*;
 import io.milvus.v2.service.collection.response.DescribeCollectionResp;
 import io.milvus.v2.service.database.request.CreateDatabaseReq;
@@ -53,6 +55,7 @@ import io.milvus.v2.service.vector.response.UpsertResp;
 import java.io.UnsupportedEncodingException;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.function.BooleanSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -573,6 +576,23 @@ public class MilvusClientUtils {
     return delete.getDeleteCnt();
   }
 
+  static void ensureLoaded(
+      String database, String collection, BooleanSupplier loaded, Runnable load) {
+    if (loaded.getAsBoolean()) return;
+    try {
+      load.run();
+    } catch (MilvusClientException e) {
+      // SDK 2.4.7 reports its synchronous polling timeout as SERVER_ERROR. The server
+      // may have finished loading in the meantime. Never retry arbitrary server errors.
+      if (e.getErrorCode() != ErrorCode.TIMEOUT
+          && !(e.getErrorCode() == ErrorCode.SERVER_ERROR
+              && "Load collection timeout".equals(e.getMessage()))) throw e;
+      if (loaded.getAsBoolean()) return;
+      LOGGER.warn("Retrying timed-out Milvus collection load for {}.{}", database, collection);
+      load.run();
+    }
+  }
+
   public static List<Column> query(
       MilvusClientV2 client,
       String databaseName,
@@ -592,15 +612,27 @@ public class MilvusClientUtils {
 
     useDatabase(client, databaseName);
 
+    GetLoadStateReq state = GetLoadStateReq.builder().collectionName(collectionNameEscaped).build();
     try {
-      if (!client.getLoadState(
-          GetLoadStateReq.builder().collectionName(collectionNameEscaped).build())) {
-        client.loadCollection(
-            LoadCollectionReq.builder().collectionName(collectionNameEscaped).build());
-      }
-    } catch (Exception e) {
-      LOGGER.error("load collection error {} : {}", databaseName, e.getMessage());
-      return new ArrayList<>();
+      ensureLoaded(
+          databaseName,
+          collectionName,
+          () -> client.getLoadState(state),
+          () ->
+              client.loadCollection(
+                  LoadCollectionReq.builder()
+                      .collectionName(collectionNameEscaped)
+                      .async(false)
+                      .build()));
+    } catch (RuntimeException e) {
+      throw new IllegalStateException(
+          "Cannot load Milvus collection "
+              + databaseName
+              + "."
+              + collectionName
+              + ": "
+              + e.getMessage(),
+          e);
     }
 
     String primaryFieldName = MILVUS_PRIMARY_FIELD_NAME;

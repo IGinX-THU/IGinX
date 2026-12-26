@@ -20,10 +20,24 @@
 package cn.edu.tsinghua.iginx.engine.physical.storage;
 
 import cn.edu.tsinghua.iginx.engine.physical.AbstractTaskThreadPoolExecutor;
+import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
 public class StorageTaskThreadPoolExecutor extends AbstractTaskThreadPoolExecutor {
+
+  /** Preserve the logical request identity when a scan fans out to several storage tasks. */
+  public static final class Request extends FutureTask<Void> {
+    public final long sessionId;
+    public final long requestId;
+
+    public Request(RequestContext context, Runnable operation) {
+      super(operation, null);
+      sessionId = context.getSessionId();
+      requestId = context.getId();
+    }
+  }
 
   public StorageTaskThreadPoolExecutor(
       int corePoolSize,

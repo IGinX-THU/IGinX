@@ -34,6 +34,37 @@
     <name>IGinX FileSystem</name>
 
     <dependencies>
+        <!-- Pin XXHash32 support for LZ4. The test broker otherwise selects codec 1.10. -->
+        <dependency>
+            <groupId>commons-codec</groupId>
+            <artifactId>commons-codec</artifactId>
+            <version>1.19.0</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.arrow</groupId>
+            <artifactId>arrow-compression</artifactId>
+            <version>17.0.0</version>
+            <exclusions>
+                <!-- Core also ships these versions of Commons IO and Lang. -->
+                <exclusion>
+                    <groupId>commons-io</groupId>
+                    <artifactId>commons-io</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.apache.commons</groupId>
+                    <artifactId>commons-lang3</artifactId>
+                </exclusion>
+                <!-- Core supplies the vectors and memory implementation. -->
+                <exclusion>
+                    <groupId>org.apache.arrow</groupId>
+                    <artifactId>arrow-vector</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.apache.arrow</groupId>
+                    <artifactId>arrow-memory-core</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
         <dependency>
             <groupId>io.moquette</groupId>
             <artifactId>moquette-broker</artifactId>
@@ -63,19 +94,13 @@
             <artifactId>iginx-optimizer</artifactId>
             <scope>test</scope>
         </dependency>
-        <dependency>
-            <groupId>cn.edu.tsinghua.iginx</groupId>
-            <artifactId>parquet-file</artifactId>
-        </dependency>
-        <dependency>
-            <groupId>com.github.ben-manes.caffeine</groupId>
-            <artifactId>caffeine</artifactId>
-            <version>2.9.3</version>
-        </dependency>
+        <!-- Only the security baseline needs these two. It runs a revision that still stores
+             data in LegacyParquet and borrows this module's test classpath. -->
         <dependency>
             <groupId>org.ehcache</groupId>
             <artifactId>sizeof</artifactId>
             <version>0.4.3</version>
+            <scope>test</scope>
             <exclusions>
                 <exclusion>
                     <groupId>org.slf4j</groupId>
@@ -87,6 +112,16 @@
             <groupId>org.glassfish</groupId>
             <artifactId>javax.json</artifactId>
             <version>1.1.4</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>cn.edu.tsinghua.iginx</groupId>
+            <artifactId>parquet-file</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.github.ben-manes.caffeine</groupId>
+            <artifactId>caffeine</artifactId>
+            <version>2.9.3</version>
         </dependency>
         <dependency>
             <groupId>com.typesafe</groupId>

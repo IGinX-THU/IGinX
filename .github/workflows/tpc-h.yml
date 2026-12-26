@@ -143,6 +143,19 @@ jobs:
                   Root-Dir-Path: "IGinX"
                   Set-AggPushDown-OFF: ${{ toJSON(!contains(inputs.agg-pushdown-matrix, matrix.DB-name)) }}
 
+            # confWriter makes FileLsm commit every insert (1 MiB, 0s). A LegacyParquet
+            # baseline keeps its release write buffer (100 MiB, 1s), because confWriter no
+            # longer rewrites the old keys. Give FileLsm its release buffer too, so that
+            # both sides are measured as shipped. This only matches FileLsm settings.
+            - name: Use the release FileLsm write buffer
+              if: matrix.DB-name == 'FileSystem'
+              uses: ./.github/actions/edit
+              with:
+                  paths: core/target/iginx-core-*/conf/config.properties IGinX/core/target/iginx-core-*/conf/config.properties
+                  statements: |
+                      s/data.config.db.memtable.capacity=[0-9]*/data.config.db.memtable.capacity=104857600/g
+                      s/data.config.db.memtable.timeout=[0-9]*s/data.config.db.memtable.timeout=1s/g
+
             - name: Download TPC-H Data
               shell: bash
               run: |

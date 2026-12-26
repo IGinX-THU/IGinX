@@ -21,6 +21,11 @@ package cn.edu.tsinghua.iginx.filesystem.format.parquet;
 
 import com.google.common.primitives.Ints;
 import com.google.common.primitives.Longs;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -52,8 +57,7 @@ class IGroupConverter extends GroupConverter {
           repeatedConverters.add(converter);
           converters[fieldIndex] = converter;
         } else {
-          converters[fieldIndex] =
-              createOptionalPrimitiveConverter(primitiveType.getPrimitiveTypeName(), fieldIndex);
+          converters[fieldIndex] = createOptionalPrimitiveConverter(primitiveType, fieldIndex);
         }
       } else {
         converters[fieldIndex] = createGroupConverter(fieldType.asGroupType(), fieldIndex);
@@ -89,9 +93,53 @@ class IGroupConverter extends GroupConverter {
         });
   }
 
-  private Converter createOptionalPrimitiveConverter(
-      PrimitiveType.PrimitiveTypeName fieldTypeName, int index) {
-    switch (fieldTypeName) {
+  private Converter createOptionalPrimitiveConverter(PrimitiveType type, int index) {
+    if (type.getDecimalMetadata() != null) {
+      return new PrimitiveConverter() {
+        private void add(BigInteger unscaled) {
+          BigDecimal number = new BigDecimal(unscaled, type.getDecimalMetadata().getScale());
+          currentRecord.add(
+              index,
+              type.getDecimalMetadata().getPrecision() <= 15
+                  ? number.doubleValue()
+                  : number.toPlainString().getBytes(StandardCharsets.UTF_8));
+        }
+
+        @Override
+        public void addInt(int value) {
+          add(BigInteger.valueOf(value));
+        }
+
+        @Override
+        public void addLong(long value) {
+          add(BigInteger.valueOf(value));
+        }
+
+        @Override
+        public void addBinary(Binary value) {
+          add(new BigInteger(value.getBytes()));
+        }
+      };
+    }
+    switch (type.getPrimitiveTypeName()) {
+      case INT96:
+        return new PrimitiveConverter() {
+          @Override
+          public void addBinary(Binary value) {
+            ByteBuffer encoded = ByteBuffer.wrap(value.getBytes()).order(ByteOrder.LITTLE_ENDIAN);
+            long nanos = encoded.getLong();
+            long days = encoded.getInt() - 2440588L;
+            currentRecord.add(
+                index, Math.addExact(Math.multiplyExact(days, 86400000000000L), nanos));
+          }
+        };
+      case FIXED_LEN_BYTE_ARRAY:
+        return new PrimitiveConverter() {
+          @Override
+          public void addBinary(Binary value) {
+            currentRecord.add(index, value.getBytes());
+          }
+        };
       case INT32:
         return new PrimitiveConverter() {
           @Override
@@ -135,7 +183,7 @@ class IGroupConverter extends GroupConverter {
           }
         };
       default:
-        throw new IllegalArgumentException("Unsupported type: " + fieldTypeName);
+        throw new IllegalArgumentException("Unsupported type: " + type);
     }
   }
 

@@ -48,9 +48,9 @@ import cn.edu.tsinghua.iginx.thrift.TagFilterType;
 import cn.edu.tsinghua.iginx.utils.ShellRunner;
 import java.io.File;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.io.PrintWriter;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.apache.commons.lang3.RandomStringUtils;
@@ -453,34 +453,39 @@ public class NewSessionIT {
         LOGGER.info("before start a client, exit value: {}", before.exitValue());
         pb.command("bash", "-c", clientUnixPath);
       }
-      Process p = pb.start();
-
-      Thread.sleep(3000);
-      LOGGER.info("client is alive: {}", p.isAlive());
-      if (!p.isAlive()) { // fail to start a client.
-        LOGGER.info("exit value: {}", p.exitValue());
-        fail();
+      // The shell being alive does not mean the CLI has authenticated.
+      Process p =
+          pb.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.INHERIT).start();
+      try {
+        Set<Long> original = new HashSet<>(sessionIDs1);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        Set<Long> opened = new HashSet<>();
+        while (opened.isEmpty() && System.nanoTime() < deadline) {
+          assertTrue("CLI exited before opening a session", p.isAlive());
+          opened.addAll(conn.executeSql("show sessionid;").getSessionIDs());
+          opened.removeAll(original);
+          if (opened.isEmpty()) Thread.sleep(100);
+        }
+        assertTrue("CLI never opened a session", !opened.isEmpty());
+        try (PrintWriter writer = new PrintWriter(p.getOutputStream(), true)) {
+          writer.println("exit;");
+          assertTrue("Cannot send CLI exit command", !writer.checkError());
+        }
+        assertTrue("CLI did not exit", p.waitFor(30, TimeUnit.SECONDS));
+        deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        Set<Long> current;
+        do {
+          current = new HashSet<>(conn.executeSql("show sessionid;").getSessionIDs());
+          if (current.equals(original)) break;
+          Thread.sleep(100);
+        } while (System.nanoTime() < deadline);
+        assertEquals("CLI session was not reclaimed", original, current);
+      } finally {
+        if (p.isAlive()) {
+          p.destroy();
+          if (!p.waitFor(3, TimeUnit.SECONDS)) p.destroyForcibly();
+        }
       }
-
-      List<Long> sessionIDs2 = conn.executeSql("show sessionid;").getSessionIDs();
-      LOGGER.info("after start a client, session_id_list size: {}", sessionIDs2.size());
-
-      // kill the client
-      try (OutputStream os = p.getOutputStream();
-          PrintWriter writer = new PrintWriter(os, true)) {
-        // send exit command to client to close session.
-        // destroy() won't work on windows.
-        writer.println("exit;");
-        writer.flush();
-      }
-      p.destroy();
-      Thread.sleep(3000);
-
-      List<Long> sessionIDs3 = conn.executeSql("show sessionid;").getSessionIDs();
-      LOGGER.info("after cancel a client, session_id_list size:{}", sessionIDs3.size());
-
-      assertEquals(sessionIDs1, sessionIDs3);
-      assertTrue(sessionIDs2.size() - sessionIDs1.size() > 0);
     } catch (SessionException | IOException | InterruptedException e) {
       LOGGER.error("unexpected error: ", e);
       fail();

@@ -22,11 +22,14 @@ package cn.edu.tsinghua.iginx.metadata.storage.zk;
 import static org.junit.Assert.*;
 
 import cn.edu.tsinghua.iginx.metadata.entity.IginxMeta;
+import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
+import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
 import cn.edu.tsinghua.iginx.utils.JsonUtils;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.*;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -200,5 +203,50 @@ public class ZooKeeperMembershipTest {
   @Test(timeout = 30000)
   public void peerConnectionPermissionFailurePropagates() throws Exception {
     unreadableConnectionsFail("/iginx/connection-iginx");
+  }
+
+  @Test(timeout = 30000)
+  public void storageIdsRemainCanonicalAndSurviveUnsortedLegacyRecords() throws Exception {
+    CuratorFramework owner = client();
+    ZooKeeperMetaStorage store = new ZooKeeperMetaStorage(owner);
+    assertTrue(store.refreshClusterStorageConnections().isEmpty());
+    List<StorageEngineMeta> engines = new ArrayList<>();
+    for (int i = 0; i < 3; i++) {
+      StorageEngineMeta meta =
+          new StorageEngineMeta(
+              0,
+              "127.0.0.1",
+              22000 + i,
+              false,
+              null,
+              false,
+              new HashMap<>(),
+              StorageEngineType.filesystem,
+              0);
+      store.addStorageEngine(10L, meta);
+      engines.add(meta);
+    }
+    long a = engines.get(0).getId(), b = engines.get(1).getId(), c = engines.get(2).getId();
+    String parent = "/iginx/connection-storage";
+    String path = parent + "/" + owner.getChildren().forPath(parent).get(0);
+    long session = owner.checkExists().forPath(path).getEphemeralOwner();
+    assertNotEquals(0, session);
+    owner.setData().forPath(path, JsonUtils.toJson(new long[] {c, a, a, b}));
+    store.addStorageConnection(10L, engines);
+    assertArrayEquals(
+        new long[] {a, b, c}, JsonUtils.fromJson(owner.getData().forPath(path), long[].class));
+    owner.setData().forPath(path, JsonUtils.toJson(new long[] {c, a, a, b, c}));
+    store.addStorageConnection(20L, Collections.singletonList(engines.get(2)));
+    store.removeDummyStorageEngine(10L, c, false);
+    assertArrayEquals(
+        new long[] {a, b}, JsonUtils.fromJson(owner.getData().forPath(path), long[].class));
+    assertEquals(session, owner.checkExists().forPath(path).getEphemeralOwner());
+    assertEquals(Collections.singleton(c), store.refreshClusterStorageConnections().get(20L));
+    store.removeDummyStorageEngine(20L, c, false);
+    assertFalse(store.refreshClusterStorageConnections().containsKey(20L));
+    store.addStorageConnection(30L, Arrays.asList(engines.get(1), engines.get(0)));
+    store.removeDummyStorageEngine(10L, a, true);
+    assertEquals(Collections.singleton(b), store.refreshClusterStorageConnections().get(30L));
+    assertEquals(Collections.singleton(b), store.refreshClusterStorageConnections().get(10L));
   }
 }

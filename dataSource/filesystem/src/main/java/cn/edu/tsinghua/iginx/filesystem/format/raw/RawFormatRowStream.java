@@ -50,18 +50,26 @@ public class RawFormatRowStream extends FileSystemRowStream {
   public RawFormatRowStream(Header header, Path path, long pageSize, RangeSet<Long> keyRanges)
       throws IOException {
     this.header = header;
-    this.channel = FileChannel.open(path, StandardOpenOption.READ);
+    if (pageSize <= 0 || pageSize > Integer.MAX_VALUE)
+      throw new IllegalArgumentException("Invalid pageSize " + pageSize);
+    long size = java.nio.file.Files.size(path);
     this.pageSize = pageSize;
 
     this.keyRanges = new ArrayDeque<>(keyRanges.asRanges().size());
-    for (Range<Long> range : keyRanges.asRanges()) {
+    for (Range<Long> range : keyRanges.subRangeSet(Range.closedOpen(0L, size)).asRanges()) {
       Range<Long> closedRange = Ranges.toClosedLongRange(range);
       if (!closedRange.isEmpty()) {
         this.keyRanges.add(closedRange);
       }
     }
 
-    this.nextRow = fetchNext();
+    this.channel = FileChannel.open(path, StandardOpenOption.READ);
+    try {
+      this.nextRow = fetchNext();
+    } catch (IOException | RuntimeException e) {
+      channel.close();
+      throw e;
+    }
   }
 
   @Override
@@ -119,19 +127,20 @@ public class RawFormatRowStream extends FileSystemRowStream {
     if (!needFetch()) {
       return null;
     }
-    long currentKey = nextFetchKey++;
-    byte[] data = new byte[Math.toIntExact(pageSize)];
+    long currentKey = nextFetchKey;
+    long remaining = keyRanges.element().upperEndpoint() - currentKey + 1;
+    byte[] data = new byte[(int) Math.min(pageSize, remaining)];
     ByteBuffer buffer = ByteBuffer.wrap(data);
-    channel.position(currentKey * pageSize);
-    channel.read(buffer);
-    if (buffer.remaining() > 0) {
-      eof = true;
-      if (buffer.position() == 0) {
-        return null;
+    while (buffer.hasRemaining()) {
+      int count = channel.read(buffer, nextFetchKey);
+      if (count < 0) {
+        eof = true;
+        if (buffer.position() == 0) return null;
+        data = Arrays.copyOf(data, buffer.position());
+        break;
       }
-      data = Arrays.copyOf(data, buffer.position());
+      nextFetchKey += count;
     }
-    Object[] values = new Object[] {data};
-    return new Row(header, currentKey, values);
+    return new Row(header, currentKey, new Object[] {data});
   }
 }

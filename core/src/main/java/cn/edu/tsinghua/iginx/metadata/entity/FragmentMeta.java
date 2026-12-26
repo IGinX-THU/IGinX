@@ -128,6 +128,22 @@ public final class FragmentMeta {
     return columnsInterval;
   }
 
+  public FragmentMeta withKeyInterval(KeyInterval interval) {
+    FragmentMeta copy =
+        new FragmentMeta(
+            interval,
+            columnsInterval,
+            createdBy,
+            updatedBy,
+            masterStorageUnitId,
+            masterStorageUnit,
+            fakeStorageUnitId,
+            initialFragment,
+            dummyFragment);
+    copy.setIfValid(valid);
+    return copy;
+  }
+
   public FragmentMeta endFragmentMeta(long endKey) {
     FragmentMeta fragment =
         new FragmentMeta(

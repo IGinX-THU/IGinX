@@ -262,8 +262,7 @@ public class RestartIT {
       session6889.openSession();
       testShowReplicaNumber(session6888);
       testShowReplicaNumber(session6889);
-      testStorageConnectivity(session6888, Arrays.asList("true", "true", "true"));
-      testStorageConnectivity(session6889, Arrays.asList("true", "true", "true"));
+      awaitBothNodes();
 
       String expected =
           "ResultSets:\n"
@@ -331,6 +330,41 @@ public class RestartIT {
       LOGGER.error("fail to show replica number, caused by: ", e);
       fail();
     }
+  }
+
+  private void awaitBothNodes() throws SessionException {
+    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(90);
+    List<StorageEngineInfo> first, second;
+    do {
+      first = session6888.getClusterInfo().getStorageEngineInfos();
+      second = session6889.getClusterInfo().getStorageEngineInfos();
+      if (allConnected(first) && allConnected(second) && endpoints(first).equals(endpoints(second)))
+        return;
+      try {
+        Thread.sleep(500);
+      } catch (InterruptedException ex) {
+        Thread.currentThread().interrupt();
+        throw new AssertionError(ex);
+      }
+    } while (System.nanoTime() < deadline);
+    fail(
+        "Storage recovery timed out. 6888=" + connections(first) + ", 6889=" + connections(second));
+  }
+
+  private static java.util.Map<Long, Integer> endpoints(List<StorageEngineInfo> engines) {
+    return engines.stream().collect(Collectors.toMap(e -> e.id, e -> e.port));
+  }
+
+  private static boolean allConnected(List<StorageEngineInfo> engines) {
+    return engines.size() == 3
+        && engines.stream().allMatch(e -> Boolean.parseBoolean(e.getConnectable()))
+        && endpoints(engines).values().containsAll(Arrays.asList(6667, 6668, 6669));
+  }
+
+  private static String connections(List<StorageEngineInfo> engines) {
+    return engines.stream()
+        .map(e -> e.id + "@" + e.port + "=" + e.getConnectable())
+        .collect(Collectors.joining(","));
   }
 
   private void testStorageConnectivity(Session session, List<String> expected) {

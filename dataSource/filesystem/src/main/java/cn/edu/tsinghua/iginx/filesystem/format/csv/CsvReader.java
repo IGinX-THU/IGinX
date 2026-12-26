@@ -31,7 +31,6 @@ import com.google.common.collect.Range;
 import com.google.common.collect.RangeSet;
 import java.io.BufferedReader;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
@@ -62,6 +61,25 @@ public class CsvReader implements FileFormat.Reader {
   private final CSVFormat csvFormat;
   private final DateTimeFormatter dateFormat;
 
+  private BufferedReader openReader() throws IOException {
+    BufferedReader reader =
+        Files.newBufferedReader(path, java.nio.charset.Charset.forName(config.getCharset()));
+    try {
+      reader.mark(1);
+      if (reader.read() != '\ufeff') {
+        reader.reset();
+      }
+      return reader;
+    } catch (IOException e) {
+      reader.close();
+      throw e;
+    }
+  }
+
+  static CSVFormat format(String delimiter) {
+    return CSVFormat.DEFAULT.builder().setDelimiter(delimiter).setHeader().build();
+  }
+
   public CsvReader(String prefix, Path path, CsvReaderConfig config) throws IOException {
     this.path = path;
     this.config = config;
@@ -71,22 +89,17 @@ public class CsvReader implements FileFormat.Reader {
     if (config.getDelimiter() != null) {
       delimiter = config.getDelimiter();
     } else {
-      boolean isTsv = path.toFile().getName().endsWith(".tsv");
+      boolean isTsv = path.toFile().getName().toLowerCase(java.util.Locale.ROOT).endsWith(".tsv");
       delimiter = isTsv ? "\t" : ",";
     }
-    this.csvFormat =
-        CSVFormat.DEFAULT
-            .builder()
-            .setDelimiter(delimiter)
-            .setHeader() // Tell parser to treat first row as header
-            .build();
+    this.csvFormat = format(delimiter);
     this.dateFormat = DateTimeFormatter.ofPattern(config.getDateFormat());
 
     // Read headers and infer schema
     List<CSVRecord> sample;
-    try (BufferedReader reader = Files.newBufferedReader(path)) {
+    try (BufferedReader reader = openReader()) {
       CSVParser parser = CSVParser.parse(reader, csvFormat);
-      sample = parser.stream().limit(config.getSampleSize() + 1).collect(Collectors.toList());
+      sample = parser.stream().limit(config.getSampleSize() + 1L).collect(Collectors.toList());
       this.headers = new String[parser.getHeaderNames().size()];
       this.csvDataType = new CsvDataType[headers.length];
       parserHeader(parser.getHeaderNames(), prefix);
@@ -303,7 +316,7 @@ public class CsvReader implements FileFormat.Reader {
     public CsvFormatRowStream(int[] project, RangeSet<Long> keyRanges) throws IOException {
       this.project = project;
 
-      this.reader = Files.newBufferedReader(path, StandardCharsets.UTF_8);
+      this.reader = openReader();
       CSVParser parser = new CSVParser(reader, csvFormat);
       this.recordIterator = parser.iterator();
 
@@ -438,7 +451,7 @@ public class CsvReader implements FileFormat.Reader {
         case STRING:
         case UNKNOWN:
         default:
-          return value.getBytes();
+          return value.getBytes(java.nio.charset.StandardCharsets.UTF_8);
       }
     }
   }

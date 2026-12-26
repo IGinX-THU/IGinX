@@ -71,6 +71,35 @@ public class StorageManagerTest {
   }
 
   @Test
+  public void boundaryAndReconnectBorrowRegisteredInstance() {
+    AtomicBoolean released = new AtomicBoolean();
+    IStorage registered =
+        (IStorage)
+            Proxy.newProxyInstance(
+                IStorage.class.getClassLoader(),
+                new Class<?>[] {IStorage.class},
+                (proxy, method, args) -> {
+                  switch (method.getName()) {
+                    case "getBoundaryOfStorage":
+                      assertEquals("root", args[0]);
+                      return new Pair<>(null, null);
+                    case "release":
+                      released.set(true);
+                      return null;
+                    case "testConnection":
+                      return !released.get();
+                    default:
+                      throw new AssertionError(method.getName());
+                  }
+                });
+    storageMap.put(ENGINE_ID, new Pair<>(registered, null));
+    assertNotNull(StorageManager.getBoundaryOfStorage(meta, "root"));
+    assertTrue(StorageManager.initStorage(meta, null));
+    assertFalse(released.get());
+    assertSame(registered, storageMap.get(ENGINE_ID).k);
+  }
+
+  @Test
   public void staleMetadataCanBeCheckedAfterConnectionRemoval() {
     storageMap.put(ENGINE_ID, new Pair<>(storage(new AtomicBoolean(true)), null));
     assertTrue(StorageManager.testEngineConnection(meta));

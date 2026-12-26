@@ -34,6 +34,7 @@ import lombok.experimental.FieldNameConstants;
 public class CsvReaderConfig extends AbstractConfig {
 
   @Optional boolean parseTypeFromHeader = true;
+  @Optional String charset = "UTF-8";
   @Optional boolean inferSchema = false;
   @Optional String delimiter = null;
   @Optional int sampleSize = 1;

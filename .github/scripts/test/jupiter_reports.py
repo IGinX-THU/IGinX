@@ -38,9 +38,15 @@ def verify_jupiter(before, after, reference=None):
         raise ValueError("Original Jupiter evidence changed or is incomplete")
     if after["failures"]:
         raise ValueError("Current Jupiter failures/errors: " + json.dumps(after["failures"], sort_keys=True))
-    required = (set(before["methods"]) - {reference["abstract_fixture"]}) | set(reference["required_current"])
+    # A method that tested a removed storage structure must run on its replacement instead.
+    replaced = reference.get("replaced", {})
+    required = ((set(before["methods"]) - {reference["abstract_fixture"]} - set(replaced))
+                | set(replaced.values()) | set(reference["required_current"]))
     missing = required - set(after["methods"])
     if missing:
         raise ValueError("Missing current Jupiter methods: " + ", ".join(sorted(missing)))
+    stale = set(replaced) & set(after["methods"])
+    if stale:
+        raise ValueError("Replaced Jupiter methods still ran: " + ", ".join(sorted(stale)))
     if reference["abstract_fixture"] in after["methods"]:
         raise ValueError("The abstract fixture must only run through concrete subclasses")

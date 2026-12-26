@@ -94,6 +94,7 @@ public class InFlightRevocationAcceptanceIT {
               for (SecurityTestEnvironment.Node node : env.nodes) {
                 Path barrier =
                     Files.createDirectory(node.home.resolve("inflight-" + round + "-" + change));
+                Files.createFile(barrier.resolve("track-sessions"));
                 barriers.add(barrier);
                 Path next = node.home.resolve("rest-revocation-next");
                 Files.write(
@@ -104,15 +105,17 @@ public class InFlightRevocationAcceptanceIT {
                     StandardCopyOption.ATOMIC_MOVE);
                 marker(barrier.resolve("armed"));
               }
-              // One physical scan per call. Wait for each new arrival before starting the next.
-              for (Connection c : sessions) {
+              // Exactly one query per session in each round. Match the caller on its own node.
+              for (Connection c : sessions)
                 queries.add(callers.submit(() -> c.sql("SELECT * FROM inflight;")));
-                long ready = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-                while (entered(barriers) < queries.size() && System.nanoTime() < ready)
-                  Thread.sleep(5);
+              long ready = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+              for (int i = 0; i < sessions.size(); i++) {
+                Path node = barriers.get(i / 2);
+                long session = sessions.get(i).id;
+                while (!entered(node, session) && System.nanoTime() < ready) Thread.sleep(5);
                 assertTrue(
-                    "The original request never entered storage",
-                    entered(barriers) >= queries.size());
+                    "Request did not enter storage on node " + (i / 2) + " for session " + session,
+                    entered(node, session));
               }
               for (Future<?> query : queries)
                 assertFalse("Query finished before revocation", query.isDone());
@@ -202,12 +205,10 @@ public class InFlightRevocationAcceptanceIT {
     }
   }
 
-  private static long entered(List<Path> barriers) throws Exception {
-    long count = 0;
-    for (Path barrier : barriers)
-      try (java.util.stream.Stream<Path> paths = Files.list(barrier)) {
-        count += paths.filter(p -> p.getFileName().toString().startsWith("entered-")).count();
-      }
-    return count;
+  private static boolean entered(Path node, long session) throws Exception {
+    try (DirectoryStream<Path> entries =
+        Files.newDirectoryStream(node, "entered-" + session + "-*")) {
+      return entries.iterator().hasNext();
+    }
   }
 }

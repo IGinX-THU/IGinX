@@ -84,6 +84,15 @@ public abstract class AbstractHistoryDataTest {
     return new StorageService(null, dummyConfig);
   }
 
+  /**
+   * The key range a mount reports for rows whose keys span first to last, both inclusive. A
+   * structure that does not track keys reports the whole key space.
+   */
+  protected DataBoundary keyBoundary(long first, long last) {
+    KeyInterval interval = KeyInterval.getDefaultKeyInterval();
+    return new DataBoundary(interval.getStartKey(), interval.getEndKey());
+  }
+
   @Test
   public void testNoData() throws FileSystemException {
     try (StorageService service = newDummyService()) {
@@ -112,8 +121,7 @@ public abstract class AbstractHistoryDataTest {
     try (StorageService service = newDummyService()) {
       // test getUnits
       Map<DataUnit, DataBoundary> units = service.getUnits(null);
-      KeyInterval interval = KeyInterval.getDefaultKeyInterval();
-      DataBoundary boundary = new DataBoundary(interval.getStartKey(), interval.getEndKey());
+      DataBoundary boundary = keyBoundary(0, 1);
       boundary.setStartColumn("name");
       boundary.setEndColumn("phone~");
       Map<DataUnit, DataBoundary> expected = Collections.singletonMap(of(true, null), boundary);
@@ -204,8 +212,7 @@ public abstract class AbstractHistoryDataTest {
     try (StorageService service = newDummyService()) {
       // test getUnits
       Map<DataUnit, DataBoundary> units = service.getUnits(null);
-      KeyInterval interval = KeyInterval.getDefaultKeyInterval();
-      DataBoundary boundary = new DataBoundary(interval.getStartKey(), interval.getEndKey());
+      DataBoundary boundary = keyBoundary(0, 2);
       boundary.setStartColumn("address");
       boundary.setEndColumn("year~");
       Map<DataUnit, DataBoundary> expected = Collections.singletonMap(of(true, null), boundary);
