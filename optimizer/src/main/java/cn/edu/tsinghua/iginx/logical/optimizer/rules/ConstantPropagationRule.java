@@ -32,9 +32,7 @@ import cn.edu.tsinghua.iginx.logical.optimizer.core.RuleCall;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import com.google.auto.service.AutoService;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.logging.Logger;
 
 @AutoService(Rule.class)
@@ -57,39 +55,47 @@ public class ConstantPropagationRule extends Rule {
     // 检测是否有可传播的常量，即存在=条件，且同AND级别中存在可替换的变量
     Select select = (Select) call.getMatchedRoot();
     Filter filter = select.getFilter();
-    Map<Filter, AndFilter> constantMap = getEqualValueFilter(filter);
-    if (constantMap.isEmpty()) {
+    List<Pair<Filter, AndFilter>> constants = getEqualValueFilter(filter);
+    if (constants.isEmpty()) {
       return false;
     }
 
     // 接下来检测每个常量是否有可以传播的机会
-    for (Map.Entry<Filter, AndFilter> entry : constantMap.entrySet()) {
-      Filter constant = entry.getKey();
-      AndFilter parent = entry.getValue();
-      if (hasPathInAndFilter(constant, parent)) {
-        return true;
-      }
+    if (constants.stream().noneMatch(pair -> hasPathInAndFilter(pair.getK(), pair.getV()))) {
+      return false;
     }
 
-    return false;
+    // 在副本上传播，只有Filter真的改变了才算匹配。有的表达式里的Path无法替换，如果仍然算匹配，优化器会一直重复匹配该规则
+    Filter newFilter = propagateConstants(filter.copy());
+    if (newFilter.toString().equals(filter.toString())) {
+      return false;
+    }
+    call.setContext(newFilter);
+    return true;
   }
 
   @Override
   public void onMatch(RuleCall call) {
     Select select = (Select) call.getMatchedRoot();
-    Filter filter = select.getFilter();
-    Map<Filter, AndFilter> constantMap = getEqualValueFilter(filter);
-    for (Map.Entry<Filter, AndFilter> entry : constantMap.entrySet()) {
-      Filter constant = entry.getKey();
-      AndFilter parent = entry.getValue();
+    select.setFilter((Filter) call.getContext());
+  }
+
+  /** 传播Filter中的所有常量，会修改传入的Filter */
+  private Filter propagateConstants(Filter filter) {
+    for (Pair<Filter, AndFilter> pair : getEqualValueFilter(filter)) {
+      Filter constant = pair.getK();
+      AndFilter parent = pair.getV();
+      if (parent.getChildren().stream().noneMatch(child -> child == constant)) {
+        // 该常量已经被前面的常量替换掉，不能再用它替换前面的常量，否则v = 6 and v = 6.0会变成恒真
+        continue;
+      }
       try {
         propagateConstant(constant, parent);
       } catch (PhysicalException e) {
         throw new RuntimeException(e);
       }
     }
-
-    select.setFilter(LogicalFilterUtils.mergeTrue(select.getFilter()));
+    return LogicalFilterUtils.mergeTrue(mergeBoolInNot(filter));
   }
 
   /**
@@ -174,22 +180,47 @@ public class ConstantPropagationRule extends Rule {
   }
 
   /**
+   * 化简NOT中的布尔常量。mergeTrue不处理NOT，因为数据源会用True代替NOT中不支持的条件，不能对其取反；这里的布尔常量都是真实结果，可以取反。
+   *
+   * @param filter 常量传播后的filter
+   * @return 化简后的filter，其中的NOT不再包含布尔常量
+   */
+  private Filter mergeBoolInNot(Filter filter) {
+    switch (filter.getType()) {
+      case And:
+        ((AndFilter) filter).getChildren().replaceAll(this::mergeBoolInNot);
+        return filter;
+      case Or:
+        ((OrFilter) filter).getChildren().replaceAll(this::mergeBoolInNot);
+        return filter;
+      case Not:
+        Filter child =
+            LogicalFilterUtils.mergeTrue(mergeBoolInNot(((NotFilter) filter).getChild()));
+        return child instanceof BoolFilter
+            ? new BoolFilter(!((BoolFilter) child).isTrue())
+            : new NotFilter(child);
+      default:
+        return filter;
+    }
+  }
+
+  /**
    * 获取Filter中的可传播的常量，以及如果他的父filter是AND的话，获取父filter
    *
    * @param filter 根filter
-   * @return Map<可传播Filter, AND父Filter>，如果没有AND父Filter，则value为null
+   * @return 可传播Filter及其AND父Filter的列表，没有AND父Filter的不包含在内
    */
-  private Map<Filter, AndFilter> getEqualValueFilter(Filter filter) {
-    Map<Filter, AndFilter> map = new HashMap<>();
+  private List<Pair<Filter, AndFilter>> getEqualValueFilter(Filter filter) {
+    List<Pair<Filter, AndFilter>> constants = new ArrayList<>();
     filter.accept(
         new FilterVisitor() {
           @Override
           public void visit(AndFilter filter) {
             for (Filter child : filter.getChildren()) {
               if (child instanceof ValueFilter && Op.isEqualOp(((ValueFilter) child).getOp())) {
-                map.put(child, filter);
+                constants.add(new Pair<>(child, filter));
               } else if (child instanceof KeyFilter && Op.isEqualOp(((KeyFilter) child).getOp())) {
-                map.put(child, filter);
+                constants.add(new Pair<>(child, filter));
               }
             }
           }
@@ -219,7 +250,7 @@ public class ConstantPropagationRule extends Rule {
           public void visit(InFilter inFilter) {}
         });
 
-    return map;
+    return constants;
   }
 
   /**
@@ -256,9 +287,10 @@ public class ConstantPropagationRule extends Rule {
         orFilter.setChildren(orNewChildren);
         return orFilter;
       case Not:
-        NotFilter notFilter = (NotFilter) replaceFilter;
-        notFilter.setChild(propagateConstant(constantFilter, notFilter.getChild()));
-        return notFilter;
+        // 先去掉Not再替换，否则与常量无法比较的条件（结果为False）会被Not变成True。
+        // 去掉Not时会修改Filter，其中可能有其他待传播的常量，因此需要复制
+        return propagateConstant(
+            constantFilter, LogicalFilterUtils.removeNot(replaceFilter.copy()));
       case Path:
         PathFilter pathFilter = (PathFilter) replaceFilter;
         String pathA = pathFilter.getPathA();
@@ -266,11 +298,8 @@ public class ConstantPropagationRule extends Rule {
         Op pathOp = pathFilter.getOp();
         if (pathA.equals(constantPath) && pathB.equals(constantPath)) {
           // 如果Path的两边都可以替换，那么根据Op直接返回true或false
-          if (Op.op2Str(pathOp).contains("=")) {
-            return new BoolFilter(true);
-          } else {
-            return new BoolFilter(false);
-          }
+          return new BoolFilter(
+              FilterUtils.validateValueCompare(pathOp, constantValue, constantValue));
         } else if (pathA.equals(constantPath)) {
           // 如果其中一边可以替换，构造一个新的ValueFilter
           return new ValueFilter(pathB, Op.getDirectionOpposite(pathOp), constantValue);
@@ -346,6 +375,13 @@ public class ConstantPropagationRule extends Rule {
       case Bracket:
         BracketExpression bracketExpr = (BracketExpression) expr;
         return new BracketExpression(replacePathInExpr(bracketExpr.getExpression(), path, value));
+      case Multiple:
+        MultipleExpression multipleExpr = (MultipleExpression) expr;
+        List<Expression> children = new ArrayList<>();
+        for (Expression child : multipleExpr.getChildren()) {
+          children.add(replacePathInExpr(child, path, value));
+        }
+        return new MultipleExpression(children, new ArrayList<>(multipleExpr.getOps()));
       default:
         return expr;
     }

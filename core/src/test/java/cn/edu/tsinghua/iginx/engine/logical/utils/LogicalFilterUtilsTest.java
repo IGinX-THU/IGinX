@@ -88,6 +88,44 @@ class InfluxDBFilterTransformer {
 }
 
 public class LogicalFilterUtilsTest {
+
+  @Test
+  public void testRemoveNotOfConstant() {
+    assertEquals(
+        new BoolFilter(true), LogicalFilterUtils.removeNot(new NotFilter(new BoolFilter(false))));
+    assertEquals(
+        new BoolFilter(false), LogicalFilterUtils.removeNot(new NotFilter(new BoolFilter(true))));
+    assertEquals(
+        new BoolFilter(false),
+        LogicalFilterUtils.removeNot(new NotFilter(new NotFilter(new BoolFilter(false)))));
+  }
+
+  @Test
+  public void testNormalFormOfNestedFilter() {
+    Filter a = new ValueFilter("a", Op.E, new Value(1L));
+    Filter b = new ValueFilter("b", Op.E, new Value(2L));
+    Filter c = new ValueFilter("c", Op.E, new Value(3L));
+
+    // (a or b) or c，以及去掉Not后得到的嵌套OR
+    Filter nestedOr = new OrFilter(Arrays.asList(new OrFilter(Arrays.asList(a, b)), c));
+    assertEquals(new OrFilter(Arrays.asList(a, b, c)), LogicalFilterUtils.toCNF(nestedOr.copy()));
+    assertEquals(new OrFilter(Arrays.asList(a, b, c)), LogicalFilterUtils.toDNF(nestedOr.copy()));
+    Filter notAnd =
+        new NotFilter(
+            new AndFilter(
+                Arrays.asList(
+                    new ValueFilter("a", Op.NE, new Value(1L)),
+                    new ValueFilter("b", Op.NE, new Value(2L)))));
+    assertEquals(
+        new OrFilter(Arrays.asList(a, b, c)),
+        LogicalFilterUtils.toCNF(new OrFilter(Arrays.asList(notAnd, c.copy()))));
+
+    // (a and b) and c
+    Filter nestedAnd = new AndFilter(Arrays.asList(new AndFilter(Arrays.asList(a, b)), c));
+    assertEquals(new AndFilter(Arrays.asList(a, b, c)), LogicalFilterUtils.toCNF(nestedAnd.copy()));
+    assertEquals(new AndFilter(Arrays.asList(a, b, c)), LogicalFilterUtils.toDNF(nestedAnd.copy()));
+  }
+
   @Test
   public void testRemoveNot() {
     String select = "SELECT a FROM root WHERE !(a != 10);";
