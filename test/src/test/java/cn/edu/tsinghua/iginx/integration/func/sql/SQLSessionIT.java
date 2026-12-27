@@ -3573,6 +3573,72 @@ public class SQLSessionIT {
     executor.executeAndCompare(statement, expected);
   }
 
+  /** 行键可以是负数；名为key的普通列用反引号引用，与行键互不影响 */
+  @Test
+  public void testNegativeRowKeyAndColumnNamedKey() {
+    executor.execute("insert into test(key, `key`, v) values (-5, 50, 1), (0, 10, 2), (7, 30, 3);");
+
+    String statement = "select * from test;";
+    String expected =
+        "ResultSets:\n"
+            + "+---+--------+------+\n"
+            + "|key|test.key|test.v|\n"
+            + "+---+--------+------+\n"
+            + "| -5|      50|     1|\n"
+            + "|  0|      10|     2|\n"
+            + "|  7|      30|     3|\n"
+            + "+---+--------+------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select v from test where key < 0;";
+    expected =
+        "ResultSets:\n"
+            + "+---+------+\n"
+            + "|key|test.v|\n"
+            + "+---+------+\n"
+            + "| -5|     1|\n"
+            + "+---+------+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select v from test where `key` > 20;";
+    expected =
+        "ResultSets:\n"
+            + "+---+------+\n"
+            + "|key|test.v|\n"
+            + "+---+------+\n"
+            + "| -5|     1|\n"
+            + "|  7|     3|\n"
+            + "+---+------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select `key`, key from test order by `key`;";
+    expected =
+        "ResultSets:\n"
+            + "+--------+---+\n"
+            + "|test.key|key|\n"
+            + "+--------+---+\n"
+            + "|      10|  0|\n"
+            + "|      30|  7|\n"
+            + "|      50| -5|\n"
+            + "+--------+---+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select sum(`key`) from test where key <= 0;";
+    expected =
+        "ResultSets:\n"
+            + "+-------------+\n"
+            + "|sum(test.key)|\n"
+            + "+-------------+\n"
+            + "|           60|\n"
+            + "+-------------+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(statement, expected);
+  }
+
   /** FROM中的逗号按主键对齐各来源；查询自己关联了来源，或来源没有主键时，仍是笛卡尔积 */
   @Test
   public void testCommaAlignsSourcesByKey() {
