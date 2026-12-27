@@ -22,8 +22,12 @@ package cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.buffer;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.*;
 import cn.edu.tsinghua.iginx.filesystem.common.FileSystemRowStream;
+import cn.edu.tsinghua.iginx.thrift.DataType;
 import com.google.common.collect.RangeSet;
+import java.io.DataInput;
+import java.io.DataOutput;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
@@ -98,6 +102,133 @@ public final class MemTable {
     private long first = Long.MAX_VALUE, last = Long.MIN_VALUE;
 
     private Batch() {}
+
+    public boolean empty() {
+      return updates.isEmpty();
+    }
+
+    /** Writes the parsed cells, so a log does not depend on the layout of the original request. */
+    public void write(DataOutput out) throws IOException {
+      Map<Field, Integer> index = new LinkedHashMap<>();
+      for (Map<Field, Object> cells : updates.values())
+        for (Field field : cells.keySet()) index.putIfAbsent(field, index.size());
+      out.writeInt(index.size());
+      for (Field field : index.keySet()) {
+        writeBytes(out, field.getName().getBytes(StandardCharsets.UTF_8));
+        out.writeInt(field.getType().getValue());
+        out.writeInt(field.getTags().size());
+        for (Map.Entry<String, String> tag : field.getTags().entrySet()) {
+          writeBytes(out, tag.getKey().getBytes(StandardCharsets.UTF_8));
+          writeBytes(out, tag.getValue().getBytes(StandardCharsets.UTF_8));
+        }
+      }
+      out.writeInt(updates.size());
+      byte[] present = new byte[(index.size() + 7) / 8];
+      for (Map.Entry<Long, Map<Field, Object>> row : updates.entrySet()) {
+        out.writeLong(row.getKey());
+        Arrays.fill(present, (byte) 0);
+        for (Field field : row.getValue().keySet()) {
+          int i = index.get(field);
+          present[i / 8] |= 1 << i % 8;
+        }
+        out.write(present);
+        for (Field field : index.keySet()) {
+          Object value = row.getValue().get(field);
+          if (value != null) writeValue(out, field.getType(), value);
+        }
+      }
+    }
+
+    public static Batch read(DataInput in) throws IOException {
+      Batch batch = new Batch();
+      List<Field> fields = new ArrayList<>();
+      for (int i = in.readInt(); i > 0; i--) {
+        String name = new String(readBytes(in), StandardCharsets.UTF_8);
+        DataType type = DataType.findByValue(in.readInt());
+        Map<String, String> tags = new TreeMap<>();
+        for (int j = in.readInt(); j > 0; j--) {
+          String key = new String(readBytes(in), StandardCharsets.UTF_8);
+          tags.put(key, new String(readBytes(in), StandardCharsets.UTF_8));
+        }
+        fields.add(new Field(name, type, tags));
+      }
+      if (fields.size() == 1) batch.single = fields.get(0);
+      byte[] present = new byte[(fields.size() + 7) / 8];
+      for (int rows = in.readInt(); rows > 0; rows--) {
+        long key = in.readLong();
+        in.readFully(present);
+        Map<Field, Object> cells = new HashMap<>();
+        for (int i = 0; i < fields.size(); i++)
+          if ((present[i / 8] >> i % 8 & 1) != 0) {
+            Object value = readValue(in, fields.get(i).getType());
+            cells.put(fields.get(i), value);
+            batch.bytes += cellBytes(value);
+          }
+        batch.updates.put(key, cells);
+        batch.first = Math.min(key, batch.first);
+        batch.last = Math.max(key, batch.last);
+      }
+      return batch;
+    }
+
+    private static long cellBytes(Object value) {
+      return 64 + (value instanceof byte[] ? ((byte[]) value).length : 8);
+    }
+
+    private static void writeBytes(DataOutput out, byte[] bytes) throws IOException {
+      out.writeInt(bytes.length);
+      out.write(bytes);
+    }
+
+    private static byte[] readBytes(DataInput in) throws IOException {
+      byte[] bytes = new byte[in.readInt()];
+      in.readFully(bytes);
+      return bytes;
+    }
+
+    private static void writeValue(DataOutput out, DataType type, Object value) throws IOException {
+      switch (type) {
+        case BOOLEAN:
+          out.writeBoolean((Boolean) value);
+          break;
+        case INTEGER:
+          out.writeInt((Integer) value);
+          break;
+        case LONG:
+          out.writeLong((Long) value);
+          break;
+        case FLOAT:
+          out.writeFloat((Float) value);
+          break;
+        case DOUBLE:
+          out.writeDouble((Double) value);
+          break;
+        case BINARY:
+          writeBytes(out, (byte[]) value);
+          break;
+        default:
+          throw new IOException("Unsupported type " + type);
+      }
+    }
+
+    private static Object readValue(DataInput in, DataType type) throws IOException {
+      switch (type) {
+        case BOOLEAN:
+          return in.readBoolean();
+        case INTEGER:
+          return in.readInt();
+        case LONG:
+          return in.readLong();
+        case FLOAT:
+          return in.readFloat();
+        case DOUBLE:
+          return in.readDouble();
+        case BINARY:
+          return readBytes(in);
+        default:
+          throw new IOException("Unsupported type " + type);
+      }
+    }
   }
 
   public static Batch prepare(DataView data, Map<String, Field> schema) throws IOException {
@@ -138,7 +269,7 @@ public final class MemTable {
         } else {
           batch.updates.computeIfAbsent(key, k -> new HashMap<>()).put(field, cell);
         }
-        batch.bytes += 64 + (value instanceof byte[] ? ((byte[]) value).length : 8);
+        batch.bytes += Batch.cellBytes(value);
       }
     }
     return batch;

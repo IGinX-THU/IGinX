@@ -27,6 +27,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.filesystem.common.*;
 import cn.edu.tsinghua.iginx.filesystem.struct.DataTarget;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsmConfig;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsmConfig.WalSync;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.buffer.MemTable;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.*;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.*;
@@ -37,7 +38,7 @@ import cn.edu.tsinghua.iginx.utils.StringUtils;
 import com.google.common.collect.Range;
 import com.google.common.collect.RangeSet;
 import java.io.*;
-import java.nio.file.Path;
+import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Predicate;
@@ -76,6 +77,13 @@ public final class OneTierDB implements Closeable {
   private long version;
   private volatile boolean closed;
   private IOException failure;
+  // Holds exactly the buffered inserts since the last checkpoint. Null when logging is off.
+  private WriteLog log;
+  // Logs covered by a published manifest that still have to be deleted, oldest first.
+  private final Deque<Path> covered = new ArrayDeque<>();
+  // Of these, the ones to keep under another name instead.
+  private final Set<Path> damaged = new HashSet<>();
+  private WriteLog.Replay replay;
 
   // Synchronous inserts waiting for a commit, oldest first. Never held during disk I/O.
   private final Deque<Insert> arrivals = new ArrayDeque<>();
@@ -98,6 +106,21 @@ public final class OneTierDB implements Closeable {
     io = new SegmentIO(store, committed.format);
     tombstones = new Tombstones(store, io);
     version = committed.sequence;
+    if (config == null) {
+      if (WriteLog.pending(store.root(), committed.sequence))
+        LoggerFactory.getLogger(OneTierDB.class)
+            .warn(
+                "{} has logged writes that a read-only view does not include. Open it for writing once to recover them",
+                path);
+    } else {
+      try {
+        recoverLog();
+      } catch (IOException | RuntimeException e) {
+        if (log != null) log.retire();
+        store.closeWriter();
+        throw e;
+      }
+    }
     if (config != null && config.timeoutMillis > 0) {
       timer =
           Executors.newSingleThreadScheduledExecutor(
@@ -117,7 +140,80 @@ public final class OneTierDB implements Closeable {
           config.timeoutMillis,
           config.timeoutMillis,
           TimeUnit.MILLISECONDS);
+      if (config.walSync == WalSync.INTERVAL)
+        timer.scheduleWithFixedDelay(
+            () -> {
+              try {
+                WriteLog current;
+                synchronized (this) {
+                  current = log;
+                }
+                if (current != null) current.sync();
+              } catch (IOException e) {
+                // The next write replaces the log with a checkpoint.
+                LoggerFactory.getLogger(OneTierDB.class).error("Cannot sync log of {}", path, e);
+              }
+            },
+            config.walIntervalMillis,
+            config.walIntervalMillis,
+            TimeUnit.MILLISECONDS);
     } else timer = null;
+  }
+
+  // Logs are replayed even if logging is off now. One manifest takes over all of their rows.
+  private void recoverLog() throws IOException {
+    replay =
+        WriteLog.replay(store.root(), committed.sequence, batch -> memory = memory.insert(batch));
+    damaged.addAll(replay.damaged);
+    // A crash before publication leaves a log ahead of the manifest. Pass every log, or that one
+    // would look like the newest checkpoint once the manifest catches up.
+    if (replay.records > 0 || replay.last > committed.sequence) {
+      LoggerFactory.getLogger(OneTierDB.class)
+          .info("Replaying {} logged writes of {}", replay.records, committed.unit);
+      version = Math.max(version, replay.last) + 1;
+      flush();
+    } else {
+      covered.addAll(replay.files);
+      prune();
+      if (config.walSync != WalSync.OFF)
+        log = WriteLog.create(store.root(), committed.sequence, store.faults());
+    }
+    replay = null;
+  }
+
+  private void prune() {
+    while (!covered.isEmpty()) {
+      Path path = covered.peekFirst();
+      try {
+        if (damaged.contains(path))
+          Files.move(
+              path,
+              path.resolveSibling(path.getFileName() + ".damaged"),
+              StandardCopyOption.REPLACE_EXISTING);
+        else Files.deleteIfExists(path);
+      } catch (IOException e) {
+        // A newer log proves that this one is covered, so never delete it first.
+        LoggerFactory.getLogger(OneTierDB.class).warn("Cannot remove {} yet", path, e);
+        return;
+      }
+      covered.removeFirst();
+    }
+  }
+
+  // Everything in the old log is part of the manifest that was just published.
+  private void checkpointed(WriteLog next) {
+    if (replay != null) covered.addAll(replay.files);
+    if (log != null) {
+      log.retire();
+      covered.addLast(log.path());
+    }
+    log = next;
+    if (config.walSync == WalSync.OFF) {
+      log.retire();
+      covered.addLast(log.path());
+      log = null;
+    }
+    prune();
   }
 
   private static Map<String, Field> schema(Manifest manifest, MemTable mem) {
@@ -136,7 +232,7 @@ public final class OneTierDB implements Closeable {
   private void writable() throws IOException {
     if (closed || closing || config == null)
       throw new IOException("FileLsm unit is closed or read-only");
-    if (failure != null) flush();
+    if (failure != null || log != null && log.broken()) flush();
   }
 
   public void insert(DataView data) throws IOException {
@@ -144,11 +240,22 @@ public final class OneTierDB implements Closeable {
     else new Insert(data).commit();
   }
 
-  private synchronized void insertBuffered(DataView data) throws IOException {
-    writable();
-    awaitBacklog();
-    apply(data);
-    if (memory.bytes() >= config.capacity) flush();
+  private void insertBuffered(DataView data) throws IOException {
+    WriteLog written = null;
+    long position = 0;
+    synchronized (this) {
+      writable();
+      awaitBacklog();
+      MemTable.Batch batch = MemTable.prepare(data, schema(committed, memory));
+      if (log != null && !batch.empty()) {
+        position = log.append(batch);
+        written = log;
+      }
+      apply(batch);
+      if (memory.bytes() >= config.capacity) flush();
+    }
+    // Outside the monitor, so that concurrent clients share one write.
+    if (written != null) written.commit(position, config.walSync == WalSync.ALWAYS);
   }
 
   // Backpressure only at a sustained backlog. wait() releases the writer monitor.
@@ -159,8 +266,7 @@ public final class OneTierDB implements Closeable {
     }
   }
 
-  private void apply(DataView data) throws IOException {
-    MemTable.Batch batch = MemTable.prepare(data, schema(committed, memory));
+  private void apply(MemTable.Batch batch) {
     synchronized (snapshots) {
       MemTable next = memory.insert(batch);
       if (next == memory) return;
@@ -235,7 +341,7 @@ public final class OneTierDB implements Closeable {
             // The rest waits for the next commit instead of growing this one without bound.
             if (memory.bytes() >= config.capacity) break;
             try {
-              apply(insert.data);
+              apply(MemTable.prepare(insert.data, schema(committed, memory)));
               insert.applied = true;
               insert.sequence = version;
             } catch (IOException | RuntimeException rejected) {
@@ -279,6 +385,22 @@ public final class OneTierDB implements Closeable {
   }
 
   private void commit(Transaction transaction, MemTable retained) throws IOException {
+    // Without retained rows this is a checkpoint, and the log starts over.
+    boolean restart =
+        retained.empty() && (replay != null || log != null && (!log.empty() || log.broken()));
+    WriteLog next = restart ? WriteLog.create(store.root(), version, store.faults()) : null;
+    boolean published = false;
+    try {
+      publish(transaction, retained);
+      published = true;
+      if (next != null) checkpointed(next);
+    } finally {
+      if (!published && next != null && !next.discard() && log != null)
+        log.fail(new IOException("Unpublished log " + next.path() + " could not be removed"));
+    }
+  }
+
+  private void publish(Transaction transaction, MemTable retained) throws IOException {
     IOException problem = null;
     for (int attempt = 0; attempt < 3; attempt++) {
       try {
@@ -303,7 +425,11 @@ public final class OneTierDB implements Closeable {
   }
 
   public synchronized void flush() throws IOException {
-    if (closed || config == null || version == committed.sequence) return;
+    if (closed || config == null) return;
+    if (version == committed.sequence) {
+      if (log == null || !log.broken()) return;
+      version++; // Nothing is buffered. Only replace the log.
+    }
     final MemTable frozen = memory;
     final long sequence = version;
     try {
@@ -513,7 +639,10 @@ public final class OneTierDB implements Closeable {
     writable();
     RangeSet<Long> ranges = Filters.toRangeSet(target.getFilter());
     Predicate<Field> matches = field -> matches(field, target);
-    MemTable retained = memory.delete(matches, ranges);
+    MemTable remaining = memory.delete(matches, ranges);
+    // The log only has inserts. Commit the buffer as well if the delete changed it.
+    boolean checkpoint = log != null && remaining != memory && !remaining.empty();
+    MemTable retained = checkpoint ? new MemTable() : remaining;
     long sequence = ++version;
     try {
       commit(
@@ -523,6 +652,13 @@ public final class OneTierDB implements Closeable {
               Segment updated = tombstones.delete(segment, sequence, matches, ranges);
               if (updated != null) next.segments.add(updated);
             }
+            if (checkpoint)
+              next.segments.add(
+                  io.write(
+                      store,
+                      sequence,
+                      remaining.scan(new ArrayList<>(remaining.fields())),
+                      remaining.physicalRows()));
             return next;
           },
           retained);
@@ -674,6 +810,11 @@ public final class OneTierDB implements Closeable {
       if (timer != null) timer.shutdown();
       synchronized (snapshots) {
         closed = true;
+      }
+      if (log != null) {
+        log.retire();
+        covered.addLast(log.path());
+        prune();
       }
       store.closeWriter();
     } finally {

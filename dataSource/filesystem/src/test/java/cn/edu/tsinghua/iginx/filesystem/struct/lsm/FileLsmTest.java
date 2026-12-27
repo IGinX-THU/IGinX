@@ -337,7 +337,8 @@ public class FileLsmTest {
 
   @Test
   public void failuresDoNotAcknowledgeOrDiscardWrites() throws Exception {
-    for (ManifestStore.Stage point : ManifestStore.Stage.values()) {
+    for (ManifestStore.Stage point :
+        EnumSet.range(ManifestStore.Stage.WRITE, ManifestStore.Stage.PUBLISH)) {
       unit = dir.getRoot().toPath().resolve("iginx_" + point);
       AtomicBoolean fail = new AtomicBoolean(true);
       OneTierDB db =

@@ -2,14 +2,14 @@
 
 ## 新建可写库
 
-在 `conf/config.properties` 中为新库指定一个独立的空目录。省略 `data.struct` 时，新库默认使用 FileLsm 和 Parquet。发行模板显式选择 FileLsm，并将内存表超时设为 1 秒。下面的配置在每次写入时同步提交。
+在 `conf/config.properties` 中为新库指定一个独立的空目录。省略 `data.struct` 时，新库默认使用 FileLsm 和 Parquet。发行模板显式选择 FileLsm，将内存表超时设为 1 秒，并开启不刷盘的写前日志。下面的配置在每次写入时同步提交。
 
 ```properties
 storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=false#is_read_only=false#dir=data-lsm#data.struct=FileLsm#data.config.db.storage.fileFormat=PARQUET#data.config.db.memtable.capacity=100MiB#data.config.db.memtable.timeout=0s
 ```
 
 - `fileFormat` 默认为 `PARQUET`，也可以在建库时选择 `ARROW`。现有单元的格式写在清单中，不能就地更换。
-- `capacity` 默认为 100 MiB。将 `timeout` 设为正值（例如 `1s`）会启用内存缓冲，达到容量或定时检查点时刷盘。此时已应答的数据在提交前仍可能因进程崩溃而丢失。关闭写端会等待刷盘，失败时应处理错误并重试。
+- `capacity` 默认为 100 MiB。将 `timeout` 设为正值（例如 `1s`）会启用内存缓冲，达到容量或定时检查点时刷盘。此时已应答的数据在提交前仍可能因进程崩溃而丢失，除非开启写前日志。关闭写端会等待刷盘，失败时应处理错误并重试。
 - `timeout` 为 `0s` 时，每次写入在返回前都已提交。同一单元上并发到达的写入共用一次提交，客户端越多，每次写入分摊的落盘开销越小。单个客户端逐条写入时没有合并对象，小批量写入请尽量攒成大批。
 - LegacyParquet 已移除，`data.struct=LegacyParquet` 和 `dummy.struct=LegacyParquet` 会在初始化时报错。已有的 LegacyParquet 库需用仍包含该结构的版本读取，本版本不提供迁移工具。旧的 `data.config.write.buffer.size` 和 `data.config.write.buffer.timeout` 也随之失效，请改用 `data.config.db.memtable.capacity` 和 `data.config.db.memtable.timeout`。
 - 每个 `iginx_*` 单元只允许一个写入器。提交通过原子替换 `MANIFEST` 完成，请使用支持原子重命名的本地文件系统。保留 `LAYOUT`、当前及上一个清单和对应的数据与删除记录。不要手工改名单元或复制单个数据文件来恢复库。
@@ -17,6 +17,24 @@ storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=false#is_re
 - 关闭时会刷完待提交的写入并等候已启动的合并。后续合并受输入大小和轮数限制，因此关闭后可能仍有多个段。不要将文件数量当作提交是否成功的标志。
 - 新写入的 Parquet 段使用 V2 数据页，压缩方式仍为 UNCOMPRESSED。旧段可以和新段共存，无需转换。一个表目录可以容纳多个提交，请以清单中的路径为准。
 - 对没有缓冲数据、删除记录或筛选条件，且各段键范围互不重叠的查询，COUNT 直接累加清单中各列的非空值数。其他情况先合并可见数据再计数。
+
+## 写前日志
+
+启用内存缓冲（`timeout` 为正值）时，可以用 `data.config.db.wal.sync` 记录写前日志，使已应答但尚未刷盘的写入在崩溃后得以恢复。
+
+| 取值 | 写入返回之前 | 进程崩溃 | 断电或系统崩溃 |
+| --- | --- | --- | --- |
+| `OFF`（省略时） | 只写入内存 | 丢失未刷盘的写入 | 丢失未刷盘的写入 |
+| `NONE`（发行模板） | 日志已交给操作系统 | 不丢失 | 可能丢失未刷盘的写入 |
+| `INTERVAL` | 同 `NONE`，另按 `data.config.db.wal.interval` 定时刷盘，默认 `1s` | 不丢失 | 最多丢失约一个间隔 |
+| `ALWAYS` | 日志已刷盘，并发写入共用一次刷盘 | 不丢失 | 不丢失 |
+
+- `timeout` 为 `0s` 时每次写入都直接提交，该选项不起作用。内存表超时不超过日志间隔时，`INTERVAL` 与 `NONE` 相差不大，因为内存表刷盘已经足够频繁。
+- 日志为单元目录下的 `wal*.log`，内存表刷盘后重新开始，正常关闭后删除。大小受 `capacity` 和 `timeout` 限制。它是单元的一部分，请勿单独删除，复制或备份单元时一并带上。
+- 崩溃后以写入方式打开该单元时自动回放，并一次提交全部恢复的数据。即使已改为 `OFF`，遗留的日志也会回放。只读挂载不回放，发现遗留日志时只告警，请先以写入方式打开一次。
+- 日志末尾未写完的记录属于未应答的写入，会被忽略。如果已刷盘的部分损坏，打开会失败并给出文件和位置，不会静默丢弃数据。如果损坏的部分从未确认刷盘，则恢复到损坏处之前，并将原文件保留为 `*.damaged`。
+- 删除命中内存中的数据时会同时刷盘，因此不记入日志。
+- 不识别日志的旧版本会忽略这些文件。回退版本之前请先正常关闭。
 
 ## 只读挂载已有库
 
