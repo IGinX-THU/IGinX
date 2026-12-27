@@ -30,7 +30,6 @@ import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
 import cn.edu.tsinghua.iginx.engine.physical.storage.IStorage;
 import cn.edu.tsinghua.iginx.engine.physical.storage.domain.Column;
 import cn.edu.tsinghua.iginx.engine.physical.storage.domain.DataArea;
-import cn.edu.tsinghua.iginx.engine.physical.storage.utils.InfluxDBDelete;
 import cn.edu.tsinghua.iginx.engine.physical.storage.utils.TagKVUtils;
 import cn.edu.tsinghua.iginx.engine.physical.task.TaskExecuteResult;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
@@ -83,6 +82,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -1317,15 +1317,26 @@ public class InfluxDBStorage implements IStorage {
   }
 
   @Override
+  public void checkInsert(long firstKey, long lastKey) throws PhysicalException {
+    checkKeys(firstKey, lastKey);
+  }
+
+  @Override
+  public void checkDelete(Delete delete) throws PhysicalException {
+    checkKeyRanges(delete.getKeyRanges());
+    getDeletedMeasurements(delete.getPatterns(), delete.getTagFilter());
+  }
+
+  @Override
   public TaskExecuteResult executeInsert(Insert insert, DataArea dataArea) {
     String storageUnit = dataArea.getStorageUnit();
     DataView dataView = insert.getData();
-    for (int i = 0; i < dataView.getKeySize(); i++) {
-      long key = dataView.getKey(i);
-      if (key < MIN_INFLUX_KEY || key > MAX_INFLUX_KEY) {
-        return new TaskExecuteResult(
-            new InfluxDBTaskExecuteFailureException("InfluxDB cannot store nanosecond key " + key));
+    try {
+      for (int i = 0; i < dataView.getKeySize(); i++) {
+        checkKeys(dataView.getKey(i), dataView.getKey(i));
       }
+    } catch (InfluxDBTaskExecuteFailureException e) {
+      return new TaskExecuteResult(e);
     }
     Exception e = null;
     switch (dataView.getRawDataType()) {
@@ -1586,18 +1597,10 @@ public class InfluxDBStorage implements IStorage {
   public TaskExecuteResult executeDelete(Delete delete, DataArea dataArea) {
     String storageUnit = dataArea.getStorageUnit();
     List<KeyRange> keyRanges = delete.getKeyRanges();
-    // Validate the entire request before deleting any measurement. A broad range may start
-    // at IGinX's lower bound, but a point below InfluxDB's minimum cannot be addressed.
-    for (KeyRange range : keyRanges) {
-      if (range.getActualEndKey() < MIN_INFLUX_KEY || range.getActualBeginKey() > MAX_INFLUX_KEY) {
-        return new TaskExecuteResult(
-            new InfluxDBTaskExecuteFailureException(
-                "InfluxDB cannot delete nanosecond range " + range));
-      }
-    }
-    // 第一步：校验并解析删除路径。返回 null 表示删除全部 measurement，否则为要删除的 measurement 列表
+    // 第一步：校验 key 范围并解析删除路径。返回 null 表示删除全部 measurement，否则为要删除的 measurement 列表
     List<String> measurements;
     try {
+      checkKeyRanges(keyRanges);
       measurements = getDeletedMeasurements(delete.getPatterns(), delete.getTagFilter());
     } catch (InfluxDBTaskExecuteFailureException e) {
       // 不支持的删除请求，在真正删除之前就返回错误，保证不会删掉任何数据
@@ -1675,10 +1678,61 @@ public class InfluxDBStorage implements IStorage {
    */
   static List<String> getDeletedMeasurements(List<String> patterns, TagFilter tagFilter)
       throws InfluxDBTaskExecuteFailureException {
-    try {
-      return InfluxDBDelete.measurements(patterns, tagFilter);
-    } catch (IllegalArgumentException e) {
-      throw new InfluxDBTaskExecuteFailureException(e.getMessage());
+    // InfluxDB 删除谓词只支持 tag 等值条件的 AND 组合，无法表达 IGinX 的通用 tag 过滤条件，统一拒绝
+    if (tagFilter != null) {
+      throw new InfluxDBTaskExecuteFailureException(
+          "InfluxDB does not support deleting data with a tag filter");
+    }
+    // 路径为空表示删除整个存储单元，例如数据压缩（compaction）后清理旧分片
+    if (patterns == null || patterns.isEmpty()) {
+      return null;
+    }
+    // 写入 InfluxDB 的路径至少有两级（measurement.field），所以 "*.*" 和 "*" 一样能匹配全部数据。
+    // 多个路径之间是并集，只要包含其中之一就等价于删除全部，其他路径无需再校验，
+    // 例如 ["a.b", "*"] 会删除全部数据而不是报错
+    if (patterns.contains("*") || patterns.contains("*.*")) {
+      return null;
+    }
+    // 用 LinkedHashSet 去重并保持原有顺序，避免对同一个 measurement 重复发送删除请求
+    Set<String> measurements = new LinkedHashSet<>();
+    for (String pattern : patterns) {
+      // 以第一个 '.' 为界，前半部分是 measurement，后半部分必须恰好是 ".*"
+      int index = pattern.indexOf('.');
+      String measurement = index > 0 ? pattern.substring(0, index) : "";
+      // 以下情况都无法精确删除，直接报错：
+      // 1. 没有 '.' 或以 '.' 开头，取不到 measurement，如 "a"、".*"；
+      // 2. measurement 中带通配符，如 "*.s1"、"*.a.*"，而 InfluxDB 删除谓词只支持等值匹配，不支持通配符；
+      // 3. '.' 之后不是 ".*"，即只删除部分 field，如 "a.b"、"a.b.*"、"a.*.c"
+      if (measurement.isEmpty()
+          || measurement.contains("*")
+          || !pattern.substring(index).equals(".*")) {
+        throw new InfluxDBTaskExecuteFailureException(
+            String.format(
+                "InfluxDB only supports deleting all data (\"*\") or whole measurements"
+                    + " (\"<measurement>.*\"), but got \"%s\"",
+                pattern));
+      }
+      measurements.add(measurement);
+    }
+    return new ArrayList<>(measurements);
+  }
+
+  /** IGinX 的 key 直接作为纳秒时间戳写入，InfluxDB 保留了最小的时间戳，不能用来存储数据。 */
+  static void checkKeys(long firstKey, long lastKey) throws InfluxDBTaskExecuteFailureException {
+    if (firstKey < MIN_INFLUX_KEY || lastKey > MAX_INFLUX_KEY) {
+      throw new InfluxDBTaskExecuteFailureException(
+          "InfluxDB cannot store nanosecond key "
+              + (firstKey < MIN_INFLUX_KEY ? firstKey : lastKey));
+    }
+  }
+
+  /** 范围可以从 IGinX 的最小 key 开始，但不能整个落在 InfluxDB 支持的时间范围之外。 */
+  static void checkKeyRanges(List<KeyRange> keyRanges) throws InfluxDBTaskExecuteFailureException {
+    for (KeyRange range : keyRanges) {
+      if (range.getActualEndKey() < MIN_INFLUX_KEY || range.getActualBeginKey() > MAX_INFLUX_KEY) {
+        throw new InfluxDBTaskExecuteFailureException(
+            "InfluxDB cannot delete nanosecond range " + range);
+      }
     }
   }
 

@@ -24,7 +24,11 @@ import static cn.edu.tsinghua.iginx.influxdb.tools.TimeUtils.nanoTimeToStr;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.Collections;
 import org.junit.Test;
 
 public class SignedTimestampTest {
@@ -36,5 +40,23 @@ public class SignedTimestampTest {
     }
     assertThrows(ArithmeticException.class, () -> instantToNs(Instant.MAX));
     assertThrows(ArithmeticException.class, () -> instantToNs(Instant.MIN));
+  }
+
+  @Test
+  public void lowestKeyIsReservedByInfluxDB() throws PhysicalException {
+    long lowest = Long.MIN_VALUE + 1;
+    InfluxDBStorage.checkKeys(lowest + 1, Long.MAX_VALUE - 1);
+    PhysicalException failure =
+        assertThrows(PhysicalException.class, () -> InfluxDBStorage.checkKeys(lowest, 0));
+    assertEquals("InfluxDB cannot store nanosecond key " + lowest, failure.getMessage());
+
+    // A broad range may start at the lowest key, but that key alone cannot be addressed.
+    InfluxDBStorage.checkKeyRanges(Collections.emptyList());
+    InfluxDBStorage.checkKeyRanges(Collections.singletonList(new KeyRange(lowest, -1)));
+    assertThrows(
+        PhysicalException.class,
+        () ->
+            InfluxDBStorage.checkKeyRanges(
+                Arrays.asList(new KeyRange(-3, -2), new KeyRange(lowest, lowest + 1))));
   }
 }

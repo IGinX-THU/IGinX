@@ -20,6 +20,7 @@
 package cn.edu.tsinghua.iginx.engine.logical.generator;
 
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.shared.operator.CombineNonQuery;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
@@ -56,7 +57,7 @@ public class InsertGenerator extends AbstractGenerator {
   }
 
   @Override
-  protected Operator generateRoot(Statement statement) {
+  protected Operator generateRoot(Statement statement) throws PhysicalException {
     InsertStatement insertStatement = (InsertStatement) statement;
 
     // Routing and InsertSections both rely on the first and last keys bounding the entire batch.
@@ -114,7 +115,7 @@ public class InsertGenerator extends AbstractGenerator {
 
     List<Source> sources =
         InsertSections.plan(
-            insertStatement, fragments.values(), new WritePreflight(metaManager::getStorageEngine));
+            insertStatement, fragments.values(), WritePreflight.create(metaManager));
     // A fully NULL batch has no cells to dispatch. Any uncovered real cell failed above.
     return sources.isEmpty() ? null : new CombineNonQuery(sources);
   }

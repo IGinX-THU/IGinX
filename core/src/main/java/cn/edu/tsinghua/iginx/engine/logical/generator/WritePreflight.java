@@ -19,70 +19,68 @@
  */
 package cn.edu.tsinghua.iginx.engine.logical.generator;
 
-import cn.edu.tsinghua.iginx.engine.physical.storage.utils.InfluxDBDelete;
-import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
-import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
+import cn.edu.tsinghua.iginx.engine.physical.PhysicalEngineImpl;
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.exception.UnconnectedStorageException;
+import cn.edu.tsinghua.iginx.engine.physical.storage.IStorage;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Delete;
+import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
+import cn.edu.tsinghua.iginx.metadata.IMetaManager;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageUnitMeta;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
-import java.util.List;
-import java.util.function.Consumer;
 import java.util.function.LongFunction;
 
 /** Check the actual destinations of a logical plan before any physical task can be submitted. */
 final class WritePreflight {
-  // InfluxDB reserves one more timestamp than the IGinX signed key domain.
-  private static final long MIN_INFLUX_KEY = Long.MIN_VALUE + 2;
   private final LongFunction<StorageEngineMeta> engines;
+  private final LongFunction<IStorage> storages;
 
-  WritePreflight(LongFunction<StorageEngineMeta> engines) {
+  WritePreflight(LongFunction<StorageEngineMeta> engines, LongFunction<IStorage> storages) {
     this.engines = engines;
+    this.storages = storages;
   }
 
-  void insert(FragmentMeta fragment, long firstKey) {
-    checkTargets(
-        fragment,
-        engine -> {
-          if (engine.getStorageEngine() == StorageEngineType.influxdb
-              && firstKey < MIN_INFLUX_KEY) {
-            throw new SQLParserException(
-                "InfluxDB " + engine.getId() + " cannot store nanosecond key " + firstKey);
-          }
-        });
+  static WritePreflight create(IMetaManager metaManager) {
+    return new WritePreflight(
+        metaManager::getStorageEngine,
+        PhysicalEngineImpl.getInstance().getStoragePhysicalTaskExecutor()::getStorageForWrite);
   }
 
-  void delete(
-      FragmentMeta fragment, List<KeyRange> ranges, List<String> paths, TagFilter tagFilter) {
-    checkTargets(
-        fragment,
-        engine -> {
-          if (engine.getStorageEngine() != StorageEngineType.influxdb) return;
-          try {
-            InfluxDBDelete.measurements(paths, tagFilter);
-          } catch (IllegalArgumentException e) {
-            throw new SQLParserException(e.getMessage());
-          }
-          // As in InfluxDBStorage, a broad interval may start at L. A request for L alone
-          // (including a fragment intersection reduced to that point) cannot be executed.
-          for (KeyRange range : ranges) {
-            if (range.getEndKey() <= MIN_INFLUX_KEY) {
-              throw new SQLParserException(
-                  "InfluxDB " + engine.getId() + " cannot delete nanosecond range " + range);
-            }
-          }
-        });
+  /** The keys are the inclusive bounds of the values routed to the fragment. */
+  void insert(FragmentMeta fragment, long firstKey, long lastKey) throws PhysicalException {
+    checkTargets(fragment, OperatorType.Insert, storage -> storage.checkInsert(firstKey, lastKey));
   }
 
-  private void checkTargets(FragmentMeta fragment, Consumer<StorageEngineMeta> check) {
+  void delete(FragmentMeta fragment, Delete delete) throws PhysicalException {
+    checkTargets(fragment, OperatorType.Delete, storage -> storage.checkDelete(delete));
+  }
+
+  private void checkTargets(FragmentMeta fragment, OperatorType type, Check check)
+      throws PhysicalException {
     StorageUnitMeta master = fragment.getMasterStorageUnit();
     if (!fragment.isValid() || fragment.isDummyFragment() || master == null) {
       throw new SQLParserException("Cannot modify a historical or unresolved fragment.");
     }
-    check.accept(writable(master));
+    checkTarget(master, type, check);
     for (StorageUnitMeta replica : master.getReplicas()) {
-      check.accept(writable(replica));
+      checkTarget(replica, type, check);
+    }
+  }
+
+  private void checkTarget(StorageUnitMeta unit, OperatorType type, Check check)
+      throws PhysicalException {
+    long id = writable(unit).getId();
+    IStorage storage = storages.apply(id);
+    if (storage == null) {
+      throw new UnconnectedStorageException(type, id);
+    }
+    try {
+      check.accept(storage);
+    } catch (PhysicalException e) {
+      throw new SQLParserException("Storage engine " + id + ": " + e.getMessage());
     }
   }
 
@@ -99,5 +97,9 @@ final class WritePreflight {
           "Cannot modify read-only or unresolved storage: " + unit.getStorageEngineId());
     }
     return engine;
+  }
+
+  private interface Check {
+    void accept(IStorage storage) throws PhysicalException;
   }
 }

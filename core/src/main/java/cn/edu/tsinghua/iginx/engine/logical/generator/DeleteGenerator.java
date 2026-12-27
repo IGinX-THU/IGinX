@@ -21,6 +21,7 @@ package cn.edu.tsinghua.iginx.engine.logical.generator;
 
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.operator.CombineNonQuery;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Delete;
@@ -68,7 +69,7 @@ public class DeleteGenerator extends AbstractGenerator {
   }
 
   @Override
-  protected Operator generateRoot(Statement statement) {
+  protected Operator generateRoot(Statement statement) throws PhysicalException {
     DeleteStatement deleteStatement = (DeleteStatement) statement;
     deleteStatement.requireExecutable();
     policy.notify(deleteStatement);
@@ -103,7 +104,7 @@ public class DeleteGenerator extends AbstractGenerator {
 
     TagFilter tagFilter = deleteStatement.getTagFilter();
 
-    WritePreflight preflight = new WritePreflight(metaManager::getStorageEngine);
+    WritePreflight preflight = WritePreflight.create(metaManager);
     List<Source> sources = new ArrayList<>();
     int remainingRanges = MAX_ROUTED_RANGES;
     for (List<FragmentMeta> group : fragments.values()) {
@@ -124,7 +125,6 @@ public class DeleteGenerator extends AbstractGenerator {
             throw new SQLParserException("DELETE exceeds the routed key range limit.");
           }
         }
-        preflight.delete(fragment, ranges, targets, tagFilter);
         Delete delete =
             new Delete(
                 new FragmentSource(fragment),
@@ -132,6 +132,7 @@ public class DeleteGenerator extends AbstractGenerator {
                 targets,
                 tagFilter,
                 deleteStatement.getState());
+        preflight.delete(fragment, delete);
         sources.add(new OperatorSource(delete));
       }
     }

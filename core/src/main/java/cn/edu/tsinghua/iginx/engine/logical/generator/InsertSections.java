@@ -19,6 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.engine.logical.generator;
 
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.ColumnDataView;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RawData;
@@ -54,7 +55,8 @@ final class InsertSections {
   }
 
   static List<Source> plan(
-      InsertStatement statement, Iterable<List<FragmentMeta>> groups, WritePreflight preflight) {
+      InsertStatement statement, Iterable<List<FragmentMeta>> groups, WritePreflight preflight)
+      throws PhysicalException {
     InsertSections sections = new InsertSections(statement.getRawData(), statement);
     List<Source> sources = new ArrayList<>();
     for (List<FragmentMeta> group : groups) {
@@ -108,11 +110,11 @@ final class InsertSections {
    * keys. Such a fragment gets no section; an empty view is invalid for the storage engines (a
    * bitmap view over zero paths or keys throws IllegalArgumentException).
    */
-  static DataView of(FragmentMeta meta, RawData rawData) {
+  static DataView of(FragmentMeta meta, RawData rawData) throws PhysicalException {
     return new InsertSections(rawData, null).slice(meta, null);
   }
 
-  private DataView slice(FragmentMeta meta, WritePreflight preflight) {
+  private DataView slice(FragmentMeta meta, WritePreflight preflight) throws PhysicalException {
     KeyInterval keyInterval = meta.getKeyInterval();
     ColumnsInterval columnsInterval = meta.getColumnsInterval();
     List<Long> insertTimes = data.getKeys();
@@ -171,7 +173,7 @@ final class InsertSections {
     if (first >= last) return null;
     if (preflight != null) {
       try {
-        preflight.insert(meta, insertTimes.get(first));
+        preflight.insert(meta, insertTimes.get(first), insertTimes.get(last - 1));
       } catch (SQLParserException e) {
         throw new SQLParserException(e.getMessage() + " (" + statement.describeKey(first) + ")");
       }

@@ -23,6 +23,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.BitmapView;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RawData;
@@ -120,7 +121,7 @@ public class InsertSectionsTest {
   }
 
   @Test
-  public void columnShardWithoutPathsOfTheInsertGetsNoSection() {
+  public void columnShardWithoutPathsOfTheInsertGetsNoSection() throws PhysicalException {
     for (RawData data : Arrays.asList(rowData(), columnData())) {
       assertSection(InsertSections.of(LOW, data), PATHS.subList(0, 2), KEYS, data.getType());
       assertNull(InsertSections.of(GAP, data));
@@ -129,7 +130,7 @@ public class InsertSectionsTest {
   }
 
   @Test
-  public void keyShardWithoutKeysOfTheInsertGetsNoSection() {
+  public void keyShardWithoutKeysOfTheInsertGetsNoSection() throws PhysicalException {
     FragmentMeta first = new FragmentMeta(null, null, 0, 100);
     FragmentMeta gap = new FragmentMeta(null, null, 100, 200);
     FragmentMeta last = new FragmentMeta(null, null, 200, Long.MAX_VALUE);
@@ -141,7 +142,7 @@ public class InsertSectionsTest {
   }
 
   @Test
-  public void fragmentsOutsideTheSpanGetNoSection() {
+  public void fragmentsOutsideTheSpanGetNoSection() throws PhysicalException {
     RawData data = rowData();
     assertNull(InsertSections.of(new FragmentMeta("d", null, 0, Long.MAX_VALUE), data));
     assertNull(InsertSections.of(new FragmentMeta(null, "a", 0, Long.MAX_VALUE), data));

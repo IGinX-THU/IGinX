@@ -22,11 +22,14 @@ package cn.edu.tsinghua.iginx.engine.logical.generator;
 import static java.util.Collections.singletonList;
 import static org.junit.Assert.*;
 
-import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.exception.UnconnectedStorageException;
+import cn.edu.tsinghua.iginx.engine.physical.storage.IStorage;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RawDataType;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Delete;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Insert;
-import cn.edu.tsinghua.iginx.engine.shared.operator.tag.BaseTagFilter;
+import cn.edu.tsinghua.iginx.engine.shared.source.FragmentSource;
 import cn.edu.tsinghua.iginx.engine.shared.source.OperatorSource;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
@@ -36,6 +39,7 @@ import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
+import java.lang.reflect.Proxy;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -48,12 +52,34 @@ public class WritePreflightTest {
       new WritePreflight(
           id ->
               new StorageEngineMeta(
-                  id,
-                  "localhost",
-                  0,
-                  Collections.emptyMap(),
-                  id == 2 ? StorageEngineType.influxdb : StorageEngineType.filesystem,
-                  0));
+                  id, "localhost", 0, Collections.emptyMap(), StorageEngineType.filesystem, 0),
+          id -> id == 3 ? null : storage(id == 2));
+
+  /** The strict storage cannot keep the lowest key or delete a single column. */
+  private static IStorage storage(boolean strict) {
+    return (IStorage)
+        Proxy.newProxyInstance(
+            IStorage.class.getClassLoader(),
+            new Class<?>[] {IStorage.class},
+            (proxy, method, args) -> {
+              switch (method.getName()) {
+                case "checkInsert":
+                  if (strict && (long) args[0] == L) throw new PhysicalException("lowest key");
+                  return null;
+                case "checkDelete":
+                  if (strict && !((Delete) args[0]).getPatterns().contains("*")) {
+                    throw new PhysicalException("single column");
+                  }
+                  return null;
+                default:
+                  throw new AssertionError(method.getName());
+              }
+            });
+  }
+
+  private static Delete delete(FragmentMeta fragment, String... paths) {
+    return Delete.dropColumns(new FragmentSource(fragment), Arrays.asList(paths), null);
+  }
 
   private static FragmentMeta fragment(String start, String end, long left, long right, long id) {
     String name = "unit" + id;
@@ -78,7 +104,8 @@ public class WritePreflightTest {
     return insert;
   }
 
-  private static List<Source> plan(InsertStatement batch, FragmentMeta... fragments) {
+  private static List<Source> plan(InsertStatement batch, FragmentMeta... fragments)
+      throws PhysicalException {
     return InsertSections.plan(batch, singletonList(Arrays.asList(fragments)), CHECK);
   }
 
@@ -110,37 +137,32 @@ public class WritePreflightTest {
     FragmentMeta low = fragment(null, null, L, -1, 2);
     SQLParserException failure =
         assertThrows(SQLParserException.class, () -> plan(batch, high, low));
-    assertTrue(failure.getMessage().contains("InfluxDB"));
+    assertTrue(failure.getMessage().contains("Storage engine 2: lowest key"));
     assertTrue(failure.getMessage().contains("CSV line: 9"));
     StorageUnitMeta master = new StorageUnitMeta("master", 1, "master", true);
     low.setMasterStorageUnit(master);
     assertEquals(2, plan(batch, high, low).size());
     master.addReplica(new StorageUnitMeta("replica", 2, "master", false));
     assertThrows(SQLParserException.class, () -> plan(batch, high, low));
+    // A replica that cannot drop a column must veto the plan before anything is dispatched.
+    assertThrows(SQLParserException.class, () -> CHECK.delete(low, delete(low, "ms.d1.s1")));
+    CHECK.delete(low, delete(low, "ms.d1.s1", "*"));
+    CHECK.delete(high, delete(high, "ms.d1.s1"));
+    CHECK.insert(low, L + 1, -2);
+    CHECK.insert(high, -1, U - 1);
+  }
+
+  @Test
+  public void anUnconnectedReplicaRejectsTheEntirePlan() throws Exception {
+    InsertStatement batch = batch(true);
+    FragmentMeta high = fragment(null, null, -1, U, 1);
+    FragmentMeta low = fragment(null, null, L, -1, 1);
+    assertEquals(2, plan(batch, high, low).size());
+    low.getMasterStorageUnit().addReplica(new StorageUnitMeta("replica", 3, "unit1", false));
+    PhysicalException failure =
+        assertThrows(UnconnectedStorageException.class, () -> plan(batch, high, low));
+    assertEquals("Insert task failed for unconnected storage: 3", failure.getMessage());
     assertThrows(
-        SQLParserException.class,
-        () ->
-            CHECK.delete(
-                low,
-                Arrays.asList(new KeyRange(L, L + 1), new KeyRange(-3, -2)),
-                singletonList("*"),
-                null));
-    CHECK.delete(low, singletonList(new KeyRange(L, -1)), singletonList("us.*"), null);
-    assertThrows(
-        SQLParserException.class,
-        () ->
-            CHECK.delete(
-                low,
-                singletonList(new KeyRange(L, -1)),
-                singletonList("us.*"),
-                new BaseTagFilter("k", "v")));
-    CHECK.delete(low, Collections.emptyList(), Arrays.asList("ms.d1.s1", "*"), null);
-    // A replica that cannot drop a field must veto the plan before us.* is dispatched.
-    assertThrows(
-        SQLParserException.class,
-        () -> CHECK.delete(low, Collections.emptyList(), singletonList("ms.d1.s1"), null));
-    CHECK.delete(high, Collections.emptyList(), singletonList("ms.d1.s1"), null);
-    CHECK.insert(low, L + 1);
-    CHECK.insert(high, U - 1);
+        UnconnectedStorageException.class, () -> CHECK.delete(low, delete(low, "ms.d1.s1")));
   }
 }
