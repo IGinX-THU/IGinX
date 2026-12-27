@@ -776,4 +776,205 @@ public class FileLsmTest {
       assertFalse(rows.hasNext());
     }
   }
+
+  /** Holds one commit at a time, so that other inserts queue behind it in a known order. */
+  private final class BlockedCommit implements Closeable {
+    final Semaphore reached = new Semaphore(0), resume = new Semaphore(0);
+    volatile Thread committer;
+    final AtomicBoolean armed = new AtomicBoolean(true), fail = new AtomicBoolean();
+    final ExecutorService clients = Executors.newCachedThreadPool();
+    final OneTierDB db;
+    final List<Thread> threads = new CopyOnWriteArrayList<>();
+
+    BlockedCommit() throws IOException {
+      db =
+          new OneTierDB(
+              unit,
+              config,
+              stage -> {
+                if (stage != ManifestStore.Stage.WRITE) return;
+                if (armed.compareAndSet(true, false)) {
+                  committer = Thread.currentThread();
+                  reached.release();
+                  try {
+                    if (!resume.tryAcquire(30, TimeUnit.SECONDS))
+                      throw new IOException("Not resumed");
+                  } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new InterruptedIOException("cancelled");
+                  }
+                }
+                if (fail.get()) throw new IOException("injected");
+              });
+    }
+
+    Future<?> first(DataView data) throws Exception {
+      Future<?> result = submit(data);
+      assertTrue(reached.tryAcquire(20, TimeUnit.SECONDS));
+      return result;
+    }
+
+    /** Returns once the insert waits for the running commit, so arrival order is fixed. */
+    Future<?> queued(DataView data) throws Exception {
+      int before = threads.size();
+      Future<?> result = submit(data);
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+      while (threads.size() == before || threads.get(before).getState() != Thread.State.WAITING) {
+        assertTrue("Insert did not queue", System.nanoTime() < deadline);
+        Thread.sleep(1);
+      }
+      return result;
+    }
+
+    private Future<?> submit(DataView data) {
+      return clients.submit(
+          () -> {
+            threads.add(Thread.currentThread());
+            db.insert(data);
+            return null;
+          });
+    }
+
+    @Override
+    public void close() throws IOException {
+      resume.release();
+      clients.shutdownNow();
+      db.close();
+    }
+  }
+
+  private static Throwable failure(Future<?> insert) throws Exception {
+    return assertThrows(ExecutionException.class, () -> insert.get(30, TimeUnit.SECONDS))
+        .getCause();
+  }
+
+  @Test(timeout = 120000)
+  public void concurrentInsertsShareOneCommitInArrivalOrder() throws Exception {
+    try (BlockedCommit blocked = new BlockedCommit()) {
+      List<Future<?>> inserts = new ArrayList<>();
+      inserts.add(blocked.first(series(0, 0)));
+      for (long k = 1; k < 9; k++) inserts.add(blocked.queued(series(k, k)));
+      // The last writer of a key wins, exactly as if the inserts had committed one by one.
+      inserts.add(blocked.queued(series(1, 100)));
+      blocked.resume.release();
+      for (Future<?> insert : inserts) insert.get(30, TimeUnit.SECONDS);
+      // Everything above is acknowledged, so it is committed before the writer closes.
+      Manifest m = new ManifestStore(unit, stage -> {}).open(null);
+      assertEquals(2, m.segments.size());
+      assertEquals(9, m.segments.get(0).rows + m.segments.get(1).rows);
+    }
+    try (OneTierDB db = open();
+        RowStream rows = db.query(ALL, null)) {
+      for (long k = 0; k < 9; k++) {
+        Row row = rows.next();
+        assertEquals(k, row.getKey());
+        assertEquals(k == 1 ? 100L : k, row.getValues()[0]);
+      }
+      assertFalse(rows.hasNext());
+    }
+  }
+
+  @Test(timeout = 120000)
+  public void rejectedInsertDoesNotFailTheCommitItShares() throws Exception {
+    DataView conflict =
+        DataViewGenerator.genRowDataView(
+            Collections.singletonList("series"),
+            null,
+            Collections.singletonList(DataType.BINARY),
+            Collections.singletonList(2L),
+            Collections.singletonList(new Object[] {new byte[] {1}}));
+    try (BlockedCommit blocked = new BlockedCommit()) {
+      Future<?> first = blocked.first(series(0, 0));
+      Future<?> before = blocked.queued(series(1, 1));
+      Future<?> rejected = blocked.queued(conflict);
+      Future<?> after = blocked.queued(series(3, 3));
+      blocked.resume.release();
+      for (Future<?> insert : Arrays.asList(first, before, after)) insert.get(30, TimeUnit.SECONDS);
+      assertTrue(failure(rejected).getMessage().contains("Type conflict"));
+    }
+    try (OneTierDB db = open()) {
+      assertEquals(Arrays.asList(0L, 1L, 3L), keys(db.query(ALL, null)));
+    }
+  }
+
+  @Test(timeout = 120000)
+  public void failedSharedCommitIsReportedToEveryCallerAndKeepsTheRows() throws Exception {
+    try (BlockedCommit blocked = new BlockedCommit()) {
+      blocked.fail.set(true);
+      List<Future<?>> inserts = new ArrayList<>();
+      inserts.add(blocked.first(series(0, 0)));
+      for (long k = 1; k < 4; k++) inserts.add(blocked.queued(series(k, k)));
+      blocked.resume.release();
+      for (Future<?> insert : inserts) assertTrue(failure(insert) instanceof IOException);
+      assertTrue(new ManifestStore(unit, stage -> {}).open(null).segments.isEmpty());
+      blocked.fail.set(false);
+      blocked.db.insert(series(9, 9));
+    }
+    try (OneTierDB db = open()) {
+      List<Long> stored = keys(db.query(ALL, null));
+      // The first commit failed with key 0 in memory. Later callers failed before being applied.
+      assertEquals(Arrays.asList(0L, 9L), stored);
+    }
+  }
+
+  @Test(timeout = 120000)
+  public void cancellingTheCommittingThreadDoesNotFailTheOthers() throws Exception {
+    try (BlockedCommit blocked = new BlockedCommit()) {
+      Future<?> cancelled = blocked.first(series(0, 0));
+      Future<?> second = blocked.queued(series(1, 1));
+      Future<?> third = blocked.queued(series(2, 2));
+      blocked.threads.get(0).interrupt();
+      assertTrue(failure(cancelled) instanceof IOException);
+      second.get(30, TimeUnit.SECONDS);
+      third.get(30, TimeUnit.SECONDS);
+    }
+    try (OneTierDB db = open()) {
+      // As before, rows of a cancelled insert stay in memory and the next writer commits them.
+      assertEquals(Arrays.asList(0L, 1L, 2L), keys(db.query(ALL, null)));
+    }
+  }
+
+  @Test(timeout = 120000)
+  public void cancellingTheThreadThatCommitsForOthersHandsTheirRowsOver() throws Exception {
+    try (BlockedCommit blocked = new BlockedCommit()) {
+      Future<?> first = blocked.first(series(0, 0));
+      List<Future<?>> others = new ArrayList<>();
+      for (long k = 1; k < 6; k++) others.add(blocked.queued(series(k, k)));
+      // Hold the shared commit as well, then cancel whichever caller runs it.
+      blocked.armed.set(true);
+      blocked.resume.release();
+      first.get(30, TimeUnit.SECONDS);
+      assertTrue(blocked.reached.tryAcquire(20, TimeUnit.SECONDS));
+      blocked.committer.interrupt();
+      int cancelled = 0;
+      for (Future<?> insert : others) {
+        try {
+          insert.get(30, TimeUnit.SECONDS);
+        } catch (ExecutionException e) {
+          cancelled++;
+        }
+      }
+      assertEquals(1, cancelled);
+    }
+    try (OneTierDB db = open()) {
+      assertEquals(Arrays.asList(0L, 1L, 2L, 3L, 4L, 5L), keys(db.query(ALL, null)));
+    }
+  }
+
+  @Test(timeout = 120000)
+  public void queuedInsertCanBeWithdrawnBeforeItsCommitStarts() throws Exception {
+    try (BlockedCommit blocked = new BlockedCommit()) {
+      Future<?> first = blocked.first(series(0, 0));
+      Future<?> withdrawn = blocked.queued(series(1, 1));
+      Future<?> kept = blocked.queued(series(2, 2));
+      blocked.threads.get(1).interrupt();
+      assertTrue(failure(withdrawn) instanceof InterruptedIOException);
+      blocked.resume.release();
+      first.get(30, TimeUnit.SECONDS);
+      kept.get(30, TimeUnit.SECONDS);
+    }
+    try (OneTierDB db = open()) {
+      assertEquals(Arrays.asList(0L, 2L), keys(db.query(ALL, null)));
+    }
+  }
 }
