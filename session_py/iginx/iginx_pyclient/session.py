@@ -358,7 +358,7 @@ class Session(object):
         :param df: dataframe that contains data
         :param prefix: (optional) path names in IGinX
                must contain '.'. If columns in dataframe does not meet the requirement, a prefix can be used
-        :param key_index: zero-based position, None to generate keys, or 'auto' for a unique 'key' label
+        :param key_index: zero-based position, None to generate keys, or 'auto' for the first 'key' label
         :param timePrecision: server unit by default, or TimePrecision.NS to preserve raw integer keys
         """
         dataset = column_dataset_from_df(df, prefix, key_index)
@@ -646,6 +646,11 @@ class Session(object):
         prefix = "~iginx~"
         return prefix + value if not value or value.lower() == "null" or value.startswith(prefix) else value
 
+    @staticmethod
+    def _csv_header(name, role):
+        # An import takes the first plain key header for the row key, as in CSVTextCodec.
+        return f"`{name}`" if role != ColumnRole.ROW_KEY and name.lower() == "key" else name
+
     def export_csv(self, resp, *, lossless=True):
         """Write a query dataset for re-import, or use the legacy time/None display format."""
         export_csv = resp.get_export_csv()
@@ -668,7 +673,8 @@ class Session(object):
                                 quoting=quoting if quote else csv.QUOTE_NONE, lineterminator=export_csv.recordSeparator)
 
             if export_csv.isExportHeader:
-                writer.writerow(resp.columns())
+                writer.writerow(self._csv_header(name, role)
+                                for name, role in zip(resp.columns(), resp.column_roles()))
 
             roles = resp.column_roles()
             index = 0

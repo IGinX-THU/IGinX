@@ -34,7 +34,7 @@ class CsvNullEncodingTest(unittest.TestCase):
             path = Path(directory) / "out.csv"
             data = Mock()
             data.get_export_csv.return_value = ExportCSV(str(path), True, ",", False, 0, ord("\\"), "\n")
-            data.columns.return_value = ["a.key", "key", "src.key", "key", "`key`", "v"]
+            data.columns.return_value = ["a.key", "key", "src.key", "key", "key", "v"]
             data.column_roles.return_value = [
                 ColumnRole.VALUE, ColumnRole.ROW_KEY, ColumnRole.SOURCE_KEY,
                 ColumnRole.ROW_KEY, ColumnRole.VALUE, ColumnRole.VALUE,

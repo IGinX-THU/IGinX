@@ -569,7 +569,12 @@ public class IginxClient {
     try (CSVPrinter printer =
         getCSVBuilder(exportCSV).build().print(Files.newBufferedWriter(file.toPath()))) {
       if (exportCSV.isExportHeader) {
-        printer.printRecord(res.getColumnList());
+        for (int i = 0; i < res.getColumnList().size(); i++) {
+          printer.print(
+              CSVTextCodec.encodeHeader(
+                  res.getColumnList().get(i), res.getColumnRoles().get(i) == ColumnRole.ROW_KEY));
+        }
+        printer.println();
       }
 
       while (res.hasMore()) {

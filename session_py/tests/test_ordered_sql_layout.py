@@ -183,15 +183,18 @@ class OrderedSqlLayoutTest(unittest.TestCase):
             client = Mock()
             client._fetch.return_value = False, None
             data = StatementExecuteDataSet(
-                client, 1, ["`key`"], [rpc.DataType.BINARY], 1, [b"\x00\x00\x00\x04NULL"], [b"\x01"],
+                client, 1, ["Key"], [rpc.DataType.BINARY], 1, [b"\x00\x00\x00\x04NULL"], [b"\x01"],
                 exportCSV=rpc.ExportCSV(str(path), True, ",", True, ord('"'), ord("\\"), "\n"),
                 column_roles=[rpc.ColumnRole.VALUE], has_row_key=False)
             Session("localhost", 0).export_csv(data)
             with path.open(newline="") as file:
-                self.assertEqual(list(csv.reader(file)), [["`key`"], ["NULL"]])
+                self.assertEqual(list(csv.reader(file)), [["`Key`"], ["NULL"]])
 
         frame = pd.DataFrame([[3, 1, 8]], columns=["key", "key", "`KEY`"])
-        with self.assertRaises(ValueError):
-            column_dataset_from_df(frame, "t")
+        paths, keys, values, _ = column_dataset_from_df(frame, "t").get_insert_args()
+        self.assertEqual((paths, keys, values), (["t.key", "t.KEY"], [3], [[1], [8]]))
         paths, keys, values, _ = column_dataset_from_df(frame, "t", key_index=1).get_insert_args()
         self.assertEqual((paths, keys, values), (["t.key", "t.KEY"], [1], [[3], [8]]))
+        for duplicate in (["key", "key", "key"], ["key", "KEY", "`KEY`"], ["key", "v", "v"]):
+            with self.assertRaisesRegex(ValueError, "Duplicate column"):
+                column_dataset_from_df(pd.DataFrame([[3, 1, 8]], columns=duplicate), "t")

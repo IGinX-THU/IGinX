@@ -62,13 +62,11 @@ def _sql_frame(rows, columns, types):
 def column_dataset_from_df(df: pd.DataFrame, prefix: str = "", key_index="auto"):
     """A zero-based key_index selects one column, even with duplicate labels.
 
-    None generates keys; 'auto' preserves the legacy unique 'key' convention.
+    None generates keys; 'auto' takes the first column labelled 'key', in any case. A later one is
+    an ordinary column, as is `key` in backquotes. These are the rules of LOAD DATA for a CSV header.
     """
     if key_index == "auto":
-        candidates = [i for i, name in enumerate(df.columns) if str(name).lower() == "key"]
-        if len(candidates) > 1:
-            raise ValueError("Ambiguous key columns: specify key_index")
-        key_index = candidates[0] if candidates else None
+        key_index = next((i for i, name in enumerate(df.columns) if str(name).lower() == "key"), None)
     if key_index is None:
         key_list = list(range(len(df)))
     else:
@@ -88,7 +86,10 @@ def column_dataset_from_df(df: pd.DataFrame, prefix: str = "", key_index="auto")
             node = node[1:-1]
         if not prefix and not dot:
             raise RuntimeError("The paths in data must contain '.' or prefix must be set")
-        column_list.append((prefix + "." if prefix else "") + path + dot + node)
+        column = (prefix + "." if prefix else "") + path + dot + node
+        if column in column_list:
+            raise ValueError(f"Duplicate column: {column}")
+        column_list.append(column)
         column = df.iloc[:, i]
         mapped_types.append(map_dtype(column.dtype))
         values_list.append(column.astype(object).where(column.notna(), None).tolist())

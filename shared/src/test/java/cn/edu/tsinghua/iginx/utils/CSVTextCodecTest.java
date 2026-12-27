@@ -48,6 +48,20 @@ public class CSVTextCodecTest {
   }
 
   @Test
+  public void onlyOrdinaryColumnsNamedLikeTheRowKeyAreQuoted() {
+    for (String name : new String[] {"key", "KEY", "kEy"}) {
+      assertTrue(CSVTextCodec.isKeyHeader(name));
+      assertEquals(name, CSVTextCodec.encodeHeader(name, true));
+      assertEquals("`" + name + "`", CSVTextCodec.encodeHeader(name, false));
+      assertFalse(CSVTextCodec.isKeyHeader(CSVTextCodec.encodeHeader(name, false)));
+    }
+    for (String name : new String[] {"a.key", "keys", "v", ""}) {
+      assertFalse(CSVTextCodec.isKeyHeader(name));
+      assertEquals(name, CSVTextCodec.encodeHeader(name, false));
+    }
+  }
+
+  @Test
   public void encodedTextIsRestoredAndOtherCellsAreKept() {
     for (String text : new String[] {"", "NULL", "null", "NuLl", "~iginx~", "~iginx~NULL"}) {
       String cell = CSVTextCodec.encode(text, false);

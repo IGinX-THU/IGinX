@@ -19,11 +19,14 @@
  */
 package cn.edu.tsinghua.iginx.utils;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_NAME;
+
 import java.nio.charset.StandardCharsets;
 
 /**
- * Keeps texts that look like a missing value apart from it in the CSV files IGinX exports and
- * imports. session.py implements the same encoding for the Python client.
+ * Keeps texts that look like a missing value, and ordinary columns that are named like the row key,
+ * apart from those in the CSV files IGinX exports and imports. session.py implements the same
+ * encoding for the Python client.
  */
 public final class CSVTextCodec {
 
@@ -57,6 +60,16 @@ public final class CSVTextCodec {
   /** Restore the text of an encoded cell. */
   public static String decode(String cell) {
     return isEncoded(cell) ? cell.substring(TEXT_PREFIX.length()) : cell;
+  }
+
+  /** An import takes the first column with such a header for the row key, in any case. */
+  public static boolean isKeyHeader(String header) {
+    return KEY_NAME.equalsIgnoreCase(header);
+  }
+
+  /** Quote the name of an ordinary column that an import would take for the row key. */
+  public static String encodeHeader(String name, boolean rowKey) {
+    return !rowKey && isKeyHeader(name) ? "`" + name + "`" : name;
   }
 
   private static boolean needsPrefix(String text) {

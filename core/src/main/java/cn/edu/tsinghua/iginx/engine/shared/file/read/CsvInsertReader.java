@@ -19,7 +19,6 @@
  */
 package cn.edu.tsinghua.iginx.engine.shared.file.read;
 
-import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_NAME;
 import static cn.edu.tsinghua.iginx.sql.utils.StringEscapeUtil.unescapeStringLiteral;
 import static cn.edu.tsinghua.iginx.utils.StringUtils.replaceSpecialCharsWithUnderscore;
 import static cn.edu.tsinghua.iginx.utils.StringUtils.tryParse2Key;
@@ -27,6 +26,7 @@ import static cn.edu.tsinghua.iginx.utils.StringUtils.tryParse2Key;
 import cn.edu.tsinghua.iginx.engine.shared.exception.StatementExecutionException;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.utils.CSVTextCodec;
 import cn.edu.tsinghua.iginx.utils.CSVValueReader;
 import java.time.DateTimeException;
 import java.util.*;
@@ -79,8 +79,12 @@ public final class CsvInsertReader {
       fieldIndex[file] = field++;
       if (header != null) {
         String path = normalizePath(headerName(header.get(file)));
-        if (path.isEmpty() || !paths.add(path)) {
-          throw new StatementExecutionException("Empty or duplicate CSV target: " + path);
+        if (path.isEmpty()) {
+          throw new StatementExecutionException(
+              "Empty name in the CSV header, column " + (file + 1) + ".");
+        }
+        if (!paths.add(path)) {
+          throw new StatementExecutionException("Duplicate column in the CSV header: " + path);
         }
         target.setPath(path, target.getGlobalTags());
       }
@@ -94,21 +98,18 @@ public final class CsvInsertReader {
     valueReader = new CSVValueReader(format, fieldIndex, field);
   }
 
+  /** The first match is the row key, any later one is an ordinary column with the same name. */
   private static int findKey(CSVRecord header, String keyName) throws StatementExecutionException {
-    int key = -1;
     for (int i = 0; i < header.size(); i++) {
       String raw = headerName(header.get(i));
-      if (keyName == null ? KEY_NAME.equalsIgnoreCase(raw) : keyName.equals(raw)) {
-        if (key >= 0) {
-          throw new StatementExecutionException("Ambiguous CSV key column: " + raw);
-        }
-        key = i;
+      if (keyName == null ? CSVTextCodec.isKeyHeader(raw) : keyName.equals(raw)) {
+        return i;
       }
     }
-    if (keyName != null && key < 0) {
+    if (keyName != null) {
       throw new StatementExecutionException("The specified key column is not in file: " + keyName);
     }
-    return key;
+    return -1;
   }
 
   private static String normalizePath(String raw) {

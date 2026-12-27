@@ -231,9 +231,11 @@ public class InsertKeyMappingTest {
     assertFalse(target.getBitmaps().get(1).get(1));
 
     CSVRecord header = csv("keY,KeY,KEY").get(0);
-    assertThrows(
-        StatementExecutionException.class,
-        () -> new CsvInsertReader(target(), header, null, CSVFormat.DEFAULT));
+    InsertStatement first = target();
+    new CsvInsertReader(first, header, null, CSVFormat.DEFAULT).loadBatch(csv("3,1,8"), 0, 0);
+    assertEquals(Collections.singletonList(3L), first.getKeys());
+    assertEquals(Arrays.asList("dst.KEY", "dst.KeY"), first.getPaths());
+    assertArrayEquals(new Object[] {8, 1}, (Object[]) first.getValues()[0]);
     InsertStatement named = target();
     new CsvInsertReader(named, header, "keY", CSVFormat.DEFAULT).loadBatch(csv("3,1,8"), 0, 0);
     assertEquals(Collections.singletonList(3L), named.getKeys());
@@ -242,7 +244,8 @@ public class InsertKeyMappingTest {
     assertThrows(
         StatementExecutionException.class,
         () -> new CsvInsertReader(target(), header, "key", CSVFormat.DEFAULT));
-    for (String invalid : Arrays.asList("KEY", "x,`x`", "x-y,x y", "key,KEY,v")) {
+    for (String invalid :
+        Arrays.asList("KEY", "x,`x`", "x-y,x y", "key,key,key", "key,KEY,`KEY`")) {
       assertThrows(
           StatementExecutionException.class,
           () -> new CsvInsertReader(target(), csv(invalid).get(0), null, CSVFormat.DEFAULT));
