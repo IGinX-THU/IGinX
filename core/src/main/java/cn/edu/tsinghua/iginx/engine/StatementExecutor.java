@@ -50,6 +50,7 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.exception.StatementExecutionException;
 import cn.edu.tsinghua.iginx.engine.shared.file.FileType;
+import cn.edu.tsinghua.iginx.engine.shared.file.read.CsvInsertReader;
 import cn.edu.tsinghua.iginx.engine.shared.file.read.ImportCsv;
 import cn.edu.tsinghua.iginx.engine.shared.file.read.ImportFile;
 import cn.edu.tsinghua.iginx.engine.shared.file.write.ExportByteStream;
@@ -684,7 +685,7 @@ public class StatementExecutor {
     long count = 0;
     long committed = 0;
     LOGGER.info("Begin to load data from csv file: {}", tmpCSV.getCanonicalPath());
-    CSVFormat format = CsvInsertReader.inputFormat(importCsv);
+    CSVFormat format = importCsv.getInputFormat();
     try (CSVParser parser =
         format.parse(
             new InputStreamReader(

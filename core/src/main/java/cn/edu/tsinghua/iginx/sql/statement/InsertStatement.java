@@ -39,7 +39,9 @@ public class InsertStatement extends DataStatement {
   private Map<String, String> globalTags;
   private List<Map<String, String>> tagsList;
   private List<Long> keys;
-  private transient List<Long> csvRecordNumbers;
+  // Where each row comes from, only used in error messages.
+  private transient String positionName;
+  private transient List<Long> rowPositions;
   private Object[] values; // One vector per row or column, as specified by rawDataType.
   private List<DataType> types;
   private List<Bitmap> bitmaps;
@@ -124,14 +126,16 @@ public class InsertStatement extends DataStatement {
     this.keys = keys;
   }
 
-  public void setCsvRecordNumbers(List<Long> csvRecordNumbers) {
-    this.csvRecordNumbers = csvRecordNumbers;
+  /** Sets the position of each row in its source, such as the line in a file. */
+  public void setRowPositions(String positionName, List<Long> rowPositions) {
+    this.positionName = positionName;
+    this.rowPositions = rowPositions;
   }
 
   public String describeKey(int row) {
     return "key "
         + keys.get(row)
-        + (csvRecordNumbers == null ? "" : " at CSV line: " + csvRecordNumbers.get(row));
+        + (rowPositions == null ? "" : " at " + positionName + ": " + rowPositions.get(row));
   }
 
   public Object[] getValues() {
@@ -277,8 +281,8 @@ public class InsertStatement extends DataStatement {
       throws StatementExecutionException {
     Integer[] rows = orderOf(keys);
     keys = reorder(keys, rows);
-    if (csvRecordNumbers != null) {
-      csvRecordNumbers = reorder(csvRecordNumbers, rows);
+    if (rowPositions != null) {
+      rowPositions = reorder(rowPositions, rows);
     }
     if (rejectDuplicateKeys) {
       for (int i = 1; i < keys.size(); i++) {

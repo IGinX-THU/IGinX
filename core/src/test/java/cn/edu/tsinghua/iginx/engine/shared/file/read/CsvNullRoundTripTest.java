@@ -17,12 +17,11 @@
  * along with this program; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
-package cn.edu.tsinghua.iginx.engine;
+package cn.edu.tsinghua.iginx.engine.shared.file.read;
 
 import static org.junit.Assert.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RawDataType;
-import cn.edu.tsinghua.iginx.engine.shared.file.read.ImportCsv;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.nio.charset.StandardCharsets;
@@ -35,7 +34,7 @@ import org.apache.commons.csv.CSVRecord;
 import org.junit.Test;
 
 public class CsvNullRoundTripTest {
-  private final CSVFormat format = CsvInsertReader.inputFormat(new ImportCsv("in.csv"));
+  private final CSVFormat format = new ImportCsv("in.csv").getInputFormat();
 
   @Test
   public void missingCellsAndEncodedTextAreDistinct() throws Exception {

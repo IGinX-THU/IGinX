@@ -17,7 +17,7 @@
  * along with this program; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
-package cn.edu.tsinghua.iginx.engine;
+package cn.edu.tsinghua.iginx.engine.shared.file.read;
 
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_NAME;
 import static cn.edu.tsinghua.iginx.sql.utils.StringEscapeUtil.unescapeStringLiteral;
@@ -25,45 +25,33 @@ import static cn.edu.tsinghua.iginx.utils.StringUtils.replaceSpecialCharsWithUnd
 import static cn.edu.tsinghua.iginx.utils.StringUtils.tryParse2Key;
 
 import cn.edu.tsinghua.iginx.engine.shared.exception.StatementExecutionException;
-import cn.edu.tsinghua.iginx.engine.shared.file.read.ImportCsv;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
 import cn.edu.tsinghua.iginx.thrift.DataType;
-import cn.edu.tsinghua.iginx.utils.DataTypeInferenceUtils;
-import java.nio.charset.StandardCharsets;
+import cn.edu.tsinghua.iginx.utils.CSVValueReader;
 import java.time.DateTimeException;
 import java.util.*;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVRecord;
-import org.apache.commons.csv.QuoteMode;
 
-/** File positions and inferred types stay in file order across independently sorted batches. */
-final class CsvInsertReader {
-  private static final String TEXT_PREFIX = "~iginx~";
+/**
+ * Fills an insert statement with the records of a CSV file, batch by batch. File positions and
+ * inferred types stay in file order across independently sorted batches.
+ */
+public final class CsvInsertReader {
   private final InsertStatement target;
   private final int keyIndex;
   private final int[] fieldIndex;
   private final Integer[] columns;
   private final List<String> sortedPaths;
   private final List<Map<String, String>> sortedTags;
-  private final List<DataType> types;
-  private final boolean distinguishesQuotedNull;
+  private final CSVValueReader valueReader;
 
-  static CSVFormat inputFormat(ImportCsv csv) {
-    char quote = csv.getCsvFile().getQuote();
-    // In strict mode Commons CSV maps bare NULL to Java null but keeps "NULL" as a string.
-    return csv.getCSVBuilder()
-        .setQuote(quote == '\0' ? '"' : quote)
-        .setNullString("NULL")
-        .setQuoteMode(QuoteMode.ALL_NON_NULL)
-        .build();
-  }
-
-  static String headerName(String name) {
+  public static String headerName(String name) {
     // Null markers are only meaningful in data, never in the file's column names.
     return name == null ? "NULL" : name;
   }
 
-  static String batchFailure(List<CSVRecord> records, long committed, String reason) {
+  public static String batchFailure(List<CSVRecord> records, long committed, String reason) {
     return "CSV batch lines "
         + records.get(0).getRecordNumber()
         + "-"
@@ -74,16 +62,9 @@ final class CsvInsertReader {
         + committed;
   }
 
-  CsvInsertReader(InsertStatement target, CSVRecord header, String keyName)
-      throws StatementExecutionException {
-    this(target, header, keyName, CSVFormat.DEFAULT);
-  }
-
-  CsvInsertReader(InsertStatement target, CSVRecord header, String keyName, CSVFormat format)
+  public CsvInsertReader(InsertStatement target, CSVRecord header, String keyName, CSVFormat format)
       throws StatementExecutionException {
     this.target = target;
-    distinguishesQuotedNull =
-        "NULL".equals(format.getNullString()) && format.getQuoteMode() == QuoteMode.ALL_NON_NULL;
     // An explicit SQL column list always consumes the first file column as KEY.
     keyIndex = header == null ? 0 : findKey(header, keyName);
     int width = header == null ? target.getPaths().size() + 1 : header.size();
@@ -110,7 +91,7 @@ final class CsvInsertReader {
     columns = target.sortColumns();
     sortedPaths = target.getPaths();
     sortedTags = target.getTagsList();
-    types = new ArrayList<>(Collections.nCopies(field, null));
+    valueReader = new CSVValueReader(format, fieldIndex, field);
   }
 
   private static int findKey(CSVRecord header, String keyName) throws StatementExecutionException {
@@ -139,18 +120,10 @@ final class CsvInsertReader {
     return replaceSpecialCharsWithUnderscore(raw);
   }
 
-  // Only consume encodings emitted by the clients. Existing "~iginx~other" stays unchanged.
-  private static boolean escapedText(String value) {
-    if (!value.startsWith(TEXT_PREFIX)) {
-      return false;
-    }
-    String text = value.substring(TEXT_PREFIX.length());
-    return text.isEmpty() || text.equalsIgnoreCase("null") || text.startsWith(TEXT_PREFIX);
-  }
-
   /** Returns false if no typed column is available to route yet. */
-  boolean loadBatch(List<CSVRecord> records, long count, long keyBase)
+  public boolean loadBatch(List<CSVRecord> records, long count, long keyBase)
       throws StatementExecutionException {
+    List<DataType> types = valueReader.getTypes();
     List<Long> keys = new ArrayList<>(records.size());
     List<Long> recordNumbers = new ArrayList<>(records.size());
     Object[][] values = new Object[records.size()][types.size()];
@@ -174,38 +147,14 @@ final class CsvInsertReader {
           throw new StatementExecutionException(
               "Invalid CSV key at line: " + record.getRecordNumber() + ". " + e.getMessage(), e);
         }
-        for (int file = 0; file < fieldIndex.length; file++) {
-          int field = fieldIndex[file];
-          String value = record.get(file);
-          if (field < 0 || value == null) {
-            continue;
-          }
-          DataType type = types.get(field);
-          if (value.isEmpty() && type != DataType.BINARY) {
-            continue;
-          }
-          boolean literal = distinguishesQuotedNull && value.equals("NULL");
-          if (escapedText(value)) {
-            value = value.substring(TEXT_PREFIX.length());
-            literal = true;
-          } else if (!literal && value.equalsIgnoreCase("null")) {
-            continue;
-          }
-          if (type == null) {
-            type = literal ? DataType.BINARY : DataTypeInferenceUtils.getInferredDataType(value);
-            types.set(field, type);
-            if (type == DataType.BINARY) {
-              restoreLeadingEmptyText(records, values, file, i);
-            }
-          } else if (literal && type != DataType.BINARY) {
-            throw new StatementExecutionException(
-                "CSV text in a non-text column at line: " + record.getRecordNumber());
-          }
-          values[i][field] = parseValue(value, type);
-        }
       } catch (IllegalArgumentException | DateTimeException | ArithmeticException e) {
         throw new StatementExecutionException(
             "Invalid CSV data at line: " + record.getRecordNumber(), e);
+      }
+      try {
+        valueReader.readRow(records, i, values);
+      } catch (IllegalArgumentException e) {
+        throw new StatementExecutionException(e.getMessage(), e);
       }
     }
     // Do not create a BINARY column just because its first non-null value is in a later batch.
@@ -223,40 +172,10 @@ final class CsvInsertReader {
     target.setPaths(paths);
     target.setTagsList(tags);
     target.setKeys(keys);
-    target.setCsvRecordNumbers(recordNumbers);
+    target.setRowPositions("CSV line", recordNumbers);
     target.setValues(values);
     target.setTypes(types);
     target.sortRows(active.toArray(new Integer[0]), false);
     return !active.isEmpty() && !keys.isEmpty();
-  }
-
-  // A blank cannot determine the type. Once the column is known to be text, restore only
-  // raw empty fields (not null markers) in the original, unsorted batch.
-  private void restoreLeadingEmptyText(
-      List<CSVRecord> records, Object[][] values, int file, int firstTextRow) {
-    for (int row = 0; row < firstTextRow; row++) {
-      if ("".equals(records.get(row).get(file))) {
-        values[row][fieldIndex[file]] = new byte[0];
-      }
-    }
-  }
-
-  private static Object parseValue(String value, DataType type) {
-    switch (type) {
-      case BOOLEAN:
-        return Boolean.parseBoolean(value);
-      case INTEGER:
-        return Integer.parseInt(value);
-      case LONG:
-        return Long.parseLong(value);
-      case FLOAT:
-        return Float.parseFloat(value);
-      case DOUBLE:
-        return Double.parseDouble(value);
-      case BINARY:
-        return value.getBytes(StandardCharsets.UTF_8);
-      default:
-        throw new IllegalArgumentException("Unsupported CSV type: " + type);
-    }
   }
 }

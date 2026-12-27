@@ -96,7 +96,7 @@ public class WritePreflightTest {
     insert.setKeys(Arrays.asList(L, -1L));
     insert.setValues(new Object[][] {{1L, null}, {null, 2L}});
     if (rows) {
-      insert.setCsvRecordNumbers(Arrays.asList(9L, 8L));
+      insert.setRowPositions("CSV line", Arrays.asList(9L, 8L));
       insert.sortRows(insert.sortColumns(), false);
     } else {
       insert.sortData();

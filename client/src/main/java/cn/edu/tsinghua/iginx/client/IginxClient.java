@@ -36,12 +36,12 @@ import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.ExportCSV;
 import cn.edu.tsinghua.iginx.thrift.FileChunk;
 import cn.edu.tsinghua.iginx.thrift.LoadUDFResp;
+import cn.edu.tsinghua.iginx.utils.CSVTextCodec;
 import cn.edu.tsinghua.iginx.utils.FormatUtils;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.io.*;
 import java.net.URL;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.security.InvalidParameterException;
@@ -547,27 +547,6 @@ public class IginxClient {
     return cache;
   }
 
-  // Escape before CSV quoting. Keep this convention in sync with CsvInsertReader and session_py.
-  static String csvValue(Object value, boolean quoted) {
-    if (value == null) {
-      return "null";
-    }
-    if (!(value instanceof byte[]) && !(value instanceof String)) {
-      return value.toString(); // In particular, use the raw LONG regardless of CLI time settings.
-    }
-    String text =
-        value instanceof byte[]
-            ? new String((byte[]) value, StandardCharsets.UTF_8)
-            : (String) value;
-    if (quoted && text.equals("NULL")) {
-      return text; // The enclosing quotes distinguish this literal from unquoted NULL.
-    }
-    String prefix = "~iginx~";
-    return text.isEmpty() || text.equalsIgnoreCase("null") || text.startsWith(prefix)
-        ? prefix + text
-        : text;
-  }
-
   private static void processExportCsv(QueryDataSet res) throws SessionException, IOException {
     ExportCSV exportCSV = res.getExportCSV();
 
@@ -595,7 +574,8 @@ public class IginxClient {
 
       while (res.hasMore()) {
         for (Object value : res.nextRow()) {
-          printer.print(csvValue(value, exportCSV.quote != 0));
+          // Keys are exported as raw longs regardless of the time settings of the CLI.
+          printer.print(CSVTextCodec.encode(value, exportCSV.quote != 0));
         }
         printer.println();
       }

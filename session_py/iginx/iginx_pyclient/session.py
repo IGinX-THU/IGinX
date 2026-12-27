@@ -639,7 +639,7 @@ class Session(object):
         if value is None:
             return "null"
         value = Session._format_value(value, role, format_time=False)
-        # Escape before CSV quoting, as in IginxClient.csvValue and CsvInsertReader.
+        # Escape before CSV quoting, as in CSVTextCodec.
         if quoted and value == "NULL":
             return value
         prefix = "~iginx~"

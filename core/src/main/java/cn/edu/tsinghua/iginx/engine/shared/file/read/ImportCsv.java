@@ -21,6 +21,7 @@ package cn.edu.tsinghua.iginx.engine.shared.file.read;
 
 import cn.edu.tsinghua.iginx.engine.shared.file.CSVFile;
 import cn.edu.tsinghua.iginx.engine.shared.file.FileType;
+import cn.edu.tsinghua.iginx.utils.CSVUtils;
 import org.apache.commons.csv.CSVFormat;
 
 public class ImportCsv implements ImportFile {
@@ -52,6 +53,10 @@ public class ImportCsv implements ImportFile {
 
   public CSVFormat.Builder getCSVBuilder() {
     return csvFile.getCSVBuilder();
+  }
+
+  public CSVFormat getInputFormat() {
+    return CSVUtils.getInputFormat(getCSVBuilder(), csvFile.getQuote());
   }
 
   @Override

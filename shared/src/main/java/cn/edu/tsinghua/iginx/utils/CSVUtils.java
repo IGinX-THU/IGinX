@@ -54,4 +54,14 @@ public class CSVUtils {
     builder.setRecordSeparator(recordSeparator);
     return builder;
   }
+
+  /** The format for reading a file, in which an unquoted NULL is a missing value. */
+  public static CSVFormat getInputFormat(CSVFormat.Builder builder, char quote) {
+    // In strict mode Commons CSV maps bare NULL to Java null but keeps "NULL" as a string.
+    return builder
+        .setQuote(quote == '\0' ? '"' : quote)
+        .setNullString("NULL")
+        .setQuoteMode(QuoteMode.ALL_NON_NULL)
+        .build();
+  }
 }
