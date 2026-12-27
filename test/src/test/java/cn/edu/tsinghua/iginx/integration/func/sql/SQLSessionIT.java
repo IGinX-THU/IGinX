@@ -3398,7 +3398,7 @@ public class SQLSessionIT {
             + "Total line number = 8\n";
     executor.executeAndCompare(statement, expected);
 
-    statement = "select * from test.a, test.b;";
+    statement = "select * from test.a cross join test.b;";
     expected =
         "ResultSets:\n"
             + "+--------+--------+--------+--------+\n"
@@ -3570,6 +3570,112 @@ public class SQLSessionIT {
             + "|  6|   null|   null|      7|    ddd|\n"
             + "+---+-------+-------+-------+-------+\n"
             + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+  }
+
+  /** FROM中的逗号按主键对齐各来源；查询自己关联了来源，或来源没有主键时，仍是笛卡尔积 */
+  @Test
+  public void testCommaAlignsSourcesByKey() {
+    String insert = "insert into test(key, n.v, n.w) values (1, 1, 9), (2, 2, 3), (3, 3, 5);";
+    executor.execute(insert);
+    insert = "insert into test(key, m.v, m.w) values (1, 1, 7), (2, 2, 8), (5, 3, 9);";
+    executor.execute(insert);
+
+    String statement = "select * from test.n, test.m;";
+    String expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+--------+--------+\n"
+            + "|key|test.n.v|test.n.w|test.m.v|test.m.w|\n"
+            + "+---+--------+--------+--------+--------+\n"
+            + "|  1|       1|       9|       1|       7|\n"
+            + "|  2|       2|       3|       2|       8|\n"
+            + "|  3|       3|       5|    null|    null|\n"
+            + "|  5|    null|    null|       3|       9|\n"
+            + "+---+--------+--------+--------+--------+\n"
+            + "Total line number = 4\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select test.m.v, test.n.w from test.n, test.m;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.m.v|test.n.w|\n"
+            + "+---+--------+--------+\n"
+            + "|  1|       1|       9|\n"
+            + "|  2|       2|       3|\n"
+            + "|  3|    null|       5|\n"
+            + "|  5|       3|    null|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 4\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select * from test.n, test.m where test.n.v > 1;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+--------+--------+\n"
+            + "|key|test.n.v|test.n.w|test.m.v|test.m.w|\n"
+            + "+---+--------+--------+--------+--------+\n"
+            + "|  2|       2|       3|       2|       8|\n"
+            + "|  3|       3|       5|    null|    null|\n"
+            + "+---+--------+--------+--------+--------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select * from test.n, (select v from test.m where test.m.w > 7);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+--------+\n"
+            + "|key|test.n.v|test.n.w|test.m.v|\n"
+            + "+---+--------+--------+--------+\n"
+            + "|  1|       1|       9|    null|\n"
+            + "|  2|       2|       3|       2|\n"
+            + "|  3|       3|       5|    null|\n"
+            + "|  5|    null|    null|       3|\n"
+            + "+---+--------+--------+--------+\n"
+            + "Total line number = 4\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select * from test.n, test.m where test.n.v = test.m.v;";
+    expected =
+        "ResultSets:\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.m.v|test.m.w|test.n.v|test.n.w|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       1|       7|       1|       9|\n"
+            + "|       2|       8|       2|       3|\n"
+            + "|       3|       9|       3|       5|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select test.n.v, x from test.n, (select max(w) as x from test.m);";
+    expected =
+        "ResultSets:\n"
+            + "+--------+-+\n"
+            + "|test.n.v|x|\n"
+            + "+--------+-+\n"
+            + "|       1|9|\n"
+            + "|       2|9|\n"
+            + "|       3|9|\n"
+            + "+--------+-+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "select * from (select v from test.n) as a cross join (select v from test.m where test.m.v < 3) as b;";
+    expected =
+        "ResultSets:\n"
+            + "+----------+----------+\n"
+            + "|a.test.n.v|b.test.m.v|\n"
+            + "+----------+----------+\n"
+            + "|         1|         1|\n"
+            + "|         1|         2|\n"
+            + "|         2|         1|\n"
+            + "|         2|         2|\n"
+            + "|         3|         1|\n"
+            + "|         3|         2|\n"
+            + "+----------+----------+\n"
+            + "Total line number = 6\n";
     executor.executeAndCompare(statement, expected);
   }
 
@@ -4070,7 +4176,7 @@ public class SQLSessionIT {
     executor.executeAndCompare(statement, expected);
 
     statement =
-        "SELECT * FROM (SELECT s1 AS s FROM us.d1 WHERE key < 2), (SELECT s2 AS s FROM us.d1 WHERE key < 2);";
+        "SELECT * FROM (SELECT s1 AS s FROM us.d1 WHERE key < 2) CROSS JOIN (SELECT s2 AS s FROM us.d1 WHERE key < 2);";
     expected =
         "ResultSets:\n"
             + "+-+-+\n"
@@ -4085,7 +4191,7 @@ public class SQLSessionIT {
     executor.executeAndCompare(statement, expected);
 
     statement =
-        "SELECT s FROM (SELECT s1 AS s FROM us.d1 WHERE key < 2), (SELECT s2 AS s FROM us.d1 WHERE key < 2);";
+        "SELECT s FROM (SELECT s1 AS s FROM us.d1 WHERE key < 2) CROSS JOIN (SELECT s2 AS s FROM us.d1 WHERE key < 2);";
     executor.executeAndCompareErrMsg(statement, "Column 's' is ambiguous.");
 
     // duplicate columns
@@ -4551,7 +4657,7 @@ public class SQLSessionIT {
         "INSERT INTO test(key, c.a, c.b) VALUES (2, \"eee\", 1), (3, \"aaa\", 2), (4, \"bbb\", 3);";
     executor.execute(insert);
 
-    String statement = "SELECT * FROM test.a, (SELECT * FROM test.b);";
+    String statement = "SELECT * FROM test.a CROSS JOIN (SELECT * FROM test.b);";
     String expected =
         "ResultSets:\n"
             + "+--------+--------+--------+--------+\n"
@@ -4571,7 +4677,7 @@ public class SQLSessionIT {
     executor.executeAndCompare(statement, expected);
 
     // self join
-    statement = "SELECT * FROM test.a AS sub1, test.a AS sub2;";
+    statement = "SELECT * FROM test.a AS sub1 CROSS JOIN test.a AS sub2;";
     expected =
         "ResultSets:\n"
             + "+------+------+------+------+\n"
@@ -4590,7 +4696,8 @@ public class SQLSessionIT {
             + "Total line number = 9\n";
     executor.executeAndCompare(statement, expected);
 
-    statement = "SELECT * FROM (SELECT * FROM test.a) AS sub1, (SELECT * FROM test.a) AS sub2;";
+    statement =
+        "SELECT * FROM (SELECT * FROM test.a) AS sub1 CROSS JOIN (SELECT * FROM test.a) AS sub2;";
     expected =
         "ResultSets:\n"
             + "+-------------+-------------+-------------+-------------+\n"
@@ -4609,7 +4716,7 @@ public class SQLSessionIT {
             + "Total line number = 9\n";
     executor.executeAndCompare(statement, expected);
 
-    statement = "SELECT * FROM (SELECT * FROM test.b), test.a;";
+    statement = "SELECT * FROM (SELECT * FROM test.b) CROSS JOIN test.a;";
     expected =
         "ResultSets:\n"
             + "+--------+--------+--------+--------+\n"
@@ -4629,7 +4736,7 @@ public class SQLSessionIT {
     executor.executeAndCompare(statement, expected);
 
     statement =
-        "SELECT * FROM test.a, (SELECT * FROM test.b WHERE test.b.a < 6) WHERE test.a.a > 1;";
+        "SELECT * FROM test.a CROSS JOIN (SELECT * FROM test.b WHERE test.b.a < 6) WHERE test.a.a > 1;";
     expected =
         "ResultSets:\n"
             + "+--------+--------+--------+--------+\n"
@@ -4673,7 +4780,7 @@ public class SQLSessionIT {
     executor.executeAndCompare(statement, expected);
 
     statement =
-        "SELECT * FROM test.a, (SELECT a FROM test.b WHERE test.b.a < 6), (SELECT b FROM test.c WHERE test.c.b = 2);";
+        "SELECT * FROM test.a CROSS JOIN (SELECT a FROM test.b WHERE test.b.a < 6) CROSS JOIN (SELECT b FROM test.c WHERE test.c.b = 2);";
     expected =
         "ResultSets:\n"
             + "+--------+--------+--------+--------+\n"
@@ -4755,7 +4862,7 @@ public class SQLSessionIT {
     executor.executeAndCompare(statement, expected);
 
     statement =
-        "SELECT * FROM test.a, (SELECT * FROM (SELECT a FROM test.b WHERE test.b.a < 6), (SELECT b FROM test.c WHERE test.c.b = 1)) AS sub;";
+        "SELECT * FROM test.a CROSS JOIN (SELECT * FROM (SELECT a FROM test.b WHERE test.b.a < 6) CROSS JOIN (SELECT b FROM test.c WHERE test.c.b = 1)) AS sub;";
     expected =
         "ResultSets:\n"
             + "+------------+------------+--------+--------+\n"
@@ -7642,7 +7749,7 @@ public class SQLSessionIT {
             + "Total line number = 1\n";
     executor.executeAndCompare(statement, expected);
 
-    statement = "select 1, 2+19, 4*2 as eight from test.a, test.b;";
+    statement = "select 1, 2+19, 4*2 as eight from test.a cross join test.b;";
     expected =
         "ResultSets:\n"
             + "+-+------+-----+\n"
@@ -7857,7 +7964,7 @@ public class SQLSessionIT {
             + "Total line number = 3\n";
     executor.executeAndCompare(statement, expected);
 
-    statement = "select sequence() as key, test.a.b, test.b.b from test.a, test.b;";
+    statement = "select sequence() as key, test.a.b, test.b.b from test.a cross join test.b;";
     expected =
         "ResultSets:\n"
             + "+---+--------+--------+\n"
@@ -7874,7 +7981,7 @@ public class SQLSessionIT {
     executor.executeAndCompare(statement, expected);
 
     statement =
-        "select sequence() as key, test.a.b, sum(test.b.b) from (select test.a.b, test.b.b from test.a, test.b) group by test.a.b;";
+        "select sequence() as key, test.a.b, sum(test.b.b) from (select test.a.b, test.b.b from test.a cross join test.b) group by test.a.b;";
     expected =
         "ResultSets:\n"
             + "+---+--------+-------------+\n"
@@ -7887,7 +7994,7 @@ public class SQLSessionIT {
     executor.executeAndCompare(statement, expected);
 
     statement =
-        "select sequence(1, 2) as key, test.a.b, sum(test.b.b) from (select test.a.b, test.b.b from test.a, test.b) group by test.a.b order by test.a.b;";
+        "select sequence(1, 2) as key, test.a.b, sum(test.b.b) from (select test.a.b, test.b.b from test.a cross join test.b) group by test.a.b order by test.a.b;";
     expected =
         "ResultSets:\n"
             + "+---+--------+-------------+\n"

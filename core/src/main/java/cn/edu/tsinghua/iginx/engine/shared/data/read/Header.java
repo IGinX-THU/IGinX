@@ -341,9 +341,9 @@ public final class Header {
           String oldPrefix = oldPattern.substring(0, oldPattern.length() - 1);
           String newPrefix = newPattern.substring(0, newPattern.length() - 1);
           if (field.getName().startsWith(oldPrefix)) {
-            alias = field.getName().replaceFirst(oldPrefix, newPrefix);
+            alias = newPrefix + field.getName().substring(oldPrefix.length());
+            break;
           }
-          break;
         } else if (oldPattern.equals(field.getName())) {
           if (newPattern.equals(Constants.KEY)) {
             if (colIndex != -1) {

@@ -123,6 +123,7 @@ final class KeyProjection {
     multiSource = from != null && !from.joinPart().isEmpty();
     anonymousProduct =
         multiSource
+            && !CommaSources.alignedByKey(select)
             && anonymous(from.tableReference())
             && from.joinPart().stream()
                 .allMatch(j -> j.join() == null && anonymous(j.tableReference()));

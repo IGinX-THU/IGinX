@@ -448,6 +448,10 @@ public class QueryGenerator extends AbstractGenerator {
                             .filter(path -> path.startsWith(pathFromPart.getOriginPrefix() + "."))
                             .collect(Collectors.toList());
                   }
+                  if (pathList.isEmpty()) {
+                    // 没有用到该部分的任何列，但它的行仍参与连接
+                    pathList = Collections.singletonList(pathFromPart.getOriginPrefix() + ".*");
+                  }
                   root = filterAndMergeFragments(selectStatement, pathList);
                   break;
                 case SubQuery:

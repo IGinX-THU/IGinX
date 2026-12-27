@@ -1520,7 +1520,7 @@ public class TagIT {
     executeAndCompare(statement, expected);
 
     statement =
-        "SELECT ah.* FROM (SELECT * FROM ah.hr03 with t1=v1), (SELECT v FROM ah.hr02 with t1=v1);";
+        "SELECT ah.* FROM (SELECT * FROM ah.hr03 with t1=v1) CROSS JOIN (SELECT v FROM ah.hr02 with t1=v1);";
     expected =
         "ResultSets:\n"
             + "+----------------------+----------------+-----------------------+----------------+\n"

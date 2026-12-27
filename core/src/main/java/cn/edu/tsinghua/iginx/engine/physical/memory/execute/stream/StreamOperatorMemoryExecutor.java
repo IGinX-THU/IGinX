@@ -158,9 +158,15 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
         result = executeCrossJoin((CrossJoin) operator, streamA, streamB);
         break;
       case InnerJoin:
+        if (((InnerJoin) operator).isJoinByKey()) {
+          return executeJoinByKey(operator, streamA, streamB, context);
+        }
         result = executeInnerJoin((InnerJoin) operator, streamA, streamB);
         break;
       case OuterJoin:
+        if (((OuterJoin) operator).isJoinByKey()) {
+          return executeJoinByKey(operator, streamA, streamB, context);
+        }
         result = executeOuterJoin((OuterJoin) operator, streamA, streamB);
         break;
       case SingleJoin:
@@ -364,6 +370,14 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
   private RowStream executeSortedMergeInnerJoin(
       InnerJoin innerJoin, RowStream streamA, RowStream streamB) throws PhysicalException {
     return new SortedMergeInnerJoinLazyStream(innerJoin, streamA, streamB);
+  }
+
+  /** Merging by key has to sort both inputs first, so there is nothing to gain from streaming. */
+  private static RowStream executeJoinByKey(
+      BinaryOperator join, RowStream streamA, RowStream streamB, RequestContext context)
+      throws PhysicalException {
+    return NaiveOperatorMemoryExecutor.getInstance()
+        .executeBinaryOperator(join, streamA, streamB, context);
   }
 
   private RowStream executeOuterJoin(OuterJoin outerJoin, RowStream streamA, RowStream streamB)

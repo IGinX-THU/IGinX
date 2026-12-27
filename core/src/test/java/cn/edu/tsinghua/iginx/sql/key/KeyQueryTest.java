@@ -1160,7 +1160,61 @@ public class KeyQueryTest {
         row(200, 200));
     check(pairs + "ja.KEY IN (SELECT KEY FROM ja)", "ja.v jb.v", row(200, 200), row(200, 300));
     check("SELECT x.v,y.v FROM ja AS x JOIN ja AS y WHERE KEY<100", "x.v y.v", row(100, 100));
-    check("SELECT ja.v FROM ja,jb WHERE KEY<200", "ja.v", row(100), row(200));
+    check("SELECT ja.v FROM ja CROSS JOIN jb WHERE KEY<200", "ja.v", row(100), row(200));
+  }
+
+  @Test
+  public void commaListsSourcesByKey() throws Exception {
+    // Key of ja: 50, 150. Key of jb: 150, 250.
+    check(
+        "SELECT KEY,ja.v,jb.v FROM ja,jb",
+        "K ja.v jb.v",
+        row(50, 100, null),
+        row(150, 200, 200),
+        row(250, null, 300));
+    check(
+        "SELECT KEY,ja.v,jb.v FROM ja,jb WHERE KEY<200 AND KEY>50",
+        "K ja.v jb.v",
+        row(150, 200, 200));
+    check(
+        "SELECT KEY,ja.v+jb.v AS s FROM ja,jb WHERE jb.v>1", "K s", row(150, 400), row(250, null));
+    check(
+        "SELECT KEY,COUNT(jb.v) AS n FROM ja,jb GROUP BY KEY",
+        "K n",
+        row(50, 0),
+        row(150, 1),
+        row(250, 1));
+    check(
+        "SELECT KEY,* FROM jb,ja,plain WHERE KEY=150 OR KEY=1",
+        "K jb.v ja.key ja.KEY ja.v plain.v",
+        row(1, null, null, null, null, 10),
+        row(150, 200, 8, 50, 200, null));
+    // Related sources are joined as before, and so are sources without a row key.
+    check(
+        "SELECT ja.v,jb.v FROM ja,jb WHERE ja.v<jb.v AND KEY>1",
+        "ja.v jb.v",
+        row(100, 200),
+        row(100, 300),
+        row(200, 300));
+    String keyless = " FROM ja,(SELECT MAX(v) AS n FROM jb) AS t";
+    check(
+        "SELECT ja.v,t.n" + keyless + " WHERE 1 IN (1)", "ja.v t.n", row(100, 300), row(200, 300));
+    rejected("SELECT KEY,ja.v" + keyless, "does not have a row key");
+  }
+
+  @Test
+  public void subqueryConditionsMayNameTheirOnlySource() throws Exception {
+    keys("SELECT KEY FROM a WHERE EXISTS (SELECT p FROM b WHERE b.p = a.v - 3)", 1, 2, 7);
+    keys("SELECT KEY FROM a WHERE KEY IN (SELECT KEY FROM b WHERE b.g = a.g)", 2);
+    check(
+        "SELECT KEY,t.v FROM (SELECT v FROM a WHERE a.g = 1) AS t",
+        "K t.v",
+        row(1, 10),
+        row(2, 10));
+    // A column whose own name starts with the path still comes first.
+    keys("SELECT KEY FROM a WHERE KEY IN (SELECT KEY FROM r WHERE r.v = 30)", 1);
+    rejected("SELECT KEY FROM a WHERE a.v = 10", "a.v");
+    rejected("SELECT KEY FROM a WHERE KEY IN (SELECT b.p FROM b)", "b.p");
   }
 
   @Test
@@ -1463,7 +1517,8 @@ public class KeyQueryTest {
   @Test
   public void anonymousDerivedStarsPreserveDuplicateLabelsWithoutSourceKeys() throws Exception {
     String from =
-        " FROM (SELECT s1 AS s FROM us.d1 WHERE KEY<2), (SELECT s2 AS s FROM us.d1 WHERE KEY<2)";
+        " FROM (SELECT s1 AS s FROM us.d1 WHERE KEY<2) CROSS JOIN"
+            + " (SELECT s2 AS s FROM us.d1 WHERE KEY<2)";
     check("SELECT *" + from, "s s", row(0, 1), row(0, 2), row(1, 1), row(1, 2));
     check("SELECT *" + from + " WHERE KEY=1", "s s", row(1, 2));
     rejected("SELECT s" + from, "Column 's' is ambiguous.");
@@ -1472,8 +1527,8 @@ public class KeyQueryTest {
   @Test
   public void anonymousDerivedPathsBindBeforeGroupingAndSequence() throws Exception {
     String grouped =
-        " AS KEY,test.a.b,SUM(test.b.b) FROM (SELECT test.a.b,test.b.b FROM test.a,test.b)"
-            + " GROUP BY test.a.b";
+        " AS KEY,test.a.b,SUM(test.b.b)"
+            + " FROM (SELECT test.a.b,test.b.b FROM test.a CROSS JOIN test.b) GROUP BY test.a.b";
     String layout = "K test.a.b sum(test.b.b)";
     // The legacy grouping operator enumerates hash groups, not first-seen input rows.
     ordered("SELECT sequence()" + grouped, layout, row(0, 11, 93), row(1, 31, 93));

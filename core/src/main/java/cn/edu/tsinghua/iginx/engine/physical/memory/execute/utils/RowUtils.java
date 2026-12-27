@@ -912,6 +912,14 @@ public class RowUtils {
     }
   }
 
+  /** NULL大于其他值，因此升序时排在最后，降序时排在最前 */
+  private static int compareNullable(Object a, Object b, DataType type) {
+    if (a == null || b == null) {
+      return a == b ? 0 : a == null ? 1 : -1;
+    }
+    return ValueUtils.compare(a, b, type);
+  }
+
   public static void sortRows(List<Row> rows, List<Boolean> ascendingList, List<String> sortByCols)
       throws PhysicalTaskExecuteFailureException {
     if (rows == null || rows.isEmpty()) {
@@ -955,9 +963,9 @@ public class RowUtils {
             boolean asc = finalHasKey ? ascendingList.get(i + 1) : ascendingList.get(i);
             int cmp =
                 asc
-                    ? ValueUtils.compare(
+                    ? compareNullable(
                         a.getValue(indexList.get(i)), b.getValue(indexList.get(i)), typeList.get(i))
-                    : ValueUtils.compare(
+                    : compareNullable(
                         b.getValue(indexList.get(i)),
                         a.getValue(indexList.get(i)),
                         typeList.get(i));

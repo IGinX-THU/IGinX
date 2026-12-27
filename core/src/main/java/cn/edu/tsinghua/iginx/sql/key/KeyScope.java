@@ -26,6 +26,7 @@ import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.*;
 import java.util.regex.Pattern;
+import org.antlr.v4.runtime.tree.ParseTree;
 
 /** A lexical scope. Only an explicit qualifier may cross a query boundary. */
 final class KeyScope implements KeyExpressions.PathExpansion {
@@ -33,10 +34,12 @@ final class KeyScope implements KeyExpressions.PathExpansion {
   private final KeyScope outer;
   private final List<Slot> slots;
   private final boolean singlePath;
+  private final boolean subquery;
   private final Map<SubqueryContext, Plan> plans = new IdentityHashMap<>();
   private Map<String, Expr> aliases = Collections.emptyMap();
   private boolean having;
   private boolean bindingAllKeys;
+  private boolean bindingCondition;
   java.util.function.IntConsumer validateCapture = i -> {};
   private int captures;
 
@@ -58,6 +61,9 @@ final class KeyScope implements KeyExpressions.PathExpansion {
     this.slots = slots;
     // Same rule as UnarySelectStatement.isFromSinglePath(): a path or CTE, not a derived table.
     singlePath = from != null && from.joinPart().isEmpty() && from.tableReference().path() != null;
+    ParseTree node = from;
+    while (node != null && !(node instanceof SubqueryContext)) node = node.getParent();
+    subquery = node != null;
   }
 
   void aliases(Map<String, Expr> aliases, boolean having) {
@@ -72,7 +78,13 @@ final class KeyScope implements KeyExpressions.PathExpansion {
 
   @Override
   public Expr condition(OrExpressionContext ctx) {
-    return KeyExpressions.condition(this, ctx);
+    boolean nested = bindingCondition;
+    bindingCondition = true;
+    try {
+      return KeyExpressions.condition(this, ctx);
+    } finally {
+      bindingCondition = nested;
+    }
   }
 
   Expr where(OrExpressionContext ctx, int[] origins) {
@@ -178,7 +190,7 @@ final class KeyScope implements KeyExpressions.PathExpansion {
     if (alias != null && !having) return Collections.singletonList(alias);
     // scanSlots already removed the FROM prefix. In FROM a, a.key is the suffix of
     // a.a.key, not a qualified spelling of `key`. Never retry a missing suffix as a qualifier.
-    if (singlePath && outer == null) return lookup(null, name, wildcard, 0, alias);
+    if (singlePath && outer == null) return local(name, wildcard, alias);
     // Match whole nodes, longest qualifier first in the nearest scope. Never split quoted dots.
     List<String> prefixes = new ArrayList<>();
     StringJoiner prefix = new StringJoiner(".");
@@ -202,6 +214,21 @@ final class KeyScope implements KeyExpressions.PathExpansion {
           for (KeyScope s = outer; s != scope; s = s.outer) s.captures++;
         }
         return scope.lookup(source, name.substring(source.length() + 1), wildcard, depth, null);
+      }
+    }
+    return local(name, wildcard, alias);
+  }
+
+  /**
+   * Names are relative to a single path. Conditions of a subquery spell it out in queries without
+   * KEY, to tell its columns from those of the outer query, so accept that here as well.
+   */
+  private List<Expr> local(String name, boolean wildcard, Expr alias) {
+    if (singlePath && subquery && bindingCondition && alias == null) {
+      String prefix = slots.get(0).source + ".";
+      if (name.startsWith(prefix)
+          && slots.stream().noneMatch(s -> s.role == ColumnRole.VALUE && s.name.equals(name))) {
+        return lookup(slots.get(0).source, name.substring(prefix.length()), wildcard, 0, null);
       }
     }
     return lookup(null, name, wildcard, 0, alias);

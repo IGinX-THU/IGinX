@@ -147,6 +147,7 @@ import cn.edu.tsinghua.iginx.sql.SqlParser.TimeIntervalContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.TimeValueContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.WithClauseContext;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
+import cn.edu.tsinghua.iginx.sql.key.CommaSources;
 import cn.edu.tsinghua.iginx.sql.key.KeyQuery;
 import cn.edu.tsinghua.iginx.sql.statement.*;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.CteFromPart;
@@ -736,12 +737,16 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     // parse joined FromPart
     if (ctx.joinPart() != null && !ctx.joinPart().isEmpty()) {
       selectStatement.setHasJoinParts(true);
+      boolean alignedByKey = CommaSources.alignedByKey((SelectContext) ctx.getParent());
       for (JoinPartContext joinPartContext : ctx.joinPart()) {
         FromPart joinPart =
             parseTableReference(joinPartContext.tableReference(), selectStatement.getCteList());
-        // cross join
+        // cross join, or sources listed by key
         if (joinPartContext.join() == null) {
-          joinPart.setJoinCondition(new JoinCondition());
+          joinPart.setJoinCondition(
+              alignedByKey
+                  ? new JoinCondition(JoinType.FullOuterJoin, null, Collections.emptyList(), true)
+                  : new JoinCondition());
           fromParts.add(joinPart);
           continue;
         }
@@ -1040,6 +1045,9 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       List<Expression> ret;
       if (select.expression() != null) {
         ret = parseExpression(select.expression(), selectStatement);
+        if (select.asClause() == null && select.expression().getText().equals("*")) {
+          ret = listBySource(ret, selectStatement);
+        }
         if (select.expression().subquery() != null
             && (select.asClause() != null || select.asKeyClause() != null)) {
           throw new SQLParserException("Select Subquery doesn't support AS clause.");
@@ -1062,6 +1070,29 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       }
       ret.forEach(selectStatement::addSelectClauseExpression);
     }
+  }
+
+  /** Sources aligned by key keep their order in SELECT *; other joins sort all columns by name. */
+  private static List<Expression> listBySource(
+      List<Expression> all, UnarySelectStatement selectStatement) {
+    List<FromPart> fromParts = selectStatement.getFromParts();
+    if (fromParts.stream()
+        .noneMatch(
+            part -> part.getJoinCondition() != null && part.getJoinCondition().isJoinByKey())) {
+      return all;
+    }
+    List<String> patterns =
+        fromParts.stream()
+            .flatMap(part -> part.getPatterns().stream())
+            .distinct()
+            .collect(Collectors.toList());
+    for (String pattern : patterns) {
+      // Unnamed subqueries may overlap. Never list a column twice.
+      if (patterns.stream().filter(other -> StringUtils.match(pattern, other)).count() > 1) {
+        return all;
+      }
+    }
+    return patterns.stream().map(BaseExpression::new).collect(Collectors.toList());
   }
 
   private List<Expression> parseSequence(SequenceContext ctx) {

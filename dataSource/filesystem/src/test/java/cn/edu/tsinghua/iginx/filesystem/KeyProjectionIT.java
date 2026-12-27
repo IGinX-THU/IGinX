@@ -22,6 +22,7 @@ package cn.edu.tsinghua.iginx.filesystem;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.ROW_KEY;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.VALUE;
 import static java.util.Arrays.asList;
+import static java.util.Collections.emptyList;
 import static java.util.Collections.nCopies;
 import static org.junit.Assert.*;
 
@@ -363,7 +364,7 @@ public class KeyProjectionIT {
     ExecuteSqlResp converted = sql("SELECT KeY AS `key` FROM a WHERE `KEY`=42;");
     assertFalse(converted.isHasRowKey());
     assertEquals(asList(VALUE), converted.getColumnRoles());
-    assertEquals(asList("`key`"), converted.getPaths());
+    assertEquals(asList("a.key"), converted.getPaths());
     assertRows(
         converted.getDataTypeList(),
         converted.getQueryDataSet().getValuesList(),
@@ -383,7 +384,7 @@ public class KeyProjectionIT {
         row(402L, 402L, 42L, 42L));
     assertValues(
         "SELECT KEY AS `KeY`,`KEY` FROM a WHERE `keY`=402;",
-        asList("`KeY`", "a.KEY"),
+        asList("a.KeY", "a.KEY"),
         row(2L, 42L));
     assertKeys("SELECT a.KeY FROM a WHERE KEY<0;");
     assertKeys("SELECT b.key FROM b;");
@@ -439,7 +440,7 @@ public class KeyProjectionIT {
   }
 
   @Test
-  public void aDerivedTableKeepsItsKeyUntilAnOrdinaryJoin() {
+  public void aDerivedTableKeepsItsKeyInACommaListButNotInAJoin() {
     sql("INSERT INTO subleft(KEY,v) VALUES (1,10);");
     sql("INSERT INTO subright(KEY,p) VALUES (2,20);");
     assertQuery(
@@ -449,9 +450,16 @@ public class KeyProjectionIT {
         new long[] {2},
         row(20L));
     assertValues(
-        "SELECT * FROM subleft, (SELECT * FROM subright);",
+        "SELECT * FROM subleft CROSS JOIN (SELECT * FROM subright);",
         asList("subleft.v", "subright.p"),
         row(10L, 20L));
+    assertQuery(
+        "SELECT * FROM subleft, (SELECT * FROM subright);",
+        asList("subleft.v", "subright.p"),
+        asList(ROW_KEY, VALUE, VALUE),
+        new long[] {1, 2},
+        row(10L, null),
+        row(null, 20L));
     String source = "(SELECT KEY,v FROM a WHERE KEY=1)";
     assertQuery(
         "SELECT * FROM " + source + ";",
@@ -460,9 +468,16 @@ public class KeyProjectionIT {
         new long[] {1},
         row(10L));
     assertValues(
-        "SELECT * FROM " + source + ", (SELECT KEY,p FROM b WHERE KEY=2);",
+        "SELECT * FROM " + source + " CROSS JOIN (SELECT KEY,p FROM b WHERE KEY=2);",
         asList("a.v", "b.p"),
         row(10L, 1L));
+    assertQuery(
+        "SELECT * FROM " + source + ", (SELECT KEY,p FROM b WHERE KEY=2);",
+        asList("a.v", "b.p"),
+        asList(ROW_KEY, VALUE, VALUE),
+        new long[] {1, 2},
+        row(10L, null),
+        row(null, 1L));
   }
 
   @Test
@@ -540,11 +555,23 @@ public class KeyProjectionIT {
   public void starsDoNotLeakKeysWhenNothingElseInTheQueryMentionsKey() {
     sql("INSERT INTO jl(KEY,v) VALUES (50,10),(150,10);");
     sql("INSERT INTO jr(KEY,v) VALUES (250,10);");
-    for (String from :
-        asList("jl JOIN jr", "jl JOIN jr ON jl.v=jr.v", "jl CROSS JOIN jr", "jl,jr")) {
+    for (String from : asList("jl JOIN jr", "jl JOIN jr ON jl.v=jr.v", "jl CROSS JOIN jr")) {
       assertValues(
           "SELECT * FROM " + from + ";", asList("jl.v", "jr.v"), row(10L, 10L), row(10L, 10L));
     }
+    assertValues(
+        "SELECT * FROM jl,jr WHERE jl.v=jr.v;",
+        asList("jl.v", "jr.v"),
+        row(10L, 10L),
+        row(10L, 10L));
+    assertQuery(
+        "SELECT * FROM jl,jr;",
+        asList("jl.v", "jr.v"),
+        asList(ROW_KEY, VALUE, VALUE),
+        new long[] {50, 150, 250},
+        row(10L, null),
+        row(10L, null),
+        row(null, 10L));
     for (String from : asList("jl NATURAL JOIN jr", "jl JOIN jr USING v")) {
       assertValues("SELECT * FROM " + from + ";", asList("jl.v"), row(10L), row(10L));
     }
@@ -583,7 +610,8 @@ public class KeyProjectionIT {
         row((Long) null));
     rejected("SELECT KEY FROM ja JOIN jb;");
     rejected("SELECT KEY(ja) FROM ja JOIN jb;");
-    rejected("SELECT ja._KEY FROM ja JOIN jb;");
+    // Not an alias of KEY, but a column that does not exist.
+    assertValues("SELECT ja._KEY FROM ja JOIN jb;", emptyList());
     rejected("SELECT x.id FROM (SELECT KEY AS id FROM ja) AS x JOIN jb WHERE KEY<200;");
     assertQuery(
         "SELECT KEY,x.id FROM (SELECT KEY,KEY AS id FROM ja) AS x JOIN jb USING KEY;",

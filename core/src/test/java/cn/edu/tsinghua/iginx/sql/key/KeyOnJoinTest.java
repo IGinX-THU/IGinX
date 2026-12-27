@@ -91,7 +91,7 @@ public class KeyOnJoinTest {
     assertEquals(sql, 0, parser.getNumberOfSyntaxErrors());
     assertEquals(sql, SqlParser.EOF, parser.getCurrentToken().getType());
     b.reads = 0;
-    return KeyRelations.join(a, b, ctx, slots -> new KeyScope(null, null, slots)).run(null);
+    return KeyRelations.join(a, b, ctx, false, slots -> new KeyScope(null, null, slots)).run(null);
   }
 
   @Test

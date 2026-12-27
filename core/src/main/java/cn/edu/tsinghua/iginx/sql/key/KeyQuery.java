@@ -475,8 +475,10 @@ public final class KeyQuery extends UnarySelectStatement {
               input, scope, ctx, where, order, limit, slots -> new KeyScope(this, outer, slots));
       if (mapping != null) return mapping;
       KeyGroups groups = new KeyGroups(scope, input.slots(), ctx);
+      // Sources aligned by a comma read like one path: a projection skips keys without values.
       boolean relation =
           from != null
+              && !CommaSources.alignedByKey(ctx)
               && (!from.joinPart().isEmpty()
                   || from.tableReference().path() == null
                   || definitions.containsKey(KeyNames.path(from.tableReference().path())));
@@ -562,8 +564,8 @@ public final class KeyQuery extends UnarySelectStatement {
 
     private Plan from(
         FromClauseContext ctx, TagFilter tags, KeyScope outer, WhereClauseContext where) {
-      // Only direct conjunctive bounds on an all-inner product are necessary on each
-      // input. Never split OR, filter a nullable side or push across a merged key.
+      // Only direct conjunctive bounds on a product or on sources aligned by a comma are
+      // necessary on each input. Never split OR, filter a nullable side or push across USING.
       KeyDetailStream.Bounds bounds = new KeyDetailStream.Bounds();
       if (where != null
           && !ctx.joinPart().isEmpty()
@@ -578,12 +580,14 @@ public final class KeyQuery extends UnarySelectStatement {
         bounds.restrict(where.orExpression());
       }
       Plan result = restrict(source(ctx.tableReference(), tags), bounds);
+      boolean commaByKey = CommaSources.alignedByKey((SelectContext) ctx.getParent());
       for (JoinPartContext join : ctx.joinPart()) {
         result =
             KeyRelations.join(
                 result,
                 restrict(source(join.tableReference(), tags), bounds),
                 join,
+                commaByKey,
                 slots -> new KeyScope(this, outer, slots));
       }
       return result;

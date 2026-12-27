@@ -426,8 +426,9 @@ public class ParseTest {
     assertEquals("cpu1", selectStatement.getFromParts().get(0).getPrefix());
     assertEquals("cpu2", selectStatement.getFromParts().get(1).getPrefix());
 
+    // a comma lists its sources by key
     JoinCondition joinCondition =
-        new JoinCondition(JoinType.CrossJoin, null, Collections.emptyList());
+        new JoinCondition(JoinType.FullOuterJoin, null, Collections.emptyList(), true);
     assertEquals(joinCondition, selectStatement.getFromParts().get(1).getJoinCondition());
 
     joinStr = "SELECT * FROM cpu1, cpu2, cpu3;";
@@ -438,11 +439,18 @@ public class ParseTest {
     assertEquals("cpu2", selectStatement.getFromParts().get(1).getPrefix());
     assertEquals("cpu3", selectStatement.getFromParts().get(2).getPrefix());
 
-    joinCondition = new JoinCondition(JoinType.CrossJoin, null, Collections.emptyList());
     assertEquals(joinCondition, selectStatement.getFromParts().get(1).getJoinCondition());
+    assertEquals(joinCondition, selectStatement.getFromParts().get(2).getJoinCondition());
 
     joinCondition = new JoinCondition(JoinType.CrossJoin, null, Collections.emptyList());
-    assertEquals(joinCondition, selectStatement.getFromParts().get(2).getJoinCondition());
+    for (String sql :
+        new String[] {
+          "SELECT * FROM cpu1 CROSS JOIN cpu2;",
+          "SELECT * FROM cpu1, cpu2 WHERE cpu1.usage = cpu2.usage;"
+        }) {
+      selectStatement = (UnarySelectStatement) TestUtils.buildStatement(sql);
+      assertEquals(joinCondition, selectStatement.getFromParts().get(1).getJoinCondition());
+    }
 
     joinStr = "SELECT * FROM cpu1 LEFT JOIN cpu2 ON cpu1.usage = cpu2.usage;";
     selectStatement = (UnarySelectStatement) TestUtils.buildStatement(joinStr);

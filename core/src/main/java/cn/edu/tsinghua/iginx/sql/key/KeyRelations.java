@@ -56,11 +56,18 @@ final class KeyRelations {
       Plan left,
       Plan right,
       SqlParser.JoinPartContext ctx,
+      boolean commaByKey,
       Function<List<Slot>, Binder> binderFactory) {
     SqlParser.JoinContext kind = ctx.join();
-    boolean keepLeft = kind != null && (kind.LEFT() != null || kind.FULL() != null);
-    boolean keepRight = kind != null && (kind.RIGHT() != null || kind.FULL() != null);
-    List<Using> using = bindUsing(left.slots(), right.slots(), ctx);
+    // Sources aligned by a comma are a FULL JOIN ... USING KEY.
+    boolean byKey = commaByKey && ctx.COMMA() != null;
+    boolean keepLeft = byKey || (kind != null && (kind.LEFT() != null || kind.FULL() != null));
+    boolean keepRight = byKey || (kind != null && (kind.RIGHT() != null || kind.FULL() != null));
+    List<Using> using =
+        byKey
+            ? Collections.singletonList(
+                new Using(currentKey(left.slots()), currentKey(right.slots())))
+            : bindUsing(left.slots(), right.slots(), ctx);
     JoinLayout layout = new JoinLayout(left.slots(), right.slots(), using, keepRight && !keepLeft);
     int[] origins = layout.origins(left, right);
     // ON can narrow the candidate set, but only USING/NATURAL may merge output slots.

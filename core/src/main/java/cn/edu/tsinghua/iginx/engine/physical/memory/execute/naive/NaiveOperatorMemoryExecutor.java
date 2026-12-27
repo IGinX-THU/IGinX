@@ -549,10 +549,10 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     }
 
     int remainColumnSize = remainIndexes.size();
-    if (remainColumnSize == fieldSize) {
-      return table;
-    } else if (remainIndexes.isEmpty()) { // 全是空列
+    if (remainIndexes.isEmpty()) { // 全是空列，或者没有列
       return rows.isEmpty() || header.isRetainAllNullRows() ? table : table.getEmptyTable();
+    } else if (remainColumnSize == fieldSize) {
+      return table;
     }
 
     List<Field> newFields = new ArrayList<>(remainColumnSize);
@@ -702,8 +702,8 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       throws PhysicalException {
     Header headerA = tableA.getHeader();
     Header headerB = tableB.getHeader();
-    // 检查时间戳
-    if (!headerA.hasKey() || !headerB.hasKey()) {
+    // 检查时间戳，没有数据的一侧可能没有key
+    if ((!headerA.hasKey() && !tableA.isEmpty()) || (!headerB.hasKey() && !tableB.isEmpty())) {
       throw new InvalidOperatorParameterException(
           "row streams for join operator by key should have key.");
     }
