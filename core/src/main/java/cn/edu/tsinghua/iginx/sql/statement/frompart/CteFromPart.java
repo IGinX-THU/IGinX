@@ -45,6 +45,10 @@ public class CteFromPart implements FromPart {
     this.alias = alias;
   }
 
+  public CommonTableExpression getCte() {
+    return cte;
+  }
+
   public Operator getRoot() {
     return cte.getRoot();
   }

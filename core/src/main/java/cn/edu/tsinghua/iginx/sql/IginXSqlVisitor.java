@@ -1081,7 +1081,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     }
     List<String> patterns =
         fromParts.stream()
-            .flatMap(part -> part.getPatterns().stream())
+            .flatMap(part -> getOutputPatterns(part).stream())
             .distinct()
             .collect(Collectors.toList());
     for (String pattern : patterns) {
@@ -1091,6 +1091,54 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       }
     }
     return patterns.stream().map(BaseExpression::new).collect(Collectors.toList());
+  }
+
+  /** The columns of a source as the outer query names them, "*" if only execution knows them. */
+  private static List<String> getOutputPatterns(FromPart part) {
+    SelectStatement query = null;
+    if (part instanceof SubQueryFromPart) {
+      query = ((SubQueryFromPart) part).getSubQuery();
+    } else if (part instanceof CteFromPart) {
+      query = ((CteFromPart) part).getCte().getStatement();
+    }
+    if (query == null) {
+      return part.getPatterns();
+    }
+    List<String> patterns = getOutputPatterns(query);
+    if (patterns.contains(Constants.ALL_PATH)) {
+      return patterns;
+    }
+    if (part instanceof CteFromPart) {
+      return part.getPatterns();
+    }
+    return part.hasAlias()
+        ? Collections.singletonList(part.getPrefix() + Constants.ALL_PATH_SUFFIX)
+        : patterns;
+  }
+
+  private static List<String> getOutputPatterns(SelectStatement query) {
+    while (query instanceof BinarySelectStatement) {
+      query = ((BinarySelectStatement) query).getLeftQuery();
+    }
+    UnarySelectStatement select = (UnarySelectStatement) query;
+    if (select.hasDownsample()) {
+      // window_start and window_end never get the alias of the source
+      return Collections.singletonList(Constants.ALL_PATH);
+    }
+    List<String> patterns = new ArrayList<>();
+    for (Expression expression : select.getExpressions()) {
+      if (expression instanceof FuncExpression && ((FuncExpression) expression).isPyUDF()) {
+        // a UDF names its columns itself
+        return Collections.singletonList(Constants.ALL_PATH);
+      } else if (expression.hasAlias()) {
+        patterns.add(expression.getAlias());
+      } else if (expression.getColumnName().equals(Constants.ALL_PATH)) {
+        select.getFromParts().forEach(part -> patterns.addAll(getOutputPatterns(part)));
+      } else {
+        patterns.add(expression.getColumnName());
+      }
+    }
+    return patterns;
   }
 
   private List<Expression> parseSequence(SequenceContext ctx) {

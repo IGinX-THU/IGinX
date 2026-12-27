@@ -3701,6 +3701,35 @@ public class SQLSessionIT {
             + "Total line number = 4\n";
     executor.executeAndCompare(statement, expected);
 
+    statement =
+        "select * from (select v as a from test.n) as t1, (select v as b from test.m) as t2;";
+    expected =
+        "ResultSets:\n"
+            + "+---+----+----+\n"
+            + "|key|t1.a|t2.b|\n"
+            + "+---+----+----+\n"
+            + "|  1|   1|   1|\n"
+            + "|  2|   2|   2|\n"
+            + "|  3|   3|null|\n"
+            + "|  5|null|   3|\n"
+            + "+---+----+----+\n"
+            + "Total line number = 4\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select * from test.n, (select v + 1 as a from test.m) as t;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+----+\n"
+            + "|key|test.n.v|test.n.w| t.a|\n"
+            + "+---+--------+--------+----+\n"
+            + "|  1|       1|       9|   2|\n"
+            + "|  2|       2|       3|   3|\n"
+            + "|  3|       3|       5|null|\n"
+            + "|  5|    null|    null|   4|\n"
+            + "+---+--------+--------+----+\n"
+            + "Total line number = 4\n";
+    executor.executeAndCompare(statement, expected);
+
     statement = "select * from test.n, test.m where test.n.v = test.m.v;";
     expected =
         "ResultSets:\n"

@@ -37,6 +37,7 @@ import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
 import cn.edu.tsinghua.iginx.thrift.StorageEngine;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -415,6 +416,33 @@ public class ParseTest {
     assertEquals(1000000000L, selectStatement.getStartKey());
     assertEquals(2000000000L, selectStatement.getEndKey());
     assertEquals(10L, selectStatement.getPrecision());
+  }
+
+  private static void assertStar(String from, String... columns) {
+    UnarySelectStatement statement =
+        (UnarySelectStatement) TestUtils.buildStatement("SELECT * FROM " + from + ";");
+    List<String> actual = new ArrayList<>();
+    statement.getExpressions().forEach(expression -> actual.add(expression.getColumnName()));
+    assertEquals(from, Arrays.asList(columns), actual);
+  }
+
+  @Test
+  public void testStarOverSourcesAlignedByKey() {
+    assertStar("n, m", "n.*", "m.*");
+    assertStar("n AS a, m", "a.*", "m.*");
+    // columns of a named subquery are only visible under its name
+    assertStar("(SELECT v AS a FROM n) AS t1, (SELECT v AS b FROM m) AS t2", "t1.*", "t2.*");
+    assertStar("n, (SELECT v + 1 AS a FROM m) AS t, k", "n.*", "t.*", "k.*");
+    assertStar("(SELECT * FROM (SELECT v AS a FROM n) AS q) AS t, m", "t.*", "m.*");
+    assertStar("(SELECT * FROM (SELECT v AS a FROM n) AS q), m", "q.*", "m.*");
+    assertStar("(SELECT v AS a, w FROM n), m", "a", "n.w", "m.*");
+    // the window columns of a downsample query are known only when it is executed
+    String window = "(SELECT max(v) FROM n OVER WINDOW (SIZE 2 IN [1, 4]))";
+    assertStar(window + " AS t, m", "*");
+    assertStar("m, (SELECT * FROM " + window + " AS q) AS t", "*");
+    // other joins and overlapping sources list all columns by name
+    assertStar("(SELECT v AS a FROM n) AS t1 CROSS JOIN m", "*");
+    assertStar("(SELECT v FROM n), n", "*");
   }
 
   @Test

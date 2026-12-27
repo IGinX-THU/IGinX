@@ -316,7 +316,7 @@ public class UDFIT {
     tool.execute(insert);
 
     String query =
-        "SELECT * FROM (SELECT cos(s1) AS cos_s1 FROM test) AS t1, (SELECT cos(s2) AS cos_s2 FROM test) AS t2 LIMIT 10;";
+        "SELECT * FROM (SELECT cos(s1) AS cos_s1 FROM test) AS t1 CROSS JOIN (SELECT cos(s2) AS cos_s2 FROM test) AS t2 LIMIT 10;";
     SessionExecuteSqlResult ret = tool.execute(query);
     compareResult(2, ret.getPaths().size());
 
@@ -355,6 +355,13 @@ public class UDFIT {
       actual = (double) ret.getValues().get(i).get(1);
       compareResult(expected, actual, delta);
     }
+
+    // a comma lists the columns of both sources by key
+    query =
+        "SELECT * FROM (SELECT cos(s1) AS cos_s1 FROM test) AS t1, (SELECT cos(s2) AS cos_s2 FROM test) AS t2;";
+    ret = tool.execute(query);
+    compareResult(Arrays.asList("t1.cos_s1", "t2.cos_s2"), ret.getPaths());
+    compareResult(6, ret.getValues().size());
   }
 
   @Test
