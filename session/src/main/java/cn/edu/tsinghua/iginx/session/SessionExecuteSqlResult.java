@@ -242,12 +242,6 @@ public class SessionExecuteSqlResult {
     return inDisplayOrder(dataTypeList, DataType.LONG);
   }
 
-  public List<Map<String, String>> getDisplayTags() {
-    List<Map<String, String>> tags =
-        tagsList == null ? Collections.nCopies(paths.size(), Collections.emptyMap()) : tagsList;
-    return inDisplayOrder(tags, Collections.emptyMap());
-  }
-
   public List<Object> getDisplayRow(int row) {
     return inDisplayOrder(values.get(row), keys == null ? null : keys[row]);
   }

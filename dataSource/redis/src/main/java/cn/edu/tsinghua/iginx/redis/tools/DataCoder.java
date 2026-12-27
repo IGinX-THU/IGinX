@@ -22,8 +22,7 @@ package cn.edu.tsinghua.iginx.redis.tools;
 public class DataCoder {
 
   public static byte[] encode(long number) {
-    // Redis compares bytes as unsigned. Flip the sign bit before encoding big-endian.
-    long encodeNumber = number ^ Long.MIN_VALUE;
+    long encodeNumber = number + Long.MIN_VALUE;
     byte[] code = new byte[Long.BYTES];
     for (int i = 0; i < Long.BYTES; i++) {
       int shift = (Long.BYTES - 1 - i) * 8;
@@ -48,7 +47,7 @@ public class DataCoder {
       long tempNumber = ((long) (code[i]) & 0xff) << shift;
       encodeNumber = encodeNumber | tempNumber;
     }
-    return encodeNumber ^ Long.MIN_VALUE;
+    return encodeNumber - Long.MIN_VALUE;
   }
 
   public static String decodeToString(byte[] bytes) {

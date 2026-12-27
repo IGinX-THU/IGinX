@@ -19,16 +19,21 @@
  */
 package cn.edu.tsinghua.iginx.engine.logical.generator;
 
+import static cn.edu.tsinghua.iginx.engine.logical.generator.WritePreflightTest.CHECK;
+import static cn.edu.tsinghua.iginx.engine.logical.generator.WritePreflightTest.fragment;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertNull;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.BitmapView;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RawData;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RawDataType;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Insert;
+import cn.edu.tsinghua.iginx.engine.shared.source.OperatorSource;
+import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
+import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Bitmap;
 import java.util.ArrayList;
@@ -48,9 +53,9 @@ public class InsertSectionsTest {
   private static final List<String> PATHS = Arrays.asList("a.t1.x", "a.t1.y", "c.t3.z");
   private static final List<Long> KEYS = Arrays.asList(1L, 2L, 300L);
 
-  private static final FragmentMeta LOW = new FragmentMeta(null, "b", 0, Long.MAX_VALUE);
-  private static final FragmentMeta GAP = new FragmentMeta("b", "c", 0, Long.MAX_VALUE);
-  private static final FragmentMeta HIGH = new FragmentMeta("c", null, 0, Long.MAX_VALUE);
+  private static final FragmentMeta LOW = fragment(null, "b", 0, Long.MAX_VALUE, 1);
+  private static final FragmentMeta GAP = fragment("b", "c", 0, Long.MAX_VALUE, 1);
+  private static final FragmentMeta HIGH = fragment("c", null, 0, Long.MAX_VALUE, 1);
 
   private static RawData rowData() {
     List<Bitmap> bitmaps = new ArrayList<>();
@@ -120,33 +125,61 @@ public class InsertSectionsTest {
     assertReadable(view);
   }
 
+  private static List<DataView> sections(RawData data, FragmentMeta... fragments)
+      throws PhysicalException {
+    InsertStatement statement =
+        new InsertStatement(
+            data.getType(),
+            data.getPaths(),
+            data.getKeys(),
+            data.getValuesList(),
+            data.getDataTypeList(),
+            data.getBitmaps(),
+            data.getTagsList());
+    List<DataView> views = new ArrayList<>();
+    for (Source source :
+        InsertSections.plan(
+            statement, Collections.singletonList(Arrays.asList(fragments)), CHECK)) {
+      views.add(((Insert) ((OperatorSource) source).getOperator()).getData());
+    }
+    return views;
+  }
+
   @Test
   public void columnShardWithoutPathsOfTheInsertGetsNoSection() throws PhysicalException {
     for (RawData data : Arrays.asList(rowData(), columnData())) {
-      assertSection(InsertSections.of(LOW, data), PATHS.subList(0, 2), KEYS, data.getType());
-      assertNull(InsertSections.of(GAP, data));
-      assertSection(InsertSections.of(HIGH, data), PATHS.subList(2, 3), KEYS, data.getType());
+      List<DataView> sections = sections(data, LOW, GAP, HIGH);
+      assertEquals(2, sections.size());
+      assertSection(sections.get(0), PATHS.subList(0, 2), KEYS, data.getType());
+      assertSection(sections.get(1), PATHS.subList(2, 3), KEYS, data.getType());
     }
   }
 
   @Test
   public void keyShardWithoutKeysOfTheInsertGetsNoSection() throws PhysicalException {
-    FragmentMeta first = new FragmentMeta(null, null, 0, 100);
-    FragmentMeta gap = new FragmentMeta(null, null, 100, 200);
-    FragmentMeta last = new FragmentMeta(null, null, 200, Long.MAX_VALUE);
+    FragmentMeta first = fragment(null, null, 0, 100, 1);
+    FragmentMeta gap = fragment(null, null, 100, 200, 1);
+    FragmentMeta last = fragment(null, null, 200, Long.MAX_VALUE, 1);
     for (RawData data : Arrays.asList(rowData(), columnData())) {
-      assertSection(InsertSections.of(first, data), PATHS, KEYS.subList(0, 2), data.getType());
-      assertNull(InsertSections.of(gap, data));
-      assertSection(InsertSections.of(last, data), PATHS, KEYS.subList(2, 3), data.getType());
+      List<DataView> sections = sections(data, first, gap, last);
+      assertEquals(2, sections.size());
+      assertSection(sections.get(0), PATHS, KEYS.subList(0, 2), data.getType());
+      assertSection(sections.get(1), PATHS, KEYS.subList(2, 3), data.getType());
     }
   }
 
   @Test
   public void fragmentsOutsideTheSpanGetNoSection() throws PhysicalException {
     RawData data = rowData();
-    assertNull(InsertSections.of(new FragmentMeta("d", null, 0, Long.MAX_VALUE), data));
-    assertNull(InsertSections.of(new FragmentMeta(null, "a", 0, Long.MAX_VALUE), data));
-    assertNull(InsertSections.of(new FragmentMeta(null, null, 301, Long.MAX_VALUE), data));
-    assertNull(InsertSections.of(new FragmentMeta(null, null, 0, 1), data));
+    List<DataView> sections =
+        sections(
+            data,
+            fragment("d", null, 0, Long.MAX_VALUE, 1),
+            fragment(null, "a", 0, Long.MAX_VALUE, 1),
+            fragment(null, null, 301, Long.MAX_VALUE, 1),
+            fragment(null, null, 0, 1, 1),
+            fragment("a", "d", 1, 301, 1));
+    assertEquals(1, sections.size());
+    assertSection(sections.get(0), PATHS, KEYS, data.getType());
   }
 }

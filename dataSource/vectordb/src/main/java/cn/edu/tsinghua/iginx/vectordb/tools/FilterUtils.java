@@ -22,7 +22,7 @@ package cn.edu.tsinghua.iginx.vectordb.tools;
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
 
-import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
+import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
 import cn.edu.tsinghua.iginx.utils.Pair;
@@ -81,7 +81,7 @@ public class FilterUtils {
 
   private static List<Pair<Long, Long>> analyzeKeyRanges(KeyFilter filter) {
     List<Pair<Long, Long>> result = new ArrayList<>();
-    for (KeyRange range : DeleteKeyRanges.fromFilter(filter).matches()) {
+    for (KeyRange range : KeyRangeSet.fromFilter(filter).matches()) {
       result.add(new Pair<>(range.getActualBeginKey(), range.getActualEndKey()));
     }
     return result;
@@ -163,70 +163,5 @@ public class FilterUtils {
       result.add(lastRange);
     }
     return result;
-  }
-
-  public static Filter expandFilter(Filter filter, String key) {
-    switch (filter.getType()) {
-      case And:
-        List<Filter> andChildren = ((AndFilter) filter).getChildren();
-        for (Filter child : andChildren) {
-          Filter newFilter = expandFilter(child, key);
-          andChildren.set(andChildren.indexOf(child), newFilter);
-        }
-        return new AndFilter(andChildren);
-      case Or:
-        List<Filter> orChildren = ((OrFilter) filter).getChildren();
-        for (Filter child : orChildren) {
-          Filter newFilter = expandFilter(child, key);
-          orChildren.set(orChildren.indexOf(child), newFilter);
-        }
-        return new OrFilter(orChildren);
-      case Not:
-        Filter notChild = ((NotFilter) filter).getChild();
-        Filter newFilter = expandFilter(notChild, key);
-        return new NotFilter(newFilter);
-      case In:
-        InFilter inFilter = (InFilter) filter;
-        String inPath = inFilter.getPath();
-        if (inPath.contains("*")) {
-          return new InFilter(key, inFilter.getInOp(), inFilter.getValues());
-        }
-        return filter;
-      case Path:
-      case Value:
-      case Bool:
-      case Key:
-      default:
-        break;
-    }
-    return filter;
-  }
-
-  public static boolean filterContainsType(List<FilterType> types, Filter filter) {
-    boolean res = false;
-    if (types.contains(filter.getType())) {
-      return true;
-    }
-    switch (filter.getType()) {
-      case And:
-        List<Filter> andChildren = ((AndFilter) filter).getChildren();
-        for (Filter child : andChildren) {
-          res |= filterContainsType(types, child);
-        }
-        break;
-      case Or:
-        List<Filter> orChildren = ((OrFilter) filter).getChildren();
-        for (Filter child : orChildren) {
-          res |= filterContainsType(types, child);
-        }
-        break;
-      case Not:
-        Filter notChild = ((NotFilter) filter).getChild();
-        res |= filterContainsType(types, notChild);
-        break;
-      default:
-        break;
-    }
-    return res;
   }
 }

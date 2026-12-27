@@ -47,7 +47,7 @@ import org.junit.Test;
 public class WritePreflightTest {
   private static final long L = Long.MIN_VALUE + 1;
   private static final long U = Long.MAX_VALUE;
-  private static final WritePreflight CHECK =
+  static final WritePreflight CHECK =
       new WritePreflight(
           id ->
               new StorageEngineMeta(
@@ -80,7 +80,7 @@ public class WritePreflightTest {
     return Delete.dropColumns(new FragmentSource(fragment), Arrays.asList(paths), null);
   }
 
-  private static FragmentMeta fragment(String start, String end, long left, long right, long id) {
+  static FragmentMeta fragment(String start, String end, long left, long right, long id) {
     String name = "unit" + id;
     return new FragmentMeta(start, end, left, right, new StorageUnitMeta(name, id, name, true));
   }

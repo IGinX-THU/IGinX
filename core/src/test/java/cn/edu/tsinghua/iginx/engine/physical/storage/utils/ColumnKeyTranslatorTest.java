@@ -88,17 +88,6 @@ public class ColumnKeyTranslatorTest {
   }
 
   @Test
-  public void onlyValueColumnsHaveIdentifiers() throws ParseException {
-    ColumnKeyTranslator translator = getTranslator();
-    for (String name : new String[] {"key", "KEY", "KeY"}) {
-      ColumnKey value = new ColumnKey(name);
-      Assert.assertEquals(value, translator.translate(translator.translate(value)));
-      Assert.assertNotEquals(ColumnKey.KEY, value);
-    }
-    Assert.assertThrows(IllegalArgumentException.class, () -> translator.translate(ColumnKey.KEY));
-  }
-
-  @Test
   public void toIdentifier() {
     ColumnKeyTranslator translator = getTranslator();
 

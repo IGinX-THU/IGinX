@@ -542,12 +542,6 @@ public class MilvusClientUtils {
     return newPatterns;
   }
 
-  public static Map<String, Set<String>> determinePaths(
-      MilvusClientV2 client, List<String> paths, TagFilter tagFilter, PathSystem pathSystem)
-      throws UnsupportedEncodingException {
-    return determinePaths(client, paths, tagFilter, false, pathSystem);
-  }
-
   public static long deleteByRange(
       MilvusClientV2 client,
       String databaseName,

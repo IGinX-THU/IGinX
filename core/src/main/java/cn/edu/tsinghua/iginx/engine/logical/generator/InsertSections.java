@@ -44,8 +44,8 @@ final class InsertSections {
   private final InsertStatement statement;
   private final BitSet[] remaining;
 
-  private InsertSections(RawData data, InsertStatement statement) {
-    this.data = data;
+  private InsertSections(InsertStatement statement) {
+    this.data = statement.getRawData();
     this.statement = statement;
     // The same index space as the original bitmap, not the compacted non-null value array.
     remaining = new BitSet[data.getBitmaps().size()];
@@ -57,7 +57,7 @@ final class InsertSections {
   static List<Source> plan(
       InsertStatement statement, Iterable<List<FragmentMeta>> groups, WritePreflight preflight)
       throws PhysicalException {
-    InsertSections sections = new InsertSections(statement.getRawData(), statement);
+    InsertSections sections = new InsertSections(statement);
     List<Source> sources = new ArrayList<>();
     for (List<FragmentMeta> group : groups) {
       for (FragmentMeta fragment : group) {
@@ -110,10 +110,6 @@ final class InsertSections {
    * keys. Such a fragment gets no section; an empty view is invalid for the storage engines (a
    * bitmap view over zero paths or keys throws IllegalArgumentException).
    */
-  static DataView of(FragmentMeta meta, RawData rawData) throws PhysicalException {
-    return new InsertSections(rawData, null).slice(meta, null);
-  }
-
   private DataView slice(FragmentMeta meta, WritePreflight preflight) throws PhysicalException {
     KeyInterval keyInterval = meta.getKeyInterval();
     ColumnsInterval columnsInterval = meta.getColumnsInterval();
@@ -171,14 +167,12 @@ final class InsertSections {
       }
     }
     if (first >= last) return null;
-    if (preflight != null) {
-      try {
-        preflight.insert(meta, insertTimes.get(first), insertTimes.get(last - 1));
-      } catch (UnconnectedStorageException e) {
-        throw e;
-      } catch (PhysicalException e) {
-        throw new PhysicalException(e.getMessage() + " (" + statement.describeKey(first) + ")", e);
-      }
+    try {
+      preflight.insert(meta, insertTimes.get(first), insertTimes.get(last - 1));
+    } catch (UnconnectedStorageException e) {
+      throw e;
+    } catch (PhysicalException e) {
+      throw new PhysicalException(e.getMessage() + " (" + statement.describeKey(first) + ")", e);
     }
     if (data.isRowData()) {
       return new RowDataView(data, startPathIndex, endPathIndex, first, last);
