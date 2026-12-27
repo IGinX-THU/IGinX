@@ -24,9 +24,11 @@ import static cn.edu.tsinghua.iginx.utils.DataTypeUtils.isNumber;
 import static cn.edu.tsinghua.iginx.utils.DataTypeUtils.isWholeNumber;
 
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
+import cn.edu.tsinghua.iginx.engine.shared.SqlControl;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
+import cn.edu.tsinghua.iginx.engine.shared.exception.UncheckedExecutionException;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.function.Function;
@@ -173,7 +175,7 @@ final class KeyFunctions {
     double floating = 0;
     Object result = null;
     for (Frame sample : samples) {
-      KeyPlan.checkCancelled();
+      SqlControl.checkCancelled();
       Object value = input.get(sample);
       if (value == null || (seen != null && !seen.add(KeyExpressions.normalize(value)))) {
         continue;
@@ -442,7 +444,7 @@ final class KeyFunctions {
     Table table(List<Frame> samples) {
       List<Row> rows = new ArrayList<>(samples.size());
       for (Frame sample : samples) {
-        KeyPlan.checkCancelled();
+        SqlControl.checkCancelled();
         rows.add(row(sample));
       }
       return new Table(header, rows);
@@ -480,10 +482,11 @@ final class KeyFunctions {
           }
           result = ((RowMappingFunction) function).transform(input, params);
         }
-      } catch (SQLParserException e) {
+      } catch (SQLParserException | UncheckedExecutionException e) {
         throw e;
       } catch (Exception e) {
-        throw error(function.getIdentifier() + " failed: " + e.getMessage());
+        throw new UncheckedExecutionException(
+            function.getIdentifier() + " failed: " + e.getMessage(), e);
       }
       if (result == Row.EMPTY_ROW) {
         return null;

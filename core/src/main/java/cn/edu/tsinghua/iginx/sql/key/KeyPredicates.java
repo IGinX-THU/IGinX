@@ -19,10 +19,10 @@
  */
 package cn.edu.tsinghua.iginx.sql.key;
 
+import static cn.edu.tsinghua.iginx.engine.shared.SqlControl.checkCancelled;
 import static cn.edu.tsinghua.iginx.sql.key.KeyExpressions.commonType;
 import static cn.edu.tsinghua.iginx.sql.key.KeyExpressions.compare;
 import static cn.edu.tsinghua.iginx.sql.key.KeyExpressions.normalize;
-import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.checkCancelled;
 import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.error;
 import static cn.edu.tsinghua.iginx.sql.utils.StringEscapeUtil.unescapeStringLiteral;
 import static cn.edu.tsinghua.iginx.utils.DataTypeUtils.getDataTypeFromObject;

@@ -30,6 +30,7 @@ import cn.edu.tsinghua.iginx.IginxWorker;
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.physical.PhysicalEngineImpl;
+import cn.edu.tsinghua.iginx.exception.StatusCode;
 import cn.edu.tsinghua.iginx.metadata.DefaultMetaManager;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.security.SecurityConfig;
@@ -335,6 +336,79 @@ public class KeyProjectionIT {
     assertOk(result.getStatus());
     assertArrayEquals(
         new long[] {0}, ByteUtils.getLongArrayFromByteArray(result.getQueryDataSet().getKeys()));
+  }
+
+  private static void assertFailed(StatusCode code, String reason, Status status) {
+    assertEquals(status.toString(), code.getStatusCode(), status.code);
+    assertTrue(status.toString(), status.getMessage().contains(reason));
+  }
+
+  @Test
+  public void aFailureTellsAStatementErrorFromAnExecutionErrorAndNamesTheReason() {
+    assertFailed(
+        StatusCode.STATEMENT_PARSE_ERROR,
+        "a.key",
+        worker
+            .executeSql(new ExecuteSqlReq(session, "SELECT KEY FROM a WHERE a.key IN ();"))
+            .getStatus());
+    // Two rows of b hold 7, which only the data tells.
+    assertFailed(
+        StatusCode.STATEMENT_EXECUTION_ERROR,
+        "row",
+        worker
+            .executeSql(
+                new ExecuteSqlReq(
+                    session, "SELECT KEY FROM a WHERE KEY=(SELECT p FROM b WHERE p=7);"))
+            .getStatus());
+    ByteBuffer value = ByteBuffer.allocate(8).putLong(0, 1);
+    for (Status status :
+        asList(
+            worker.insertRowRecords(
+                new InsertRowRecordsReq(
+                        session,
+                        asList("rpcbad.v"),
+                        ByteUtils.getByteBufferFromLongArray(row(Long.MAX_VALUE)),
+                        asList(value.duplicate()),
+                        asList(ByteBuffer.wrap(new byte[] {1})),
+                        asList(DataType.LONG))
+                    .setTimePrecision(TimePrecision.NS)),
+            worker.insertNonAlignedRowRecords(
+                new InsertNonAlignedRowRecordsReq(
+                        session,
+                        asList("rpcbad.v"),
+                        ByteUtils.getByteBufferFromLongArray(row(Long.MAX_VALUE)),
+                        asList(value.duplicate()),
+                        asList(ByteBuffer.wrap(new byte[] {1})),
+                        asList(DataType.LONG))
+                    .setTimePrecision(TimePrecision.NS)),
+            worker.insertColumnRecords(
+                new InsertColumnRecordsReq(
+                        session,
+                        asList("rpcbad.v"),
+                        ByteUtils.getByteBufferFromLongArray(row(Long.MAX_VALUE)),
+                        asList(value.duplicate()),
+                        asList(ByteBuffer.wrap(new byte[] {1})),
+                        asList(DataType.LONG))
+                    .setTimePrecision(TimePrecision.NS)),
+            worker.insertNonAlignedColumnRecords(
+                new InsertNonAlignedColumnRecordsReq(
+                        session,
+                        asList("rpcbad.v"),
+                        ByteUtils.getByteBufferFromLongArray(row(Long.MAX_VALUE)),
+                        asList(value.duplicate()),
+                        asList(ByteBuffer.wrap(new byte[] {1})),
+                        asList(DataType.LONG))
+                    .setTimePrecision(TimePrecision.NS)))) {
+      assertFailed(
+          StatusCode.STATEMENT_EXECUTION_ERROR, "Reserved row key: 9223372036854775807", status);
+    }
+    assertFailed(
+        StatusCode.STATEMENT_EXECUTION_ERROR,
+        "Downsample precision must be positive.",
+        worker
+            .downsampleQuery(
+                new DownsampleQueryReq(session, asList("a.v"), 0, 9, AggregateType.SUM, 0))
+            .getStatus());
   }
 
   @Test

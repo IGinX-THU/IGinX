@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.sql.key;
 
-import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.checkCancelled;
+import static cn.edu.tsinghua.iginx.engine.shared.SqlControl.checkCancelled;
 import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.error;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.ROW_KEY;
 
@@ -29,6 +29,7 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
+import cn.edu.tsinghua.iginx.engine.shared.exception.UncheckedExecutionException;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
@@ -256,10 +257,10 @@ final class KeyMapping {
       return union
           ? RowUtils.pathUnionMultipleTables(results)
           : RowUtils.joinMultipleTablesByOrdinal(results);
-    } catch (SQLParserException e) {
+    } catch (SQLParserException | UncheckedExecutionException e) {
       throw e;
     } catch (Exception e) {
-      throw error("Mapping function failed: " + e.getMessage());
+      throw new UncheckedExecutionException("Mapping function failed: " + e.getMessage(), e);
     }
   }
 

@@ -19,8 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.sql.key;
 
+import static cn.edu.tsinghua.iginx.engine.shared.SqlControl.checkCancelled;
 import static cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUtils.isNumericType;
-import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.checkCancelled;
 import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.error;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.SOURCE_KEY;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.VALUE;

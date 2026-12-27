@@ -19,6 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.sql.key;
 
+import static cn.edu.tsinghua.iginx.engine.shared.SqlControl.checkCancelled;
 import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.*;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.*;
 
@@ -26,10 +27,12 @@ import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
+import cn.edu.tsinghua.iginx.engine.shared.exception.UncheckedExecutionException;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.sql.IginXSqlVisitor;
 import cn.edu.tsinghua.iginx.sql.SqlParser;
 import cn.edu.tsinghua.iginx.sql.SqlParser.*;
+import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.statement.ShowColumnsStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
 import cn.edu.tsinghua.iginx.thrift.ColumnRole;
@@ -106,7 +109,7 @@ public final class KeyQuery extends UnarySelectStatement {
       long start = System.nanoTime();
       Plan plan = bind(execution);
       if (isNeedPhysicalExplain()) {
-        int count = plan.run(null).rows.size();
+        int count = run(plan).rows.size();
         execution.trace.add(
             new String[] {
               "Result", "rows=" + count, (System.nanoTime() - start) + "ns", String.valueOf(count)
@@ -215,7 +218,16 @@ public final class KeyQuery extends UnarySelectStatement {
 
   public Table execute(Scan scan) {
     try (Execution execution = new Execution(scan)) {
-      return table(bind(execution).run(null));
+      return table(run(bind(execution)));
+    }
+  }
+
+  /** The query is bound, so what fails from here on depends on the data and not on the SQL text. */
+  private static Data run(Plan plan) {
+    try {
+      return plan.run(null);
+    } catch (SQLParserException e) {
+      throw new UncheckedExecutionException(e.getMessage(), e);
     }
   }
 
@@ -235,9 +247,7 @@ public final class KeyQuery extends UnarySelectStatement {
   private static List<Object> deleteValues(SubqueryContext ctx, Plan plan) {
     if (ctx.getParent() instanceof PredicateWithSubqueryContext
         && ((PredicateWithSubqueryContext) ctx.getParent()).EXISTS() != null) {
-      return plan.run(null).rows.isEmpty()
-          ? Collections.emptyList()
-          : Collections.singletonList(1L);
+      return run(plan).rows.isEmpty() ? Collections.emptyList() : Collections.singletonList(1L);
     }
     List<Integer> columns = new Data(plan.slots(), Collections.emptyList()).explicitIndices();
     if (columns.size() != 1) throw error("DELETE subquery requires exactly one explicit column.");
@@ -245,7 +255,7 @@ public final class KeyQuery extends UnarySelectStatement {
       throw error("DELETE key comparisons require a numeric column.");
     }
     List<Object> values = new ArrayList<>();
-    for (Object[] row : plan.run(null).rows) values.add(row[columns.get(0)]);
+    for (Object[] row : run(plan).rows) values.add(row[columns.get(0)]);
     return values;
   }
 
@@ -349,12 +359,14 @@ public final class KeyQuery extends UnarySelectStatement {
 
     @Override
     public void close() {
-      IllegalStateException failure = null;
+      UncheckedExecutionException failure = null;
       for (RowStream stream : cursors) {
         try {
           stream.close();
         } catch (Exception e) {
-          if (failure == null) failure = new IllegalStateException("Cannot close SQL scan", e);
+          if (failure == null)
+            failure =
+                new UncheckedExecutionException("Cannot close SQL scan: " + e.getMessage(), e);
           else failure.addSuppressed(e);
         }
       }
@@ -654,7 +666,7 @@ public final class KeyQuery extends UnarySelectStatement {
           rows.add(stream.next().getValues().clone());
         }
       } catch (PhysicalException e) {
-        throw new IllegalStateException("Cannot read column metadata", e);
+        throw new UncheckedExecutionException("Cannot read column metadata: " + e.getMessage(), e);
       }
       return fixed(new Data(slots, rows));
     }
@@ -694,7 +706,8 @@ public final class KeyQuery extends UnarySelectStatement {
                     rows.add(values);
                   }
                 } catch (PhysicalException e) {
-                  throw new IllegalStateException("Cannot read " + path + ": " + e.getMessage(), e);
+                  throw new UncheckedExecutionException(
+                      "Cannot read " + path + ": " + e.getMessage(), e);
                 }
                 cached = new Data(slots, rows);
                 return cached;
@@ -703,7 +716,7 @@ public final class KeyQuery extends UnarySelectStatement {
         if (scan.holdsStorageConnections()) pendingScan = plan;
         return plan;
       } catch (PhysicalException e) {
-        throw new IllegalStateException("Cannot read " + path + ": " + e.getMessage(), e);
+        throw new UncheckedExecutionException("Cannot read " + path + ": " + e.getMessage(), e);
       }
     }
   }

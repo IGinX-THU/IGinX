@@ -26,6 +26,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import cn.edu.tsinghua.iginx.engine.shared.exception.UncheckedExecutionException;
 import cn.edu.tsinghua.iginx.sql.SqlLexer;
 import cn.edu.tsinghua.iginx.sql.SqlParser;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
@@ -105,6 +106,9 @@ public class KeyFunctionsTest {
     assertEquals(0.5, ratio.get(row(2L, 4L)));
     assertNull(ratio.get(row(2L, 0L)));
     assertNull(ratio.get(row(null, 4L)));
+    UncheckedExecutionException failure =
+        assertThrows(UncheckedExecutionException.class, () -> ratio.get(row("x", 4L)));
+    assertTrue(failure.getMessage(), failure.getMessage().startsWith("ratio failed: "));
     assertThrows(SQLParserException.class, () -> bind("ratio(KEY)", KEY));
     assertThrows(SQLParserException.class, () -> bind("last_value(all KEY)", KEY));
     assertThrows(SQLParserException.class, () -> bind("sum(min(KEY))", bind("min(KEY)", KEY)));

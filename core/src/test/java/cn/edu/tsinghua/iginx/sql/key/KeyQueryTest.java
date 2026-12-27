@@ -29,11 +29,14 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import cn.edu.tsinghua.iginx.engine.StatementBuilder;
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
+import cn.edu.tsinghua.iginx.engine.shared.SqlControl;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
+import cn.edu.tsinghua.iginx.engine.shared.exception.UncheckedExecutionException;
 import cn.edu.tsinghua.iginx.sql.SQLParseError;
 import cn.edu.tsinghua.iginx.sql.SqlLexer;
 import cn.edu.tsinghua.iginx.sql.SqlParser;
@@ -333,8 +336,18 @@ public class KeyQueryTest {
     ordered(sql, "K", keyRows(expected));
   }
 
+  /** The statement itself is wrong. */
   private static void rejected(String sql, String... diagnostics) {
-    SQLParserException error = assertThrows(sql, SQLParserException.class, () -> query(sql));
+    fails(SQLParserException.class, sql, diagnostics);
+  }
+
+  /** The statement is valid, but it cannot be evaluated on this data. */
+  private static void fails(String sql, String... diagnostics) {
+    fails(UncheckedExecutionException.class, sql, diagnostics);
+  }
+
+  private static void fails(Class<? extends Exception> type, String sql, String... diagnostics) {
+    Exception error = assertThrows(sql, type, () -> query(sql));
     for (String diagnostic : diagnostics) {
       assertTrue(sql + ": " + error.getMessage(), error.getMessage().contains(diagnostic));
     }
@@ -405,10 +418,34 @@ public class KeyQueryTest {
   }
 
   @Test
+  public void aFailedReadOrACancelledRequestIsNotASyntaxError() throws Exception {
+    KeyQuery query = (KeyQuery) TestUtils.buildStatement("SELECT KEY,v FROM a ORDER BY KEY;");
+    UncheckedExecutionException failure =
+        assertThrows(
+            UncheckedExecutionException.class,
+            () ->
+                query.execute(
+                    (path, tags) -> {
+                      throw new PhysicalException("the disk is gone");
+                    }));
+    assertEquals("Cannot read a: the disk is gone", failure.getMessage());
+    SqlControl control = new SqlControl();
+    try (SqlControl.Scope ignored = control.enter()) {
+      control.cancel("stopped by the user");
+      failure =
+          assertThrows(
+              UncheckedExecutionException.class, () -> query.execute((path, tags) -> scan(path)));
+      assertEquals("stopped by the user", failure.getMessage());
+    } finally {
+      control.finish();
+    }
+  }
+
+  @Test
   public void clockAndIntegerRangeAreStableBeforePredicateReduction() throws Exception {
     keys("SELECT KEY FROM a WHERE NOW()=NOW()", 1, 2, 4, 7);
-    rejected("SELECT SUM(KEY) FROM big WHERE KEY>0", "LONG");
-    rejected("SELECT KEY FROM a WHERE KEY IN (SELECT KEY+2 FROM big)", "overflow");
+    fails("SELECT SUM(KEY) FROM big WHERE KEY>0", "LONG");
+    fails("SELECT KEY FROM a WHERE KEY IN (SELECT KEY+2 FROM big)", "overflow");
     keys("SELECT KEY FROM a WHERE KEY IN (SELECT p FROM b)", 1, 7);
     rejected("SELECT KEY FROM a WHERE KEY IN (SELECT b.p FROM b)");
   }
@@ -599,9 +636,9 @@ public class KeyQueryTest {
     rejected(
         "SELECT `key` AS KEY,`KEY` AS key FROM a",
         "Only one 'AS KEY' can be used in each select at most.");
-    rejected("SELECT v AS KEY FROM a", "10");
-    rejected("SELECT KEY FROM b WHERE EXISTS (SELECT v AS KEY FROM a)", "10");
-    rejected("SELECT CASE WHEN KEY=1 THEN KEY END AS KEY FROM a");
+    fails("SELECT v AS KEY FROM a", "10");
+    fails("SELECT KEY FROM b WHERE EXISTS (SELECT v AS KEY FROM a)", "10");
+    fails("SELECT CASE WHEN KEY=1 THEN KEY END AS KEY FROM a");
   }
 
   @Test
@@ -849,7 +886,7 @@ public class KeyQueryTest {
         2,
         4,
         7);
-    rejected(select + "KEY=(SELECT p FROM b WHERE p=7)");
+    fails(select + "KEY=(SELECT p FROM b WHERE p=7)");
     rejected(select + "KEY=(SELECT KEY,p FROM b WHERE KEY=2)");
     check(
         "SELECT KEY,(SELECT `keY` FROM kb WHERE key=6) AS `KEY`,"
@@ -1340,7 +1377,7 @@ public class KeyQueryTest {
         "SELECT COUNT(y.id) AS n FROM ja LEFT JOIN (SELECT KEY AS id,v AS v FROM jb) AS y ON ja.v=y.v",
         "n",
         row(1));
-    rejected("SELECT x.id AS KEY,jb.v" + converted + "jb", "duplicated key");
+    fails("SELECT x.id AS KEY,jb.v" + converted + "jb", "duplicated key");
     keys("SELECT KEY FROM (SELECT ja.v AS KEY FROM ja JOIN jb ON ja.v=jb.v) AS s", 200);
   }
 
@@ -1463,8 +1500,8 @@ public class KeyQueryTest {
         9007199254740992L,
         9007199254740993L,
         Long.MAX_VALUE - 1);
-    rejected("SELECT KEY-1 AS KEY FROM big WHERE KEY<0");
-    rejected("SELECT KEY+1 AS KEY FROM big WHERE KEY=9223372036854775806");
+    fails("SELECT KEY-1 AS KEY FROM big WHERE KEY<0");
+    fails("SELECT KEY+1 AS KEY FROM big WHERE KEY=9223372036854775806");
   }
 
   @Test

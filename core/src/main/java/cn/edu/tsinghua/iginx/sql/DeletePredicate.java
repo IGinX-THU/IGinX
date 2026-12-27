@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.sql;
 
-import static cn.edu.tsinghua.iginx.sql.DeleteQueryValues.checkCancelled;
+import static cn.edu.tsinghua.iginx.engine.shared.SqlControl.checkCancelled;
 import static cn.edu.tsinghua.iginx.sql.DeleteQueryValues.checked;
 
 import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;

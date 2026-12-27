@@ -350,8 +350,8 @@ public class Result {
       LOGGER.error("unexpected error when load row stream: ", e);
       if (resultStream instanceof cn.edu.tsinghua.iginx.engine.shared.data.read.DeadlineRowStream) {
         resultStream.getContext().getSqlControl().cancel("SQL result read failed.");
-        resp.setStatus(RpcUtils.status(StatusCode.STATEMENT_EXECUTION_ERROR, e.getMessage()));
-      } else resp.setStatus(RpcUtils.FAILURE);
+      }
+      resp.setStatus(RpcUtils.status(StatusCode.STATEMENT_EXECUTION_ERROR, e.getMessage()));
     }
     return resp;
   }
@@ -404,8 +404,8 @@ public class Result {
       LOGGER.error("unexpected error when load row stream: ", e);
       if (resultStream instanceof cn.edu.tsinghua.iginx.engine.shared.data.read.DeadlineRowStream) {
         resultStream.getContext().getSqlControl().cancel("SQL result read failed.");
-        resp.setStatus(RpcUtils.status(StatusCode.STATEMENT_EXECUTION_ERROR, e.getMessage()));
-      } else resp.setStatus(RpcUtils.FAILURE);
+      }
+      resp.setStatus(RpcUtils.status(StatusCode.STATEMENT_EXECUTION_ERROR, e.getMessage()));
     }
     return resp;
   }

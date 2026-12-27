@@ -19,7 +19,6 @@
  */
 package cn.edu.tsinghua.iginx.sql.key;
 
-import cn.edu.tsinghua.iginx.engine.shared.SqlControl;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.sql.SqlParser.*;
@@ -187,12 +186,5 @@ final class KeyPlan {
 
   static SQLParserException missingKey(String path) {
     return error("No row key is available for '" + path + "'.");
-  }
-
-  static void checkCancelled() {
-    SqlControl control = SqlControl.current();
-    if (control != null && control.getCancellation() != null) {
-      throw error(control.getCancellation());
-    }
   }
 }

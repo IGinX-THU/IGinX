@@ -371,7 +371,7 @@ public class KeyDetailStreamTest {
     Source keyless = new Source();
     keyless.schema = new Header(SCHEMA.getFields());
     try (RowStream rows = open("SELECT KEY FROM a", new Scan(keyless))) {
-      SQLParserException failure = assertThrows(SQLParserException.class, rows::hasNext);
+      PhysicalException failure = assertThrows(PhysicalException.class, rows::hasNext);
       assertTrue(failure.getMessage().contains("No row key is available"));
       assertEquals(1, keyless.closes);
     }
@@ -407,7 +407,7 @@ public class KeyDetailStreamTest {
         RowStream rows = open("SELECT KEY FROM a", new Scan(source))) {
       assertTrue(rows.hasNext());
       control.cancel("cancelled");
-      assertEquals("cancelled", assertThrows(SQLParserException.class, rows::next).getMessage());
+      assertEquals("cancelled", assertThrows(PhysicalException.class, rows::next).getMessage());
       assertEquals(1, source.closes);
     } finally {
       control.finish();

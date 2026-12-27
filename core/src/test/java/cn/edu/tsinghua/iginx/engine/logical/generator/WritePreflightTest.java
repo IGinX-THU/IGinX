@@ -35,7 +35,6 @@ import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageUnitMeta;
-import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
@@ -123,10 +122,10 @@ public class WritePreflightTest {
       assertEquals(Long.valueOf(-1), view.getKey(0));
       assertEquals(2L, view.getValue(0, 0));
       // Two hits in x cannot compensate for a missing y.
-      assertThrows(SQLParserException.class, () -> plan(batch, x, x));
-      assertThrows(SQLParserException.class, () -> plan(batch, x, empty));
-      assertThrows(SQLParserException.class, () -> plan(batch, x, y, y));
-      assertThrows(SQLParserException.class, () -> plan(batch));
+      assertThrows(PhysicalException.class, () -> plan(batch, x, x));
+      assertThrows(PhysicalException.class, () -> plan(batch, x, empty));
+      assertThrows(PhysicalException.class, () -> plan(batch, x, y, y));
+      assertThrows(PhysicalException.class, () -> plan(batch));
     }
   }
 
@@ -135,17 +134,16 @@ public class WritePreflightTest {
     InsertStatement batch = batch(true);
     FragmentMeta high = fragment(null, null, -1, U, 1);
     FragmentMeta low = fragment(null, null, L, -1, 2);
-    SQLParserException failure =
-        assertThrows(SQLParserException.class, () -> plan(batch, high, low));
+    PhysicalException failure = assertThrows(PhysicalException.class, () -> plan(batch, high, low));
     assertTrue(failure.getMessage().contains("Storage engine 2: lowest key"));
     assertTrue(failure.getMessage().contains("CSV line: 9"));
     StorageUnitMeta master = new StorageUnitMeta("master", 1, "master", true);
     low.setMasterStorageUnit(master);
     assertEquals(2, plan(batch, high, low).size());
     master.addReplica(new StorageUnitMeta("replica", 2, "master", false));
-    assertThrows(SQLParserException.class, () -> plan(batch, high, low));
+    assertThrows(PhysicalException.class, () -> plan(batch, high, low));
     // A replica that cannot drop a column must veto the plan before anything is dispatched.
-    assertThrows(SQLParserException.class, () -> CHECK.delete(low, delete(low, "ms.d1.s1")));
+    assertThrows(PhysicalException.class, () -> CHECK.delete(low, delete(low, "ms.d1.s1")));
     CHECK.delete(low, delete(low, "ms.d1.s1", "*"));
     CHECK.delete(high, delete(high, "ms.d1.s1"));
     CHECK.insert(low, L + 1, -2);

@@ -29,7 +29,6 @@ import cn.edu.tsinghua.iginx.metadata.IMetaManager;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageUnitMeta;
-import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
 import java.util.function.LongFunction;
 
@@ -62,7 +61,7 @@ final class WritePreflight {
       throws PhysicalException {
     StorageUnitMeta master = fragment.getMasterStorageUnit();
     if (!fragment.isValid() || fragment.isDummyFragment() || master == null) {
-      throw new SQLParserException("Cannot modify a historical or unresolved fragment.");
+      throw new PhysicalException("Cannot modify a historical or unresolved fragment.");
     }
     checkTarget(master, type, check);
     for (StorageUnitMeta replica : master.getReplicas()) {
@@ -80,20 +79,20 @@ final class WritePreflight {
     try {
       check.accept(storage);
     } catch (PhysicalException e) {
-      throw new SQLParserException("Storage engine " + id + ": " + e.getMessage());
+      throw new PhysicalException("Storage engine " + id + ": " + e.getMessage(), e);
     }
   }
 
-  private StorageEngineMeta writable(StorageUnitMeta unit) {
+  private StorageEngineMeta writable(StorageUnitMeta unit) throws PhysicalException {
     if (unit == null || !unit.isIfValid() || unit.isDummy()) {
-      throw new SQLParserException("Cannot modify an invalid or historical storage unit.");
+      throw new PhysicalException("Cannot modify an invalid or historical storage unit.");
     }
     StorageEngineMeta engine = engines.apply(unit.getStorageEngineId());
     if (engine == null
         || engine.isReadOnly()
         || engine.getStorageEngine() == null
         || engine.getStorageEngine() == StorageEngineType.unknown) {
-      throw new SQLParserException(
+      throw new PhysicalException(
           "Cannot modify read-only or unresolved storage: " + unit.getStorageEngineId());
     }
     return engine;

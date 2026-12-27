@@ -29,7 +29,6 @@ import cn.edu.tsinghua.iginx.metadata.IMetaManager;
 import cn.edu.tsinghua.iginx.metadata.entity.*;
 import cn.edu.tsinghua.iginx.policy.IPolicy;
 import cn.edu.tsinghua.iginx.policy.PolicyManager;
-import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
 import cn.edu.tsinghua.iginx.sql.statement.Statement;
 import cn.edu.tsinghua.iginx.utils.Pair;
@@ -63,22 +62,22 @@ public class InsertGenerator extends AbstractGenerator {
     // Routing and InsertSections both rely on the first and last keys bounding the entire batch.
     List<Long> keys = insertStatement.getKeys();
     if (keys == null || keys.isEmpty()) {
-      throw new SQLParserException("Missing insert keys.");
+      throw new PhysicalException("Missing insert keys.");
     }
     long previous = Long.MIN_VALUE;
     for (Long key : keys) {
       if (key == null || !InsertStatement.isWritableKey(key) || key < previous) {
-        throw new SQLParserException("Invalid or unordered insert key: " + key);
+        throw new PhysicalException("Invalid or unordered insert key: " + key);
       }
       previous = key;
     }
     List<String> pathList = new ArrayList<>(insertStatement.getPaths());
     if (pathList.isEmpty()) {
-      throw new SQLParserException("Missing insert paths.");
+      throw new PhysicalException("Missing insert paths.");
     }
     for (int i = 1; i < pathList.size(); i++) {
       if (pathList.get(i - 1).compareTo(pathList.get(i)) > 0) {
-        throw new SQLParserException("Unordered insert paths.");
+        throw new PhysicalException("Unordered insert paths.");
       }
     }
     policy.notify(insertStatement);

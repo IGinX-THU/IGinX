@@ -49,6 +49,7 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.exception.StatementExecutionException;
+import cn.edu.tsinghua.iginx.engine.shared.exception.UncheckedExecutionException;
 import cn.edu.tsinghua.iginx.engine.shared.file.FileType;
 import cn.edu.tsinghua.iginx.engine.shared.file.read.CsvInsertReader;
 import cn.edu.tsinghua.iginx.engine.shared.file.read.ImportCsv;
@@ -361,7 +362,10 @@ public class StatementExecutor {
       ctx.setResult(new Result(new Status(RpcUtils.ACCESS_DENY).setMessage(e.getMessage())));
     } catch (SQLParserException e) {
       ctx.setResult(new Result(RpcUtils.status(StatusCode.STATEMENT_PARSE_ERROR, e.getMessage())));
-    } catch (StatementExecutionException | PhysicalException | IOException e) {
+    } catch (StatementExecutionException
+        | PhysicalException
+        | IOException
+        | UncheckedExecutionException e) {
       for (Throwable cause = e; cause != null; cause = cause.getCause()) {
         if (cause instanceof SecurityException) {
           ctx.setResult(
@@ -738,7 +742,10 @@ public class StatementExecutor {
                             CsvInsertReader.batchFailure(records, committed, status.message))));
             return;
           }
-        } catch (StatementExecutionException | PhysicalException | SQLParserException e) {
+        } catch (StatementExecutionException
+            | PhysicalException
+            | SQLParserException
+            | UncheckedExecutionException e) {
           throw new StatementExecutionException(
               CsvInsertReader.batchFailure(records, committed, e.getMessage()), e);
         }

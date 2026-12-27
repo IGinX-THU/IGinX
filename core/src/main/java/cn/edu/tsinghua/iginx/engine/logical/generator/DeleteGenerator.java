@@ -122,7 +122,7 @@ public class DeleteGenerator extends AbstractGenerator {
           }
           remainingRanges -= ranges.size();
           if (remainingRanges < 0) {
-            throw new SQLParserException("DELETE exceeds the routed key range limit.");
+            throw new PhysicalException("DELETE exceeds the routed key range limit.");
           }
         }
         Delete delete =

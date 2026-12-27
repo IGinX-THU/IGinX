@@ -25,9 +25,9 @@ import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
+import cn.edu.tsinghua.iginx.engine.shared.exception.UncheckedExecutionException;
 import cn.edu.tsinghua.iginx.sql.SqlLexer;
 import cn.edu.tsinghua.iginx.sql.SqlParser;
-import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.Collections;
 import org.antlr.v4.runtime.CharStreams;
@@ -55,16 +55,16 @@ public class KeyRelationPrecisionTest {
         new long[] {
           9007199254740993L, -9007199254740993L, Long.MIN_VALUE + 1, Long.MAX_VALUE - 1
         }) {
-      SQLParserException error =
+      UncheckedExecutionException error =
           assertThrows(
-              SQLParserException.class,
+              UncheckedExecutionException.class,
               () -> query("SELECT KEY AS k FROM b UNION ALL SELECT 0.5", key));
       assertTrue(error.getMessage(), error.getMessage().contains(Long.toString(key)));
     }
     // MAX is reserved as a row key, but remains a valid ordinary LONG.
-    SQLParserException error =
+    UncheckedExecutionException error =
         assertThrows(
-            SQLParserException.class,
+            UncheckedExecutionException.class,
             () -> query("SELECT 9223372036854775807 UNION ALL SELECT 0.5", 0));
     assertTrue(error.getMessage(), error.getMessage().contains(Long.toString(Long.MAX_VALUE)));
   }

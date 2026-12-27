@@ -21,11 +21,11 @@ package cn.edu.tsinghua.iginx.sql;
 
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
+import static cn.edu.tsinghua.iginx.engine.shared.SqlControl.checkCancelled;
 import static cn.edu.tsinghua.iginx.sql.statement.DeleteStatement.MAX_KEY_RANGES;
 
 import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
-import cn.edu.tsinghua.iginx.engine.shared.SqlControl;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import java.math.BigDecimal;
@@ -39,14 +39,6 @@ import java.util.TreeMap;
 /** Exact reduction of an already authorized, complete single-column read. */
 final class DeleteQueryValues {
   private DeleteQueryValues() {}
-
-  static void checkCancelled() {
-    SqlControl control = SqlControl.current();
-    String cancellation = control == null ? null : control.getCancellation();
-    if (cancellation != null) {
-      throw new SQLParserException(cancellation);
-    }
-  }
 
   static DeleteKeyRanges checked(DeleteKeyRanges ranges) {
     checkSize(ranges.matches().size());

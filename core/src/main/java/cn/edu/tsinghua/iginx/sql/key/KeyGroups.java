@@ -21,7 +21,7 @@ package cn.edu.tsinghua.iginx.sql.key;
 
 import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_END_COL;
 import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_START_COL;
-import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.checkCancelled;
+import static cn.edu.tsinghua.iginx.engine.shared.SqlControl.checkCancelled;
 import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.error;
 
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;

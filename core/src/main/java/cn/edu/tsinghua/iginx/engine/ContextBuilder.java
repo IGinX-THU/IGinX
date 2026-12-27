@@ -27,6 +27,7 @@ import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import cn.edu.tsinghua.iginx.engine.shared.SqlControl;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RawDataType;
+import cn.edu.tsinghua.iginx.engine.shared.exception.UncheckedExecutionException;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.*;
 import cn.edu.tsinghua.iginx.sql.statement.*;
 import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
@@ -157,9 +158,15 @@ public class ContextBuilder {
     List<Long> times = new ArrayList<>(timeArray.length);
     long scale = nanosPerUnit(timePrecision);
     for (long time : timeArray) {
-      long key = Math.multiplyExact(time, scale);
-      if (key < KEY_MIN_VAL || key >= KEY_MAX_VAL) {
-        throw new IllegalArgumentException("Reserved row key: " + key);
+      long key;
+      try {
+        key = Math.multiplyExact(time, scale);
+      } catch (ArithmeticException e) {
+        throw new UncheckedExecutionException(
+            "Row key " + time + " is out of range in nanoseconds.", e);
+      }
+      if (!InsertStatement.isWritableKey(key)) {
+        throw new UncheckedExecutionException("Reserved row key: " + key);
       }
       times.add(key);
     }
@@ -227,9 +234,15 @@ public class ContextBuilder {
   }
 
   public RequestContext build(DownsampleQueryReq req) {
-    long width = getTimeWithPrecision(req.getPrecision(), req.getTimePrecision());
+    long width;
+    try {
+      width = getTimeWithPrecision(req.getPrecision(), req.getTimePrecision());
+    } catch (ArithmeticException e) {
+      throw new UncheckedExecutionException(
+          "Downsample precision " + req.getPrecision() + " is out of range in nanoseconds.", e);
+    }
     if (width <= 0) {
-      throw new IllegalArgumentException("Downsample precision must be positive.");
+      throw new UncheckedExecutionException("Downsample precision must be positive.");
     }
     UnarySelectStatement statement =
         new UnarySelectStatement(

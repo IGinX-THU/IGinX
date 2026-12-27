@@ -21,7 +21,7 @@ package cn.edu.tsinghua.iginx.sql.key;
 
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
-import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.checkCancelled;
+import static cn.edu.tsinghua.iginx.engine.shared.SqlControl.checkCancelled;
 import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.error;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.ROW_KEY;
 
@@ -32,10 +32,12 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
+import cn.edu.tsinghua.iginx.engine.shared.exception.UncheckedExecutionException;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.sql.SqlParser;
 import cn.edu.tsinghua.iginx.sql.SqlParser.*;
+import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Expr;
 import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Frame;
 import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Slot;
@@ -243,6 +245,9 @@ final class KeyDetailStream implements RowStream {
       }
       close();
       return false;
+    } catch (SQLParserException | UncheckedExecutionException failure) {
+      closeOnFailure(this, failure);
+      throw new PhysicalException(failure.getMessage(), failure);
     } catch (PhysicalException | RuntimeException | Error failure) {
       closeOnFailure(this, failure);
       throw failure;

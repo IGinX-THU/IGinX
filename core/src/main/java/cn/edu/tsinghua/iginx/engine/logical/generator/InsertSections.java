@@ -20,6 +20,7 @@
 package cn.edu.tsinghua.iginx.engine.logical.generator;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.exception.UnconnectedStorageException;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.ColumnDataView;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RawData;
@@ -31,7 +32,6 @@ import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import cn.edu.tsinghua.iginx.metadata.entity.ColumnsInterval;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
-import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
 import java.util.ArrayList;
 import java.util.BitSet;
@@ -71,13 +71,13 @@ final class InsertSections {
     return sources;
   }
 
-  private void requireCovered() {
+  private void requireCovered() throws PhysicalException {
     for (int i = 0; i < remaining.length; i++) {
       int j = remaining[i].nextSetBit(0);
       if (j >= 0 && j < data.getBitmaps().get(i).getSize()) {
         int row = data.isRowData() ? i : j;
         int column = data.isRowData() ? j : i;
-        throw new SQLParserException(
+        throw new PhysicalException(
             "No fragment covers "
                 + data.getPaths().get(column)
                 + " at "
@@ -86,12 +86,12 @@ final class InsertSections {
     }
   }
 
-  private boolean claim(int row, int column) {
+  private boolean claim(int row, int column) throws PhysicalException {
     int i = data.isRowData() ? row : column;
     int j = data.isRowData() ? column : row;
     if (!data.getBitmaps().get(i).get(j)) return false;
     if (!remaining[i].get(j)) {
-      throw new SQLParserException(
+      throw new PhysicalException(
           "Overlapping fragments cover "
               + data.getPaths().get(column)
               + " at "
@@ -174,8 +174,10 @@ final class InsertSections {
     if (preflight != null) {
       try {
         preflight.insert(meta, insertTimes.get(first), insertTimes.get(last - 1));
-      } catch (SQLParserException e) {
-        throw new SQLParserException(e.getMessage() + " (" + statement.describeKey(first) + ")");
+      } catch (UnconnectedStorageException e) {
+        throw e;
+      } catch (PhysicalException e) {
+        throw new PhysicalException(e.getMessage() + " (" + statement.describeKey(first) + ")", e);
       }
     }
     if (data.isRowData()) {

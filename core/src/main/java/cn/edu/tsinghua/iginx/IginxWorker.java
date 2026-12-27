@@ -43,6 +43,7 @@ import cn.edu.tsinghua.iginx.engine.physical.storage.IStorage;
 import cn.edu.tsinghua.iginx.engine.physical.storage.StorageManager;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import cn.edu.tsinghua.iginx.engine.shared.Result;
+import cn.edu.tsinghua.iginx.engine.shared.exception.UncheckedExecutionException;
 import cn.edu.tsinghua.iginx.engine.shared.function.manager.FunctionManager;
 import cn.edu.tsinghua.iginx.exception.StatusCode;
 import cn.edu.tsinghua.iginx.metadata.DefaultMetaManager;
@@ -62,6 +63,7 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.apache.thrift.TApplicationException;
 import org.apache.thrift.TException;
@@ -196,9 +198,7 @@ public class IginxWorker implements IService.Iface {
       LOGGER.error("Insert paths must have more than one sub paths.");
       return RpcUtils.FAILURE;
     }
-    RequestContext ctx = contextBuilder.build(req);
-    executor.execute(ctx);
-    return ctx.getResult().getStatus();
+    return executeInsert(() -> contextBuilder.build(req));
   }
 
   @Override
@@ -211,9 +211,7 @@ public class IginxWorker implements IService.Iface {
       LOGGER.error("Insert paths must have more than one sub paths.");
       return RpcUtils.FAILURE;
     }
-    RequestContext ctx = contextBuilder.build(req);
-    executor.execute(ctx);
-    return ctx.getResult().getStatus();
+    return executeInsert(() -> contextBuilder.build(req));
   }
 
   @Override
@@ -226,9 +224,7 @@ public class IginxWorker implements IService.Iface {
       LOGGER.error("Insert paths must have more than one sub paths.");
       return RpcUtils.FAILURE;
     }
-    RequestContext ctx = contextBuilder.build(req);
-    executor.execute(ctx);
-    return ctx.getResult().getStatus();
+    return executeInsert(() -> contextBuilder.build(req));
   }
 
   @Override
@@ -241,7 +237,16 @@ public class IginxWorker implements IService.Iface {
       LOGGER.error("Insert paths must have more than one sub paths.");
       return RpcUtils.FAILURE;
     }
-    RequestContext ctx = contextBuilder.build(req);
+    return executeInsert(() -> contextBuilder.build(req));
+  }
+
+  private Status executeInsert(Supplier<RequestContext> request) {
+    RequestContext ctx;
+    try {
+      ctx = request.get();
+    } catch (UncheckedExecutionException e) {
+      return RpcUtils.ErrorStatus(e.getMessage());
+    }
     executor.execute(ctx);
     return ctx.getResult().getStatus();
   }
@@ -749,7 +754,12 @@ public class IginxWorker implements IService.Iface {
         req.getSessionId(), "downsampleQuery")) {
       return new DownsampleQueryResp(RpcUtils.ACCESS_DENY);
     }
-    RequestContext ctx = contextBuilder.build(req);
+    RequestContext ctx;
+    try {
+      ctx = contextBuilder.build(req);
+    } catch (UncheckedExecutionException e) {
+      return new DownsampleQueryResp(RpcUtils.ErrorStatus(e.getMessage()));
+    }
     executor.execute(ctx);
     return ctx.getResult().getDownSampleQueryResp();
   }
