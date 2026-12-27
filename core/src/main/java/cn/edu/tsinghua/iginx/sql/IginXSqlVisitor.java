@@ -719,7 +719,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
           continue;
         }
         // inner join and outer join
-        JoinType joinType = parseJoinType(joinPartContext.join());
+        JoinType joinType = parseJoinType(joinPartContext);
         Filter filter = null;
         if (joinPartContext.orExpression() != null) {
           filter =
@@ -804,12 +804,15 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     }
   }
 
-  private JoinType parseJoinType(JoinContext joinContext) {
-    if (joinContext.NATURAL() != null) {
+  private JoinType parseJoinType(JoinPartContext part) {
+    JoinContext joinContext = part.join();
+    if (part.NATURAL() != null) {
       if (joinContext.LEFT() != null) {
         return JoinType.LeftNaturalJoin;
       } else if (joinContext.RIGHT() != null) {
         return JoinType.RightNaturalJoin;
+      } else if (joinContext.FULL() != null) {
+        return JoinType.FullNaturalJoin;
       } else {
         return JoinType.InnerNaturalJoin;
       }
@@ -1706,7 +1709,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
   private FilterData parsePredicate(PredicateContext ctx, Statement statement, Pos pos) {
     if (ctx.orExpression() != null) {
-      FilterData filterData = parseOrExpression(ctx.orExpression(), statement);
+      FilterData filterData = parseOrExpression(ctx.orExpression(), statement, pos);
       if (ctx.NOT() != null || ctx.EXCLAMATION() != null) {
         filterData.setFilter(new NotFilter(filterData.getFilter()));
       }
@@ -1740,8 +1743,27 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     }
   }
 
+  // HAVING runs after GroupBy but before Rename. Bind a selected alias to its output column,
+  // not to a (possibly deferred) NATURAL JOIN input. WHERE and ON still use the input schema.
+  private String parsePredicatePath(PathContext ctx, UnarySelectStatement statement, Pos pos) {
+    String path = parsePath(ctx);
+    if (pos != Pos.HavingClause || !statement.hasJoinParts()) {
+      return path;
+    }
+    String column = null;
+    for (Expression expression : statement.getExpressions()) {
+      if (expression.hasAlias() && path.equals(expression.getAlias())) {
+        if (column != null) {
+          throw new SQLParserException("Ambiguous HAVING alias: " + path);
+        }
+        column = expression.getColumnName();
+      }
+    }
+    return column == null ? path : column;
+  }
+
   private FilterData parseInFilter(PredicateContext ctx, UnarySelectStatement statement, Pos pos) {
-    String path = parsePath(ctx.path().get(0));
+    String path = parsePredicatePath(ctx.path().get(0), statement, pos);
     List<Value> values = new ArrayList<>();
 
     FromPart fromPart = getFromPartIfNeedPrefix(statement, pos);
@@ -1797,7 +1819,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
   private FilterData parseValueFilter(
       PredicateContext ctx, UnarySelectStatement statement, Pos pos) {
-    String path = parsePath(ctx.path().get(0));
+    String path = parsePredicatePath(ctx.path().get(0), statement, pos);
 
     FromPart fromPart = getFromPartIfNeedPrefix(statement, pos);
     if (fromPart != null) {
@@ -1835,8 +1857,8 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
   private FilterData parsePathFilter(
       PredicateContext ctx, UnarySelectStatement statement, Pos pos) {
-    String pathA = parsePath(ctx.path().get(0));
-    String pathB = parsePath(ctx.path().get(1));
+    String pathA = parsePredicatePath(ctx.path().get(0), statement, pos);
+    String pathB = parsePredicatePath(ctx.path().get(1), statement, pos);
 
     Op op = Op.str2Op(ctx.comparisonOperator().getText().trim().toLowerCase());
 

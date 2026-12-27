@@ -50,6 +50,7 @@ public class Result {
   private Long[] keys;
   private List<ByteBuffer> valuesList;
   private List<ByteBuffer> bitmapList;
+  private boolean retainAllNullRows;
 
   // Rejection before parsing still needs the required type in both SQL response structs.
   private SqlType sqlType = SqlType.Unknown;
@@ -172,6 +173,9 @@ public class Result {
 
     resp.setReplicaNum(replicaNum);
     resp.setPointsNum(pointsNum);
+    if (retainAllNullRows) {
+      resp.setRetainAllNullRows(true);
+    }
     resp.setPaths(paths);
     resp.setTagsList(tagsList);
     resp.setDataTypeList(dataTypes);
@@ -231,12 +235,13 @@ public class Result {
         tagsList.add(new HashMap<>());
       }
 
-      resultStream
-          .getHeader()
+      header
           .getFields()
           .forEach(
               field -> {
-                paths.add(field.getFullName());
+                // Unlike executeSql, this response shares one column list with the system key.
+                String name = field.getFullName();
+                paths.add(Field.KEY.getFullName().equals(name) ? "`key`" : name);
                 types.add(field.getType());
                 if (field.getTags() == null) {
                   tagsList.add(new HashMap<>());

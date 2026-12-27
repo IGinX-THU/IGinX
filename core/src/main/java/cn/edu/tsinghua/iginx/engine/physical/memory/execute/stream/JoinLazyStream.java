@@ -28,7 +28,7 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Join;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -42,9 +42,7 @@ public class JoinLazyStream extends BinaryLazyStream {
 
   private boolean hasInitialized = false;
 
-  private boolean hasIntersect = false;
-
-  private Map<Field, Integer> fieldIndices;
+  private final Map<Field, Integer> fieldIndices = new LinkedHashMap<>();
 
   private Header header;
 
@@ -80,40 +78,22 @@ public class JoinLazyStream extends BinaryLazyStream {
     Header headerB = streamB.getHeader();
     for (Field field : headerA.getFields()) {
       Field relatedField = headerB.getFieldByName(field.getFullName());
-      if (relatedField != null) {
-        if (relatedField.getType() != field.getType()) {
-          throw new PhysicalException(
-              "path "
-                  + field.getFullName()
-                  + " has two different types: "
-                  + field.getType()
-                  + ", "
-                  + relatedField.getType());
-        }
-        hasIntersect = true;
+      if (relatedField != null && relatedField.getType() != field.getType()) {
+        throw new PhysicalException(
+            "path "
+                + field.getFullName()
+                + " has two different types: "
+                + field.getType()
+                + ", "
+                + relatedField.getType());
       }
+      fieldIndices.putIfAbsent(field, fieldIndices.size());
     }
-    List<Field> newFields = new ArrayList<>();
-    if (hasIntersect) {
-      fieldIndices = new HashMap<>();
-      for (Field field : headerA.getFields()) {
-        if (fieldIndices.containsKey(field)) {
-          continue;
-        }
-        fieldIndices.put(field, newFields.size());
-        newFields.add(field);
-      }
-      for (Field field : headerB.getFields()) {
-        if (fieldIndices.containsKey(field)) {
-          continue;
-        }
-        fieldIndices.put(field, newFields.size());
-        newFields.add(field);
-      }
-    } else {
-      newFields.addAll(headerA.getFields());
-      newFields.addAll(headerB.getFields());
+    // Even disjoint fragment projections need a mapping when one side is absent.
+    for (Field field : headerB.getFields()) {
+      fieldIndices.putIfAbsent(field, fieldIndices.size());
     }
+    List<Field> newFields = new ArrayList<>(fieldIndices.keySet());
 
     if (joinByTime) {
       if (!headerA.hasKey() || !headerB.hasKey()) {
@@ -144,7 +124,7 @@ public class JoinLazyStream extends BinaryLazyStream {
     if (!hasInitialized) {
       initialize();
     }
-    return nextA != null && nextB != null || streamA.hasNext() || streamB.hasNext();
+    return nextA != null || nextB != null || streamA.hasNext() || streamB.hasNext();
   }
 
   @Override

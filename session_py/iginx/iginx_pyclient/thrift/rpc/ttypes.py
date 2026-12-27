@@ -3980,11 +3980,12 @@ class ExecuteSqlResp(object):
      - usernames
      - userTypes
      - auths
+     - retainAllNullRows
 
     """
 
 
-    def __init__(self, status=None, type=None, paths=None, tagsList=None, dataTypeList=None, queryDataSet=None, keys=None, valuesList=None, replicaNum=None, pointsNum=None, aggregateType=None, parseErrorMsg=None, limit=None, offset=None, orderByPath=None, ascending=None, iginxInfos=None, storageEngineInfos=None, metaStorageInfos=None, localMetaStorageInfo=None, registerTaskInfos=None, jobId=None, jobState=None, jobStateMap=None, jobYamlPath=None, configs=None, loadCsvPath=None, sessionIDList=None, rules=None, UDFModulePath=None, usernames=None, userTypes=None, auths=None,):
+    def __init__(self, status=None, type=None, paths=None, tagsList=None, dataTypeList=None, queryDataSet=None, keys=None, valuesList=None, replicaNum=None, pointsNum=None, aggregateType=None, parseErrorMsg=None, limit=None, offset=None, orderByPath=None, ascending=None, iginxInfos=None, storageEngineInfos=None, metaStorageInfos=None, localMetaStorageInfo=None, registerTaskInfos=None, jobId=None, jobState=None, jobStateMap=None, jobYamlPath=None, configs=None, loadCsvPath=None, sessionIDList=None, rules=None, UDFModulePath=None, usernames=None, userTypes=None, auths=None, retainAllNullRows=None,):
         self.status = status
         self.type = type
         self.paths = paths
@@ -4018,6 +4019,7 @@ class ExecuteSqlResp(object):
         self.usernames = usernames
         self.userTypes = userTypes
         self.auths = auths
+        self.retainAllNullRows = retainAllNullRows
 
     def read(self, iprot):
         if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
@@ -4289,6 +4291,11 @@ class ExecuteSqlResp(object):
                     iprot.readListEnd()
                 else:
                     iprot.skip(ftype)
+            elif fid == 34:
+                if ftype == TType.BOOL:
+                    self.retainAllNullRows = iprot.readBool()
+                else:
+                    iprot.skip(ftype)
             else:
                 iprot.skip(ftype)
             iprot.readFieldEnd()
@@ -4485,6 +4492,10 @@ class ExecuteSqlResp(object):
                     oprot.writeI32(iter678)
                 oprot.writeSetEnd()
             oprot.writeListEnd()
+            oprot.writeFieldEnd()
+        if self.retainAllNullRows is not None:
+            oprot.writeFieldBegin('retainAllNullRows', TType.BOOL, 34)
+            oprot.writeBool(self.retainAllNullRows)
             oprot.writeFieldEnd()
         oprot.writeFieldStop()
         oprot.writeStructEnd()
@@ -9966,6 +9977,7 @@ ExecuteSqlResp.thrift_spec = (
     (31, TType.LIST, 'usernames', (TType.STRING, 'UTF8', False), None, ),  # 31
     (32, TType.LIST, 'userTypes', (TType.I32, None, False), None, ),  # 32
     (33, TType.LIST, 'auths', (TType.SET, (TType.I32, None, False), False), None, ),  # 33
+    (34, TType.BOOL, 'retainAllNullRows', None, None, ),  # 34
 )
 all_structs.append(UpdateUserReq)
 UpdateUserReq.thrift_spec = (

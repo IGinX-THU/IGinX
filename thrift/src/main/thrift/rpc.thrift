@@ -407,6 +407,8 @@ struct ExecuteSqlResp {
     31: optional list<string> usernames
     32: optional list<UserType> userTypes
     33: optional list<set<AuthType>> auths
+    // JOIN projections can produce meaningful rows with no non-null values.
+    34: optional bool retainAllNullRows
 }
 
 struct UpdateUserReq {

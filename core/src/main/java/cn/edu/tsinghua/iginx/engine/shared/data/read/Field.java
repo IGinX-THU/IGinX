@@ -36,6 +36,10 @@ public final class Field {
 
   private final DataType type;
 
+  private final String sortKey;
+
+  private final boolean hidden;
+
   public Field() {
     this(GlobalConstant.KEY_NAME, DataType.LONG, Collections.emptyMap());
   }
@@ -45,7 +49,12 @@ public final class Field {
   }
 
   public Field(String name, DataType type, Map<String, String> tags) {
-    this(name, TagKVUtils.toFullName(name, tags), type, tags);
+    this(name, type, tags, null, false);
+  }
+
+  public Field(
+      String name, DataType type, Map<String, String> tags, String sortKey, boolean hidden) {
+    this(name, TagKVUtils.toFullName(name, tags), type, tags, sortKey, hidden);
   }
 
   public Field(String name, String fullName, DataType type) {
@@ -53,10 +62,22 @@ public final class Field {
   }
 
   public Field(String name, String fullName, DataType type, Map<String, String> tags) {
+    this(name, fullName, type, tags, null, false);
+  }
+
+  private Field(
+      String name,
+      String fullName,
+      DataType type,
+      Map<String, String> tags,
+      String sortKey,
+      boolean hidden) {
     this.name = Objects.requireNonNull(name);
     this.fullName = Objects.requireNonNull(fullName);
     this.type = Objects.requireNonNull(type);
     this.tags = Optional.ofNullable(tags).orElse(Collections.emptyMap());
+    this.sortKey = sortKey == null ? fullName : sortKey;
+    this.hidden = hidden;
   }
 
   public String getName() {
@@ -65,6 +86,33 @@ public final class Field {
 
   public String getFullName() {
     return fullName;
+  }
+
+  /** A merged JOIN column keeps its original position when a wildcard is expanded. */
+  public String getSortKey() {
+    return sortKey;
+  }
+
+  public boolean isHidden() {
+    return hidden;
+  }
+
+  /** Original JOIN columns are addressable by name or a qualified wildcard, never by "*". */
+  public boolean isVisibleTo(String pattern) {
+    if (!hidden) {
+      return true;
+    }
+    int wildcard = pattern.indexOf('*');
+    int dot = pattern.indexOf('.');
+    return wildcard < 0 || (dot > 0 && dot < wildcard);
+  }
+
+  Field asVisible() {
+    return hidden ? new Field(name, fullName, type, tags, sortKey, false) : this;
+  }
+
+  Field renamed(String alias) {
+    return new Field(alias, type, tags, sortKey.equals(fullName) ? null : sortKey, hidden);
   }
 
   public DataType getType() {
@@ -92,12 +140,14 @@ public final class Field {
     Field that = (Field) o;
     return Objects.equals(name, that.name)
         && Objects.equals(fullName, that.fullName)
+        && Objects.equals(sortKey, that.sortKey)
+        && hidden == that.hidden
         && type == that.type
         && Objects.equals(tags, that.tags);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(name, fullName, type, tags);
+    return Objects.hash(name, fullName, type, tags, sortKey, hidden);
   }
 }

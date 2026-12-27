@@ -32,6 +32,7 @@ import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
 import cn.edu.tsinghua.iginx.engine.shared.function.SetMappingFunction;
 import cn.edu.tsinghua.iginx.engine.shared.operator.SetTransform;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -79,18 +80,22 @@ public class SetTransformLazyStream extends UnaryLazyStream {
   private Row calculate() throws PhysicalException {
     SetMappingFunction function = null;
     List<Row> rowList = new ArrayList<>();
+    // Aggregates consume a Table, but a JOIN supplies a one-pass stream. Read each input once.
+    Map<RowStream, Table> inputs = new IdentityHashMap<>();
     try {
       for (FunctionCall functionCall : functionCallList) {
         function = (SetMappingFunction) functionCall.getFunction();
         FunctionParams params = functionCall.getParams();
+        RowStream input = rowTransformStreamMap.getOrDefault(params.getPaths(), stream);
         if (params.isDistinct()) {
-          rowList.add(function.transform((Table) distinctStreamMap.get(params.getPaths()), params));
-        } else if (functionCall.isNeedPreRowTransform()) {
-          rowList.add(
-              function.transform((Table) rowTransformStreamMap.get(params.getPaths()), params));
-        } else {
-          rowList.add(function.transform((Table) stream, params));
+          input = distinctStreamMap.getOrDefault(params.getPaths(), input);
         }
+        Table table = inputs.get(input);
+        if (table == null) {
+          table = materialize(input);
+          inputs.put(input, table);
+        }
+        rowList.add(function.transform(table, params));
       }
 
     } catch (Exception e) {
@@ -104,6 +109,18 @@ public class SetTransformLazyStream extends UnaryLazyStream {
       }
     }
     return combineMultipleColumns(rowList);
+  }
+
+  private static Table materialize(RowStream input) throws PhysicalException {
+    if (input instanceof Table) {
+      return (Table) input;
+    }
+    Header header = input.getHeader();
+    List<Row> rows = new ArrayList<>();
+    while (input.hasNext()) {
+      rows.add(input.next());
+    }
+    return new Table(header, rows);
   }
 
   @Override

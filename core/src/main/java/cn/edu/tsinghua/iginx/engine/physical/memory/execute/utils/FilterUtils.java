@@ -269,6 +269,9 @@ public class FilterUtils {
 
   public static List<Pair<String, String>> getJoinColumnsFromFilter(Filter filter) {
     List<Pair<String, String>> l = new ArrayList<>();
+    if (filter == null) {
+      return l;
+    }
     switch (filter.getType()) {
       case And:
         AndFilter andFilter = (AndFilter) filter;
@@ -277,7 +280,10 @@ public class FilterUtils {
         }
         break;
       case Path:
-        l.add(getJoinColumnFromPathFilter((PathFilter) filter));
+        Pair<String, String> pair = getJoinColumnFromPathFilter((PathFilter) filter);
+        if (pair != null) {
+          l.add(pair);
+        }
         break;
       default:
         break;
@@ -328,6 +334,9 @@ public class FilterUtils {
         OrFilter orFilter = (OrFilter) filter;
         orFilter.getChildren().forEach(child -> paths.addAll(getAllPathsFromFilter(child)));
         break;
+      case Not:
+        paths.addAll(getAllPathsFromFilter(((NotFilter) filter).getChild()));
+        break;
       case Value:
         ValueFilter valueFilter = (ValueFilter) filter;
         paths.add(valueFilter.getPath());
@@ -352,39 +361,8 @@ public class FilterUtils {
   }
 
   public static boolean canUseHashJoin(Filter filter) {
-    if (filter == null) {
-      return false;
-    }
-    switch (filter.getType()) {
-      case Or:
-        OrFilter orFilter = (OrFilter) filter;
-        if (orFilter.getChildren().size() == 1) {
-          return canUseHashJoin(orFilter.getChildren().get(0));
-        } else {
-          return false;
-        }
-      case And:
-        AndFilter andFilter = (AndFilter) filter;
-        for (Filter child : andFilter.getChildren()) {
-          if (canUseHashJoin(child)) {
-            return true;
-          }
-        }
-        return false;
-      case Not:
-        NotFilter notFilter = (NotFilter) filter;
-        return canUseHashJoin(notFilter.getChild());
-      case Path:
-        PathFilter pathFilter = (PathFilter) filter;
-        return isEqualOp(pathFilter.getOp());
-      case Key:
-      case Value:
-      case Bool:
-      case In:
-        return false;
-      default:
-        throw new IllegalArgumentException("Unexpected filter type: " + filter.getType());
-    }
+    // An equality below OR or NOT is not a necessary condition for a match.
+    return !getJoinColumnsFromFilter(filter).isEmpty();
   }
 
   public static Filter combineTwoFilter(Filter baseFilter, Filter additionFilter) {

@@ -39,6 +39,8 @@ public class Project extends AbstractUnaryOperator {
 
   private boolean needSelectedPath;
 
+  private boolean retainAllNullRows;
+
   public Project(Source source, List<String> patterns, TagFilter tagFilter) {
     this(source, patterns, tagFilter, false, false);
   }
@@ -89,24 +91,31 @@ public class Project extends AbstractUnaryOperator {
     this.needSelectedPath = needSelectedPath;
   }
 
+  public boolean isRetainAllNullRows() {
+    return retainAllNullRows;
+  }
+
+  public void setRetainAllNullRows(boolean retainAllNullRows) {
+    this.retainAllNullRows = retainAllNullRows;
+  }
+
   @Override
   public Operator copy() {
-    return new Project(
-        getSource().copy(),
-        new ArrayList<>(patterns),
-        tagFilter == null ? null : tagFilter.copy(),
-        needSelectedPath,
-        remainKey);
+    Source source = getSource();
+    return copyWithSource(source.getType() == SourceType.Empty ? source : source.copy());
   }
 
   @Override
   public UnaryOperator copyWithSource(Source source) {
-    return new Project(
-        source,
-        new ArrayList<>(patterns),
-        tagFilter == null ? null : tagFilter.copy(),
-        needSelectedPath,
-        remainKey);
+    Project copy =
+        new Project(
+            source,
+            patterns,
+            tagFilter == null ? null : tagFilter.copy(),
+            needSelectedPath,
+            remainKey);
+    copy.setRetainAllNullRows(retainAllNullRows);
+    return copy;
   }
 
   @Override
@@ -141,6 +150,7 @@ public class Project extends AbstractUnaryOperator {
     return patterns.equals(that.patterns)
         && (Objects.equals(tagFilter, that.tagFilter))
         && remainKey == that.remainKey
+        && retainAllNullRows == that.retainAllNullRows
         && needSelectedPath == that.needSelectedPath;
   }
 }

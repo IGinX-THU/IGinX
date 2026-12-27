@@ -57,6 +57,7 @@ import cn.edu.tsinghua.iginx.engine.shared.file.read.ImportFile;
 import cn.edu.tsinghua.iginx.engine.shared.file.write.ExportByteStream;
 import cn.edu.tsinghua.iginx.engine.shared.file.write.ExportCsv;
 import cn.edu.tsinghua.iginx.engine.shared.file.write.ExportFile;
+import cn.edu.tsinghua.iginx.engine.shared.operator.JoinLogicalSchema;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
 import cn.edu.tsinghua.iginx.engine.shared.operator.visitor.OperatorInfoVisitor;
 import cn.edu.tsinghua.iginx.engine.shared.processor.*;
@@ -399,6 +400,11 @@ public class StatementExecutor {
           }
         }
 
+        // Capture the result semantics before the physical planner splits the logical tree.
+        boolean retainAllNullRows =
+            type == StatementType.SELECT
+                && !ctx.isUseStream()
+                && JoinLogicalSchema.containsJoin(root);
         before(ctx, prePhysicalProcessors);
         RowStream stream = engine.execute(ctx, root);
         after(ctx, postPhysicalProcessors);
@@ -412,6 +418,9 @@ public class StatementExecutor {
         }
 
         setResult(ctx, stream);
+        if (retainAllNullRows) {
+          ctx.getResult().setRetainAllNullRows(true);
+        }
         return;
       }
     }

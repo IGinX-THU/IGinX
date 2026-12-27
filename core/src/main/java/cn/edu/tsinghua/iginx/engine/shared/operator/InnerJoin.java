@@ -28,6 +28,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 public class InnerJoin extends AbstractJoin {
 
@@ -224,35 +225,20 @@ public class InnerJoin extends AbstractJoin {
   }
 
   @Override
-  public Operator copy() {
-    return new InnerJoin(
-        getSourceA().copy(),
-        getSourceB().copy(),
-        getPrefixA(),
-        getPrefixB(),
-        filter.copy(),
-        tagFilter == null ? null : tagFilter.copy(),
-        new ArrayList<>(joinColumns),
-        isNaturalJoin,
-        isJoinByKey,
-        getJoinAlgType(),
-        new ArrayList<>(getExtraJoinPrefix()));
-  }
-
-  @Override
   public BinaryOperator copyWithSource(Source sourceA, Source sourceB) {
-    return new InnerJoin(
-        sourceA,
-        sourceB,
-        getPrefixA(),
-        getPrefixB(),
-        filter.copy(),
-        tagFilter == null ? null : tagFilter.copy(),
-        new ArrayList<>(joinColumns),
-        isNaturalJoin,
-        isJoinByKey,
-        getJoinAlgType(),
-        new ArrayList<>(getExtraJoinPrefix()));
+    return copySchemaTo(
+        new InnerJoin(
+            sourceA,
+            sourceB,
+            getPrefixA(),
+            getPrefixB(),
+            filter == null ? null : filter.copy(),
+            tagFilter == null ? null : tagFilter.copy(),
+            new ArrayList<>(joinColumns),
+            isNaturalJoin,
+            isJoinByKey,
+            getJoinAlgType(),
+            new ArrayList<>(getExtraJoinPrefix())));
   }
 
   @Override
@@ -294,8 +280,8 @@ public class InnerJoin extends AbstractJoin {
     return isNaturalJoin == that.isNaturalJoin
         && isJoinByKey == that.isJoinByKey
         && joinColumns.equals(that.joinColumns)
-        && filter.equals(that.filter)
-        && tagFilter.equals(that.tagFilter)
+        && Objects.equals(filter, that.filter)
+        && Objects.equals(tagFilter, that.tagFilter)
         && getExtraJoinPrefix().equals(that.getExtraJoinPrefix());
   }
 }

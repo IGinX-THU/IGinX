@@ -21,6 +21,11 @@ package cn.edu.tsinghua.iginx.engine.shared;
 
 import static org.junit.Assert.assertEquals;
 
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
+import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.thrift.ExecuteSqlResp;
 import cn.edu.tsinghua.iginx.thrift.ExecuteStatementResp;
 import cn.edu.tsinghua.iginx.thrift.SqlType;
@@ -62,6 +67,25 @@ public class ResultResponseTest {
   public void earlyServiceErrorsSurviveThriftRoundTrip() throws Exception {
     roundTrip(new Result(RpcUtils.SERVICE_UNAVAILABLE), SqlType.Unknown);
     roundTrip(new Result(RpcUtils.FAILURE), SqlType.Unknown);
+  }
+
+  @Test
+  public void statementColumnsDistinguishSystemKeyFromOrdinaryKey() {
+    Result result = new Result(RpcUtils.SUCCESS);
+    result.setSqlType(SqlType.Query);
+    Field ordinary = new Field("key", DataType.INTEGER);
+    Field qualified = new Field("a.key", DataType.LONG);
+    Header keyed = new Header(Field.KEY, Arrays.asList(ordinary, qualified));
+    result.setResultStream(new Table(new Row(keyed, 7L, new Object[] {12, 8L})));
+    ExecuteStatementResp response = result.getExecuteStatementResp(1);
+    assertEquals(Arrays.asList("key", "`key`", "a.key"), response.getColumns());
+    assertEquals(
+        Arrays.asList(DataType.LONG, DataType.INTEGER, DataType.LONG), response.getDataTypeList());
+
+    Header keyless = new Header(Arrays.asList(ordinary, qualified));
+    result.setResultStream(new Table(new Row(keyless, new Object[] {12, 8L})));
+    assertEquals(Arrays.asList("`key`", "a.key"), result.getExecuteStatementResp(1).getColumns());
+    assertEquals("key", ordinary.getFullName());
   }
 
   @Test

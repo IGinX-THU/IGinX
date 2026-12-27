@@ -33,6 +33,7 @@ public class SessionExecuteSqlResult {
   private long[] keys;
   private List<String> paths;
   private List<List<Object>> values;
+  private boolean retainAllNullRows;
   private List<DataType> dataTypeList;
   private int replicaNum;
   private long pointsNum;
@@ -137,6 +138,7 @@ public class SessionExecuteSqlResult {
   private void constructQueryResult(ExecuteSqlResp resp) {
     this.paths = resp.getPaths();
     this.dataTypeList = resp.getDataTypeList();
+    this.retainAllNullRows = resp.isRetainAllNullRows();
 
     if (resp.keys != null) {
       this.keys = getLongArrayFromByteBuffer(resp.keys);
@@ -243,7 +245,8 @@ public class SessionExecuteSqlResult {
     for (int i = 0; i < paths.size(); i++) {
       String path = paths.get(i);
       if (!path.equals("title.description")) { // TODO 不展示系统级时间序列
-        label.add(path);
+        // System keys are separate from paths; only quote an exact ordinary column name.
+        label.add(GlobalConstant.KEY_NAME.equals(path) ? "`key`" : path);
       } else {
         annotationPathIndex = i;
       }
@@ -265,18 +268,16 @@ public class SessionExecuteSqlResult {
       }
 
       List<Object> rowData = values.get(i);
-      boolean isNull = !rowData.isEmpty();
+      // JOINs can project only the unmatched side, including when USING KEY keeps a row key.
+      boolean showRow = retainAllNullRows || rowData.isEmpty();
       for (int j = 0; j < rowData.size(); j++) {
         if (j == annotationPathIndex) {
           continue;
         }
-        String rowValue = FormatUtils.valueToString(rowData.get(j));
-        rowCache.add(rowValue);
-        if (!rowValue.equalsIgnoreCase("null")) {
-          isNull = false;
-        }
+        showRow |= rowData.get(j) != null;
+        rowCache.add(FormatUtils.valueToString(rowData.get(j)));
       }
-      if (!isNull) {
+      if (showRow) {
         cache.add(rowCache);
       }
     }

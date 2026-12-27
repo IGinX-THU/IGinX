@@ -210,6 +210,9 @@ public class FunctionUtils {
     List<Integer> indices = new ArrayList<>();
     for (int i = 0; i < fields.size(); i++) {
       Field field = fields.get(i);
+      if (!field.isVisibleTo(target)) {
+        continue;
+      }
       Pattern pattern = field.getTags().isEmpty() ? patternNormal : patternTagKV;
       if (pattern.matcher(field.getFullName()).matches()) {
         String name = function.getIdentifier() + "(";
@@ -256,7 +259,7 @@ public class FunctionUtils {
     Set<Integer> indices = new HashSet<>();
     for (int i = 0; i < table.getHeader().getFieldSize(); i++) {
       Field field = table.getHeader().getField(i);
-      if (pattern.matcher(field.getFullName()).matches()) {
+      if (field.isVisibleTo(target) && pattern.matcher(field.getFullName()).matches()) {
         indices.add(i);
       }
     }

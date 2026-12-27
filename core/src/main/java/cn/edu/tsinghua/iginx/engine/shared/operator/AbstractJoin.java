@@ -22,6 +22,7 @@ package cn.edu.tsinghua.iginx.engine.shared.operator;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.JoinAlgType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
+import cn.edu.tsinghua.iginx.engine.shared.source.SourceType;
 import java.util.List;
 
 public abstract class AbstractJoin extends AbstractBinaryOperator {
@@ -31,6 +32,8 @@ public abstract class AbstractJoin extends AbstractBinaryOperator {
   private String prefixB;
 
   private JoinAlgType joinAlgType;
+
+  private JoinLogicalSchema joinLogicalSchema;
 
   private List<String> extraJoinPrefix; // 连接时需要额外进行比较的列名
 
@@ -51,6 +54,29 @@ public abstract class AbstractJoin extends AbstractBinaryOperator {
 
   public String getPrefixA() {
     return prefixA;
+  }
+
+  /** Null for synthetic joins, e.g. those generated for correlated subqueries. */
+  public JoinLogicalSchema getJoinLogicalSchema() {
+    return joinLogicalSchema;
+  }
+
+  public void setJoinLogicalSchema(JoinLogicalSchema schema) {
+    this.joinLogicalSchema = schema;
+  }
+
+  public <T extends AbstractJoin> T copySchemaTo(T replacement) {
+    replacement.setJoinLogicalSchema(joinLogicalSchema);
+    return replacement;
+  }
+
+  @Override
+  public Operator copy() {
+    return copyWithSource(copyInput(getSourceA()), copyInput(getSourceB()));
+  }
+
+  private static Source copyInput(Source source) {
+    return source.getType() == SourceType.Empty ? source : source.copy();
   }
 
   public String getPrefixB() {

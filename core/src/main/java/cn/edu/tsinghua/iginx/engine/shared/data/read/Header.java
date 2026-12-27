@@ -29,7 +29,6 @@ import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.utils.StringUtils;
 import java.util.*;
-import java.util.regex.Pattern;
 
 public final class Header {
 
@@ -111,17 +110,20 @@ public final class Header {
     return indexMap.getOrDefault(name, -1);
   }
 
+  private static boolean matchesPattern(Field field, String pattern) {
+    return field.isVisibleTo(pattern) && StringUtils.match(field.getName(), pattern);
+  }
+
   public List<Integer> patternIndexOf(String pattern) {
     if (patternIndexCache.containsKey(pattern)) {
       return patternIndexCache.get(pattern);
     } else {
       List<Integer> indexList = new ArrayList<>();
-      fields.forEach(
-          field -> {
-            if (Pattern.matches(StringUtils.reformatPath(pattern), field.getName())) {
-              indexList.add(indexOf(field.getFullName()));
-            }
-          });
+      for (int i = 0; i < fields.size(); i++) {
+        if (matchesPattern(fields.get(i), pattern)) {
+          indexList.add(i);
+        }
+      }
       patternIndexCache.put(pattern, indexList);
       return indexList;
     }
@@ -159,26 +161,30 @@ public final class Header {
    * @return 投影后的header、投影列的旧索引indexList
    */
   public Pair<Header, List<Integer>> projectedHeader(List<String> patterns, boolean isRemainKey) {
+    return projectedHeader(patterns, isRemainKey, false);
+  }
+
+  /** Stream projections historically match full names including tags. */
+  public Pair<Header, List<Integer>> projectedHeader(
+      List<String> patterns, boolean isRemainKey, boolean matchFullName) {
     List<Field> targetFields = new ArrayList<>();
     List<Integer> indexList = new ArrayList<>();
     for (int i = 0; i < fields.size(); i++) {
       Field field = getField(i);
-      if (isRemainKey && field.getName().endsWith("." + KEY)) {
+      if (isRemainKey
+          && !field.isHidden()
+          && field.getName().endsWith(matchFullName ? KEY : "." + KEY)) {
         targetFields.add(field);
         indexList.add(i);
         continue;
       }
+      String name = matchFullName ? field.getFullName() : field.getName();
       for (String pattern : patterns) {
-        if (!StringUtils.isPattern(pattern)) {
-          if (pattern.equals(field.getName())) {
-            targetFields.add(field);
-            indexList.add(i);
-          }
-        } else {
-          if (Pattern.matches(StringUtils.reformatPath(pattern), field.getName())) {
-            targetFields.add(field);
-            indexList.add(i);
-          }
+        if (field.isVisibleTo(pattern) && StringUtils.match(name, pattern)) {
+          targetFields.add(field);
+          indexList.add(i);
+          // SELECT * and ORDER BY v can request the same slot. Only Reorder repeats outputs.
+          break;
         }
       }
     }
@@ -243,7 +249,7 @@ public final class Header {
           while (nextField != null
               && oldPattern.equals(nextField.getName())
               && !tagSet.contains(nextField.getTags())) {
-            newFields.add(new Field(alias, field.getType(), field.getTags()));
+            newFields.add(field.renamed(alias));
             field = nextField;
             i++;
             nextField = i < size - 1 ? fields.get(i + 1) : null;
@@ -266,7 +272,7 @@ public final class Header {
       if (alias.isEmpty()) {
         newFields.add(field);
       } else {
-        newFields.add(new Field(alias, field.getType(), field.getTags()));
+        newFields.add(field.renamed(alias));
       }
     }
 
@@ -319,7 +325,7 @@ public final class Header {
     // 保留关键字列
     for (int i = 0; i < fields.size(); i++) {
       Field field = getField(i);
-      if (RESERVED_COLS.contains(field.getName())) {
+      if (!field.isHidden() && RESERVED_COLS.contains(field.getName())) {
         reorderMap.put(targetFields.size(), i);
         targetFields.add(field);
       }
@@ -331,7 +337,7 @@ public final class Header {
       if (StringUtils.isPattern(pattern)) {
         for (int i = 0; i < fields.size(); i++) {
           Field field = getField(i);
-          if (StringUtils.match(field.getName(), pattern)) {
+          if (matchesPattern(field, pattern)) {
             matchedFields.add(new Pair<>(field, i));
           }
         }
@@ -351,12 +357,13 @@ public final class Header {
       if (!matchedFields.isEmpty()) {
         // 不对同一个UDF里返回的多列进行重新排序
         if (!isPyUDFList.get(index)) {
-          matchedFields.sort(Comparator.comparing(pair -> pair.getK().getFullName()));
+          matchedFields.sort(Comparator.comparing(pair -> pair.getK().getSortKey()));
         }
         matchedFields.forEach(
             pair -> {
               reorderMap.put(targetFields.size(), pair.getV());
-              targetFields.add(pair.getK());
+              // An explicitly selected source column is public in the enclosing query.
+              targetFields.add(pair.getK().asVisible());
             });
       }
     }
