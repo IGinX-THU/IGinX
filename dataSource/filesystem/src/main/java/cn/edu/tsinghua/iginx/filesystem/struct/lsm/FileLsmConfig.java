@@ -29,8 +29,22 @@ public final class FileLsmConfig implements Closeable {
     ARROW
   }
 
+  /** When a buffered insert is acknowledged, relative to the write-ahead log. */
+  public enum WalSync {
+    /** No log. A crash loses the rows still in memory. */
+    OFF,
+    /** Handed to the operating system. Survives a process crash, not a power failure. */
+    NONE,
+    /** As NONE, and synced every db.wal.interval. */
+    INTERVAL,
+    /** Synced before it returns. */
+    ALWAYS
+  }
+
   public final Format format;
-  public final long capacity, timeoutMillis;
+  public final long capacity, timeoutMillis, walIntervalMillis;
+  /** OFF without a memtable timeout: every insert is committed before it returns anyway. */
+  public final WalSync walSync;
 
   public FileLsmConfig(Config config) throws IOException {
     if (config.hasPath("write.buffer"))
@@ -49,9 +63,18 @@ public final class FileLsmConfig implements Closeable {
           config.hasPath("db.memtable.timeout")
               ? config.getDuration("db.memtable.timeout").toMillis()
               : 0;
-      if (capacity <= 0 || timeoutMillis < 0)
+      WalSync sync =
+          config.hasPath("db.wal.sync")
+              ? WalSync.valueOf(config.getString("db.wal.sync").toUpperCase(Locale.ROOT))
+              : WalSync.OFF;
+      walSync = timeoutMillis == 0 ? WalSync.OFF : sync;
+      walIntervalMillis =
+          config.hasPath("db.wal.interval")
+              ? config.getDuration("db.wal.interval").toMillis()
+              : 1000;
+      if (capacity <= 0 || timeoutMillis < 0 || walIntervalMillis <= 0)
         throw new IOException(
-            "Expected positive db.memtable.capacity and non-negative db.memtable.timeout");
+            "Expected positive db.memtable.capacity and db.wal.interval, and non-negative db.memtable.timeout");
     } catch (RuntimeException e) {
       throw new IOException("Invalid FileLsm configuration: " + e.getMessage(), e);
     }

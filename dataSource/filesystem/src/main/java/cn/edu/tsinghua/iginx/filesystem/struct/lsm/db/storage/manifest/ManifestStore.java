@@ -136,7 +136,9 @@ public final class ManifestStore {
     WRITE,
     SYNC,
     RENAME,
-    PUBLISH
+    PUBLISH,
+    LOG,
+    LOG_SYNC
   }
 
   public interface Faults {
@@ -150,6 +152,14 @@ public final class ManifestStore {
   public ManifestStore(Path path, Faults faults) {
     root = path.toAbsolutePath().normalize();
     this.faults = faults;
+  }
+
+  public Path root() {
+    return root;
+  }
+
+  public Faults faults() {
+    return faults;
   }
 
   /** Independent staging list for output produced while foreground commits proceed. */
@@ -542,7 +552,7 @@ public final class ManifestStore {
     if (!WRITE_THROUGH) out.force(true);
   }
 
-  private static void forceDirectory(Path dir) throws IOException {
+  public static void forceDirectory(Path dir) throws IOException {
     // Windows cannot open directory handles with FileChannel.
     if (File.separatorChar == '\\') return;
     try (FileChannel c = FileChannel.open(dir, StandardOpenOption.READ)) {

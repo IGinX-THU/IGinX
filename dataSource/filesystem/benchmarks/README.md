@@ -40,7 +40,7 @@ python dataSource/filesystem/benchmarks/compare.py --main ../main --original ../
 ```sh
 CP="target/modes;dataSource/filesystem/target/test-classes;dataSource/filesystem/target/classes;$(cat dataSource/filesystem/target/lab.classpath)"
 javac -proc:none -encoding UTF-8 -cp "$CP" -d target/modes dataSource/filesystem/benchmarks/WriteModes.java
-java --add-opens=java.base/java.nio=ALL-UNNAMED -cp "$CP" WriteModes target/modes-data 512 8 16 5 db.memtable.timeout=0s db.memtable.timeout=1s
+java --add-opens=java.base/java.nio=ALL-UNNAMED -cp "$CP" WriteModes target/modes-data 512 8 16 5 db.memtable.timeout=0s db.memtable.timeout=1s db.memtable.timeout=1s,db.wal.sync=NONE db.memtable.timeout=1s,db.wal.sync=ALWAYS
 ```
 
 ## 写入和读取
