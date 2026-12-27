@@ -119,6 +119,28 @@
             <artifactId>parquet-file</artifactId>
         </dependency>
         <dependency>
+            <groupId>org.apache.tsfile</groupId>
+            <artifactId>tsfile</artifactId>
+            <!-- The last release for Java 8. Later ones write the same file format (version 4). -->
+            <version>2.3.1</version>
+            <exclusions>
+                <!-- Would replace the runtime of the SQL parser. Only textual paths need it. -->
+                <exclusion>
+                    <groupId>org.antlr</groupId>
+                    <artifactId>antlr4-runtime</artifactId>
+                </exclusion>
+                <!-- Segments are not compressed. The first one duplicates org.lz4:lz4-java. -->
+                <exclusion>
+                    <groupId>at.yawk.lz4</groupId>
+                    <artifactId>lz4-java</artifactId>
+                </exclusion>
+                <exclusion>
+                    <groupId>org.tukaani</groupId>
+                    <artifactId>xz</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
             <groupId>com.github.ben-manes.caffeine</groupId>
             <artifactId>caffeine</artifactId>
             <version>2.9.3</version>
