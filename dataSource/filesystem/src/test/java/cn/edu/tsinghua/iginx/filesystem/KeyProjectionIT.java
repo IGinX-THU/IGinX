@@ -178,7 +178,11 @@ public class KeyProjectionIT {
       }
     } finally {
       if (factory != null) factory.shutdown();
-      if (zk != null) zk.shutdown();
+      if (zk != null) {
+        zk.shutdown();
+        // shutdown() leaves the transaction log open, and Windows cannot delete an open file.
+        zk.getZKDatabase().close();
+      }
       previousProperties.forEach(
           (name, value) -> {
             if (value == null) System.clearProperty(name);
