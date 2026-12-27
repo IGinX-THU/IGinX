@@ -33,6 +33,16 @@ python dataSource/filesystem/benchmarks/compare.py --main ../main --original ../
 
 `flush.csv` 逐批记录前台插入耗时，并在每轮末批单列关闭写端的耗时（含等待后台合并）。查看第 17、33、49 批及整轮尾延迟，同时检查写入总字节、关闭耗时和重开后的全量数据校验。合并在后台异步执行，触发批次与实际发布批次可能不同。原始短测结果不能用于推断持续写入吞吐。
 
+## 并发写入同一单元
+
+`WriteModes` 用多个客户端写同一单元，比较不同的写入配置。参数依次为输出目录、批数、每批行数、客户端数、轮数，以及一个或多个配置，同一配置内的多个选项用逗号分隔。每轮重开后逐行核对。先按上面的命令生成类路径，再用 JDK 21 编译和运行，Linux 上把类路径分隔符 `;` 换成 `:`。
+
+```sh
+CP="target/modes;dataSource/filesystem/target/test-classes;dataSource/filesystem/target/classes;$(cat dataSource/filesystem/target/lab.classpath)"
+javac -proc:none -encoding UTF-8 -cp "$CP" -d target/modes dataSource/filesystem/benchmarks/WriteModes.java
+java --add-opens=java.base/java.nio=ALL-UNNAMED -cp "$CP" WriteModes target/modes-data 512 8 16 5 db.memtable.timeout=0s db.memtable.timeout=1s
+```
+
 ## 写入和读取
 
 在 Windows 上使用 JDK 21，限制为 4 个处理器、堆 256–768 MiB、直接内存 512 MiB。当前版本使用 JDK 8 编译的类和测试类路径，含 Windows 同步写入改动。每轮交替改变五个版本和格式的运行次序。每项启动五个独立 JVM，每个执行两次预热和一次正式测量。原始轮次分别保留在 [顺序样本](forward.csv) 和 [逆序样本](reverse.csv)，pass 为 0 表示冷启动，1 为第二次预热，2 为正式测量。复跑时每个目录另有 JFR 文件和含逐次延迟的日志。
