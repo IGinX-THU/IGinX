@@ -784,14 +784,16 @@ public class KeyProjectionIT {
               + path
               + "(KEY,v,`key`) VALUES (1,40,14),(-2,10,11),(2,50,15),(0,30,13),(-1,20,12);");
       sql("DELETE FROM " + path + ".v" + filters[i] + ";");
+      // FileLsm no longer lists a column once its last point is deleted.
+      boolean emptied = Arrays.stream(remaining[i]).allMatch(Objects::isNull);
       Long[][] expected = new Long[5][];
       for (int j = 0; j < expected.length; j++) {
-        expected[j] = row(remaining[i][j], 11L + j);
+        expected[j] = emptied ? row(11L + j) : row(remaining[i][j], 11L + j);
       }
       assertQuery(
           "SELECT KEY,v,`key` FROM " + path + " ORDER BY KEY;",
-          asList(path + ".v", path + ".key"),
-          asList(ROW_KEY, VALUE, VALUE),
+          emptied ? asList(path + ".key") : asList(path + ".v", path + ".key"),
+          emptied ? asList(ROW_KEY, VALUE) : asList(ROW_KEY, VALUE, VALUE),
           new long[] {-2, -1, 0, 1, 2},
           expected);
     }
@@ -823,14 +825,16 @@ public class KeyProjectionIT {
     assertKeys("SELECT KEY FROM nedge ORDER BY KEY;", keys);
     for (int i = 0; i < keys.length; i++) {
       sql("DELETE FROM nedge.v WHERE KEY=" + keys[i] + ";");
+      // FileLsm no longer lists nedge.v once its last point is deleted.
+      boolean emptied = i == keys.length - 1;
       Long[][] expected = new Long[keys.length][];
       for (int j = 0; j < keys.length; j++) {
-        expected[j] = row(j <= i ? null : 10L + j, 1L);
+        expected[j] = emptied ? row(1L) : row(j <= i ? null : 10L + j, 1L);
       }
       assertQuery(
           "SELECT KEY,v,marker FROM nedge ORDER BY KEY;",
-          asList("nedge.v", "nedge.marker"),
-          asList(ROW_KEY, VALUE, VALUE),
+          emptied ? asList("nedge.marker") : asList("nedge.v", "nedge.marker"),
+          emptied ? asList(ROW_KEY, VALUE) : asList(ROW_KEY, VALUE, VALUE),
           keys,
           expected);
     }

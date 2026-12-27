@@ -22,18 +22,10 @@ package cn.edu.tsinghua.iginx.filesystem.format.parquet;
 import static cn.edu.tsinghua.iginx.thrift.DataType.LONG;
 import static org.junit.Assert.*;
 
-import cn.edu.tsinghua.iginx.engine.physical.storage.domain.ColumnKey;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.KeyFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.db.util.AreaSet;
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.manager.data.LongFormat;
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.manager.data.SerializeUtils;
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.manager.data.StringFormat;
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.manager.dummy.Storer;
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.manager.utils.TagKVUtils;
 import cn.edu.tsinghua.iginx.filesystem.test.TableBuilder;
-import com.google.common.collect.ImmutableRangeSet;
 import com.google.common.collect.Range;
 import java.nio.file.Path;
 import java.util.*;
@@ -47,19 +39,6 @@ import shaded.iginx.org.apache.parquet.schema.Type;
 
 public class ParquetKeyLayoutTest {
   @Rule public TemporaryFolder dir = new TemporaryFolder();
-
-  @Test
-  public void onlyValueColumnsHaveTranslatableNames() {
-    Set<ColumnKey> columns = new HashSet<>();
-    columns.add(ColumnKey.KEY);
-    for (String name : Arrays.asList("key", "KEY", "KeY")) {
-      ColumnKey value = new ColumnKey(name);
-      assertEquals(value, TagKVUtils.splitFullName(TagKVUtils.toFullName(value)));
-      columns.add(value);
-    }
-    assertEquals(4, columns.size());
-    assertThrows(IllegalArgumentException.class, () -> TagKVUtils.toFullName(ColumnKey.KEY));
-  }
 
   @Test
   public void reopenProjectAndFilterByRowKey() throws Exception {
@@ -103,8 +82,8 @@ public class ParquetKeyLayoutTest {
     MessageType schema =
         new MessageType(
             "old",
-            Storer.getParquetType("key", LONG, Type.Repetition.REQUIRED),
-            Storer.getParquetType("KEY", LONG, Type.Repetition.OPTIONAL));
+            ProjectUtils.getParquetType("key", LONG, Type.Repetition.REQUIRED),
+            ProjectUtils.getParquetType("KEY", LONG, Type.Repetition.OPTIONAL));
     try (IParquetWriter writer = IParquetWriter.builder(file, schema).build()) {
       writer.write(new IRecord().add(0, 17L).add(1, 123L));
     }
@@ -120,8 +99,8 @@ public class ParquetKeyLayoutTest {
     MessageType schema =
         new MessageType(
             "mapped",
-            Storer.getParquetType("key", LONG, Type.Repetition.OPTIONAL).withId(5),
-            Storer.getParquetType("row", LONG, Type.Repetition.REQUIRED).withId(7));
+            ProjectUtils.getParquetType("key", LONG, Type.Repetition.OPTIONAL).withId(5),
+            ProjectUtils.getParquetType("row", LONG, Type.Repetition.REQUIRED).withId(7));
     Map<String, String> metadata = new HashMap<>();
     metadata.put("iginx.layout.version", "1");
     metadata.put("iginx.layout.key-id", "7");
@@ -136,16 +115,5 @@ public class ParquetKeyLayoutTest {
   private static ParquetLayout layout(MessageType schema, Map<String, String> metadata) {
     return ParquetLayout.read(
         new ParquetMetadata(new FileMetaData(schema, metadata, "test"), Collections.emptyList()));
-  }
-
-  @Test
-  public void tombstoneDoesNotPromoteKeyColumnDeletionToRowDeletion() {
-    AreaSet<Long, String> areas = new AreaSet<>();
-    areas.add(ImmutableRangeSet.of(Range.singleton(1L)));
-    areas.add(Collections.singleton("key"), ImmutableRangeSet.of(Range.singleton(2L)));
-    String serialized = SerializeUtils.serialize(areas, new LongFormat(), new StringFormat());
-    assertEquals(
-        areas,
-        SerializeUtils.deserializeRangeTombstone(serialized, new LongFormat(), new StringFormat()));
   }
 }

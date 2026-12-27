@@ -21,7 +21,6 @@ package cn.edu.tsinghua.iginx.filesystem.format.parquet;
 
 import static org.junit.Assert.*;
 
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.parquet.manager.dummy.Storer;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import com.google.common.collect.Range;
 import java.util.Arrays;
@@ -48,7 +47,7 @@ public class ParquetKeyStatisticsTest {
     MessageType schema =
         new MessageType(
             "mapped",
-            Storer.getParquetType("row", DataType.LONG, Type.Repetition.REQUIRED).withId(7));
+            ProjectUtils.getParquetType("row", DataType.LONG, Type.Repetition.REQUIRED).withId(7));
     Map<String, String> metadata = new HashMap<>();
     metadata.put("iginx.layout.version", "1");
     metadata.put("iginx.layout.key-id", "7");
