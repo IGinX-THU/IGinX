@@ -23,6 +23,7 @@ import static org.junit.Assert.*;
 
 import cn.edu.tsinghua.iginx.metadata.storage.zk.*;
 import cn.edu.tsinghua.iginx.security.SecurityConfig;
+import cn.edu.tsinghua.iginx.utils.ServerFolder;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -34,9 +35,12 @@ import org.apache.curator.retry.ExponentialBackoffRetry;
 import org.apache.zookeeper.*;
 import org.apache.zookeeper.data.ACL;
 import org.apache.zookeeper.server.*;
+import org.junit.Rule;
 import org.junit.Test;
 
 public class ZkAclTest {
+  @Rule public ServerFolder temp = new ServerFolder();
+
   private SecurityConfig security(Path home, String mode) throws Exception {
     Path file = home.resolve("security.properties");
     Files.write(
@@ -51,7 +55,7 @@ public class ZkAclTest {
 
   @Test
   public void persistentLocksAndMigration() throws Exception {
-    Path directory = Files.createTempDirectory("iginx-zk-security-");
+    Path directory = temp.getRoot().toPath();
     ZooKeeperServer server =
         new ZooKeeperServer(
             directory.resolve("snap").toFile(), directory.resolve("log").toFile(), 2000);
@@ -127,12 +131,13 @@ public class ZkAclTest {
     } finally {
       factory.shutdown();
       server.shutdown();
+      server.getZKDatabase().close(); // shutdown() leaves the transaction log open
     }
   }
 
   @Test
   public void creatorAclProvider() throws Exception {
-    Path directory = Files.createTempDirectory("iginx-zk-provider-");
+    Path directory = temp.getRoot().toPath();
     CuratorFrameworkFactory.Builder builder =
         ZooKeeperSecurity.configure(
             CuratorFrameworkFactory.builder(), security(directory, "creator"));

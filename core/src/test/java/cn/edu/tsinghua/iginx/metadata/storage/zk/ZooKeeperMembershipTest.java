@@ -25,9 +25,9 @@ import cn.edu.tsinghua.iginx.metadata.entity.IginxMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
 import cn.edu.tsinghua.iginx.utils.JsonUtils;
+import cn.edu.tsinghua.iginx.utils.ServerFolder;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.ArrayList;
@@ -48,16 +48,19 @@ import org.apache.zookeeper.server.ServerCnxnFactory;
 import org.apache.zookeeper.server.ZooKeeperServer;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 
 public class ZooKeeperMembershipTest {
+  @Rule public ServerFolder temp = new ServerFolder();
+
   private ZooKeeperServer server;
   private ServerCnxnFactory factory;
   private final List<CuratorFramework> clients = new ArrayList<>();
 
   @Before
   public void start() throws Exception {
-    Path directory = Files.createTempDirectory("iginx-membership-");
+    Path directory = temp.getRoot().toPath();
     server =
         new ZooKeeperServer(
             directory.resolve("snap").toFile(), directory.resolve("log").toFile(), 2000);
@@ -76,10 +79,13 @@ public class ZooKeeperMembershipTest {
   }
 
   @After
-  public void stop() {
+  public void stop() throws Exception {
     for (CuratorFramework client : clients) client.close();
     if (factory != null) factory.shutdown();
-    if (server != null) server.shutdown();
+    if (server != null) {
+      server.shutdown();
+      server.getZKDatabase().close(); // shutdown() leaves the transaction log open
+    }
   }
 
   @Test(timeout = 30000)

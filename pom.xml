@@ -370,7 +370,8 @@
                     <artifactId>maven-surefire-plugin</artifactId>
                     <version>2.12.4</version>
                     <configuration>
-                        <argLine>-Dfile.encoding=UTF-8</argLine>
+                        <!-- KB; an embedded test ZooKeeper would otherwise preallocate 64 MB per log -->
+                        <argLine>-Dfile.encoding=UTF-8 -Dzookeeper.preAllocSize=1024</argLine>
                     </configuration>
                 </plugin>
                 <plugin>

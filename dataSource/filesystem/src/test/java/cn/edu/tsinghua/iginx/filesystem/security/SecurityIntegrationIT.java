@@ -25,9 +25,13 @@ import cn.edu.tsinghua.iginx.IginxWorker;
 import cn.edu.tsinghua.iginx.auth.SessionManager;
 import cn.edu.tsinghua.iginx.engine.ContextBuilder;
 import cn.edu.tsinghua.iginx.engine.StatementExecutor;
+import cn.edu.tsinghua.iginx.engine.physical.PhysicalEngineImpl;
+import cn.edu.tsinghua.iginx.engine.physical.storage.StorageManager;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import cn.edu.tsinghua.iginx.filesystem.service.rpc.InternalAuth;
 import cn.edu.tsinghua.iginx.filesystem.thrift.*;
+import cn.edu.tsinghua.iginx.metadata.DefaultMetaManager;
+import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.rest.*;
 import cn.edu.tsinghua.iginx.thrift.*;
 import cn.edu.tsinghua.iginx.thrift.Status;
@@ -52,6 +56,8 @@ import org.junit.*;
  * Real worker, FileSystem RPC, ZooKeeper and HTTP, in an isolated fork and temporary directories.
  */
 public class SecurityIntegrationIT {
+  @ClassRule public static ServerFolder temp = new ServerFolder();
+
   private static ZooKeeperServer zk;
   private static ServerCnxnFactory factory;
   private static HttpServer http;
@@ -68,7 +74,7 @@ public class SecurityIntegrationIT {
 
   @BeforeClass
   public static void start() throws Exception {
-    Path home = Files.createTempDirectory("iginx-security-it-");
+    Path home = temp.getRoot().toPath();
     zk = new ZooKeeperServer(home.resolve("snap").toFile(), home.resolve("log").toFile(), 2000);
     factory = ServerCnxnFactory.createFactory(new InetSocketAddress("127.0.0.1", 0), 100);
     factory.startup(zk);
@@ -148,10 +154,19 @@ public class SecurityIntegrationIT {
   }
 
   @AfterClass
-  public static void stop() {
+  public static void stop() throws Exception {
     if (http != null) http.shutdownNow();
+    if (worker != null) {
+      // The worker has no shutdown; its engines keep files of the temporary directory open.
+      StorageManager storages = PhysicalEngineImpl.getInstance().getStorageManager();
+      for (StorageEngineMeta engine : DefaultMetaManager.getInstance().getStorageEngineList())
+        storages.releaseStorage(engine);
+    }
     if (factory != null) factory.shutdown();
-    if (zk != null) zk.shutdown();
+    if (zk != null) {
+      zk.shutdown();
+      zk.getZKDatabase().close(); // shutdown() leaves the transaction log open
+    }
   }
 
   private static void createUser(String name, Set<AuthType> auth) {
