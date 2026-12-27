@@ -103,13 +103,27 @@ jobs:
                     systeminfo | findstr /C:"Total Physical Memory"
                   fi
 
+            # The new and the old IGinX each get their own metadata service, so that neither
+            # starts from what the other one registered.
             - name: Run ZooKeeper1
+              if: matrix.metadata == 'zookeeper'
               uses: ./.github/actions/zookeeperRunner
 
             - name: Run ZooKeeper2
+              if: matrix.metadata == 'zookeeper'
               uses: ./.github/actions/zookeeperRunner
               with:
                   port: 2182
+
+            - name: Run etcd1
+              if: matrix.metadata == 'etcd'
+              uses: ./.github/actions/etcdRunner
+
+            - name: Run etcd2
+              if: matrix.metadata == 'etcd'
+              uses: ./.github/actions/etcdRunner
+              with:
+                  port: 2381
 
             - name: Run DB
               uses: ./.github/actions/dbRunner
@@ -140,6 +154,7 @@ jobs:
                   Close-Optimizer: ${{ matrix.close-optimizer }}
                   Metadata: ${{ matrix.metadata }}
                   zookeeper-port: 2182
+                  etcd-port: 2381
                   Root-Dir-Path: "IGinX"
                   Set-AggPushDown-OFF: ${{ toJSON(!contains(inputs.agg-pushdown-matrix, matrix.DB-name)) }}
 
