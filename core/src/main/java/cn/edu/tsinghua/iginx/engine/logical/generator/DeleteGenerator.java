@@ -20,7 +20,7 @@
 package cn.edu.tsinghua.iginx.engine.logical.generator;
 
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
-import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
+import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.operator.CombineNonQuery;
@@ -143,6 +143,6 @@ public class DeleteGenerator extends AbstractGenerator {
   }
 
   private List<KeyRange> getOverlapTimeRange(KeyInterval interval, List<KeyRange> keyRanges) {
-    return DeleteKeyRanges.overlap(interval, keyRanges);
+    return KeyRangeSet.overlap(interval, keyRanges);
   }
 }

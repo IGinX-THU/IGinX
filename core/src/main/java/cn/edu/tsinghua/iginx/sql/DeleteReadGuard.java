@@ -19,8 +19,6 @@
  */
 package cn.edu.tsinghua.iginx.sql;
 
-import static cn.edu.tsinghua.iginx.sql.utils.StringEscapeUtil.unescapeStringLiteral;
-
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
 import cn.edu.tsinghua.iginx.sql.SqlParser.FromClauseContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.NodeNameContext;
@@ -29,6 +27,7 @@ import cn.edu.tsinghua.iginx.sql.SqlParser.SelectContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.SubqueryContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.TableReferenceContext;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
+import cn.edu.tsinghua.iginx.sql.key.KeyNames;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -72,16 +71,6 @@ public final class DeleteReadGuard {
     }
   }
 
-  private static String decode(NodeNameContext node) {
-    return node.getStart().getType() == SqlParser.BACK_QUOTE_STRING_LITERAL_NOT_EMPTY
-        ? unescapeStringLiteral(node.getText())
-        : node.getText();
-  }
-
-  private static String path(PathContext path) {
-    return path.nodeName().stream().map(DeleteReadGuard::decode).collect(Collectors.joining("."));
-  }
-
   // A table scan can read any descendant. Include the separator so that a and aa stay distinct.
   // A wildcard need not stop at a node boundary; only its literal prefix proves disjointness.
   private static String fixedPrefix(String path) {
@@ -96,7 +85,7 @@ public final class DeleteReadGuard {
       }
       return; // Derived table: recursively inspect its actual inputs, never its alias.
     }
-    String source = fixedPrefix(path(table.path()));
+    String source = fixedPrefix(KeyNames.path(table.path()));
     for (String target : targets) {
       if (source.startsWith(target) || target.startsWith(source)) {
         throw new SQLParserException(
@@ -118,10 +107,9 @@ public final class DeleteReadGuard {
 
   private static void addName(Set<String> names, TableReferenceContext table) {
     if (table.asClause() != null) {
-      SqlParser.IdentifierContext alias = table.asClause().identifier();
-      names.add(alias.ID() != null ? alias.getText() : unescapeStringLiteral(alias.getText()));
+      names.add(KeyNames.identifier(table.asClause().identifier()));
     } else if (table.path() != null) {
-      names.add(path(table.path()));
+      names.add(KeyNames.path(table.path()));
     }
   }
 
@@ -183,9 +171,7 @@ public final class DeleteReadGuard {
       return;
     }
     String qualifier =
-        nodes.subList(0, last).stream()
-            .map(DeleteReadGuard::decode)
-            .collect(Collectors.joining("."));
+        nodes.subList(0, last).stream().map(KeyNames::node).collect(Collectors.joining("."));
     if (local.contains(qualifier)
         || local.stream().anyMatch(name -> qualifier.startsWith(name + "."))) {
       return; // A local alias can shadow the deletion target.

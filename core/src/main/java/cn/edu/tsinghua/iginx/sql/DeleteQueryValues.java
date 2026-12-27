@@ -24,7 +24,7 @@ import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
 import static cn.edu.tsinghua.iginx.engine.shared.SqlControl.checkCancelled;
 import static cn.edu.tsinghua.iginx.sql.statement.DeleteStatement.MAX_KEY_RANGES;
 
-import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
+import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
@@ -40,7 +40,7 @@ import java.util.TreeMap;
 final class DeleteQueryValues {
   private DeleteQueryValues() {}
 
-  static DeleteKeyRanges checked(DeleteKeyRanges ranges) {
+  static KeyRangeSet checked(KeyRangeSet ranges) {
     checkSize(ranges.matches().size());
     return ranges;
   }
@@ -51,8 +51,8 @@ final class DeleteQueryValues {
     }
   }
 
-  static DeleteKeyRanges truth(Boolean truth) {
-    DeleteKeyRanges empty = DeleteKeyRanges.membership(Collections.emptyList(), truth == null);
+  static KeyRangeSet truth(Boolean truth) {
+    KeyRangeSet empty = KeyRangeSet.membership(Collections.emptyList(), truth == null);
     return Boolean.TRUE.equals(truth) ? empty.not() : empty;
   }
 
@@ -63,7 +63,7 @@ final class DeleteQueryValues {
     return rows.isEmpty() ? null : numeric(rows.get(0));
   }
 
-  static DeleteKeyRanges compareScalars(BigDecimal left, Op op, BigDecimal right) {
+  static KeyRangeSet compareScalars(BigDecimal left, Op op, BigDecimal right) {
     if (left == null || right == null) {
       return truth(null);
     }
@@ -120,13 +120,13 @@ final class DeleteQueryValues {
     throw new SQLParserException("DELETE KEY subquery requires finite numeric values or NULL.");
   }
 
-  static DeleteKeyRanges quantify(Op op, boolean all, List<Object> rows) {
+  static KeyRangeSet quantify(Op op, boolean all, List<Object> rows) {
     // x op ALL S = NOT (x opposite(op) ANY S), including empty S and UNKNOWN.
-    DeleteKeyRanges any = any(all ? Op.getOpposite(op) : op, rows);
+    KeyRangeSet any = any(all ? Op.getOpposite(op) : op, rows);
     return all ? any.not() : any;
   }
 
-  private static DeleteKeyRanges any(Op op, List<Object> rows) {
+  private static KeyRangeSet any(Op op, List<Object> rows) {
     Points points = Op.isEqualOp(op) ? new Points() : null;
     BigDecimal min = null, max = null;
     boolean hasNull = false;
@@ -156,7 +156,7 @@ final class DeleteQueryValues {
       return truth(true);
     }
     boolean useMax = op == Op.L || op == Op.L_AND || op == Op.LE || op == Op.LE_AND;
-    DeleteKeyRanges result = DeleteKeyRanges.compare(op, useMax ? max : min);
+    KeyRangeSet result = KeyRangeSet.compare(op, useMax ? max : min);
     return hasNull ? result.or(truth(null)) : result;
   }
 
@@ -190,10 +190,10 @@ final class DeleteQueryValues {
       checkSize(intervals.size());
     }
 
-    DeleteKeyRanges build() {
+    KeyRangeSet build() {
       List<KeyRange> ranges = new ArrayList<>(intervals.size());
       intervals.forEach((start, end) -> ranges.add(new KeyRange(start, end)));
-      return DeleteKeyRanges.membership(ranges, hasNull);
+      return KeyRangeSet.membership(ranges, hasNull);
     }
   }
 }

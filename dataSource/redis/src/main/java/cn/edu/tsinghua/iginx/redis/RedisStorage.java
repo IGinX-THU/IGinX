@@ -28,10 +28,7 @@ import cn.edu.tsinghua.iginx.engine.physical.storage.domain.DataArea;
 import cn.edu.tsinghua.iginx.engine.physical.task.TaskExecuteResult;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.operator.*;
-import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
-import cn.edu.tsinghua.iginx.engine.shared.operator.filter.KeyFilter;
-import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.metadata.entity.ColumnsInterval;
 import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
@@ -48,7 +45,6 @@ import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.utils.StringUtils;
 import io.reactivex.rxjava3.core.Flowable;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -177,14 +173,8 @@ public class RedisStorage implements IStorage {
     List<String> queryPaths =
         determinePathList(storageUnit, project.getPatterns(), project.getTagFilter());
 
-    KeyInterval interval = dataArea.getKeyInterval();
-    if (!interval.equals(KeyInterval.getDefaultKeyInterval())) {
-      Filter bounds =
-          new AndFilter(
-              Arrays.asList(
-                  new KeyFilter(Op.GE, interval.getStartKey()),
-                  new KeyFilter(Op.L, interval.getEndKey())));
-      filter = filter == null ? bounds : new AndFilter(Arrays.asList(bounds, filter));
+    if (!dataArea.getKeyInterval().equals(KeyInterval.getDefaultKeyInterval())) {
+      filter = dataArea.restrict(filter);
     }
     List<Pair<Long, Long>> keyRanges = FilterUtils.keyRangesFrom(filter);
 

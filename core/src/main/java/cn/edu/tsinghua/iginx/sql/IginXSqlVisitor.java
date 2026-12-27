@@ -28,6 +28,7 @@ import static cn.edu.tsinghua.iginx.sql.statement.select.SelectStatement.markJoi
 import static cn.edu.tsinghua.iginx.sql.statement.select.SelectStatement.sequenceCount;
 import static cn.edu.tsinghua.iginx.sql.utils.StringEscapeUtil.unescapeStringLiteral;
 
+import cn.edu.tsinghua.iginx.engine.key.KeyQuery;
 import cn.edu.tsinghua.iginx.engine.logical.utils.LogicalFilterUtils;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.ExprUtils;
@@ -148,7 +149,8 @@ import cn.edu.tsinghua.iginx.sql.SqlParser.TimeValueContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.WithClauseContext;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.key.CommaSources;
-import cn.edu.tsinghua.iginx.sql.key.KeyQuery;
+import cn.edu.tsinghua.iginx.sql.key.KeyBinding;
+import cn.edu.tsinghua.iginx.sql.key.KeyNames;
 import cn.edu.tsinghua.iginx.sql.statement.*;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.CteFromPart;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.FromPart;
@@ -196,7 +198,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     InsertValuesSpecContext valuesSpecContext = ctx.insertValuesSpec();
     if (hasSubQuery) {
       boolean bound =
-          KeyQuery.requiresBinding(valuesSpecContext)
+          KeyBinding.requiresBinding(valuesSpecContext)
               || valuesSpecContext.orderByClause() != null
               || valuesSpecContext.limitClause() != null;
       List<CommonTableExpression> cteList = new ArrayList<>();
@@ -246,10 +248,6 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     }
   }
 
-  static boolean isBareKey(PathContext path) {
-    return path.nodeName().size() == 1 && path.nodeName(0).getStart().getType() == SqlParser.KEY;
-  }
-
   private void parsePartialPathSpec(
       PathContext pathCtx, TagListContext tagCtx, InsertStatement insertStatement) {
     insertStatement.setPrefixPath(parsePath(pathCtx));
@@ -280,7 +278,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
         .insertPath()
         .forEach(
             e -> {
-              if (isBareKey(e.path())) {
+              if (KeyNames.isKey(e.path())) {
                 throw new SQLParserException(
                     "Only the first insert column may be KEY. Quote ordinary columns with backticks.");
               }
@@ -385,7 +383,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
   @Override
   public Statement visitSelectStatement(SelectStatementContext ctx) {
-    boolean bound = KeyQuery.requiresBinding(ctx);
+    boolean bound = KeyBinding.requiresBinding(ctx);
     List<CommonTableExpression> cteList = new ArrayList<>();
     if (!bound && ctx.cteClause() != null) {
       parseCteClause(ctx.cteClause(), cteList);

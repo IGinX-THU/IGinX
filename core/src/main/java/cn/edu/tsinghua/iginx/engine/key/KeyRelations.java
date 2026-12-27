@@ -17,23 +17,24 @@
  * along with this program; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
-package cn.edu.tsinghua.iginx.sql.key;
+package cn.edu.tsinghua.iginx.engine.key;
 
+import static cn.edu.tsinghua.iginx.engine.key.KeyPlan.error;
 import static cn.edu.tsinghua.iginx.engine.shared.SqlControl.checkCancelled;
 import static cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUtils.isNumericType;
-import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.error;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.SOURCE_KEY;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.VALUE;
 
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Binder;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Data;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Expr;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Frame;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Plan;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Slot;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.sql.SqlParser;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Binder;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Data;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Expr;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Frame;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Plan;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Slot;
+import cn.edu.tsinghua.iginx.sql.key.KeyNames;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.ArrayList;
@@ -192,10 +193,7 @@ final class KeyRelations {
   }
 
   private static int directSlot(ParseTree node, Binder binder) {
-    while (node instanceof SqlParser.ExpressionContext) {
-      SqlParser.ExpressionContext expr = (SqlParser.ExpressionContext) node;
-      node = expr.inBracketExpr != null ? expr.inBracketExpr : expr.path();
-    }
+    node = KeyNames.operand(node);
     if (!(node instanceof SqlParser.PathContext)) {
       return -1;
     }

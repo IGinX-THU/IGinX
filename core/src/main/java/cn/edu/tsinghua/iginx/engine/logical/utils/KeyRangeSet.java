@@ -39,16 +39,16 @@ import java.util.Comparator;
 import java.util.List;
 
 /**
- * Exact DELETE predicate on the routable key domain. Both sets are sorted, disjoint half-open
- * intervals. Keys in neither set are UNKNOWN, including after negation. Unlike query pruning, no
- * residual predicate can be discarded here.
+ * The keys for which a predicate is true and those for which it is false. Both sets are sorted,
+ * disjoint half-open intervals of the routable key domain. Keys in neither set are UNKNOWN,
+ * including after negation.
  */
-public final class DeleteKeyRanges {
+public final class KeyRangeSet {
 
   private final List<KeyRange> matches;
   private final List<KeyRange> misses;
 
-  private DeleteKeyRanges(List<KeyRange> matches, List<KeyRange> misses) {
+  private KeyRangeSet(List<KeyRange> matches, List<KeyRange> misses) {
     this.matches = matches;
     this.misses = misses;
   }
@@ -57,26 +57,26 @@ public final class DeleteKeyRanges {
     return Collections.unmodifiableList(matches);
   }
 
-  public DeleteKeyRanges not() {
-    return new DeleteKeyRanges(misses, matches);
+  public KeyRangeSet not() {
+    return new KeyRangeSet(misses, matches);
   }
 
-  public DeleteKeyRanges and(DeleteKeyRanges other) {
-    return new DeleteKeyRanges(intersect(matches, other.matches), union(misses, other.misses));
+  public KeyRangeSet and(KeyRangeSet other) {
+    return new KeyRangeSet(intersect(matches, other.matches), union(misses, other.misses));
   }
 
-  public DeleteKeyRanges or(DeleteKeyRanges other) {
-    return new DeleteKeyRanges(union(matches, other.matches), intersect(misses, other.misses));
+  public KeyRangeSet or(KeyRangeSet other) {
+    return new KeyRangeSet(union(matches, other.matches), intersect(misses, other.misses));
   }
 
-  public static DeleteKeyRanges membership(List<KeyRange> points, boolean hasNull) {
+  public static KeyRangeSet membership(List<KeyRange> points, boolean hasNull) {
     List<KeyRange> hits = normalize(points);
-    return new DeleteKeyRanges(hits, hasNull ? Collections.emptyList() : complement(hits));
+    return new KeyRangeSet(hits, hasNull ? Collections.emptyList() : complement(hits));
   }
 
-  public static DeleteKeyRanges compare(Op op, BigDecimal value) {
+  public static KeyRangeSet compare(Op op, BigDecimal value) {
     if (value == null) {
-      return new DeleteKeyRanges(Collections.emptyList(), Collections.emptyList());
+      return new KeyRangeSet(Collections.emptyList(), Collections.emptyList());
     }
     // First integer >= value, and first integer > value. Extend before clipping, never MAX + 1L.
     long lower = clip(value.setScale(0, RoundingMode.CEILING));
@@ -101,7 +101,7 @@ public final class DeleteKeyRanges {
       case GE_AND:
         return interval(lower, KEY_MAX_VAL);
       default:
-        throw new SQLParserException("Unsupported DELETE comparison: " + op);
+        throw new SQLParserException("Unsupported key comparison: " + op);
     }
   }
 
@@ -112,14 +112,14 @@ public final class DeleteKeyRanges {
         .longValueExact();
   }
 
-  private static DeleteKeyRanges interval(long start, long end) {
+  private static KeyRangeSet interval(long start, long end) {
     List<KeyRange> hits =
         start < end ? Collections.singletonList(new KeyRange(start, end)) : Collections.emptyList();
-    return new DeleteKeyRanges(hits, complement(hits));
+    return new KeyRangeSet(hits, complement(hits));
   }
 
-  /** Compatibility path for callers constructing filters directly. Never use a pruning estimate. */
-  public static DeleteKeyRanges fromFilter(Filter filter) {
+  /** The exact keys of a filter that only refers to the row key. */
+  public static KeyRangeSet fromFilter(Filter filter) {
     if (filter instanceof KeyFilter) {
       KeyFilter key = (KeyFilter) filter;
       return compare(key.getOp(), BigDecimal.valueOf(key.getValue()));
@@ -132,9 +132,9 @@ public final class DeleteKeyRanges {
       List<Filter> children =
           and ? ((AndFilter) filter).getChildren() : ((OrFilter) filter).getChildren();
       if (!children.isEmpty()) {
-        DeleteKeyRanges result = fromFilter(children.get(0));
+        KeyRangeSet result = fromFilter(children.get(0));
         for (int i = 1; i < children.size(); i++) {
-          DeleteKeyRanges next = fromFilter(children.get(i));
+          KeyRangeSet next = fromFilter(children.get(i));
           result = and ? result.and(next) : result.or(next);
         }
         return result;
@@ -150,12 +150,12 @@ public final class DeleteKeyRanges {
   /** Convert arbitrary endpoint inclusivity to the routing convention before merging. */
   public static List<KeyRange> normalize(List<KeyRange> ranges) {
     if (ranges == null) {
-      throw new IllegalArgumentException("Missing DELETE key ranges.");
+      throw new IllegalArgumentException("Missing key ranges.");
     }
     List<KeyRange> sorted = new ArrayList<>(ranges.size());
     for (KeyRange range : ranges) {
       if (range == null || range.getBeginKey() > range.getEndKey()) {
-        throw new IllegalArgumentException("Invalid DELETE range: " + range);
+        throw new IllegalArgumentException("Invalid key range: " + range);
       }
       long start = range.getBeginKey();
       long end = range.getEndKey();
@@ -232,7 +232,7 @@ public final class DeleteKeyRanges {
     return result;
   }
 
-  /** Intersect a normalized DELETE set with one half-open fragment. */
+  /** Intersect normalized ranges with one half-open fragment. */
   public static List<KeyRange> overlap(KeyInterval interval, List<KeyRange> ranges) {
     KeyRange fragment = new KeyRange(interval.getStartKey(), interval.getEndKey());
     return intersect(ranges, Collections.singletonList(fragment));

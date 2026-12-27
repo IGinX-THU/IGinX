@@ -22,10 +22,9 @@ package cn.edu.tsinghua.iginx.sql.statement;
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
 
-import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
+import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Delete.State;
-import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.sql.SqlParser;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
@@ -56,7 +55,7 @@ public class DeleteStatement extends DataStatement {
     this();
     this.paths.addAll(paths);
     setNormalizedKeyRanges(
-        DeleteKeyRanges.normalize(Collections.singletonList(new KeyRange(startKey, endKey))));
+        KeyRangeSet.normalize(Collections.singletonList(new KeyRange(startKey, endKey))));
   }
 
   public DeleteStatement(List<String> paths) {
@@ -84,7 +83,7 @@ public class DeleteStatement extends DataStatement {
 
   public void setKeyRanges(List<KeyRange> keyRanges) {
     reset();
-    setNormalizedKeyRanges(DeleteKeyRanges.normalize(keyRanges));
+    setNormalizedKeyRanges(KeyRangeSet.normalize(keyRanges));
   }
 
   public void setStaticPredicate(List<KeyRange> matches) {
@@ -184,27 +183,8 @@ public class DeleteStatement extends DataStatement {
     this.noWritableFragment = noWritableFragment;
   }
 
-  public void setKeyRangesByFilter(Filter filter) {
-    reset();
-    setKeyRanges(DeleteKeyRanges.fromFilter(filter).matches());
-    if (state == State.EMPTY) {
-      throw new SQLParserException(EMPTY_DELETE);
-    }
-  }
-
   /** Legacy flag: delete data and paths (DELETE COLUMNS / CLEAR DATA). */
   public boolean isDeleteAll() {
     return state == State.DROP_COLUMNS;
-  }
-
-  public void setDeleteAll(boolean deleteAll) {
-    if (deleteAll && state != State.EMPTY && state != State.DROP_COLUMNS) {
-      throw new IllegalStateException("Cannot promote a data DELETE to DROP_COLUMNS.");
-    }
-    if (deleteAll) {
-      state = State.DROP_COLUMNS;
-    } else if (isDeleteAll()) {
-      reset();
-    }
   }
 }

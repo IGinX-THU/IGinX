@@ -17,20 +17,21 @@
  * along with this program; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
-package cn.edu.tsinghua.iginx.sql.key;
+package cn.edu.tsinghua.iginx.engine.key;
 
+import static cn.edu.tsinghua.iginx.engine.key.KeyExpressions.commonType;
+import static cn.edu.tsinghua.iginx.engine.key.KeyExpressions.compare;
+import static cn.edu.tsinghua.iginx.engine.key.KeyExpressions.normalize;
+import static cn.edu.tsinghua.iginx.engine.key.KeyPlan.error;
 import static cn.edu.tsinghua.iginx.engine.shared.SqlControl.checkCancelled;
-import static cn.edu.tsinghua.iginx.sql.key.KeyExpressions.commonType;
-import static cn.edu.tsinghua.iginx.sql.key.KeyExpressions.compare;
-import static cn.edu.tsinghua.iginx.sql.key.KeyExpressions.normalize;
-import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.error;
 import static cn.edu.tsinghua.iginx.sql.utils.StringEscapeUtil.unescapeStringLiteral;
 import static cn.edu.tsinghua.iginx.utils.DataTypeUtils.getDataTypeFromObject;
 
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.sql.SqlParser;
 import cn.edu.tsinghua.iginx.sql.SqlParser.*;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.*;
+import cn.edu.tsinghua.iginx.sql.key.KeyNames;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -43,7 +44,6 @@ import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 import org.antlr.v4.runtime.tree.ParseTree;
-import org.antlr.v4.runtime.tree.TerminalNode;
 
 /** One instance per WHERE, HAVING, ON or searched WHEN, not per parenthesized subcondition. */
 final class KeyPredicates {
@@ -142,15 +142,7 @@ final class KeyPredicates {
   }
 
   private List<Expr> operands(ParseTree tree) {
-    ParseTree node = tree;
-    while (node instanceof ExpressionContext) {
-      ExpressionContext expr = (ExpressionContext) node;
-      if (expr.inBracketExpr != null) node = expr.inBracketExpr;
-      else {
-        node = expr.path();
-        break;
-      }
-    }
+    ParseTree node = KeyNames.operand(tree);
     if (node instanceof PathContext && binder instanceof KeyExpressions.PathExpansion) {
       PathContext path = (PathContext) node;
       for (NodeNameContext part : path.nodeName()) {
@@ -172,7 +164,7 @@ final class KeyPredicates {
       return deps.add(KeyExpressions.constant(binder, (ConstantContext) node));
     }
     if (node instanceof SubqueryContext) return deps.add(scalar(binder, (SubqueryContext) node));
-    if (isKeyToken(node)) return deps.add(binder.key());
+    if (KeyNames.isKeyword(node)) return deps.add(binder.key());
     throw error("Invalid predicate operand: " + node.getText());
   }
 
@@ -396,11 +388,6 @@ final class KeyPredicates {
     }
   }
 
-  private static boolean isKeyToken(ParseTree tree) {
-    return tree instanceof TerminalNode
-        && ((TerminalNode) tree).getSymbol().getType() == SqlParser.KEY;
-  }
-
   // Plan slots alone cannot reveal KEY in a filter, CASE, correlated argument or discarded
   // projection. Inspect value positions in the query tree, never text or implicit output keys.
   private static boolean explicitKey(ParseTree tree) {
@@ -419,7 +406,7 @@ final class KeyPredicates {
       return KeyNames.isKey((PathContext) tree);
     }
     if (tree instanceof NodeNameContext) return false;
-    if (isKeyToken(tree)) return true;
+    if (KeyNames.isKeyword(tree)) return true;
     for (int i = 0; i < tree.getChildCount(); i++) {
       if (referencesKey(tree.getChild(i), nested)) return true;
     }

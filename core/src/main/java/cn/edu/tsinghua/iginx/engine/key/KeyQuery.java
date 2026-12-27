@@ -17,10 +17,10 @@
  * along with this program; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
-package cn.edu.tsinghua.iginx.sql.key;
+package cn.edu.tsinghua.iginx.engine.key;
 
+import static cn.edu.tsinghua.iginx.engine.key.KeyPlan.*;
 import static cn.edu.tsinghua.iginx.engine.shared.SqlControl.checkCancelled;
-import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.*;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.*;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
@@ -33,6 +33,8 @@ import cn.edu.tsinghua.iginx.sql.IginXSqlVisitor;
 import cn.edu.tsinghua.iginx.sql.SqlParser;
 import cn.edu.tsinghua.iginx.sql.SqlParser.*;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
+import cn.edu.tsinghua.iginx.sql.key.CommaSources;
+import cn.edu.tsinghua.iginx.sql.key.KeyNames;
 import cn.edu.tsinghua.iginx.sql.statement.ShowColumnsStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
 import cn.edu.tsinghua.iginx.thrift.ColumnRole;
@@ -40,7 +42,6 @@ import cn.edu.tsinghua.iginx.utils.DataTypeUtils;
 import java.util.*;
 import java.util.function.Function;
 import org.antlr.v4.runtime.tree.ParseTree;
-import org.antlr.v4.runtime.tree.TerminalNode;
 import org.antlr.v4.runtime.tree.Trees;
 
 /** Slot-bound SELECT. Physical reads use the normal authorized scan and partition alignment. */
@@ -121,90 +122,6 @@ public final class KeyQuery extends UnarySelectStatement {
 
   public static KeyQuery compile(InsertValuesSpecContext ctx) {
     return new KeyQuery(ctx.cteClause(), ctx.queryClause(), ctx.orderByClause(), ctx.limitClause());
-  }
-
-  /** Preserve the existing pushed-down range scan for simple key bounds on ordinary queries. */
-  public static boolean requiresBinding(ParseTree node) {
-    if (node instanceof TableReferenceContext && ((TableReferenceContext) node).path() != null)
-      return false;
-    if (node instanceof PredicateContext) {
-      PredicateContext p = (PredicateContext) node;
-      if (p.KEY() != null
-          && p.constant() != null
-          && p.constant().INT() != null
-          && p.comparisonOperator() != null
-          && p.comparisonOperator().getText().matches("=|<=?|>=?")
-          && p.constant().getText().length() < 19
-          && simpleRange(p)) return false;
-      if (p.predicate() != null
-          || ((p.inOperator() != null || p.stringLikeOperator() != null)
-              && !p.expression().isEmpty())) return true;
-    }
-    if (node instanceof OrderByClauseContext
-        && node.getParent() instanceof SelectStatementContext) {
-      SelectStatementContext top = (SelectStatementContext) node.getParent();
-      SelectContext s = top.queryClause().select();
-      OrderByClauseContext sort = (OrderByClauseContext) node;
-      if (sort.KEY() != null
-          && sort.orderItem().isEmpty()
-          && top.cteClause() == null
-          && s != null
-          && s.fromClause() != null
-          && s.fromClause().tableReference().path() != null
-          && s.fromClause().joinPart().isEmpty()
-          && s.specialClause() == null
-          && s.selectClause().DISTINCT() == null
-          && s.selectClause().selectSublist().stream()
-              .allMatch(i -> i.expression() != null && i.expression().path() != null)) return false;
-    }
-    if (node instanceof JoinPartContext && ((JoinPartContext) node).LR_BRACKET() != null)
-      return true;
-    if (node instanceof TerminalNode) {
-      int type = ((TerminalNode) node).getSymbol().getType();
-      return type == SqlParser.KEY
-          || (type == SqlParser.BACK_QUOTE_STRING_LITERAL_NOT_EMPTY
-              && node.getText().equalsIgnoreCase("`key`"));
-    }
-    for (int i = 0; i < node.getChildCount(); i++)
-      if (requiresBinding(node.getChild(i))) return true;
-    return false;
-  }
-
-  private static boolean simpleRange(PredicateContext ctx) {
-    ParseTree p = ctx.getParent();
-    while (p instanceof AndExpressionContext || p instanceof OrExpressionContext) p = p.getParent();
-    if (!(p instanceof WhereClauseContext) || !(p.getParent() instanceof SelectContext))
-      return false;
-    SelectContext select = (SelectContext) p.getParent();
-    FromClauseContext from = select.fromClause();
-    // A plain JOIN has no row key. Even a single bound must use AllKeys.
-    if (from == null || !from.joinPart().isEmpty()) return false;
-    if (!passesThroughRowKey(from.tableReference())) return false;
-    ParseTree parent = select.getParent().getParent();
-    return parent instanceof SelectStatementContext
-        && ((SelectStatementContext) parent).cteClause() == null;
-  }
-
-  // The legacy range filter silently drops rows without a key. Only bypass binding for
-  // a physical source or a chain of ordinary projections known to preserve its row key.
-  private static boolean passesThroughRowKey(TableReferenceContext source) {
-    while (source.subquery() != null) {
-      SelectContext inner = source.subquery().queryClause().select();
-      if (inner == null
-          || inner.fromClause() == null
-          || !inner.fromClause().joinPart().isEmpty()
-          || inner.specialClause() != null
-          || inner.selectClause().DISTINCT() != null
-          || inner.selectClause().selectSublist().isEmpty()) return false;
-      for (SelectSublistContext item : inner.selectClause().selectSublist()) {
-        if (item.asKeyClause() != null
-            || item.expression() == null
-            || item.expression().path() == null
-            || KeyNames.isKey(item.expression().path())) return false;
-      }
-      source = inner.fromClause().tableReference();
-    }
-    return source.path() != null;
   }
 
   public RowStream open(Scan scan) throws PhysicalException {
@@ -347,7 +264,7 @@ public final class KeyQuery extends UnarySelectStatement {
                 ? "CurrentKey"
                 : s.role == SOURCE_KEY
                     ? "SourceKey(" + s.source + ")"
-                    : "Column(" + KeyNames.argument(s) + ")";
+                    : "Column(" + s.label() + ")";
         labels.add(role + "#" + i + (s.hidden ? " hidden" : ""));
       }
       trace.add(new String[] {stage, labels.toString()});
@@ -452,8 +369,7 @@ public final class KeyQuery extends UnarySelectStatement {
       if (order == null && limit == null) return child;
       KeyScope scope = new KeyScope(this, outer, child.slots());
       return plan(
-          child.slots(),
-          parent -> KeyProjection.tail(child.run(parent), scope, parent, order, limit));
+          child.slots(), parent -> KeyOrder.tail(child.run(parent), scope, parent, order, limit));
     }
 
     private Plan select(

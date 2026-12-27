@@ -23,34 +23,62 @@ import static cn.edu.tsinghua.iginx.sql.utils.StringEscapeUtil.unescapeStringLit
 
 import cn.edu.tsinghua.iginx.sql.SqlParser;
 import cn.edu.tsinghua.iginx.sql.SqlParser.*;
-import cn.edu.tsinghua.iginx.thrift.ColumnRole;
+import cn.edu.tsinghua.iginx.sql.SqlParser.ExpressionContext;
 import java.util.List;
 import java.util.stream.Collectors;
 import org.antlr.v4.runtime.tree.ParseTree;
 import org.antlr.v4.runtime.tree.TerminalNode;
 
-final class KeyNames {
+/** How the syntax names the row key and ordinary columns. */
+public final class KeyNames {
   private KeyNames() {}
 
-  static boolean isKey(PathContext path) {
+  public static boolean isKey(PathContext path) {
     List<NodeNameContext> nodes = path.nodeName();
     return nodes.size() == 1 && nodes.get(0).getStart().getType() == SqlParser.KEY;
   }
 
-  static String identifier(IdentifierContext ctx) {
+  /** Whether the operand is the row key, written as a keyword or as a path. */
+  public static boolean isKey(ParseTree operand) {
+    return isKeyword(operand) || (operand instanceof PathContext && isKey((PathContext) operand));
+  }
+
+  public static boolean isKeyword(ParseTree tree) {
+    return tree instanceof TerminalNode
+        && ((TerminalNode) tree).getSymbol().getType() == SqlParser.KEY;
+  }
+
+  /** The expression without the brackets around it. */
+  public static ExpressionContext unwrap(ExpressionContext expression) {
+    while (expression != null && expression.inBracketExpr != null) {
+      expression = expression.inBracketExpr;
+    }
+    return expression;
+  }
+
+  /** The path, constant or subquery an operand consists of, or else its expression. */
+  public static ParseTree operand(ParseTree tree) {
+    if (!(tree instanceof ExpressionContext)) return tree;
+    ExpressionContext expression = unwrap((ExpressionContext) tree);
+    if (expression.path() != null) return expression.path();
+    if (expression.constant() != null) return expression.constant();
+    return expression.subquery() != null ? expression.subquery() : expression;
+  }
+
+  public static String identifier(IdentifierContext ctx) {
     return ctx.ID() != null ? ctx.getText() : unescapeStringLiteral(ctx.getText());
   }
 
-  static String node(NodeNameContext ctx) {
+  public static String node(NodeNameContext ctx) {
     return ctx.identifier() == null ? ctx.getText() : identifier(ctx.identifier());
   }
 
-  static String path(PathContext ctx) {
+  public static String path(PathContext ctx) {
     return ctx.nodeName().stream().map(KeyNames::node).collect(Collectors.joining("."));
   }
 
   /** Expression labels are display-only. Do not rewrite a physical path or a quoted literal. */
-  static String expression(ParseTree tree) {
+  public static String expression(ParseTree tree) {
     if (tree instanceof PathContext) {
       PathContext path = (PathContext) tree;
       if (path.getParent() instanceof TableReferenceContext || !isKey(path)) return path.getText();
@@ -58,15 +86,10 @@ final class KeyNames {
       return text.substring(0, text.length() - 3) + "KEY";
     }
     if (tree instanceof TerminalNode) {
-      return ((TerminalNode) tree).getSymbol().getType() == SqlParser.KEY ? "KEY" : tree.getText();
+      return isKeyword(tree) ? "KEY" : tree.getText();
     }
     StringBuilder label = new StringBuilder();
     for (int i = 0; i < tree.getChildCount(); i++) label.append(expression(tree.getChild(i)));
     return label.toString();
-  }
-
-  static String argument(KeyPlan.Slot slot) {
-    if (slot.key()) return "KEY";
-    return slot.role == ColumnRole.VALUE ? slot.field.getName() : "KEY";
   }
 }

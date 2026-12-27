@@ -17,41 +17,38 @@
  * along with this program; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
-package cn.edu.tsinghua.iginx.sql.key;
+package cn.edu.tsinghua.iginx.engine.key;
 
+import static cn.edu.tsinghua.iginx.engine.key.KeyPlan.error;
 import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_END_COL;
 import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_START_COL;
 import static cn.edu.tsinghua.iginx.engine.shared.SqlControl.checkCancelled;
-import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.error;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.ROW_KEY;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.SOURCE_KEY;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.VALUE;
 
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Data;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Expr;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Frame;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Plan;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Slot;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
-import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.sql.IginXSqlVisitor;
 import cn.edu.tsinghua.iginx.sql.SqlParser.ExpressionContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.FromClauseContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.FunctionContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.LimitClauseContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.OrderByClauseContext;
-import cn.edu.tsinghua.iginx.sql.SqlParser.OrderItemContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.PathContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.SelectClauseContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.SelectContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.SelectStatementContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.SelectSublistContext;
-import cn.edu.tsinghua.iginx.sql.SqlParser.SequenceContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.SubqueryContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.TableReferenceContext;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Binder;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Data;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Expr;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Frame;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Plan;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Slot;
+import cn.edu.tsinghua.iginx.sql.key.CommaSources;
+import cn.edu.tsinghua.iginx.sql.key.KeyNames;
 import cn.edu.tsinghua.iginx.thrift.DataType;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -66,8 +63,6 @@ import org.antlr.v4.runtime.tree.ParseTree;
 
 /** The SELECT list is positional. Names are only used to bind references, never to copy rows. */
 final class KeyProjection {
-  private static final int MAX_KEYS_PER_PARTITION = 1 << 18;
-
   private final List<Slot> input;
   private final KeyScope binder;
   private final boolean grouped;
@@ -81,11 +76,11 @@ final class KeyProjection {
   private final boolean noMatchingColumns;
   private final List<Slot> slots = new ArrayList<>();
   private final List<Expr> expressions = new ArrayList<>();
-  private final Map<Expr, Sequence> sequences = new IdentityHashMap<>();
-  private final Map<Expr, Expansion> expansions = new IdentityHashMap<>();
+  private final Map<Expr, KeySequence> sequences = new IdentityHashMap<>();
+  private final Map<Expr, SubqueryColumns> expansions = new IdentityHashMap<>();
   private final Aliases aliases = new Aliases();
   private final OrderByClauseContext boundOrder;
-  private final List<Sort> boundSorts;
+  private final List<KeyOrder.Sort> boundSorts;
   private boolean aggregated;
   private boolean projectsKey;
   private int replacement = -1;
@@ -209,14 +204,14 @@ final class KeyProjection {
   private static boolean plainColumn(SelectSublistContext item) {
     if (item.asClause() != null || item.asKeyClause() != null) return false;
     if (item.KEY() != null) return true;
-    ExpressionContext expression = unwrap(item.expression());
+    ExpressionContext expression = KeyNames.unwrap(item.expression());
     PathContext path = expression == null ? null : expression.path();
     return path != null && path.nodeName().stream().noneMatch(node -> node.STAR() != null);
   }
 
   private boolean missingColumn(SelectSublistContext item) {
     if (item.KEY() != null) return false;
-    PathContext path = unwrap(item.expression()).path();
+    PathContext path = KeyNames.unwrap(item.expression()).path();
     if (KeyNames.isKey(path)) return false;
     String relative = KeyNames.path(path);
     return input.stream().noneMatch(s -> s.role == VALUE && !s.hidden && s.name.equals(relative));
@@ -297,7 +292,7 @@ final class KeyProjection {
     String alias =
         item.asClause() == null ? null : KeyNames.identifier(item.asClause().identifier());
     boolean asKey = item.asKeyClause() != null;
-    ExpressionContext ctx = unwrap(item.expression());
+    ExpressionContext ctx = KeyNames.unwrap(item.expression());
     if (ctx != null && ctx.subquery() != null && alias == null && !asKey) {
       expandSubquery(binder.subquery(ctx.subquery()));
       return;
@@ -306,7 +301,7 @@ final class KeyProjection {
     if (item.KEY() != null) {
       bound = Collections.singletonList(binder.key());
     } else if (item.sequence() != null) {
-      Sequence sequence = new Sequence(binder, item.sequence());
+      KeySequence sequence = new KeySequence(binder, item.sequence());
       Expr expr =
           new Expr(
               item.sequence().getText(),
@@ -380,17 +375,10 @@ final class KeyProjection {
     return source == null ? alias : source + "." + alias;
   }
 
-  private static ExpressionContext unwrap(ExpressionContext ctx) {
-    while (ctx != null && ctx.inBracketExpr != null) {
-      ctx = ctx.inBracketExpr;
-    }
-    return ctx;
-  }
-
   private List<Expr> expand(ExpressionContext ctx) {
     FunctionContext fn = ctx.function();
     ExpressionContext arg =
-        fn != null && fn.expression().size() == 1 ? unwrap(fn.expression(0)) : ctx;
+        fn != null && fn.expression().size() == 1 ? KeyNames.unwrap(fn.expression(0)) : ctx;
     PathContext path = arg.path();
     if (path != null && !KeyNames.isKey(path)) {
       List<Expr> fields = expandPath(path, fn != null);
@@ -439,35 +427,8 @@ final class KeyProjection {
     return fields;
   }
 
-  /** One evaluation for every group of adjacent columns contributed by one SELECT subquery. */
-  private static final class Expansion {
-    final Plan plan;
-    final List<Integer> indices = new ArrayList<>();
-
-    Expansion(Plan plan) {
-      this.plan = plan;
-      for (int i = 0; i < plan.slots().size(); i++) {
-        Slot slot = plan.slots().get(i);
-        if (slot.explicit && !slot.hidden) {
-          indices.add(i);
-        }
-      }
-      if (indices.isEmpty()) {
-        throw error("The subquery has no explicit columns.");
-      }
-    }
-
-    Object[] single(Frame frame) {
-      List<Object[]> rows = plan.run(frame).rows;
-      if (rows.size() > 1) {
-        throw error("The scalar subquery returned more than one row.");
-      }
-      return rows.isEmpty() ? null : rows.get(0);
-    }
-  }
-
   private void expandSubquery(Plan plan) {
-    Expansion expansion = new Expansion(plan);
+    SubqueryColumns expansion = new SubqueryColumns(plan);
     for (int index : expansion.indices) {
       Slot inner = plan.slots().get(index);
       Field field = inner.key() ? new Field("key_value", DataType.LONG) : inner.field;
@@ -527,7 +488,7 @@ final class KeyProjection {
     int i = 0;
     while (i < values.length) {
       Expr expr = expressions.get(i);
-      Expansion expansion = expansions.get(expr);
+      SubqueryColumns expansion = expansions.get(expr);
       if (expansion != null) {
         Object[] row = expansion.single(frame);
         for (int index : expansion.indices) {
@@ -586,9 +547,9 @@ final class KeyProjection {
     return true;
   }
 
-  private List<Sort> prepareOrder(OrderByClauseContext order) {
-    List<Sort> sorts = bindOrder(binder, order);
-    for (Sort sort : sorts) {
+  private List<KeyOrder.Sort> prepareOrder(OrderByClauseContext order) {
+    List<KeyOrder.Sort> sorts = KeyOrder.bind(binder, order);
+    for (KeyOrder.Sort sort : sorts) {
       checkStage(sort.expr);
       sort.projected = projectedIndex(sort.expr);
       if (distinct
@@ -605,231 +566,26 @@ final class KeyProjection {
   }
 
   Data project(List<Frame> frames, OrderByClauseContext order, LimitClauseContext limit) {
-    List<Sort> sorts = order == boundOrder ? boundSorts : prepareOrder(order);
+    List<KeyOrder.Sort> sorts = order == boundOrder ? boundSorts : prepareOrder(order);
     Set<List<Object>> seen = distinct ? new HashSet<>() : null;
-    List<Candidate> candidates = new ArrayList<>();
+    List<KeyOrder.Candidate> candidates = new ArrayList<>();
     for (Frame frame : frames) {
       checkCancelled();
       Object[] values = evaluate(frame);
       if (values != null && (!distinct || seen.add(tuple(values)))) {
-        candidates.add(new Candidate(values, frame, sorts));
+        candidates.add(new KeyOrder.Candidate(values, frame, sorts));
       }
     }
-    List<Object[]> rows = page(candidates, sorts, limit);
+    List<Object[]> rows = KeyOrder.page(candidates, sorts, limit);
     for (int i = 0; i < expressions.size(); i++) {
-      Sequence sequence = sequences.get(expressions.get(i));
+      KeySequence sequence = sequences.get(expressions.get(i));
       if (sequence != null) {
         sequence.fill(rows, i);
       }
     }
     if (replacement >= 0) {
-      for (Object[] row : rows) {
-        checkCancelled();
-        row[replacement] = toKey(row[replacement]);
-      }
-      verifyKeys(rows, new HashSet<>(), 0L, 0L);
+      KeyReplacement.apply(rows, replacement);
     }
     return new Data(slots(), rows);
-  }
-
-  /**
-   * Data already stores the entire SQL page in input order. Replay it for large key partitions
-   * instead of retaining an unbounded second copy of the keys or reordering the result.
-   */
-  private void verifyKeys(List<Object[]> rows, Set<Long> keys, long mask, long prefix) {
-    keys.clear();
-    long first = 0;
-    for (Object[] row : rows) {
-      checkCancelled();
-      Long key = (Long) row[replacement];
-      if ((key & mask) != prefix) {
-        continue;
-      }
-      if (keys.isEmpty()) {
-        first = key;
-      }
-      if (!keys.add(key)) {
-        throw error("duplicated key found: " + key);
-      }
-      if (keys.size() > MAX_KEYS_PER_PARTITION) {
-        // Split on a differing bit: both partitions are nonempty, depth is at most 64.
-        long bit = Long.lowestOneBit(first ^ key);
-        verifyKeys(rows, keys, mask | bit, prefix);
-        verifyKeys(rows, keys, mask | bit, prefix | bit);
-        return;
-      }
-    }
-  }
-
-  static Data tail(
-      Data input,
-      Binder binder,
-      Frame parent,
-      OrderByClauseContext order,
-      LimitClauseContext limit) {
-    if (order == null && limit == null) {
-      return input;
-    }
-    List<Sort> sorts = bindOrder(binder, order);
-    List<Candidate> candidates = new ArrayList<>(input.rows.size());
-    for (Object[] row : input.rows) {
-      checkCancelled();
-      candidates.add(new Candidate(row, new Frame(row, parent), sorts));
-    }
-    return new Data(input.slots, page(candidates, sorts, limit));
-  }
-
-  private static final class Sort {
-    Expr expr;
-    final ExpressionContext expression;
-    final boolean descending;
-    int projected = -1;
-
-    Sort(Expr expr, ExpressionContext expression, boolean descending) {
-      this.expr = expr;
-      this.expression = expression;
-      this.descending = descending;
-    }
-  }
-
-  private static List<Sort> bindOrder(Binder binder, OrderByClauseContext order) {
-    List<Sort> sorts = new ArrayList<>();
-    if (order != null) {
-      if (order.KEY() != null) {
-        sorts.add(new Sort(binder.key(), null, order.DESC() != null));
-      }
-      for (OrderItemContext item : order.orderItem()) {
-        Expr expr = item.path() != null ? binder.path(item.path()) : binder.expr(item.expression());
-        sorts.add(new Sort(expr, item.expression(), item.DESC() != null));
-      }
-    }
-    return sorts;
-  }
-
-  private static final class Candidate {
-    private static final Object[] NO_SORT_KEYS = new Object[0];
-    final Object[] values;
-    final Object[] sortKeys;
-
-    Candidate(Object[] values, Frame frame, List<Sort> sorts) {
-      this.values = values;
-      sortKeys = sorts.isEmpty() ? NO_SORT_KEYS : new Object[sorts.size()];
-      for (int i = 0; i < sorts.size(); i++) {
-        Sort sort = sorts.get(i);
-        sortKeys[i] = sort.projected < 0 ? sort.expr.get(frame) : values[sort.projected];
-      }
-    }
-  }
-
-  private static int compare(Object a, Object b) {
-    if (a == b) {
-      return 0;
-    }
-    if (a == null || b == null) {
-      return a == null ? 1 : -1;
-    }
-    return a instanceof Long && b instanceof Long
-        ? Long.compare((Long) a, (Long) b)
-        : KeyExpressions.compare(a, b);
-  }
-
-  private static List<Object[]> page(
-      List<Candidate> candidates, List<Sort> sorts, LimitClauseContext limit) {
-    if (!sorts.isEmpty()) {
-      candidates.sort(
-          (a, b) -> {
-            checkCancelled();
-            for (int i = 0; i < sorts.size(); i++) {
-              Object x = a.sortKeys[i];
-              Object y = b.sortKeys[i];
-              int cmp = sorts.get(i).descending ? compare(y, x) : compare(x, y);
-              if (cmp != 0) {
-                return cmp;
-              }
-            }
-            return 0;
-          });
-    }
-    int start = 0;
-    int end = candidates.size();
-    if (limit != null) {
-      try {
-        if (limit.offsetClause() != null) {
-          start = (int) Math.min(end, Long.parseLong(limit.offsetClause().INT().getText()));
-        }
-        end = start + (int) Math.min(end - start, Long.parseLong(limit.INT().getText()));
-      } catch (NumberFormatException ex) {
-        throw error("The LIMIT or OFFSET in '" + limit.getText() + "' is out of range.");
-      }
-    }
-    List<Object[]> rows = new ArrayList<>(end - start);
-    for (int i = start; i < end; i++) {
-      rows.add(candidates.get(i).values);
-    }
-    return rows;
-  }
-
-  private static final class Sequence {
-    final long start;
-    final long increment;
-
-    Sequence(Binder binder, SequenceContext ctx) {
-      start = ctx.start == null ? 0L : number(binder.constant(ctx.start), "start");
-      increment = ctx.increment == null ? 1L : number(binder.constant(ctx.increment), "increment");
-    }
-
-    private static long number(Object value, String name) {
-      if (!(value instanceof Long || value instanceof Integer)) {
-        throw error("The value of " + name + " in sequence should be a long.");
-      }
-      return ((Number) value).longValue();
-    }
-
-    void fill(List<Object[]> rows, int index) {
-      long next = start;
-      for (int i = 0; i < rows.size(); i++) {
-        checkCancelled();
-        try {
-          if (i > 0) {
-            next = Math.addExact(next, increment);
-          }
-        } catch (ArithmeticException ex) {
-          throw error("sequence() exceeds LONG range.");
-        }
-        rows.get(i)[index] = next;
-      }
-    }
-  }
-
-  private static long toKey(Object value) {
-    long key;
-    if (value instanceof Long || value instanceof Integer) {
-      key = ((Number) value).longValue();
-    } else if (value instanceof Boolean) {
-      key = (Boolean) value ? 1L : 0L;
-    } else if (value instanceof Double || value instanceof Float) {
-      double number = ((Number) value).doubleValue();
-      // Long.MAX_VALUE rounds up to 2^63 as a double. Test the open upper bound explicitly.
-      if (!Double.isFinite(number) || number < -0x1p63 || number >= 0x1p63) {
-        throw error("The number " + number + " is outside the AS KEY range.");
-      }
-      key = Math.round(number);
-    } else if (value instanceof byte[] || value instanceof String) {
-      String text =
-          value instanceof byte[]
-              ? new String((byte[]) value, StandardCharsets.UTF_8)
-              : (String) value;
-      try {
-        key = Long.parseLong(text);
-      } catch (NumberFormatException ex) {
-        throw error("The value '" + text + "' is not a valid integer for AS KEY.");
-      }
-    } else {
-      throw error("The value " + value + " is not valid for AS KEY.");
-    }
-    if (key == Row.NON_EXISTED_KEY || key == Long.MAX_VALUE) {
-      throw error("The value " + key + " is reserved and cannot be used as a row key.");
-    }
-    return key;
   }
 }

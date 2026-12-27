@@ -17,7 +17,7 @@
  * along with this program; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
-package cn.edu.tsinghua.iginx.sql.key;
+package cn.edu.tsinghua.iginx.engine.key;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -25,13 +25,14 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Expr;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Frame;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Slot;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.sql.SqlLexer;
 import cn.edu.tsinghua.iginx.sql.SqlParser;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Expr;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Frame;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Slot;
+import cn.edu.tsinghua.iginx.sql.key.KeyNames;
 import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.Arrays;

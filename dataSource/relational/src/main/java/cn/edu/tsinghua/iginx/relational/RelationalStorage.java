@@ -621,17 +621,6 @@ public class RelationalStorage implements IStorage {
     }
   }
 
-  static Filter fragmentFilter(DataArea dataArea, Filter predicate) {
-    KeyInterval interval = dataArea.getKeyInterval();
-    List<Filter> terms = new ArrayList<>(3);
-    terms.add(new KeyFilter(Op.GE, interval.getStartKey()));
-    terms.add(new KeyFilter(Op.L, interval.getEndKey()));
-    if (predicate != null) {
-      terms.add(predicate.copy());
-    }
-    return new AndFilter(terms);
-  }
-
   // A full-domain range on the physical primary key can force an index scan (notably
   // on Dameng). Native row scans discard reserved keys when reading the JDBC cursor.
   // Dummy data and pushed-down aggregates still need their original fragment filters.
@@ -639,7 +628,7 @@ public class RelationalStorage implements IStorage {
     if (KeyInterval.getDefaultKeyInterval().equals(area.getKeyInterval())) {
       return predicate == null ? new BoolFilter(true) : predicate.copy();
     }
-    return fragmentFilter(area, predicate);
+    return area.restrict(predicate);
   }
 
   @Override
@@ -649,7 +638,7 @@ public class RelationalStorage implements IStorage {
 
   @Override
   public TaskExecuteResult executeProjectDummy(Project project, DataArea dataArea) {
-    return executeProjectDummyWithFilter(project, fragmentFilter(dataArea, null));
+    return executeProjectDummyWithFilter(project, dataArea.restrict(null));
   }
 
   @Override
@@ -1707,7 +1696,7 @@ public class RelationalStorage implements IStorage {
   @Override
   public TaskExecuteResult executeProjectDummyWithSelect(
       Project project, Select select, DataArea dataArea) {
-    return executeProjectDummyWithFilter(project, fragmentFilter(dataArea, select.getFilter()));
+    return executeProjectDummyWithFilter(project, dataArea.restrict(select.getFilter()));
   }
 
   @Override
@@ -1879,7 +1868,7 @@ public class RelationalStorage implements IStorage {
       String statement =
           getProjectWithFilterSQL(
               databaseName,
-              fragmentFilter(dataArea, select.getFilter()),
+              dataArea.restrict(select.getFilter()),
               physicalTableToColumnNames,
               true);
       if (statement.endsWith(";")) {

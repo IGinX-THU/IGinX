@@ -23,7 +23,8 @@ import static java.util.Collections.emptyList;
 import static java.util.Collections.singletonList;
 import static org.junit.Assert.*;
 
-import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
+import cn.edu.tsinghua.iginx.engine.key.KeyQuery;
+import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
@@ -31,7 +32,6 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Delete.State;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
-import cn.edu.tsinghua.iginx.sql.key.KeyQuery;
 import cn.edu.tsinghua.iginx.sql.statement.DeleteStatement;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.math.BigDecimal;
@@ -280,7 +280,7 @@ public class DeleteSubqueryTest {
                 Arrays.asList(-1, 2, 2),
                 Arrays.asList(-1, 2, null),
                 singletonList(0.5))) {
-          DeleteKeyRanges ranges = DeleteQueryValues.quantify(op, all, input);
+          KeyRangeSet ranges = DeleteQueryValues.quantify(op, all, input);
           for (long key = -3; key <= 3; key++) {
             boolean unknown = false, decisive = false;
             for (Object value : input) {
@@ -306,7 +306,7 @@ public class DeleteSubqueryTest {
     }
   }
 
-  private static boolean contains(DeleteKeyRanges ranges, long key) {
+  private static boolean contains(KeyRangeSet ranges, long key) {
     return ranges.matches().stream().anyMatch(r -> r.getBeginKey() <= key && key < r.getEndKey());
   }
 }

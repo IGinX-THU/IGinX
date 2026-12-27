@@ -370,7 +370,7 @@ public class LogicalFilterUtils {
 
   public static List<KeyRange> getKeyRangesFromFilter(final Filter filter) {
     // Existing scan callers treat an empty list as "do not prune", never as a DELETE target.
-    DeleteKeyRanges ranges = scanRanges(filter, false);
+    KeyRangeSet ranges = scanRanges(filter, false);
     return ranges == null ? new ArrayList<>() : new ArrayList<>(ranges.matches());
   }
 
@@ -378,12 +378,12 @@ public class LogicalFilterUtils {
    * Compute a superset of possible keys. Push negation down before ignoring residual predicates:
    * NOT(key = 1 AND v = 2) cannot exclude key 1. A null result means no usable key constraint.
    */
-  private static DeleteKeyRanges scanRanges(Filter filter, boolean negated) {
+  private static KeyRangeSet scanRanges(Filter filter, boolean negated) {
     if (filter instanceof NotFilter) {
       return scanRanges(((NotFilter) filter).getChild(), !negated);
     }
     if (filter instanceof KeyFilter) {
-      DeleteKeyRanges ranges = DeleteKeyRanges.fromFilter(filter);
+      KeyRangeSet ranges = KeyRangeSet.fromFilter(filter);
       return negated ? ranges.not() : ranges;
     }
     boolean and = filter instanceof AndFilter;
@@ -393,9 +393,9 @@ public class LogicalFilterUtils {
     List<Filter> children =
         and ? ((AndFilter) filter).getChildren() : ((OrFilter) filter).getChildren();
     boolean intersect = and != negated;
-    DeleteKeyRanges result = null;
+    KeyRangeSet result = null;
     for (Filter child : children) {
-      DeleteKeyRanges next = scanRanges(child, negated);
+      KeyRangeSet next = scanRanges(child, negated);
       if (next == null) {
         if (!intersect) return null;
       } else if (result == null) {

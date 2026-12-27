@@ -17,12 +17,15 @@
  * along with this program; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
-package cn.edu.tsinghua.iginx.sql.key;
+package cn.edu.tsinghua.iginx.engine.key;
 
-import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.error;
+import static cn.edu.tsinghua.iginx.engine.key.KeyPlan.error;
 import static cn.edu.tsinghua.iginx.utils.DataTypeUtils.isNumber;
 import static cn.edu.tsinghua.iginx.utils.DataTypeUtils.isWholeNumber;
 
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Binder;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Expr;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Frame;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.SqlControl;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
@@ -52,9 +55,7 @@ import cn.edu.tsinghua.iginx.sql.SqlParser.ExpressionContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.FunctionContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.ParamContext;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Binder;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Expr;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Frame;
+import cn.edu.tsinghua.iginx.sql.key.KeyNames;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -84,10 +85,7 @@ final class KeyFunctions {
   static List<Expr> arguments(Binder b, FunctionContext ctx) {
     List<Expr> args = new ArrayList<>();
     for (ExpressionContext argument : ctx.expression()) {
-      ExpressionContext inner = argument;
-      while (inner.inBracketExpr != null) {
-        inner = inner.inBracketExpr;
-      }
+      ExpressionContext inner = KeyNames.unwrap(argument);
       if (b instanceof KeyExpressions.PathExpansion
           && inner.path() != null
           && inner.path().nodeName().stream().anyMatch(n -> n.STAR() != null)) {

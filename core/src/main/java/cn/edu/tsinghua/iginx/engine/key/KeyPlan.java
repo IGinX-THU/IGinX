@@ -17,7 +17,7 @@
  * along with this program; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
-package cn.edu.tsinghua.iginx.sql.key;
+package cn.edu.tsinghua.iginx.engine.key;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
@@ -58,6 +58,11 @@ final class KeyPlan {
 
     boolean key() {
       return role == ColumnRole.ROW_KEY;
+    }
+
+    /** The name in the label of an expression. */
+    String label() {
+      return role == ColumnRole.VALUE ? field.getName() : "KEY";
     }
   }
 

@@ -17,7 +17,7 @@
  * along with this program; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
-package cn.edu.tsinghua.iginx.sql.key;
+package cn.edu.tsinghua.iginx.engine.key;
 
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.ROW_KEY;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.VALUE;
@@ -30,6 +30,11 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Data;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Expr;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Frame;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Plan;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Slot;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
@@ -42,11 +47,6 @@ import cn.edu.tsinghua.iginx.engine.shared.function.udf.utils.DataUtils;
 import cn.edu.tsinghua.iginx.sql.SqlLexer;
 import cn.edu.tsinghua.iginx.sql.SqlParser;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Data;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Expr;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Frame;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Plan;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Slot;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;

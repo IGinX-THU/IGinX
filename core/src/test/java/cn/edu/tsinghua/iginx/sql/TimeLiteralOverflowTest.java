@@ -23,10 +23,10 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import cn.edu.tsinghua.iginx.engine.key.KeyQuery;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Delete.State;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
-import cn.edu.tsinghua.iginx.sql.key.KeyQuery;
 import cn.edu.tsinghua.iginx.sql.statement.DeleteStatement;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;

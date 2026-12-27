@@ -23,7 +23,7 @@ import static java.util.Collections.emptyList;
 import static java.util.Collections.singletonList;
 import static org.junit.Assert.*;
 
-import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
+import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
 import cn.edu.tsinghua.iginx.engine.logical.utils.LogicalFilterUtils;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
@@ -164,30 +164,32 @@ public class DeleteKeyPredicateTest {
   }
 
   @Test
-  public void filterCompatibilityAndFragmentIntersections() {
+  public void filterRangesAndFragmentIntersections() {
     DeleteStatement stmt = new DeleteStatement();
     stmt.addPath("a.v");
-    stmt.setKeyRangesByFilter(new KeyFilter(Op.L, 61));
+    stmt.setKeyRanges(KeyRangeSet.fromFilter(new KeyFilter(Op.L, 61)).matches());
     assertEquals(singletonList(new KeyRange(L, 61)), stmt.getKeyRanges());
     assertEquals(
         singletonList(new KeyRange(-2, 0)),
-        DeleteKeyRanges.overlap(new KeyInterval(-2, 0), stmt.getKeyRanges()));
+        KeyRangeSet.overlap(new KeyInterval(-2, 0), stmt.getKeyRanges()));
     assertEquals(
         singletonList(new KeyRange(0, 61)),
         new DeleteStatement(singletonList("a.v"), 0, 61).getKeyRanges());
-    stmt.setKeyRangesByFilter(
-        new AndFilter(
-            Arrays.asList(new KeyFilter(Op.GE, 1), new NotFilter(new KeyFilter(Op.E, 2)))));
+    stmt.setKeyRanges(
+        KeyRangeSet.fromFilter(
+                new AndFilter(
+                    Arrays.asList(new KeyFilter(Op.GE, 1), new NotFilter(new KeyFilter(Op.E, 2)))))
+            .matches());
     List<KeyRange> ranges = stmt.getKeyRanges();
     assertEquals(Arrays.asList(new KeyRange(1, 2), new KeyRange(3, Long.MAX_VALUE)), ranges);
     assertEquals(
-        singletonList(new KeyRange(1, 2)), DeleteKeyRanges.overlap(new KeyInterval(0, 2), ranges));
-    assertTrue(DeleteKeyRanges.overlap(new KeyInterval(2, 3), ranges).isEmpty());
+        singletonList(new KeyRange(1, 2)), KeyRangeSet.overlap(new KeyInterval(0, 2), ranges));
+    assertTrue(KeyRangeSet.overlap(new KeyInterval(2, 3), ranges).isEmpty());
     assertEquals(
-        singletonList(new KeyRange(3, 6)), DeleteKeyRanges.overlap(new KeyInterval(3, 6), ranges));
+        singletonList(new KeyRange(3, 6)), KeyRangeSet.overlap(new KeyInterval(3, 6), ranges));
     assertEquals(
         singletonList(new KeyRange(2, Long.MAX_VALUE)),
-        DeleteKeyRanges.normalize(singletonList(new KeyRange(1, false, Long.MAX_VALUE, true))));
+        KeyRangeSet.normalize(singletonList(new KeyRange(1, false, Long.MAX_VALUE, true))));
   }
 
   @Test

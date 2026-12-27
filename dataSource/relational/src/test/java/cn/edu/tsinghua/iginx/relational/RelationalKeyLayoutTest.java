@@ -22,7 +22,7 @@ package cn.edu.tsinghua.iginx.relational;
 import static cn.edu.tsinghua.iginx.relational.tools.Constants.KEY_NAME;
 import static org.junit.Assert.*;
 
-import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
+import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
 import cn.edu.tsinghua.iginx.engine.physical.storage.domain.DataArea;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
@@ -64,7 +64,7 @@ public class RelationalKeyLayoutTest {
     DataArea left = new DataArea("unit1", new KeyInterval(Long.MIN_VALUE + 1, 0));
     assertEquals(
         Collections.singletonList(new KeyRange(-1, 0)),
-        DeleteKeyRanges.fromFilter(RelationalStorage.managedScanFilter(left, explicit)).matches());
+        KeyRangeSet.fromFilter(RelationalStorage.managedScanFilter(left, explicit)).matches());
   }
 
   @Test
@@ -72,10 +72,10 @@ public class RelationalKeyLayoutTest {
     Filter predicate = new OrFilter(Arrays.asList(new KeyFilter(Op.E, -1), new KeyFilter(Op.E, 0)));
     for (long start : new long[] {-1, 0}) {
       DataArea area = new DataArea("unit1", new KeyInterval(start, start + 1));
-      Filter bounded = RelationalStorage.fragmentFilter(area, predicate);
+      Filter bounded = area.restrict(predicate);
       assertEquals(
           Collections.singletonList(new KeyRange(start, start + 1)),
-          DeleteKeyRanges.fromFilter(bounded).matches());
+          KeyRangeSet.fromFilter(bounded).matches());
     }
   }
 

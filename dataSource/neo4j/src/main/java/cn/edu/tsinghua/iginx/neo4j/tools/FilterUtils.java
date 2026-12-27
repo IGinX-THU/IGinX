@@ -23,7 +23,7 @@ import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
 import static cn.edu.tsinghua.iginx.neo4j.tools.TagKVUtils.splitFullName;
 
-import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
+import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
 import cn.edu.tsinghua.iginx.engine.logical.utils.LogicalFilterUtils;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
@@ -69,7 +69,7 @@ public class FilterUtils {
 
   private static List<Pair<Long, Long>> analyzeKeyRanges(KeyFilter filter) {
     List<Pair<Long, Long>> result = new ArrayList<>();
-    for (KeyRange range : DeleteKeyRanges.fromFilter(filter).matches()) {
+    for (KeyRange range : KeyRangeSet.fromFilter(filter).matches()) {
       result.add(new Pair<>(range.getActualBeginKey(), range.getActualEndKey()));
     }
     return result;

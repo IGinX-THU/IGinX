@@ -17,15 +17,18 @@
  * along with this program; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
-package cn.edu.tsinghua.iginx.sql.key;
+package cn.edu.tsinghua.iginx.engine.key;
 
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
+import static cn.edu.tsinghua.iginx.engine.key.KeyPlan.error;
 import static cn.edu.tsinghua.iginx.engine.shared.SqlControl.checkCancelled;
-import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.error;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.ROW_KEY;
 
-import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Expr;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Frame;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Slot;
+import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
@@ -38,9 +41,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.sql.SqlParser;
 import cn.edu.tsinghua.iginx.sql.SqlParser.*;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Expr;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Frame;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Slot;
+import cn.edu.tsinghua.iginx.sql.key.KeyNames;
 import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -180,7 +181,8 @@ final class KeyDetailStream implements RowStream {
     // produce all-null rows, which must survive downstream wrappers even on a later page.
     boolean retain = fields.isEmpty();
     for (SelectSublistContext item : select.selectClause().selectSublist()) {
-      if (item.expression() != null && !(operand(item.expression()) instanceof PathContext)) {
+      if (item.expression() != null
+          && !(KeyNames.operand(item.expression()) instanceof PathContext)) {
         retain = true;
       }
     }
@@ -279,17 +281,6 @@ final class KeyDetailStream implements RowStream {
     }
   }
 
-  private static ParseTree operand(ParseTree node) {
-    while (node instanceof ExpressionContext) {
-      ExpressionContext expr = (ExpressionContext) node;
-      if (expr.path() != null) return expr.path();
-      if (expr.constant() != null) return expr.constant();
-      if (expr.inBracketExpr == null) break;
-      node = expr.inBracketExpr;
-    }
-    return node;
-  }
-
   /** Only positive conjuncts of direct KEY/integer comparisons imply a scan bound. */
   static final class Bounds {
     long start = KEY_MIN_VAL;
@@ -308,23 +299,20 @@ final class KeyDetailStream implements RowStream {
           continue;
         }
         if (term.comparisonOperator() == null) continue;
-        ParseTree left = operand(term.getChild(0));
-        ParseTree right = operand(term.getChild(2));
+        ParseTree left = KeyNames.operand(term.getChild(0));
+        ParseTree right = KeyNames.operand(term.getChild(2));
         boolean reversed = left instanceof ConstantContext;
         ParseTree key = reversed ? right : left;
         ParseTree literal = reversed ? left : right;
         if (!(literal instanceof ConstantContext) || ((ConstantContext) literal).INT() == null) {
           continue;
         }
-        if (key != term.KEY()
-            && !(key instanceof PathContext && KeyNames.isKey((PathContext) key))) {
-          continue;
-        }
+        if (!KeyNames.isKey(key)) continue;
         Op op = Op.str2Op(term.comparisonOperator().getText());
         if (reversed) op = Op.getDirectionOpposite(op);
         // Reuse the exact, overflow-safe half-open key domain; leave disjoint sets to WHERE.
         List<KeyRange> ranges =
-            DeleteKeyRanges.compare(op, new BigDecimal(literal.getText())).matches();
+            KeyRangeSet.compare(op, new BigDecimal(literal.getText())).matches();
         if (ranges.isEmpty()) {
           end = start;
         } else if (ranges.size() == 1) {

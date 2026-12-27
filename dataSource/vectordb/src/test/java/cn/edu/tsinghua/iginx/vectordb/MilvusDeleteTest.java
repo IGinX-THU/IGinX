@@ -58,8 +58,7 @@ public class MilvusDeleteTest {
             "prefix_test.type",
             InFilter.InOp.IN_OR,
             Arrays.asList(new Value("string"), new Value("long")));
-    Filter bounded =
-        MilvusStorage.fragmentFilter(new DataArea("unit1", new KeyInterval(-5, 21601)), membership);
+    Filter bounded = new DataArea("unit1", new KeyInterval(-5, 21601)).restrict(membership);
     assertEquals("(id >= -5 and id <= 21600)", FilterUtils.numericKeyFilter("id", bounded));
     assertEquals(membership, ((AndFilter) bounded).getChildren().get(2));
     Column suffix = new Column("prefix_test.suffix", Arrays.asList("a.a", "a.b", "b.a"));
@@ -74,15 +73,13 @@ public class MilvusDeleteTest {
   public void selectPreservesValueFilterAndIntersectsSignedFragments() {
     ValueFilter value = new ValueFilter("a.v", Op.E, new Value(1L));
     AndFilter predicate = new AndFilter(Arrays.asList(value, new KeyFilter(Op.GE, -1)));
-    Filter bounded =
-        MilvusStorage.fragmentFilter(new DataArea("unit1", new KeyInterval(-5, 0)), predicate);
+    Filter bounded = new DataArea("unit1", new KeyInterval(-5, 0)).restrict(predicate);
     assertEquals(
         Collections.singletonList(new Pair<>(-1L, -1L)), FilterUtils.keyRangesFrom(bounded));
     assertEquals(value, ((AndFilter) bounded).getChildren().get(2));
     assertEquals(2, predicate.getChildren().size());
     Filter disjoint =
-        MilvusStorage.fragmentFilter(
-            new DataArea("unit1", new KeyInterval(0, Long.MAX_VALUE)), new KeyFilter(Op.L, 0));
+        new DataArea("unit1", new KeyInterval(0, Long.MAX_VALUE)).restrict(new KeyFilter(Op.L, 0));
     assertEquals(Collections.emptyList(), FilterUtils.keyRangesFrom(disjoint));
   }
 

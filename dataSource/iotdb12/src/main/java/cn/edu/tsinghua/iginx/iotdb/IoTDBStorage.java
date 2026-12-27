@@ -317,17 +317,12 @@ public class IoTDBStorage implements IStorage {
     final Filter pushDown;
     final Filter rowFilter;
 
-    ScanFilters(KeyInterval interval, Filter predicate) {
-      List<Filter> terms = new ArrayList<>(3);
-      terms.add(new KeyFilter(Op.GE, interval.getStartKey()));
-      terms.add(new KeyFilter(Op.L, interval.getEndKey()));
-      if (predicate != null) {
-        terms.add(predicate.copy());
-      }
-      rowFilter = new AndFilter(terms);
+    ScanFilters(DataArea area, Filter predicate) {
+      rowFilter = area.restrict(predicate);
       // IoTDB 0.12 pays for time predicates even when they cannot prune any valid key.
       // Keep both bounds on readback to reject reserved timestamps in historical data.
-      pushDown = interval.equals(KeyInterval.getDefaultKeyInterval()) ? predicate : rowFilter;
+      pushDown =
+          area.getKeyInterval().equals(KeyInterval.getDefaultKeyInterval()) ? predicate : rowFilter;
     }
   }
 
@@ -359,7 +354,7 @@ public class IoTDBStorage implements IStorage {
   private TaskExecuteResult executeProjectWithFilter(
       Project project, Filter predicate, DataArea dataArea) {
     String storageUnit = dataArea.getStorageUnit();
-    ScanFilters filters = new ScanFilters(dataArea.getKeyInterval(), predicate);
+    ScanFilters filters = new ScanFilters(dataArea, predicate);
     try {
       StringBuilder builder = new StringBuilder();
       boolean containWildcard = isContainWildcard(project.getPatterns());
@@ -442,7 +437,7 @@ public class IoTDBStorage implements IStorage {
 
   private TaskExecuteResult executeProjectDummyWithFilter(
       Project project, Filter predicate, DataArea dataArea) {
-    ScanFilters filters = new ScanFilters(dataArea.getKeyInterval(), predicate);
+    ScanFilters filters = new ScanFilters(dataArea, predicate);
     try {
       StringBuilder builder = new StringBuilder();
       boolean containWildcard = isContainWildcard(project.getPatterns());

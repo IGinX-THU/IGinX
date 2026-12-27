@@ -17,11 +17,12 @@
  * along with this program; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
-package cn.edu.tsinghua.iginx.sql.key;
+package cn.edu.tsinghua.iginx.engine.key;
 
-import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.*;
+import static cn.edu.tsinghua.iginx.engine.key.KeyPlan.*;
 
 import cn.edu.tsinghua.iginx.sql.SqlParser.*;
+import cn.edu.tsinghua.iginx.sql.key.KeyNames;
 import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.*;
@@ -151,7 +152,7 @@ final class KeyScope implements KeyExpressions.PathExpansion {
   }
 
   String argumentLabel(Expr expr) {
-    return expr.direct < 0 ? expr.name : KeyNames.argument(slots.get(expr.direct));
+    return expr.direct < 0 ? expr.name : slots.get(expr.direct).label();
   }
 
   private Expr column(int index, int depth) {

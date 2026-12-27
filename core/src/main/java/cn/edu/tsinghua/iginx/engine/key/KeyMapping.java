@@ -17,12 +17,18 @@
  * along with this program; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
-package cn.edu.tsinghua.iginx.sql.key;
+package cn.edu.tsinghua.iginx.engine.key;
 
+import static cn.edu.tsinghua.iginx.engine.key.KeyPlan.error;
 import static cn.edu.tsinghua.iginx.engine.shared.SqlControl.checkCancelled;
-import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.error;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.ROW_KEY;
 
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Binder;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Data;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Expr;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Frame;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Plan;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Slot;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
@@ -43,12 +49,7 @@ import cn.edu.tsinghua.iginx.sql.SqlParser.OrderByClauseContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.SelectContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.SelectSublistContext;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Binder;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Data;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Expr;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Frame;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Plan;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Slot;
+import cn.edu.tsinghua.iginx.sql.key.KeyNames;
 import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.ArrayList;
@@ -84,10 +85,7 @@ final class KeyMapping {
     boolean firstLast = false;
     boolean dynamic = false;
     for (SelectSublistContext item : ctx.selectClause().selectSublist()) {
-      ExpressionContext expression = item.expression();
-      while (expression != null && expression.inBracketExpr != null) {
-        expression = expression.inBracketExpr;
-      }
+      ExpressionContext expression = KeyNames.unwrap(item.expression());
       if (expression == null || expression.function() == null) {
         continue;
       }
@@ -177,7 +175,7 @@ final class KeyMapping {
         }
         header = result.getHeader();
         Data data = data(result, distinct);
-        return KeyProjection.tail(data, factory.apply(data.slots), parent, order, limit);
+        return KeyOrder.tail(data, factory.apply(data.slots), parent, order, limit);
       }
     };
   }

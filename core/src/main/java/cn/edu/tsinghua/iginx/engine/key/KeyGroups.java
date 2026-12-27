@@ -17,13 +17,17 @@
  * along with this program; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
-package cn.edu.tsinghua.iginx.sql.key;
+package cn.edu.tsinghua.iginx.engine.key;
 
+import static cn.edu.tsinghua.iginx.engine.key.KeyPlan.error;
 import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_END_COL;
 import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_START_COL;
 import static cn.edu.tsinghua.iginx.engine.shared.SqlControl.checkCancelled;
-import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.error;
 
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Binder;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Expr;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Frame;
+import cn.edu.tsinghua.iginx.engine.key.KeyPlan.Slot;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
 import cn.edu.tsinghua.iginx.sql.IginXSqlVisitor;
 import cn.edu.tsinghua.iginx.sql.SqlParser;
@@ -40,10 +44,7 @@ import cn.edu.tsinghua.iginx.sql.SqlParser.SelectContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.SelectSublistContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.SpecialClauseContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.SubqueryContext;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Binder;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Expr;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Frame;
-import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Slot;
+import cn.edu.tsinghua.iginx.sql.key.KeyNames;
 import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.math.BigInteger;
@@ -170,20 +171,11 @@ final class KeyGroups {
     return false;
   }
 
+  /** An expression in brackets, and a path as an expression, mean the same without them. */
   private static ParseTree unwrap(ParseTree tree) {
-    while (tree instanceof ExpressionContext) {
-      ExpressionContext expr = (ExpressionContext) tree;
-      if (expr.inBracketExpr == null) {
-        return expr.path() == null ? expr : expr.path();
-      }
-      tree = expr.inBracketExpr;
-    }
-    return tree;
-  }
-
-  private static boolean keyToken(ParseTree tree) {
-    return tree instanceof TerminalNode
-        && ((TerminalNode) tree).getSymbol().getType() == SqlParser.KEY;
+    if (!(tree instanceof ExpressionContext)) return tree;
+    ExpressionContext expression = KeyNames.unwrap((ExpressionContext) tree);
+    return expression.path() == null ? expression : expression.path();
   }
 
   private enum Clause {
@@ -246,7 +238,7 @@ final class KeyGroups {
     }
 
     private Expr reference(ParseTree tree) {
-      return keyToken(tree) ? binder.key() : binder.path((PathContext) tree);
+      return KeyNames.isKeyword(tree) ? binder.key() : binder.path((PathContext) tree);
     }
 
     private ParseTree aliasTerm(String name) {
@@ -304,7 +296,7 @@ final class KeyGroups {
           return;
         }
       }
-      if (tree instanceof PathContext || keyToken(tree)) {
+      if (tree instanceof PathContext || KeyNames.isKeyword(tree)) {
         Expr expr = reference(tree);
         if (expr.direct >= 0) {
           validateCapture(expr.direct);
@@ -330,8 +322,8 @@ final class KeyGroups {
       if (left instanceof SubqueryContext || right instanceof SubqueryContext) {
         return left == right; // Never resolve an inner path against the outer binder.
       }
-      if (left instanceof PathContext || keyToken(left)) {
-        if (!(right instanceof PathContext || keyToken(right))
+      if (left instanceof PathContext || KeyNames.isKeyword(left)) {
+        if (!(right instanceof PathContext || KeyNames.isKeyword(right))
             || (outputs && outputReference(left))) {
           return false;
         }

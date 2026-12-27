@@ -25,6 +25,7 @@ import static cn.edu.tsinghua.iginx.thrift.DataType.LONG;
 import static java.util.Collections.singletonList;
 import static org.junit.Assert.*;
 
+import cn.edu.tsinghua.iginx.engine.key.KeyQuery;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.OperatorMemoryExecutor;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
@@ -45,7 +46,6 @@ import cn.edu.tsinghua.iginx.metadata.storage.IMetaStorage;
 import cn.edu.tsinghua.iginx.metadata.utils.FragmentUtils;
 import cn.edu.tsinghua.iginx.sql.DeletePredicate;
 import cn.edu.tsinghua.iginx.sql.TestUtils;
-import cn.edu.tsinghua.iginx.sql.key.KeyQuery;
 import cn.edu.tsinghua.iginx.sql.statement.DeleteStatement;
 import java.lang.reflect.Proxy;
 import java.util.*;

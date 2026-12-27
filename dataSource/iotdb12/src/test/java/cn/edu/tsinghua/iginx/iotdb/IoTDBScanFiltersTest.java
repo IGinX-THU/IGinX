@@ -22,6 +22,7 @@ package cn.edu.tsinghua.iginx.iotdb;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils.validate;
 import static org.junit.Assert.*;
 
+import cn.edu.tsinghua.iginx.engine.physical.storage.domain.DataArea;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
@@ -47,7 +48,7 @@ public class IoTDBScanFiltersTest {
 
   @Test
   public void fullRangePushesOnlyTheUserPredicate() throws Exception {
-    KeyInterval full = KeyInterval.getDefaultKeyInterval();
+    DataArea full = new DataArea("unit1", KeyInterval.getDefaultKeyInterval());
     Filter value = new ValueFilter("v", Op.G, new Value(5L));
     ScanFilters filters = new ScanFilters(full, value);
     assertEquals(value, filters.pushDown);
@@ -60,7 +61,8 @@ public class IoTDBScanFiltersTest {
 
   @Test
   public void fullScanStillRejectsReservedTimestamps() throws Exception {
-    ScanFilters filters = new ScanFilters(KeyInterval.getDefaultKeyInterval(), null);
+    ScanFilters filters =
+        new ScanFilters(new DataArea("unit1", KeyInterval.getDefaultKeyInterval()), null);
     assertNull(filters.pushDown);
     assertFalse(validate(filters.rowFilter, row(Long.MIN_VALUE, 1)));
     assertTrue(validate(filters.rowFilter, row(Long.MIN_VALUE + 1, 1)));
@@ -71,7 +73,9 @@ public class IoTDBScanFiltersTest {
   @Test
   public void boundedScanEnforcesHalfOpenIntervalAndValuePredicate() throws Exception {
     ScanFilters filters =
-        new ScanFilters(new KeyInterval(-2, 3), new ValueFilter("v", Op.G, new Value(5L)));
+        new ScanFilters(
+            new DataArea("unit1", new KeyInterval(-2, 3)),
+            new ValueFilter("v", Op.G, new Value(5L)));
     for (Filter filter : new Filter[] {filters.pushDown, filters.rowFilter}) {
       assertFalse(validate(filter, row(-3, 6)));
       assertTrue(validate(filter, row(-2, 6)));

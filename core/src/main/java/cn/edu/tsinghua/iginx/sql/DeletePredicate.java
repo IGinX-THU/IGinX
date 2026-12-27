@@ -22,7 +22,7 @@ package cn.edu.tsinghua.iginx.sql;
 import static cn.edu.tsinghua.iginx.engine.shared.SqlControl.checkCancelled;
 import static cn.edu.tsinghua.iginx.sql.DeleteQueryValues.checked;
 
-import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
+import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.sql.SqlParser.AndExpressionContext;
@@ -31,18 +31,17 @@ import cn.edu.tsinghua.iginx.sql.SqlParser.DeleteStatementContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.ExpressionContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.InOperatorContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.OrExpressionContext;
-import cn.edu.tsinghua.iginx.sql.SqlParser.PathContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.PredicateContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.PredicateWithSubqueryContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.SubqueryContext;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
+import cn.edu.tsinghua.iginx.sql.key.KeyNames;
 import cn.edu.tsinghua.iginx.sql.statement.DeleteStatement;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 import org.antlr.v4.runtime.tree.ParseTree;
-import org.antlr.v4.runtime.tree.TerminalNode;
 import org.antlr.v4.runtime.tree.Trees;
 
 /** Exact DELETE predicates. The SQL visitor never executes reads; only resolve may do so. */
@@ -108,12 +107,12 @@ public final class DeletePredicate {
     return evaluate(statement.whereClause().orExpression()).matches();
   }
 
-  private DeleteKeyRanges evaluate(OrExpressionContext ctx) {
-    DeleteKeyRanges result = null;
+  private KeyRangeSet evaluate(OrExpressionContext ctx) {
+    KeyRangeSet result = null;
     for (AndExpressionContext and : ctx.andExpression()) {
-      DeleteKeyRanges conjunction = null;
+      KeyRangeSet conjunction = null;
       for (PredicateContext predicate : and.predicate()) {
-        DeleteKeyRanges next = evaluate(predicate);
+        KeyRangeSet next = evaluate(predicate);
         conjunction = checked(conjunction == null ? next : conjunction.and(next));
       }
       if (conjunction == null) {
@@ -127,13 +126,13 @@ public final class DeletePredicate {
     return result;
   }
 
-  private DeleteKeyRanges evaluate(PredicateContext ctx) {
+  private KeyRangeSet evaluate(PredicateContext ctx) {
     PredicateContext negated = ctx.getRuleContext(PredicateContext.class, 0);
     if (negated != null && (ctx.NOT() != null || ctx.EXCLAMATION() != null)) {
       return evaluate(negated).not();
     }
     if (ctx.orExpression() != null) {
-      DeleteKeyRanges nested = evaluate(ctx.orExpression());
+      KeyRangeSet nested = evaluate(ctx.orExpression());
       return ctx.NOT() != null || ctx.EXCLAMATION() != null ? nested.not() : nested;
     }
     if (ctx.predicateWithSubquery() != null) {
@@ -149,7 +148,7 @@ public final class DeletePredicate {
     return comparison(ctx.getChild(0), ctx.comparisonOperator(), ctx.getChild(2));
   }
 
-  private DeleteKeyRanges subquery(PredicateWithSubqueryContext ctx) {
+  private KeyRangeSet subquery(PredicateWithSubqueryContext ctx) {
     if (ctx.EXISTS() != null) {
       boolean exists = !rows(ctx.subquery(0)).isEmpty();
       return DeleteQueryValues.truth(ctx.NOT() == null ? exists : !exists);
@@ -166,7 +165,7 @@ public final class DeletePredicate {
     return DeleteQueryValues.quantify(op, ctx.quantifier().all() != null, values);
   }
 
-  private DeleteKeyRanges comparison(
+  private KeyRangeSet comparison(
       ParseTree lhs, SqlParser.ComparisonOperatorContext operator, ParseTree rhs) {
     // Direct KEY/path/constant/subquery children and expression operands share the same binding.
     ParseTree left = unwrap(lhs);
@@ -179,13 +178,13 @@ public final class DeletePredicate {
     }
     if (isScalar(left)) {
       requireKey(right);
-      return DeleteKeyRanges.compare(Op.getDirectionOpposite(op), scalar(left));
+      return KeyRangeSet.compare(Op.getDirectionOpposite(op), scalar(left));
     }
     requireKey(left);
     if (!isScalar(right)) {
       throw new SQLParserException("delete clause can not use value or path filter.");
     }
-    return DeleteKeyRanges.compare(op, scalar(right));
+    return KeyRangeSet.compare(op, scalar(right));
   }
 
   private static boolean isScalar(ParseTree operand) {
@@ -199,34 +198,20 @@ public final class DeletePredicate {
   }
 
   private static ParseTree unwrap(ParseTree tree) {
-    while (tree instanceof ExpressionContext) {
-      ExpressionContext expr = (ExpressionContext) tree;
-      if (expr.inBracketExpr != null) {
-        tree = expr.inBracketExpr;
-      } else if (expr.constant() != null) {
-        return expr.constant();
-      } else if (expr.path() != null) {
-        return expr.path();
-      } else if (expr.subquery() != null) {
-        return expr.subquery();
-      } else {
-        throw new SQLParserException("Cannot determine exact DELETE keys for " + expr.getText());
-      }
+    ParseTree operand = KeyNames.operand(tree);
+    if (operand instanceof ExpressionContext) {
+      throw new SQLParserException("Cannot determine exact DELETE keys for " + operand.getText());
     }
-    return tree;
+    return operand;
   }
 
   private static void requireKey(ParseTree tree) {
-    if (tree instanceof TerminalNode
-        && ((TerminalNode) tree).getSymbol().getType() == SqlParser.KEY) {
-      return;
-    }
-    if (!(tree instanceof PathContext) || !IginXSqlVisitor.isBareKey((PathContext) tree)) {
+    if (!KeyNames.isKey(tree)) {
       throw new SQLParserException("delete clause can not use value or path filter.");
     }
   }
 
-  private DeleteKeyRanges membership(PredicateContext ctx) {
+  private KeyRangeSet membership(PredicateContext ctx) {
     if (ctx.array().constant().isEmpty()) {
       throw new SQLParserException("DELETE IN requires a non-empty list.");
     }
@@ -237,7 +222,7 @@ public final class DeletePredicate {
     return applyIn(ctx.inOperator(), points.build());
   }
 
-  private static DeleteKeyRanges applyIn(InOperatorContext operator, DeleteKeyRanges in) {
+  private static KeyRangeSet applyIn(InOperatorContext operator, KeyRangeSet in) {
     switch (operator.type.getType()) {
       case SqlParser.OPERATOR_NOT_IN:
       case SqlParser.OPERATOR_NOT_IN_AND:

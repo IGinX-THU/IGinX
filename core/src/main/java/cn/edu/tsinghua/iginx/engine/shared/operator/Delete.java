@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.engine.shared.operator;
 
-import cn.edu.tsinghua.iginx.engine.logical.utils.DeleteKeyRanges;
+import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.AndTagFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.BasePreciseTagFilter;
@@ -78,7 +78,7 @@ public class Delete extends AbstractUnaryOperator {
       throw new IllegalArgumentException("Unresolved DELETE or missing key ranges.");
     }
     this.state = state;
-    this.keyRanges = DeleteKeyRanges.normalize(keyRanges);
+    this.keyRanges = KeyRangeSet.normalize(keyRanges);
     if (isDropColumns() ? !keyRanges.isEmpty() : this.keyRanges.isEmpty()) {
       throw new IllegalArgumentException("Only DROP_COLUMNS may have empty DELETE ranges.");
     }
