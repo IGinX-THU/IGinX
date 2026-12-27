@@ -44,7 +44,6 @@ import cn.edu.tsinghua.iginx.metadata.storage.zk.ZooKeeperMetaStorage;
 import cn.edu.tsinghua.iginx.metadata.utils.ReshardStatus;
 import cn.edu.tsinghua.iginx.monitor.HotSpotMonitor;
 import cn.edu.tsinghua.iginx.monitor.RequestsMonitor;
-import cn.edu.tsinghua.iginx.policy.Utils;
 import cn.edu.tsinghua.iginx.policy.simple.ColumnCalDO;
 import cn.edu.tsinghua.iginx.session.Session;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
@@ -78,9 +77,6 @@ public class DefaultMetaManager implements IMetaManager {
 
   // Exclusive upper bound of notified writes. Migration padding is applied only when requested.
   private final AtomicLong maxActiveEndKey = new AtomicLong(Long.MIN_VALUE);
-  // Periodic cluster statistics alone cannot prove coverage of pre-restart or remote writes.
-  private volatile boolean createdInitialFragments;
-  private volatile boolean otherWriterSeen;
   private AtomicInteger maxActiveEndKeyStatisticsCounter = new AtomicInteger(0);
 
   // 重分片状态
@@ -238,7 +234,6 @@ public class DefaultMetaManager implements IMetaManager {
             if (iginx.getIp().equals(config.getIp()) && iginx.getPort() == config.getPort()) {
               return;
             }
-            otherWriterSeen = true;
             // 尝试与新进来的 iginx 建立连接
             Session session = new Session(iginx.iginxMetaInfo());
             int MAX_RETRY_COUNT = config.getRetryCount();
@@ -276,7 +271,6 @@ public class DefaultMetaManager implements IMetaManager {
           }
         });
     for (IginxMeta iginx : storage.loadIginx().values()) {
-      otherWriterSeen = true;
       cache.addIginx(iginx);
     }
     IginxMeta iginx = new IginxMeta(0L, config.getIp(), config.getPort(), new HashMap<>());
@@ -745,39 +739,13 @@ public class DefaultMetaManager implements IMetaManager {
         .collect(Collectors.toList());
   }
 
-  // InsertGenerator notifies the manager before looking up routes. Serialize that notification
-  // with both split paths so a new batch either raises this bound or sees the new routes.
-  private boolean canSplitAt(long split) throws MetaStorageException {
-    long published = storage.getMaxActiveEndKeyStatisticsOrDefault(Long.MIN_VALUE);
-    List<IginxMeta> members = getIginxList();
-    boolean completeHistory =
-        createdInitialFragments
-            && !otherWriterSeen
-            && members.size() == 1
-            && members.get(0).getId() == id;
-    return Utils.canSplitAt(split, maxActiveEndKey.get(), published, completeHistory);
-  }
-
   @Override
-  public synchronized boolean createFragmentsAndStorageUnits(
+  public boolean createFragmentsAndStorageUnits(
       List<StorageUnitMeta> storageUnits, List<FragmentMeta> fragments) {
-    if (fragments.isEmpty()) {
-      return false;
-    }
     checkFragmentCompletion(fragments);
     try {
       storage.lockFragment();
       storage.lockStorageUnit();
-
-      long split = fragments.get(0).getKeyInterval().getStartKey();
-      Map<ColumnsInterval, FragmentMeta> latestFragments = getLatestFragmentMap();
-      if (latestFragments.isEmpty()
-          || !canSplitAt(split)
-          || fragments.stream().anyMatch(f -> f.getKeyInterval().getStartKey() != split)
-          || latestFragments.values().stream()
-              .anyMatch(f -> f.getKeyInterval().getStartKey() >= split)) {
-        return false;
-      }
 
       Map<String, StorageUnitMeta> fakeIdToStorageUnit = new HashMap<>(); // 假名翻译工具
       for (StorageUnitMeta masterStorageUnit : storageUnits) {
@@ -810,6 +778,7 @@ public class DefaultMetaManager implements IMetaManager {
         }
       }
 
+      Map<ColumnsInterval, FragmentMeta> latestFragments = getLatestFragmentMap();
       for (FragmentMeta originalFragmentMeta : latestFragments.values()) {
         FragmentMeta fragmentMeta =
             originalFragmentMeta.endFragmentMeta(fragments.get(0).getKeyInterval().getStartKey());
@@ -846,21 +815,11 @@ public class DefaultMetaManager implements IMetaManager {
   }
 
   @Override
-  public synchronized FragmentMeta splitFragmentAndStorageUnit(
+  public FragmentMeta splitFragmentAndStorageUnit(
       StorageUnitMeta toAddStorageUnit, FragmentMeta toAddFragment, FragmentMeta fragment) {
-    long split = toAddFragment.getKeyInterval().getStartKey();
-    if (split <= fragment.getKeyInterval().getStartKey()
-        || split >= fragment.getKeyInterval().getEndKey()) {
-      throw new IllegalArgumentException("Split must be strictly inside the fragment: " + split);
-    }
     try {
       storage.lockFragment();
       storage.lockStorageUnit();
-
-      if (!canSplitAt(split)
-          || !fragment.equals(getLatestFragmentMap().get(fragment.getColumnsInterval()))) {
-        throw new IllegalStateException("Cannot establish a safe migration split at " + split);
-      }
 
       // 更新du
       LOGGER.info("update du");
@@ -906,8 +865,7 @@ public class DefaultMetaManager implements IMetaManager {
       cache.addFragment(toAddFragment);
       storage.addFragment(toAddFragment);
     } catch (MetaStorageException e) {
-      // Returning the original open fragment would tell the caller it is safe to migrate it.
-      throw new IllegalStateException("Cannot establish a migration split at " + split, e);
+      LOGGER.error("create fragment error: ", e);
     } finally {
       try {
         storage.releaseFragment();
@@ -1180,7 +1138,6 @@ public class DefaultMetaManager implements IMetaManager {
       // 再初始化缓存
       cache.initStorageUnit(loadedStorageUnits);
       cache.initFragment(storage.loadFragment());
-      createdInitialFragments = true;
       return true;
     } catch (MetaStorageException e) {
       LOGGER.error("encounter error when init fragment: ", e);
@@ -1643,11 +1600,17 @@ public class DefaultMetaManager implements IMetaManager {
   }
 
   @Override
-  public synchronized void updateMaxActiveEndKey(long endKey) {
+  public void updateMaxActiveEndKey(long endKey) {
     if (endKey == Long.MIN_VALUE) {
       return;
     }
     maxActiveEndKey.accumulateAndGet(endKey == Long.MAX_VALUE ? endKey : endKey + 1, Math::max);
+  }
+
+  @Override
+  public long getMaxActiveKey() {
+    long end = maxActiveEndKey.get();
+    return end == Long.MIN_VALUE ? end : end - 1;
   }
 
   @Override

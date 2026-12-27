@@ -107,8 +107,13 @@ public class InsertGenerator extends AbstractGenerator {
       LOGGER.debug("Trig ReAllocate!");
       Pair<List<FragmentMeta>, List<StorageUnitMeta>> fragmentsAndStorageUnits =
           policy.generateFragmentsAndStorageUnits(insertStatement);
-      metaManager.createFragmentsAndStorageUnits(
-          fragmentsAndStorageUnits.v, fragmentsAndStorageUnits.k);
+      if (fragmentsAndStorageUnits.k.isEmpty()) {
+        LOGGER.warn("No split point above the data for new fragments yet. Try again on a later write.");
+        policy.setNeedReAllocate(true);
+      } else {
+        metaManager.createFragmentsAndStorageUnits(
+            fragmentsAndStorageUnits.v, fragmentsAndStorageUnits.k);
+      }
       fragments =
           metaManager.getFragmentMapByColumnsIntervalAndKeyInterval(columnsInterval, keyInterval);
     }

@@ -61,6 +61,9 @@ public class NaivePolicyReplicaTest {
                         if (method.getName().equals("getWritableStorageEngineList")) return metas;
                         if (method.getName().equals("getStorageEngineNum")) return metas.size();
                         if (method.getName().equals("getIginxId")) return 0L;
+                        if (method.getName().equals("getMaxActiveKey")) return 2L;
+                        if (method.getName().equals("getLatestFragmentMap"))
+                          return Collections.emptyMap();
                         return null;
                       });
           NaivePolicy policy = new NaivePolicy();

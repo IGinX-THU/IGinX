@@ -366,16 +366,32 @@ public class SessionExecuteSqlResult {
       boolean needFormatTime, String timeFormat, String timePrecision) {
     List<List<String>> cache = new ArrayList<>();
     List<ColumnRole> roles = getColumnRoles();
-    cache.add(getColumnList());
+    List<String> label = new ArrayList<>(getColumnList());
+    int annotationPathIndex = paths.lastIndexOf("title.description"); // TODO 不展示系统级时间序列
+    int annotationColumnIndex = label.lastIndexOf("title.description");
+    if (annotationPathIndex >= 0) {
+      label.remove(annotationColumnIndex);
+    }
+    cache.add(label);
     for (int i = 0; i < values.size(); i++) {
+      if (keys != null && (keys[i] == Long.MAX_VALUE - 1 || keys[i] == Long.MAX_VALUE - 2)) {
+        continue;
+      }
       // Check the split fields before inserting ROW_KEY slots. A key-only row has no fields.
       List<Object> fields = values.get(i);
-      if (!retainAllNullRows && !fields.isEmpty() && fields.stream().allMatch(Objects::isNull)) {
+      boolean isNull = !fields.isEmpty();
+      for (int j = 0; j < fields.size(); j++) {
+        isNull &= j == annotationPathIndex || fields.get(j) == null;
+      }
+      if (isNull && !retainAllNullRows) {
         continue;
       }
       List<Object> row = getDisplayRow(i);
       List<String> rowCache = new ArrayList<>(roles.size());
       for (int j = 0; j < roles.size(); j++) {
+        if (annotationPathIndex >= 0 && j == annotationColumnIndex) {
+          continue;
+        }
         if (needFormatTime && roles.get(j) == ColumnRole.ROW_KEY) {
           long key = (Long) row.get(j);
           // Pre-layout results retain their legacy timestamp presentation.

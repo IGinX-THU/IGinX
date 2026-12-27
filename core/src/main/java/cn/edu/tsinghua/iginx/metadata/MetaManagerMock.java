@@ -423,6 +423,11 @@ public class MetaManagerMock implements IMetaManager {
   public void updateMaxActiveEndKey(long endKey) {}
 
   @Override
+  public long getMaxActiveKey() {
+    return Long.MIN_VALUE;
+  }
+
+  @Override
   public long getMaxActiveEndKey() {
     return 0;
   }

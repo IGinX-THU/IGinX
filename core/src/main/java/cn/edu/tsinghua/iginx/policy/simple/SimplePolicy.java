@@ -85,7 +85,7 @@ public class SimplePolicy extends AbstractPolicy implements IPolicy {
     List<String> paths = Utils.getNonWildCardPaths(Utils.getPathListFromStatement(statement));
     KeyInterval keyInterval = Utils.getKeyIntervalFromDataStatement(statement);
 
-    if (config.getClients().indexOf(",") > 0 && config.getInstancesNumPerClient() > 1) {
+    if (config.getClients().indexOf(",") > 0) {
       Pair<Map<ColumnsInterval, List<FragmentMeta>>, List<StorageUnitMeta>> pair =
           generateInitialFragmentsAndStorageUnitsByClients(paths, keyInterval);
       return new Pair<>(
@@ -309,9 +309,6 @@ public class SimplePolicy extends AbstractPolicy implements IPolicy {
 
     Map<String, Double> data = iMetaManager.getColumnsData();
     List<String> prefixList = getNewFragment(data);
-    if (prefixList.isEmpty()) {
-      return new Pair<>(Collections.emptyList(), Collections.emptyList());
-    }
 
     List<FragmentMeta> fragmentList = new ArrayList<>();
     List<StorageUnitMeta> storageUnitList = new ArrayList<>();

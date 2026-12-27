@@ -88,7 +88,7 @@ public class NaivePolicy extends AbstractPolicy implements IPolicy {
     List<String> paths = Utils.getNonWildCardPaths(Utils.getPathListFromStatement(statement));
     KeyInterval keyInterval = Utils.getKeyIntervalFromDataStatement(statement);
 
-    if (config.getClients().indexOf(",") > 0 && config.getInstancesNumPerClient() > 0) {
+    if (config.getClients().indexOf(",") > 0) {
       Pair<Map<ColumnsInterval, List<FragmentMeta>>, List<StorageUnitMeta>> pair =
           generateInitialFragmentsAndStorageUnitsByClients(paths, keyInterval);
       return new Pair<>(

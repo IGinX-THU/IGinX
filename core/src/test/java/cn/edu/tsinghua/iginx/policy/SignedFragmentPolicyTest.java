@@ -19,6 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.policy;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.ANNOTATION_MIN_KEY;
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
 import static org.junit.Assert.*;
 
@@ -26,6 +27,7 @@ import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RawDataType;
 import cn.edu.tsinghua.iginx.metadata.IMetaManager;
+import cn.edu.tsinghua.iginx.metadata.entity.ColumnsInterval;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
@@ -61,6 +63,8 @@ public class SignedFragmentPolicyTest {
         Map<String, Double> columns = new HashMap<>();
         columns.put("a.x", 1.0);
         columns.put("b.y", 1.0);
+        long[] lastKey = {Long.MIN_VALUE};
+        Map<ColumnsInterval, FragmentMeta> latest = new HashMap<>();
         IMetaManager meta =
             (IMetaManager)
                 Proxy.newProxyInstance(
@@ -76,8 +80,14 @@ public class SignedFragmentPolicyTest {
                           return 1L;
                         case "getColumnsData":
                           return columns;
-                        case "saveColumnsData":
                         case "updateMaxActiveEndKey":
+                          lastKey[0] = Math.max(lastKey[0], (Long) args[0]);
+                          return null;
+                        case "getMaxActiveKey":
+                          return lastKey[0];
+                        case "getLatestFragmentMap":
+                          return latest;
+                        case "saveColumnsData":
                         case "registerStorageEngineChangeHook":
                           return null;
                         default:
@@ -110,8 +120,27 @@ public class SignedFragmentPolicyTest {
             assertEquals(Math.max(100000L, key) + 20001, fragment.getKeyInterval().getStartKey());
           }
         }
-        batch.setKeys(Collections.singletonList(Long.MAX_VALUE - 1));
+        // An earlier scale-out may have started a fragment above every key written since a restart.
+        FragmentMeta open = new FragmentMeta(null, null, 500000, Long.MAX_VALUE, "unit");
+        latest.put(open.getColumnsInterval(), open);
+        for (FragmentMeta fragment : policy.generateFragmentsAndStorageUnits(batch).k) {
+          assertEquals(520001, fragment.getKeyInterval().getStartKey());
+        }
+        // Annotations near the limit do not count as data, not even in a mixed batch.
+        batch.setKeys(Arrays.asList(500001L, ANNOTATION_MIN_KEY, ANNOTATION_MIN_KEY + 1));
         policy.notify(batch);
+        assertEquals(500001L, lastKey[0]);
+        for (FragmentMeta fragment : policy.generateFragmentsAndStorageUnits(batch).k) {
+          assertEquals(520002, fragment.getKeyInterval().getStartKey());
+        }
+        batch.setKeys(Collections.singletonList(ANNOTATION_MIN_KEY - 1));
+        policy.notify(batch);
+        for (FragmentMeta fragment : policy.generateFragmentsAndStorageUnits(batch).k) {
+          assertEquals(Long.MAX_VALUE - 1, fragment.getKeyInterval().getStartKey());
+        }
+        latest.put(
+            open.getColumnsInterval(),
+            new FragmentMeta(null, null, Long.MAX_VALUE - 1, Long.MAX_VALUE, "unit"));
         batch.setKeys(Collections.singletonList(-1L));
         policy.notify(batch);
         assertTrue(policy.generateFragmentsAndStorageUnits(batch).k.isEmpty());
@@ -125,15 +154,12 @@ public class SignedFragmentPolicyTest {
   }
 
   @Test
-  public void commitRequiresCompleteHistoryAndBothExclusiveWatermarks() {
-    assertFalse(Utils.canSplitAt(20000, 100001, Long.MIN_VALUE, true));
-    assertFalse(Utils.canSplitAt(100000, 100001, 100001, true));
-    assertFalse(Utils.canSplitAt(100001, 100001, 120000, true));
-    assertFalse(Utils.canSplitAt(120000, 100001, 120000, false));
-    assertFalse(Utils.canSplitAt(120000, Long.MIN_VALUE, 120000, true));
-    assertTrue(Utils.canSplitAt(120000, 100001, 120000, true));
-    assertTrue(Utils.canSplitAt(0, 0, Long.MIN_VALUE, true));
-    assertFalse(Utils.canSplitAt(Long.MAX_VALUE, Long.MAX_VALUE, 0, true));
+  public void nextSplitKeyKeepsRoomBelowTheLimit() {
+    assertEquals(20001, Utils.nextSplitKey(0, 10));
+    assertEquals(0, Utils.nextSplitKey(-1, 0));
+    assertEquals(Long.MAX_VALUE - 1, Utils.nextSplitKey(Long.MAX_VALUE - 100, 10));
+    assertEquals(Long.MAX_VALUE - 1, Utils.nextSplitKey(0, Long.MAX_VALUE));
+    assertEquals(Long.MAX_VALUE, Utils.nextSplitKey(Long.MAX_VALUE - 1, 0));
   }
 
   @Test
@@ -154,6 +180,9 @@ public class SignedFragmentPolicyTest {
                   new Class<?>[] {IMetaManager.class},
                   (proxy, method, args) -> {
                     if (method.getName().equals("getStorageEngineNum")) return 1;
+                    if (method.getName().equals("getMaxActiveKey")) return Long.MIN_VALUE;
+                    if (method.getName().equals("getLatestFragmentMap"))
+                      return Collections.emptyMap();
                     if (method.getName().equals("getWritableStorageEngineList"))
                       return Collections.singletonList(engine);
                     throw new AssertionError(method);

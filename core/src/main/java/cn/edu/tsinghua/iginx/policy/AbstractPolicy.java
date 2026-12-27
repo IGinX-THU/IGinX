@@ -19,34 +19,66 @@
  */
 package cn.edu.tsinghua.iginx.policy;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.ANNOTATION_MIN_KEY;
+
 import cn.edu.tsinghua.iginx.metadata.IMetaManager;
+import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.sql.statement.DataStatement;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 
 public abstract class AbstractPolicy implements IPolicy {
   protected AtomicBoolean needReAllocate = new AtomicBoolean(false);
   protected IMetaManager iMetaManager;
-  // A scale-out ends all active column partitions, not just the ones in this batch.
-  private final AtomicLong maxNotifiedKey = new AtomicLong(Long.MIN_VALUE);
 
   @Override
   public void notify(DataStatement statement) {
     if (statement instanceof InsertStatement) {
-      long lastKey = ((InsertStatement) statement).getEndKey();
-      maxNotifiedKey.accumulateAndGet(lastKey, Math::max);
-      iMetaManager.updateMaxActiveEndKey(lastKey);
+      long lastKey = lastDataKey((InsertStatement) statement);
+      if (lastKey != Long.MIN_VALUE) {
+        iMetaManager.updateMaxActiveEndKey(lastKey);
+      }
     }
   }
 
+  /**
+   * The last key of a batch that is not an annotation, or Long.MIN_VALUE if there is none.
+   *
+   * <p>Annotations are stored just below the key limit. They say nothing about where the data ends,
+   * and counting them would leave no room for any later split.
+   */
+  private static long lastDataKey(InsertStatement insert) {
+    List<Long> keys = insert.getKeys();
+    for (int i = keys.size() - 1; i >= 0; i--) {
+      if (keys.get(i) < ANNOTATION_MIN_KEY) {
+        return keys.get(i);
+      }
+    }
+    return Long.MIN_VALUE;
+  }
+
+  /**
+   * The start of the fragments a scale-out adds, or Long.MAX_VALUE if no key is left above the data
+   * or no data key is known yet.
+   *
+   * <p>A scale-out ends every active fragment, not only those of this batch. A late batch must not
+   * cut them below keys that were already written, as those rows would no longer be readable.
+   */
   protected long nextSplitKey(InsertStatement insert, long disorderMarginSeconds) {
-    // Apply the disorder margin once. The manager rechecks the proposal under the fragment lock.
-    long maxKey = Math.max(maxNotifiedKey.get(), insert.getEndKey());
-    return Utils.nextSplitKey(maxKey, disorderMarginSeconds);
+    long lastKey = iMetaManager.getMaxActiveKey();
+    if (lastKey == Long.MIN_VALUE) {
+      lastKey = lastDataKey(insert);
+    }
+    if (lastKey == Long.MIN_VALUE) {
+      return Long.MAX_VALUE;
+    }
+    for (FragmentMeta fragment : iMetaManager.getLatestFragmentMap().values()) {
+      lastKey = Math.max(lastKey, fragment.getKeyInterval().getStartKey());
+    }
+    return Utils.nextSplitKey(lastKey, disorderMarginSeconds);
   }
 
   protected List<Long> generateStorageEngineIdList(int startIndex, int num) {

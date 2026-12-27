@@ -233,6 +233,9 @@ public interface IMetaManager {
 
   void updateMaxActiveEndKey(long endKey);
 
+  /** The greatest row key known to have been written, or Long.MIN_VALUE if there is none. */
+  long getMaxActiveKey();
+
   long getMaxActiveEndKey();
 
   void submitMaxActiveEndKey();

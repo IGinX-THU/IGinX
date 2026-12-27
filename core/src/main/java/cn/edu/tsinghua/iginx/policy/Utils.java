@@ -112,24 +112,18 @@ public class Utils {
     }
   }
 
-  /**
-   * No further nonempty fragment fits when the proposed split reaches the exclusive upper bound.
-   */
+  /** Returns Long.MAX_VALUE if the last key is the greatest valid one, so nothing can follow it. */
   public static long nextSplitKey(long lastKey, long disorderMarginSeconds) {
-    try {
-      long margin = Math.multiplyExact(Math.max(0, disorderMarginSeconds), 2000L);
-      return Math.addExact(Math.incrementExact(lastKey), margin);
-    } catch (ArithmeticException overflow) {
+    long lastSplit = Long.MAX_VALUE - 1;
+    if (lastKey >= lastSplit) {
       return Long.MAX_VALUE;
     }
-  }
-
-  /** Periodic statistics can raise a known exclusive bound, but cannot prove absent writes. */
-  public static boolean canSplitAt(
-      long split, long observedEnd, long publishedEnd, boolean completeHistory) {
-    return completeHistory
-        && observedEnd != Long.MIN_VALUE
-        && split >= Math.max(observedEnd, publishedEnd)
-        && split < Long.MAX_VALUE;
+    long first = lastKey + 1;
+    try {
+      long margin = Math.multiplyExact(Math.max(0, disorderMarginSeconds), 2000L);
+      return Math.min(Math.addExact(first, margin), lastSplit);
+    } catch (ArithmeticException overflow) {
+      return lastSplit;
+    }
   }
 }
