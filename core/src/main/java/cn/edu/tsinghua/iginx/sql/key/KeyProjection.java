@@ -335,11 +335,14 @@ final class KeyProjection {
       if (asKey || (key && alias == null && !replacing)) {
         slot = keySlot(expr, true);
       } else if (alias != null || source == null) {
-        String name = alias == null ? expr.name : alias;
+        String name = alias == null ? KeyExpressions.label(item.expression(), expr) : alias;
         // A standalone NULL has no inferred type, but a materialized Field must have one.
         DataType type = expr.type == null ? DataType.LONG : expr.type;
+        String label = alias == null ? name : aliasLabel(alias, source);
         Field field =
-            source == null ? new Field(name, type) : new Field(name, type, source.field.getTags());
+            source == null
+                ? new Field(label, type)
+                : new Field(label, type, source.field.getTags());
         slot = new Slot(null, name, field, VALUE, false, true);
       } else if (key) {
         slot = new Slot(source.source, Field.KEY.getName(), Field.KEY, SOURCE_KEY, false, true);
@@ -359,6 +362,21 @@ final class KeyProjection {
         replacement = slots.size() - 1;
       }
     }
+  }
+
+  /**
+   * An ordinary column aliased `key` is shown with its source, e.g. n.key: a bare key is a row key.
+   */
+  private String aliasLabel(String alias, Slot column) {
+    if (!alias.equalsIgnoreCase(Field.KEY.getName())) return alias;
+    Set<String> sources = new HashSet<>();
+    if (column != null) {
+      sources.add(column.source);
+    } else {
+      input.forEach(slot -> sources.add(slot.source));
+    }
+    String source = sources.size() == 1 ? sources.iterator().next() : null;
+    return source == null ? alias : source + "." + alias;
   }
 
   private static ExpressionContext unwrap(ExpressionContext ctx) {

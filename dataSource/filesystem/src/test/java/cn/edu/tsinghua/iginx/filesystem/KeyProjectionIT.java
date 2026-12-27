@@ -151,11 +151,10 @@ public class KeyProjectionIT {
             new OpenSessionReq()
                 .setUsername(config.getProperty("username"))
                 .setPassword(config.getProperty("password"))
-                .setSupportsOrderedProjection(true));
+                .setProtocolVersion(rpcConstants.PROTOCOL_VERSION));
     assertOk(opened.getStatus());
     session = opened.getSessionId();
     assertNotEquals(0L, session);
-    assertTrue(opened.isSupportsOrderedProjection());
 
     sql(
         "INSERT INTO a(KEY,`key`,`KEY`,`keY`,v) VALUES "
@@ -257,27 +256,6 @@ public class KeyProjectionIT {
     QueryDataSet data = result.getQueryDataSet();
     assertEquals(statement, 0, data.getKeys().length);
     assertRows(result.getDataTypeList(), data.getValuesList(), data.getBitmapList(), rows);
-  }
-
-  @Test
-  public void legacySessionReadsMaterializedJoinWithNoNullRows() {
-    Config config = ConfigDescriptor.getInstance().getConfig();
-    OpenSessionResp legacy =
-        worker.openSession(
-            new OpenSessionReq()
-                .setUsername(config.getUsername())
-                .setPassword(config.getPassword()));
-    assertOk(legacy.getStatus());
-    try {
-      ExecuteSqlResp response =
-          worker.executeSql(new ExecuteSqlReq(legacy.getSessionId(), "SELECT * FROM a, b;"));
-      assertOk(response.getStatus());
-      assertFalse(response.isHasRowKey());
-      assertEquals(5, response.getPathsSize());
-      assertEquals(16, response.getQueryDataSet().getValuesListSize());
-    } finally {
-      assertOk(worker.closeSession(new CloseSessionReq(legacy.getSessionId())));
-    }
   }
 
   @Test

@@ -23,6 +23,8 @@ import static cn.edu.tsinghua.iginx.sql.key.KeyPlan.error;
 import static cn.edu.tsinghua.iginx.utils.DataTypeUtils.isNumber;
 import static cn.edu.tsinghua.iginx.utils.DataTypeUtils.isWholeNumber;
 
+import cn.edu.tsinghua.iginx.engine.shared.expr.ConstantExpression;
+import cn.edu.tsinghua.iginx.engine.shared.expr.Operator;
 import cn.edu.tsinghua.iginx.sql.SqlParser;
 import cn.edu.tsinghua.iginx.sql.SqlParser.*;
 import cn.edu.tsinghua.iginx.sql.key.KeyPlan.Binder;
@@ -65,7 +67,8 @@ final class KeyExpressions {
       Expr arg = deps.add(b.expr(ctx.expr));
       requireNumber(arg.type);
       boolean minus = ctx.MINUS() != null;
-      return deps.expr(KeyNames.expression(ctx), arg.type, f -> unary(arg.get(f), minus));
+      String name = Operator.operatorToString(minus ? Operator.MINUS : Operator.PLUS);
+      return deps.expr(name + " " + label(ctx.expr, arg), arg.type, f -> unary(arg.get(f), minus));
     }
     Expr left = deps.add(b.expr(ctx.leftExpr));
     Expr right = deps.add(b.expr(ctx.rightExpr));
@@ -73,8 +76,30 @@ final class KeyExpressions {
     requireNumber(right.type);
     int op = ((TerminalNode) ctx.getChild(1)).getSymbol().getType();
     DataType type = arithmeticType(left.type, right.type, op);
-    return deps.expr(
-        KeyNames.expression(ctx), type, f -> binary(left.get(f), right.get(f), type, op));
+    String name = label(ctx.leftExpr, left) + " " + symbol(op) + " " + label(ctx.rightExpr, right);
+    return deps.expr(name, type, f -> binary(left.get(f), right.get(f), type, op));
+  }
+
+  /** The bound column names within the brackets as written, like a BracketExpression. */
+  static String label(ExpressionContext ctx, Expr bound) {
+    return ctx == null || ctx.inBracketExpr == null
+        ? bound.name
+        : "(" + label(ctx.inBracketExpr, bound) + ")";
+  }
+
+  private static String symbol(int op) {
+    switch (op) {
+      case SqlParser.PLUS:
+        return Operator.operatorToString(Operator.PLUS);
+      case SqlParser.MINUS:
+        return Operator.operatorToString(Operator.MINUS);
+      case SqlParser.STAR:
+        return Operator.operatorToString(Operator.STAR);
+      case SqlParser.DIV:
+        return Operator.operatorToString(Operator.DIV);
+      default:
+        return Operator.operatorToString(Operator.MOD);
+    }
   }
 
   private static Expr bindFunction(Binder binder, FunctionContext fn) {
@@ -101,7 +126,7 @@ final class KeyExpressions {
   static Expr constant(Binder b, ConstantContext ctx) {
     Object value = b.constant(ctx);
     DataType type = DataTypeUtils.getDataTypeFromObject(value);
-    String name = value == null ? "NULL" : ctx.getText();
+    String name = value == null ? "NULL" : new ConstantExpression(value).getColumnName();
     return new Expr(name, type, false, false, -1, f -> value);
   }
 

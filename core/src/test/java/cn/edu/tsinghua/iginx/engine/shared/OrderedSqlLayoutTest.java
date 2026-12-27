@@ -94,13 +94,6 @@ public class OrderedSqlLayoutTest {
     assertEquals(2, sql.getTagsListSize());
     assertEquals(2, sql.getDataTypeListSize());
     assertEquals(Arrays.asList("a.KeY", "a.key"), result.getQueryDataResp().getPaths());
-
-    result.setSupportsOrderedProjection(false);
-    assertFalse(result.getExecuteSqlResp().isSetQueryDataSet());
-    result.setResultStream(new Table(header, Collections.emptyList()));
-    ExecuteStatementResp refused = result.getExecuteStatementResp(1);
-    assertFalse(refused.isSetQueryDataSet());
-    assertTrue(refused.getStatus().getMessage().contains("Upgrade"));
   }
 
   @Test
@@ -137,7 +130,7 @@ public class OrderedSqlLayoutTest {
             "transform.key",
             "key",
             "transform.key",
-            "`KEY`",
+            "KEY",
             "a.KeY{site=a.b}",
             "key",
             "transform.key",
@@ -202,72 +195,12 @@ public class OrderedSqlLayoutTest {
   }
 
   @Test
-  public void legacyMaterializedJoinCanRepresentRetainedRowsContainingValues() {
-    Header nullable =
-        new Header(null, Collections.singletonList(new Field("t.n", DataType.LONG)), null, true);
-    Result result = new Result(RpcUtils.SUCCESS);
-    result.setSqlType(SqlType.Query);
-    result.setSupportsOrderedProjection(false);
-    result.setQueryHeader(nullable);
-    result.setValuesList(Collections.singletonList(ByteBuffer.allocate(8).putLong(0, 0)));
-    result.setBitmapList(Collections.singletonList(ByteBuffer.wrap(new byte[] {1})));
-    ExecuteSqlResp response = result.getExecuteSqlResp();
-    assertEquals(RpcUtils.SUCCESS, response.getStatus());
-    assertFalse(response.isHasRowKey());
-    assertEquals(1, response.getQueryDataSet().getValuesListSize());
-  }
-
-  @Test
-  public void legacyClientCannotPreserveAllNullFieldsEvenIfOnlyALaterPageContainsOne() {
-    for (Field key : new Field[] {null, Field.KEY}) {
-      Header nullable =
-          new Header(key, Collections.singletonList(new Field("m", DataType.LONG)), null, true);
-      Result result = new Result(RpcUtils.SUCCESS);
-      result.setSqlType(SqlType.Query);
-      result.setSupportsOrderedProjection(false);
-      result.setQueryHeader(nullable);
-      if (key != null) {
-        result.setKeys(new Long[] {1L, 2L});
-      }
-      result.setValuesList(
-          Arrays.asList(ByteBuffer.allocate(8).putLong(0, 7), ByteBuffer.allocate(0)));
-      result.setBitmapList(
-          Arrays.asList(ByteBuffer.wrap(new byte[] {1}), ByteBuffer.wrap(new byte[] {0})));
-      ExecuteSqlResp split = result.getExecuteSqlResp();
-      assertFalse(split.isSetQueryDataSet());
-      assertTrue(split.getStatus().getMessage().contains("Upgrade"));
-
-      long firstKey = key == null ? Row.NON_EXISTED_KEY : 1L;
-      long lastKey = key == null ? Row.NON_EXISTED_KEY : 2L;
-      result.setResultStream(
-          new Table(
-              nullable,
-              Arrays.asList(
-                  new Row(nullable, firstKey, new Object[] {7L}),
-                  new Row(nullable, lastKey, new Object[] {null}))));
-      ExecuteStatementResp first = result.getExecuteStatementResp(1);
-      assertFalse(first.isSetQueryDataSet());
-      assertTrue(first.getStatus().getMessage().contains("Upgrade"));
-    }
-  }
-
-  @Test
-  public void keylessByteStreamRequiresOptInButOrdinaryKeylessQueriesDoNot() {
+  public void keylessByteStreamKeepsItsColumns() {
     Header values = new Header(Collections.singletonList(new Field("v", DataType.LONG)));
     Result result = new Result(RpcUtils.SUCCESS);
-    result.setSupportsOrderedProjection(false);
-    result.setQueryHeader(values);
-    assertEquals(RpcUtils.SUCCESS, result.getExecuteSqlResp().getStatus());
     result.setExportByteStreamDir("unused");
     result.setResultStream(new Table(new Row(values, new Object[] {42L})));
-    ExecuteStatementResp refused = result.getExecuteStatementResp(1);
-    assertTrue(refused.getStatus().getMessage().contains("Upgrade"));
-    assertFalse(refused.isSetQueryDataSet());
-
-    Result modern = new Result(RpcUtils.SUCCESS);
-    modern.setExportByteStreamDir("unused");
-    modern.setResultStream(new Table(new Row(values, new Object[] {42L})));
-    ExecuteStatementResp allowed = modern.getExecuteStatementResp(1);
+    ExecuteStatementResp allowed = result.getExecuteStatementResp(1);
     assertEquals(Collections.singletonList(VALUE), allowed.getColumnRoles());
     assertEquals(42L, allowed.queryDataSet.valuesList.get(0).getLong());
   }
@@ -311,16 +244,13 @@ public class OrderedSqlLayoutTest {
 
   @Test
   public void keyOnlyPageAndStreamExportAreDistinct() {
-    for (boolean ordered : new boolean[] {false, true}) {
-      Result result = new Result(RpcUtils.SUCCESS);
-      result.setSupportsOrderedProjection(ordered);
-      result.setResultStream(new Table(new Row(Header.EMPTY_HEADER_WITH_KEY, 3, new Object[0])));
-      ExecuteStatementResp sql = result.getExecuteStatementResp(1);
-      assertEquals(Collections.singletonList(ROW_KEY), sql.getColumnRoles());
-      assertEquals(3, sql.queryDataSet.valuesList.get(0).getLong());
-      assertEquals(1, sql.queryDataSet.bitmapList.get(0).get());
-      result.setExportByteStreamDir("unused");
-      assertFalse(result.getExecuteStatementResp(1).isSetQueryDataSet());
-    }
+    Result result = new Result(RpcUtils.SUCCESS);
+    result.setResultStream(new Table(new Row(Header.EMPTY_HEADER_WITH_KEY, 3, new Object[0])));
+    ExecuteStatementResp sql = result.getExecuteStatementResp(1);
+    assertEquals(Collections.singletonList(ROW_KEY), sql.getColumnRoles());
+    assertEquals(3, sql.queryDataSet.valuesList.get(0).getLong());
+    assertEquals(1, sql.queryDataSet.bitmapList.get(0).get());
+    result.setExportByteStreamDir("unused");
+    assertFalse(result.getExecuteStatementResp(1).isSetQueryDataSet());
   }
 }

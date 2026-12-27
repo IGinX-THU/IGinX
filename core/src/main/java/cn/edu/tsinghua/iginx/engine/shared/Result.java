@@ -31,7 +31,6 @@ import cn.edu.tsinghua.iginx.thrift.*;
 import cn.edu.tsinghua.iginx.utils.Bitmap;
 import cn.edu.tsinghua.iginx.utils.ByteUtils;
 import cn.edu.tsinghua.iginx.utils.RpcUtils;
-import cn.edu.tsinghua.iginx.utils.TagKVUtils;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -70,8 +69,6 @@ public class Result {
   private RowStream resultStream;
   private Header queryHeader;
   private SqlLayout streamLayout;
-  // In-process callers have no session. RPC callers supply the negotiated capability.
-  private boolean supportsOrderedProjection = true;
 
   private long jobId;
   private Map<JobState, List<Long>> jobStateMap;
@@ -143,33 +140,10 @@ public class Result {
           continue;
         }
         Field field = role == ColumnRole.ROW_KEY ? Field.KEY : header.getField(fieldIndex++);
-        columns.add(displayName(field, role));
+        columns.add(field.getFullName());
         types.add(field.getType());
         tags.add(field.getTags());
       }
-    }
-
-    private static String displayName(Field field, ColumnRole role) {
-      String name = field.getName();
-      if (role == ColumnRole.VALUE && name.equalsIgnoreCase(Field.KEY.getName())) {
-        return TagKVUtils.toFullName("`" + name + "`", field.getTags());
-      }
-      return field.getFullName();
-    }
-
-    boolean requiresOrderedProjection() {
-      if (roles.lastIndexOf(ColumnRole.ROW_KEY) > 0) {
-        return true;
-      }
-      Set<String> seen = new HashSet<>();
-      int firstField = hasRowKey && columns.size() == roles.size() ? 1 : 0;
-      for (int i = firstField; i < columns.size(); i++) {
-        String column = columns.get(i);
-        if (!seen.add(column) || column.equals(Field.KEY.getName())) {
-          return true;
-        }
-      }
-      return false;
     }
 
     Object[] inline(Row row) {
@@ -183,31 +157,6 @@ public class Result {
       }
       return values;
     }
-  }
-
-  private Status layoutError(SqlLayout layout, Header header, boolean streaming) {
-    if (exportByteStreamDir != null && header.getFieldSize() == 0) {
-      return RpcUtils.status(
-          StatusCode.STATEMENT_EXECUTION_ERROR, "AS STREAM requires a non-row-key column.");
-    }
-    // Legacy clients drop all-null value rows (but preserve zero-width key-only rows)
-    // and assume that the first column of a byte stream is always the row key.
-    if (!supportsOrderedProjection
-        && (layout.requiresOrderedProjection()
-            // executeSql has already serialized every row. A non-null value always takes
-            // at least one byte (even empty BINARY has a length prefix). For a cursor we
-            // cannot rule out a later all-null row before returning the first page.
-            || (layout.retainAllNullRows
-                && header.getFieldSize() > 0
-                && (streaming
-                    || (valuesList != null
-                        && valuesList.stream().anyMatch(v -> !v.hasRemaining()))))
-            || (exportByteStreamDir != null && !layout.hasRowKey))) {
-      return RpcUtils.status(
-          StatusCode.STATEMENT_EXECUTION_ERROR,
-          "Upgrade the client to preserve this SQL result layout and its rows.");
-    }
-    return null;
   }
 
   public QueryDataResp getQueryDataResp() {
@@ -291,10 +240,6 @@ public class Result {
 
     if (queryHeader != null) {
       SqlLayout layout = new SqlLayout(queryHeader, false);
-      Status error = layoutError(layout, queryHeader, false);
-      if (error != null) {
-        return new ExecuteSqlResp(error, sqlType).setParseErrorMsg(error.getMessage());
-      }
       resp.setPaths(layout.columns);
       resp.setDataTypeList(layout.types);
       resp.setTagsList(layout.tags);
@@ -352,11 +297,12 @@ public class Result {
     try {
       Header header = resultStream.getHeader();
       streamLayout = new SqlLayout(header, true);
-      Status error = layoutError(streamLayout, header, true);
-      if (error != null) {
-        status = error;
+      if (exportByteStreamDir != null && header.getFieldSize() == 0) {
+        status =
+            RpcUtils.status(
+                StatusCode.STATEMENT_EXECUTION_ERROR, "AS STREAM requires a non-row-key column.");
         resultStream.close();
-        return resp.setStatus(error).setWarningMsg(error.getMessage());
+        return resp.setStatus(status).setWarningMsg(status.getMessage());
       }
 
       // 先估算元信息大小

@@ -29,6 +29,10 @@ enum DataType {
     BINARY,
 }
 
+// Sent by every client when it opens a session. IGinX refuses any other version, so raise it with
+// each change that an existing client would misread.
+const i32 PROTOCOL_VERSION = 1
+
 // In display order. Only ROW_KEY is stored separately in ExecuteSqlResp.
 enum ColumnRole {
     ROW_KEY,
@@ -182,13 +186,12 @@ struct UDFClassPair {
 struct OpenSessionReq {
     1: optional string username
     2: optional string password
-    3: optional bool supportsOrderedProjection
+    3: optional i32 protocolVersion
 }
 
 struct OpenSessionResp {
     1: required Status status
     2: optional i64 sessionId
-    3: optional bool supportsOrderedProjection
 }
 
 struct CloseSessionReq {

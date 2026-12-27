@@ -123,8 +123,7 @@ public class QueryDataSet implements AutoCloseable {
     int width = labels.size();
     this.tagsList =
         tagsList == null ? Collections.nCopies(width, Collections.emptyMap()) : tagsList;
-    boolean ordered = columnRoles != null;
-    if (!ordered) {
+    if (columnRoles == null) {
       // A pre-layout server only indicated a streaming key by the first column's name.
       boolean keyed =
           hasRowKey != null
@@ -142,15 +141,7 @@ public class QueryDataSet implements AutoCloseable {
       throw new IllegalArgumentException("Inconsistent streaming SQL column layout");
     }
     this.columnRoles = Collections.unmodifiableList(new ArrayList<>(columnRoles));
-    if (ordered) {
-      this.columnList = new ArrayList<>(width);
-      for (int i = 0; i < width; i++) {
-        this.columnList.add(
-            SessionExecuteSqlResult.displayLabel(labels.get(i), columnRoles.get(i)));
-      }
-    } else {
-      this.columnList = labels;
-    }
+    this.columnList = labels;
     this.retainAllNullRows = retainAllNullRows;
     this.fetchSize = fetchSize;
     this.valuesList = valuesList;

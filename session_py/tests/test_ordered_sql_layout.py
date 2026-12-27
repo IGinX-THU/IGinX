@@ -35,8 +35,7 @@ from iginx_pyclient.thrift.rpc import ttypes as rpc
 
 class OrderedSqlLayoutTest(unittest.TestCase):
     def test_keyless_join_keeps_real_key_columns_and_null_rows(self):
-        names = ["a.key", "a.`KEY`", "KeY", "b.v"]
-        labels = ["a.key", "a.KEY", "`KeY`", "b.v"]
+        names = ["a.key", "a.KEY", "KeY", "b.v"]
         types = [rpc.DataType.LONG] * 4
         roles = [rpc.ColumnRole.VALUE] * 4
         values = [struct.pack(">qqqq", 2**63 - 2, -1, 0, 10), b""]
@@ -46,14 +45,14 @@ class OrderedSqlLayoutTest(unittest.TestCase):
                                   queryDataSet=rpc.QueryDataSet(b"", values, bitmaps))
         data = QueryDataSet.from_sql_response(resp)
         self.assertFalse(data.has_row_key())
-        self.assertEqual(data.columns(), labels)
+        self.assertEqual(data.columns(), names)
         self.assertEqual(list(data.rows()), [[2**63 - 2, -1, 0, 10], [None] * 4])
         self.assertEqual(data.to_df().iloc[0, 0], 2**63 - 2)
         client = Mock()
         client._fetch.return_value = False, rpc.QueryDataSetV2(values[1:], bitmaps[1:])
         stream = StatementExecuteDataSet(client, 1, names, types, 1, values[:1], bitmaps[:1],
                                          column_roles=roles, has_row_key=False, retain_all_null_rows=True)
-        self.assertEqual(stream.columns(), labels)
+        self.assertEqual(stream.columns(), names)
         self.assertEqual(stream.next(), [2**63 - 2, -1, 0, 10])
         self.assertEqual(stream.next(), [None] * 4)
         self.assertFalse(stream.has_more())
@@ -135,12 +134,12 @@ class OrderedSqlLayoutTest(unittest.TestCase):
 
     def test_split_keys_and_empty_metadata(self):
         roles = [rpc.ColumnRole.VALUE, rpc.ColumnRole.ROW_KEY] * 2
-        resp = rpc.ExecuteSqlResp(type=rpc.SqlType.Query, paths=["`key`"] * 2,
+        resp = rpc.ExecuteSqlResp(type=rpc.SqlType.Query, paths=["n.key"] * 2,
                                   dataTypeList=[rpc.DataType.INTEGER] * 2,
                                   hasRowKey=True, columnRoles=roles,
                                   queryDataSet=rpc.QueryDataSet(b"", [], []))
         empty = QueryDataSet.from_sql_response(resp).to_df()
-        self.assertEqual(empty.columns.tolist(), ["`key`", "key"] * 2)
+        self.assertEqual(empty.columns.tolist(), ["n.key", "key"] * 2)
         self.assertTrue(empty.empty)
         resp.queryDataSet = rpc.QueryDataSet(struct.pack(">q", 42), [struct.pack(">ii", 1, 7)], [b"\x03"])
         frame = QueryDataSet.from_sql_response(resp).to_df()

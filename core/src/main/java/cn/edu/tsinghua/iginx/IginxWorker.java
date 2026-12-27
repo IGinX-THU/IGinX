@@ -63,6 +63,7 @@ import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import org.apache.thrift.TApplicationException;
 import org.apache.thrift.TException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -159,7 +160,8 @@ public class IginxWorker implements IService.Iface {
   }
 
   @Override
-  public OpenSessionResp openSession(OpenSessionReq req) {
+  public OpenSessionResp openSession(OpenSessionReq req) throws TApplicationException {
+    SessionManager.checkProtocolVersion(req);
     return sessionManager.openSession(req);
   }
 
@@ -786,14 +788,7 @@ public class IginxWorker implements IService.Iface {
       ctx.setRemoteSession(req.isRemoteSession());
     }
     executor.execute(ctx);
-    return sqlResult(ctx).getExecuteSqlResp();
-  }
-
-  private Result sqlResult(RequestContext ctx) {
-    Result result = ctx.getResult();
-    result.setSupportsOrderedProjection(
-        sessionManager.supportsOrderedProjection(ctx.getSessionId()));
-    return result;
+    return ctx.getResult().getExecuteSqlResp();
   }
 
   private static boolean sqlSucceeded(Status status) {
@@ -1005,7 +1000,7 @@ public class IginxWorker implements IService.Iface {
         return new ExecuteStatementResp(RpcUtils.ACCESS_DENY, SqlType.Unknown);
       }
       // Do not publish a cursor until its layout is accepted and the first page is ready.
-      Result result = sqlResult(ctx);
+      Result result = ctx.getResult();
       ExecuteStatementResp resp = result.getExecuteStatementResp(fetchSize);
       if (!resp.isSetQueryId()) {
         return resp;
@@ -1051,10 +1046,9 @@ public class IginxWorker implements IService.Iface {
     if (context == null) {
       return new FetchResultsResp(RpcUtils.SUCCESS, false);
     }
-    // Pages share the original query's layout, even when legacy mode permits a different caller.
     FetchResultsResp resp = null;
     try {
-      resp = sqlResult(context).fetch(fetchSize);
+      resp = context.getResult().fetch(fetchSize);
       return resp;
     } finally {
       if (resp == null || !sqlSucceeded(resp.getStatus())) {

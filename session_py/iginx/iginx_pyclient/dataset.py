@@ -45,20 +45,6 @@ def map_dtype(dtype):
         return DataType.BINARY  # all other types are treated as BINARY
 
 
-def _display_label(label, role):
-    if role == ColumnRole.ROW_KEY:
-        return "key"
-    if role != ColumnRole.VALUE:
-        return label
-    name, sep, tags = label.partition("{")
-    prefix, dot, node = name.rpartition(".")
-    if dot and node.lower() == "`key`":
-        name = prefix + dot + node[1:-1]
-    elif name.lower() == "key":
-        name = f"`{name}`"
-    return name + sep + tags
-
-
 def _sql_frame(rows, columns, types):
     # Build by position: a dict keyed by the label loses repeated projections. Nullable
     # LONGs (including outer-join source keys) must not be coerced to imprecise floats.
@@ -182,7 +168,6 @@ class QueryDataSet(object):
         self.__types = types or [None] * len(self.__paths)
         self.__tags = tags_list if tags_list is not None else [{} for _ in self.__paths]
         self.__path_api = column_roles is None and has_row_key is None
-        ordered = column_roles is not None
         if column_roles is None:
             keyed = timestamps is not None if has_row_key is None else has_row_key
             column_roles = ([ColumnRole.ROW_KEY] if keyed else []) + [ColumnRole.VALUE] * len(self.__paths)
@@ -193,9 +178,6 @@ class QueryDataSet(object):
                 or len(self.__tags) != len(self.__paths)
                 or (has_row_key is not None and self.has_row_key() != has_row_key)):
             raise ValueError("Inconsistent SQL column layout")
-        if ordered:
-            roles = (role for role in self.__roles if role != ColumnRole.ROW_KEY)
-            self.__paths = [_display_label(path, role) for path, role in zip(self.__paths, roles)]
 
         if timestamps is None:
             self.__timestamps = []
@@ -336,7 +318,6 @@ class StatementExecuteDataSet(object):
         self.__columns = columns or []
         self.__types = types or []
         self.__tags = tags_list if tags_list is not None else [{} for _ in self.__columns]
-        ordered = column_roles is not None
         if column_roles is None:
             column_roles = [ColumnRole.VALUE] * len(self.__columns)
             if has_row_key is None:
@@ -349,8 +330,6 @@ class StatementExecuteDataSet(object):
                 or len(self.__tags) != len(self.__columns)
                 or (has_row_key is not None and self.has_row_key() != has_row_key)):
             raise ValueError("Inconsistent streaming SQL column layout")
-        if ordered:
-            self.__columns = [_display_label(name, role) for name, role in zip(self.__columns, self.__roles)]
         self.__fetch_size = fetch_size
         self.__values_list = values_list
         self.__bitmap_list = bitmap_list

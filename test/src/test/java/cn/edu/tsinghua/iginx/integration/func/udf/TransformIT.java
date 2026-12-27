@@ -2037,7 +2037,11 @@ public class TransformIT {
       IService.Client client =
           new IService.Client(new org.apache.thrift.protocol.TBinaryProtocol(socket));
       OpenSessionResp opened =
-          client.openSession(new OpenSessionReq().setUsername("root").setPassword("root"));
+          client.openSession(
+              new OpenSessionReq()
+                  .setProtocolVersion(rpcConstants.PROTOCOL_VERSION)
+                  .setUsername("root")
+                  .setPassword("root"));
       assertEquals(RpcUtils.SUCCESS.code, opened.getStatus().code);
       try {
         ExecuteStatementReq request =

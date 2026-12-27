@@ -108,7 +108,8 @@ public class InsertGenerator extends AbstractGenerator {
       Pair<List<FragmentMeta>, List<StorageUnitMeta>> fragmentsAndStorageUnits =
           policy.generateFragmentsAndStorageUnits(insertStatement);
       if (fragmentsAndStorageUnits.k.isEmpty()) {
-        LOGGER.warn("No split point above the data for new fragments yet. Try again on a later write.");
+        LOGGER.warn(
+            "No split point above the data for new fragments yet. Try again on a later write.");
         policy.setNeedReAllocate(true);
       } else {
         metaManager.createFragmentsAndStorageUnits(

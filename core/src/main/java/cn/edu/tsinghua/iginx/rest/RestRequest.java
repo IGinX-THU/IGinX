@@ -19,7 +19,6 @@
  */
 package cn.edu.tsinghua.iginx.rest;
 
-import cn.edu.tsinghua.iginx.IginxWorker;
 import cn.edu.tsinghua.iginx.auth.SessionManager;
 import cn.edu.tsinghua.iginx.security.SecurityConfig;
 import cn.edu.tsinghua.iginx.thrift.*;
@@ -39,7 +38,7 @@ public final class RestRequest implements SecurityContext, AutoCloseable {
 
   public RestRequest(String username, String password, boolean tls) {
     OpenSessionResp response =
-        IginxWorker.getInstance()
+        SessionManager.getInstance()
             .openSession(new OpenSessionReq().setUsername(username).setPassword(password));
     if (response.getStatus().getCode() != RpcUtils.SUCCESS.getCode()
         || response.getSessionId() == 0) {

@@ -29,21 +29,8 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
-import java.util.regex.Pattern;
 
 public class SessionExecuteSqlResult {
-
-  // Older ordered responses also quoted the last node of a qualified path.
-  private static final Pattern QUOTED_KEY = Pattern.compile("(?i)^([^{}]*\\.)?`(key)`(?=\\{|$)");
-  private static final Pattern BARE_KEY = Pattern.compile("(?i)^(key)(?=\\{|$)");
-
-  static String displayLabel(String label, ColumnRole role) {
-    if (role != ColumnRole.VALUE) {
-      return role == ColumnRole.ROW_KEY ? GlobalConstant.KEY_NAME : label;
-    }
-    String path = label.indexOf('`') < 0 ? label : QUOTED_KEY.matcher(label).replaceFirst("$1$2");
-    return BARE_KEY.matcher(path).replaceFirst("`$1`");
-  }
 
   /** Interpret a raw key in the requested display unit, without changing its stored value. */
   public static String formatRowKey(long key, String pattern, String precision) {
@@ -67,7 +54,6 @@ public class SessionExecuteSqlResult {
   private SqlType sqlType;
   private long[] keys;
   private List<String> paths;
-  private List<String> displayPaths;
   private List<List<Object>> values;
   private List<DataType> dataTypeList;
   private List<Map<String, String>> tagsList;
@@ -190,22 +176,6 @@ public class SessionExecuteSqlResult {
         throw new IllegalArgumentException("Inconsistent SQL column layout");
       }
       keyed = keyCount > 0;
-
-      // The path API exposes physical names; only SQL labels disambiguate bare VALUE names.
-      List<String> labels = paths;
-      displayPaths = new ArrayList<>(labels.size());
-      paths = new ArrayList<>(labels.size());
-      for (ColumnRole role : columnRoles) {
-        if (role == ColumnRole.ROW_KEY) {
-          continue;
-        }
-        String label = displayLabel(labels.get(paths.size()), role);
-        displayPaths.add(label);
-        paths.add(
-            role == ColumnRole.VALUE && label.indexOf('`') >= 0
-                ? QUOTED_KEY.matcher(label).replaceFirst("$1$2")
-                : label);
-      }
     }
 
     cn.edu.tsinghua.iginx.thrift.QueryDataSet data = resp.getQueryDataSet();
@@ -265,7 +235,7 @@ public class SessionExecuteSqlResult {
   }
 
   public List<String> getColumnList() {
-    return inDisplayOrder(displayPaths == null ? paths : displayPaths, GlobalConstant.KEY_NAME);
+    return inDisplayOrder(paths, GlobalConstant.KEY_NAME);
   }
 
   public List<DataType> getDisplayDataTypes() {
@@ -699,7 +669,6 @@ public class SessionExecuteSqlResult {
 
   public void setPaths(List<String> paths) {
     this.paths = paths;
-    this.displayPaths = null;
   }
 
   public List<List<Object>> getValues() {

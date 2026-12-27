@@ -200,7 +200,7 @@ public class Session {
     OpenSessionReq req = new OpenSessionReq();
     req.setUsername(username);
     req.setPassword(password);
-    req.setSupportsOrderedProjection(true);
+    req.setProtocolVersion(rpcConstants.PROTOCOL_VERSION);
 
     return client.openSession(req);
   }

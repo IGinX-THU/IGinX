@@ -32,6 +32,7 @@ from pathlib import Path
 from .cluster_info import ClusterInfo
 from .dataset import column_dataset_from_df, QueryDataSet, AggregateQueryDataSet, StatementExecuteDataSet
 from .thrift.rpc.IService import Client
+from .thrift.rpc.constants import PROTOCOL_VERSION
 from .thrift.rpc.ttypes import (
     ColumnRole,
     TimePrecision,
@@ -130,7 +131,7 @@ class Session(object):
 
         self.__client = Client(TBinaryProtocol.TBinaryProtocol(self.__transport))
 
-        req = OpenSessionReq(self.__user, self.__password, supportsOrderedProjection=True)
+        req = OpenSessionReq(self.__user, self.__password, protocolVersion=PROTOCOL_VERSION)
 
         try:
             resp = self.__client.openSession(req)

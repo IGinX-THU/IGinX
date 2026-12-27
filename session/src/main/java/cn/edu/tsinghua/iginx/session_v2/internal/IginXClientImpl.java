@@ -19,11 +19,15 @@
  */
 package cn.edu.tsinghua.iginx.session_v2.internal;
 
+import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.session_v2.*;
 import cn.edu.tsinghua.iginx.session_v2.exception.IginXException;
 import cn.edu.tsinghua.iginx.thrift.CloseSessionReq;
 import cn.edu.tsinghua.iginx.thrift.IService;
 import cn.edu.tsinghua.iginx.thrift.OpenSessionReq;
+import cn.edu.tsinghua.iginx.thrift.OpenSessionResp;
+import cn.edu.tsinghua.iginx.thrift.rpcConstants;
+import cn.edu.tsinghua.iginx.utils.StatusUtils;
 import java.util.Collection;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -76,9 +80,12 @@ public class IginXClientImpl implements IginXClient {
       OpenSessionReq req = new OpenSessionReq();
       req.setUsername(options.getUsername());
       req.setPassword(options.getPassword());
-      sessionId = client.openSession(req).getSessionId();
-
-    } catch (TException e) {
+      req.setProtocolVersion(rpcConstants.PROTOCOL_VERSION);
+      OpenSessionResp resp = client.openSession(req);
+      StatusUtils.verifySuccess(resp.getStatus());
+      sessionId = resp.getSessionId();
+    } catch (TException | SessionException e) {
+      transport.close();
       throw new IginXException("Open session error: ", e);
     }
   }

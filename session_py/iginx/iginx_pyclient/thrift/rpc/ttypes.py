@@ -656,15 +656,15 @@ class OpenSessionReq(object):
     Attributes:
      - username
      - password
-     - supportsOrderedProjection
+     - protocolVersion
 
     """
 
 
-    def __init__(self, username=None, password=None, supportsOrderedProjection=None,):
+    def __init__(self, username=None, password=None, protocolVersion=None,):
         self.username = username
         self.password = password
-        self.supportsOrderedProjection = supportsOrderedProjection
+        self.protocolVersion = protocolVersion
 
     def read(self, iprot):
         if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
@@ -686,8 +686,8 @@ class OpenSessionReq(object):
                 else:
                     iprot.skip(ftype)
             elif fid == 3:
-                if ftype == TType.BOOL:
-                    self.supportsOrderedProjection = iprot.readBool()
+                if ftype == TType.I32:
+                    self.protocolVersion = iprot.readI32()
                 else:
                     iprot.skip(ftype)
             else:
@@ -708,9 +708,9 @@ class OpenSessionReq(object):
             oprot.writeFieldBegin('password', TType.STRING, 2)
             oprot.writeString(self.password.encode('utf-8') if sys.version_info[0] == 2 else self.password)
             oprot.writeFieldEnd()
-        if self.supportsOrderedProjection is not None:
-            oprot.writeFieldBegin('supportsOrderedProjection', TType.BOOL, 3)
-            oprot.writeBool(self.supportsOrderedProjection)
+        if self.protocolVersion is not None:
+            oprot.writeFieldBegin('protocolVersion', TType.I32, 3)
+            oprot.writeI32(self.protocolVersion)
             oprot.writeFieldEnd()
         oprot.writeFieldStop()
         oprot.writeStructEnd()
@@ -735,15 +735,13 @@ class OpenSessionResp(object):
     Attributes:
      - status
      - sessionId
-     - supportsOrderedProjection
 
     """
 
 
-    def __init__(self, status=None, sessionId=None, supportsOrderedProjection=None,):
+    def __init__(self, status=None, sessionId=None,):
         self.status = status
         self.sessionId = sessionId
-        self.supportsOrderedProjection = supportsOrderedProjection
 
     def read(self, iprot):
         if iprot._fast_decode is not None and isinstance(iprot.trans, TTransport.CReadableTransport) and self.thrift_spec is not None:
@@ -765,11 +763,6 @@ class OpenSessionResp(object):
                     self.sessionId = iprot.readI64()
                 else:
                     iprot.skip(ftype)
-            elif fid == 3:
-                if ftype == TType.BOOL:
-                    self.supportsOrderedProjection = iprot.readBool()
-                else:
-                    iprot.skip(ftype)
             else:
                 iprot.skip(ftype)
             iprot.readFieldEnd()
@@ -787,10 +780,6 @@ class OpenSessionResp(object):
         if self.sessionId is not None:
             oprot.writeFieldBegin('sessionId', TType.I64, 2)
             oprot.writeI64(self.sessionId)
-            oprot.writeFieldEnd()
-        if self.supportsOrderedProjection is not None:
-            oprot.writeFieldBegin('supportsOrderedProjection', TType.BOOL, 3)
-            oprot.writeBool(self.supportsOrderedProjection)
             oprot.writeFieldEnd()
         oprot.writeFieldStop()
         oprot.writeStructEnd()
@@ -9831,14 +9820,13 @@ OpenSessionReq.thrift_spec = (
     None,  # 0
     (1, TType.STRING, 'username', 'UTF8', None, ),  # 1
     (2, TType.STRING, 'password', 'UTF8', None, ),  # 2
-    (3, TType.BOOL, 'supportsOrderedProjection', None, None, ),  # 3
+    (3, TType.I32, 'protocolVersion', None, None, ),  # 3
 )
 all_structs.append(OpenSessionResp)
 OpenSessionResp.thrift_spec = (
     None,  # 0
     (1, TType.STRUCT, 'status', [Status, None], None, ),  # 1
     (2, TType.I64, 'sessionId', None, None, ),  # 2
-    (3, TType.BOOL, 'supportsOrderedProjection', None, None, ),  # 3
 )
 all_structs.append(CloseSessionReq)
 CloseSessionReq.thrift_spec = (

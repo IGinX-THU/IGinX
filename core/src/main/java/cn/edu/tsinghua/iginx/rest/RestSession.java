@@ -24,6 +24,7 @@ import static cn.edu.tsinghua.iginx.exception.StatusCode.STATEMENT_EXECUTION_ERR
 import static cn.edu.tsinghua.iginx.utils.ByteUtils.getByteArrayFromLongArray;
 
 import cn.edu.tsinghua.iginx.IginxWorker;
+import cn.edu.tsinghua.iginx.auth.SessionManager;
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.conf.Constants;
@@ -75,7 +76,7 @@ public class RestSession {
     OpenSessionReq req = new OpenSessionReq();
     req.username = this.username;
     req.password = this.password;
-    return client.openSession(req);
+    return SessionManager.getInstance().openSession(req);
   }
 
   private void tryCloseSession() {

@@ -389,7 +389,19 @@ public class KeyQueryTest {
   public void defaultLabelsPreserveReferenceRoles() throws Exception {
     check("SELECT MIN(keY),MAX(`KEY`) FROM a", "min(KEY) max(a.KEY)", row(1, 47));
     check("SELECT MAX(r.KEY),MAX(r.key) FROM r", "max(r.r.KEY) max(r.r.key)", row(91, 9));
-    check("SELECT kEy+1 FROM a WHERE KEY=1", "K KEY+1", row(1, 2));
+    // The same labels as in queries without a row key, e.g. a.v + 1.
+    for (String[] item :
+        new String[][] {
+          {"kEy+1", "KEY + 1"},
+          {"`key`+1", "a.key + 1"},
+          {"(KEY+v)*2", "(KEY + a.v) × 2"},
+          {"-(v-0.5)/`KEY`", "- (a.v - 0.50000) ÷ a.KEY"},
+          {"(v%3)", "(a.v % 3)"},
+        }) {
+      KeyQuery query = (KeyQuery) TestUtils.buildStatement("SELECT KEY," + item[0] + " FROM a;");
+      Header header = query.execute((path, tags) -> scan(path)).getHeader();
+      assertEquals(item[1], header.getField(0).getName());
+    }
   }
 
   @Test
@@ -451,7 +463,7 @@ public class KeyQueryTest {
         "K a.key a.key a.KEY a.KeY",
         row(1, 4, 4, 41, 401));
     check("SELECT `key` AS KEY,`KEY` FROM a WHERE KEY=1", "K a.KEY", row(4, 41));
-    check("SELECT KEY AS `key`,`key`,`KEY` FROM a WHERE KEY=1", "key a.key a.KEY", row(1, 4, 41));
+    check("SELECT KEY AS `key`,`key`,`KEY` FROM a WHERE KEY=1", "a.key a.key a.KEY", row(1, 4, 41));
     check(
         "SELECT `key`,`KEY`,t.key,t.KEY,t.t.key FROM nested AS t",
         "K t.key t.KEY t.t.key t.t.KEY t.t.t.key",
@@ -472,7 +484,9 @@ public class KeyQueryTest {
         row(4, 9, 9, 91, 91, 10, 30, 1));
     check("SELECT r.key AS KEY,r.KEY FROM r WHERE KEY=1", "K r.r.KEY", row(9, 91));
     check(
-        "SELECT KEY AS `key`,r.key,r.KEY FROM r WHERE KEY=1", "key r.r.key r.r.KEY", row(1, 9, 91));
+        "SELECT KEY AS `key`,r.key,r.KEY FROM r WHERE KEY=1",
+        "r.key r.r.key r.r.KEY",
+        row(1, 9, 91));
     sortedKeys("SELECT KEY FROM r ORDER BY r.v", 2, 1);
     sortedKeys("SELECT KEY FROM r ORDER BY r.key", 2, 1);
     check(
@@ -558,10 +572,12 @@ public class KeyQueryTest {
       String from = " FROM wide WHERE KEY=1";
       for (String target : SPELLINGS) {
         check("SELECT " + source + " AS " + target + from, "K", row(1));
-        check("SELECT " + source + " AS `" + target + "`" + from, target, row(1));
+        check("SELECT " + source + " AS `" + target + "`" + from, "wide." + target, row(1));
         check("SELECT `" + source + "` AS " + target + from, "K", row(ordinary));
         check(
-            "SELECT `" + source + "` AS `" + target + "`" + from, "K " + target, row(1, ordinary));
+            "SELECT `" + source + "` AS `" + target + "`" + from,
+            "K wide." + target,
+            row(1, ordinary));
       }
     }
   }
@@ -569,17 +585,17 @@ public class KeyQueryTest {
   @Test
   public void aliasingConvertingAndReplacingTheKeyHaveDifferentRoles() throws Exception {
     String from = " FROM a WHERE KEY=1";
-    check("SELECT KEY AS `KEY`,KeY AS `KeY`" + from, "KEY KeY", row(1, 1));
-    check("SELECT key AS `key`,`key` AS KEY" + from, "key K", row(1, 4));
-    check("SELECT key AS KEY,v AS `key`" + from, "K key", row(1, 10));
+    check("SELECT KEY AS `KEY`,KeY AS `KeY`" + from, "a.KEY a.KeY", row(1, 1));
+    check("SELECT key AS `key`,`key` AS KEY" + from, "a.key K", row(1, 4));
+    check("SELECT key AS KEY,v AS `key`" + from, "K a.key", row(1, 10));
     check("SELECT v,KeY,(KEY) AS k" + from, "a.v K k", row(10, 1, 1));
-    check("SELECT v `key`" + from, "K key", row(1, 10));
-    check("SELECT KeY `key`" + from, "key", row(1));
+    check("SELECT v `key`" + from, "K a.key", row(1, 10));
+    check("SELECT KeY `key`" + from, "a.key", row(1));
     check("SELECT ((KeY)) AS k" + from, "k", row(1));
     check("SELECT KEY,v AS KEY" + from, "S:key K", row(1, 10));
     check("SELECT v,`key` AS KeY" + from, "a.v K", row(10, 4));
-    check("SELECT KEY+1 AS k,-KEY AS n,(+KEY) AS `key`" + from, "K k n key", row(1, 2, -1, 1));
-    check("SELECT v AS `key` FROM a", "K key", row(1, 10), row(2, 10), row(4, 20), row(7, 10));
+    check("SELECT KEY+1 AS k,-KEY AS n,(+KEY) AS `key`" + from, "K k n a.key", row(1, 2, -1, 1));
+    check("SELECT v AS `key` FROM a", "K a.key", row(1, 10), row(2, 10), row(4, 20), row(7, 10));
     rejected(
         "SELECT `key` AS KEY,`KEY` AS key FROM a",
         "Only one 'AS KEY' can be used in each select at most.");
@@ -771,13 +787,20 @@ public class KeyQueryTest {
     sortedKeys("SELECT KEY FROM kn ORDER BY `keY`,KEY", 2, 3, 1);
     sortedKeys("SELECT KEY FROM kn ORDER BY `KEY`,KEY", 1, 3, 2);
     String prefix = "SELECT KEY,`keY` AS `KEY` FROM (SELECT * FROM ka) AS ka ORDER BY ";
-    ordered(prefix + "`KEY`,key", "K KEY", row(3, 1), row(1, 3), row(2, 6), row(4, 6), row(5, 13));
     ordered(
-        prefix + "ka.`KEY`,key", "K KEY", row(4, 6), row(2, 6), row(3, 1), row(1, 3), row(5, 13));
+        prefix + "`KEY`,key", "K ka.KEY", row(3, 1), row(1, 3), row(2, 6), row(4, 6), row(5, 13));
+    ordered(
+        prefix + "ka.`KEY`,key",
+        "K ka.KEY",
+        row(4, 6),
+        row(2, 6),
+        row(3, 1),
+        row(1, 3),
+        row(5, 13));
     rejected("SELECT `key`,v AS `key` FROM a ORDER BY `key`");
     ordered(
         "SELECT `key`,v AS `key` FROM (SELECT * FROM a) AS a ORDER BY a.`key`",
-        "K a.key key",
+        "K a.key a.key",
         row(4, 1, 20),
         row(7, 2, 10),
         row(1, 4, 10),
@@ -831,7 +854,7 @@ public class KeyQueryTest {
     check(
         "SELECT KEY,(SELECT `keY` FROM kb WHERE key=6) AS `KEY`,"
             + " (SELECT `KEY` FROM kb WHERE KEY=6) AS `keY` FROM ka WHERE key=1",
-        "K KEY keY",
+        "K ka.KEY ka.keY",
         row(1, 5, 3));
     check(
         "SELECT KEY,KEY+(SELECT KEY FROM b WHERE KEY<0) AS r FROM a",

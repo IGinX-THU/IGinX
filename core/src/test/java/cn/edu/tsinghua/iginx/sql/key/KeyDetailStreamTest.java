@@ -164,7 +164,7 @@ public class KeyDetailStreamTest {
           rows.getHeader().getColumnRoles());
       assertEquals("t.t.key", rows.getHeader().getField(0).getName());
       assertEquals("t.t.x", rows.getHeader().getField(2).getName());
-      assertEquals("KEY", rows.getHeader().getField(3).getName());
+      assertEquals("t.KEY", rows.getHeader().getField(3).getName());
       Row row = rows.next();
       assertEquals(4L, row.getKey());
       assertArrayEquals(new Object[] {2L, 2L, 40L, 2L}, row.getValues());

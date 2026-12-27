@@ -37,14 +37,14 @@ import org.junit.Test;
 public class OrderedSqlResultSetTest {
   @Test
   public void sessionAndJdbcShareDisplayOrderWithoutMutatingSplitValues() throws Exception {
-    long key = Long.MAX_VALUE - 1;
+    long key = Long.MAX_VALUE - 3;
     ByteBuffer keys = ByteBuffer.allocate(8).putLong(0, key);
     ByteBuffer value = ByteBuffer.wrap(new byte[] {0, 0, 0, 4, 'N', 'U', 'L', 'L'});
     ExecuteSqlResp resp =
         new ExecuteSqlResp(RpcUtils.SUCCESS, SqlType.Query)
             .setHasRowKey(true)
             .setColumnRoles(Arrays.asList(VALUE, ROW_KEY, VALUE, ROW_KEY))
-            .setPaths(Arrays.asList("`key`", "`key`"))
+            .setPaths(Arrays.asList("n.key", "n.key"))
             .setDataTypeList(Arrays.asList(DataType.BINARY, DataType.BINARY))
             .setKeys(keys)
             .setQueryDataSet(
@@ -61,7 +61,7 @@ public class OrderedSqlResultSetTest {
       assertEquals(Types.VARCHAR, rows.getMetaData().getColumnType(1));
       assertEquals(Types.TIMESTAMP, rows.getMetaData().getColumnType(2));
       assertEquals(Types.TIMESTAMP, rows.getMetaData().getColumnType(4));
-      assertEquals(1, rows.findColumn("`key`"));
+      assertEquals(1, rows.findColumn("n.key"));
       assertEquals(2, rows.findColumn("key"));
       assertTrue(rows.next());
       assertEquals("NULL", rows.getString(1));
@@ -103,7 +103,7 @@ public class OrderedSqlResultSetTest {
             .setHasRowKey(false)
             .setColumnRoles(Arrays.asList(VALUE, VALUE, VALUE))
             .setRetainAllNullRows(true)
-            .setPaths(Arrays.asList("a.key", "a.`KEY`", "KeY"))
+            .setPaths(Arrays.asList("a.key", "a.KEY", "KeY"))
             .setDataTypeList(Collections.nCopies(3, DataType.LONG))
             .setQueryDataSet(
                 new QueryDataSet(
@@ -115,7 +115,7 @@ public class OrderedSqlResultSetTest {
     SessionExecuteSqlResult result = new SessionExecuteSqlResult(resp);
     assertFalse(result.hasRowKey());
     assertEquals(Arrays.asList("a.key", "a.KEY", "KeY"), result.getPaths());
-    assertEquals(Arrays.asList("a.key", "a.KEY", "`KeY`"), result.getColumnList());
+    assertEquals(result.getPaths(), result.getColumnList());
     assertEquals(3, result.getResultInList(true, "", "ns").size());
     try (ResultSet rows = new IginXResultSet(null, result)) {
       assertEquals(3, rows.getMetaData().getColumnCount());
@@ -123,7 +123,7 @@ public class OrderedSqlResultSetTest {
       assertTrue(rows.next());
       assertEquals(-1L, rows.getLong("a.key"));
       assertEquals(0L, rows.getLong("a.KEY"));
-      assertEquals(3L, rows.getLong("`KeY`"));
+      assertEquals(3L, rows.getLong("KeY"));
       assertTrue(rows.next());
       assertNull(rows.getObject(1));
       assertTrue(rows.wasNull());

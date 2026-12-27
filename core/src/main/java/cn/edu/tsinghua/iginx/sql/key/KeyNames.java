@@ -23,6 +23,7 @@ import static cn.edu.tsinghua.iginx.sql.utils.StringEscapeUtil.unescapeStringLit
 
 import cn.edu.tsinghua.iginx.sql.SqlParser;
 import cn.edu.tsinghua.iginx.sql.SqlParser.*;
+import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import java.util.List;
 import java.util.stream.Collectors;
 import org.antlr.v4.runtime.tree.ParseTree;
@@ -66,8 +67,6 @@ final class KeyNames {
 
   static String argument(KeyPlan.Slot slot) {
     if (slot.key()) return "KEY";
-    String name = slot.field.getName();
-    if (!name.equalsIgnoreCase("key")) return name;
-    return slot.role == cn.edu.tsinghua.iginx.thrift.ColumnRole.VALUE ? "`" + name + "`" : "KEY";
+    return slot.role == ColumnRole.VALUE ? slot.field.getName() : "KEY";
   }
 }

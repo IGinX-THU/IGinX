@@ -28,20 +28,25 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.metadata.entity.UserMeta;
 import cn.edu.tsinghua.iginx.resource.QueryResourceManager;
 import cn.edu.tsinghua.iginx.thrift.AuthType;
+import cn.edu.tsinghua.iginx.thrift.IService;
 import cn.edu.tsinghua.iginx.thrift.OpenSessionReq;
 import cn.edu.tsinghua.iginx.thrift.OpenSessionResp;
 import cn.edu.tsinghua.iginx.thrift.UserType;
+import cn.edu.tsinghua.iginx.thrift.rpcConstants;
 import cn.edu.tsinghua.iginx.utils.RpcUtils;
 import cn.edu.tsinghua.iginx.utils.SnowFlakeUtils;
+import java.lang.reflect.Proxy;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.apache.thrift.TDeserializer;
-import org.apache.thrift.TSerializer;
+import org.apache.thrift.TApplicationException;
+import org.apache.thrift.TException;
+import org.apache.thrift.protocol.TBinaryProtocol;
+import org.apache.thrift.transport.TMemoryBuffer;
 import org.junit.BeforeClass;
 import org.junit.Test;
 
-public class OrderedProjectionNegotiationTest {
+public class OpenSessionTest {
   private final UserMeta user =
       new UserMeta("reader", "password", UserType.OrdinaryUser, EnumSet.of(AuthType.Read));
 
@@ -54,59 +59,58 @@ public class OrderedProjectionNegotiationTest {
     return new OpenSessionReq().setUsername(user.getUsername()).setPassword(user.getPassword());
   }
 
-  private OpenSessionResp negotiate(SessionManager sessions, OpenSessionReq request)
-      throws Exception {
-    OpenSessionReq decoded = new OpenSessionReq();
-    new TDeserializer().deserialize(decoded, new TSerializer().serialize(request));
-    OpenSessionResp response = new OpenSessionResp();
-    new TDeserializer()
-        .deserialize(response, new TSerializer().serialize(sessions.openSession(decoded)));
-    assertEquals(RpcUtils.SUCCESS.code, response.getStatus().code);
-    assertTrue(response.isSetSupportsOrderedProjection());
-    assertTrue(sessions.isValidSession(response.getSessionId()));
-    return response;
+  /** Sends one login through the real protocol. The server never gets past the version check. */
+  private static void open(OpenSessionReq request) throws TException {
+    TMemoryBuffer sent = new TMemoryBuffer(256);
+    TMemoryBuffer received = new TMemoryBuffer(256);
+    IService.Client client =
+        new IService.Client(new TBinaryProtocol(received), new TBinaryProtocol(sent));
+    client.send_openSession(request);
+    IService.Iface server =
+        (IService.Iface)
+            Proxy.newProxyInstance(
+                IService.class.getClassLoader(),
+                new Class<?>[] {IService.Iface.class},
+                (proxy, method, args) -> {
+                  assertEquals("openSession", method.getName());
+                  SessionManager.checkProtocolVersion((OpenSessionReq) args[0]);
+                  return new OpenSessionResp(RpcUtils.SUCCESS);
+                });
+    new IService.Processor<>(server)
+        .process(new TBinaryProtocol(sent), new TBinaryProtocol(received));
+    client.recv_openSession();
   }
 
   @Test
-  public void onlyExplicitOptInEnablesOrderedProjectionForThatSession() throws Exception {
-    for (boolean secure : new boolean[] {false, true}) {
-      SessionManager sessions = new SessionManager(name -> user, secure);
-      OpenSessionResp legacy = negotiate(sessions, request());
-      OpenSessionResp modern = negotiate(sessions, request().setSupportsOrderedProjection(true));
-      OpenSessionResp disabled = negotiate(sessions, request().setSupportsOrderedProjection(false));
-      assertFalse(legacy.isSupportsOrderedProjection());
-      assertTrue(modern.isSupportsOrderedProjection());
-      assertFalse(disabled.isSupportsOrderedProjection());
-      assertFalse(sessions.supportsOrderedProjection(legacy.getSessionId()));
-      assertTrue(sessions.supportsOrderedProjection(modern.getSessionId()));
-      assertFalse(sessions.supportsOrderedProjection(disabled.getSessionId()));
-      sessions.closeSession(modern.getSessionId());
-      assertFalse(sessions.supportsOrderedProjection(modern.getSessionId()));
-      assertTrue(sessions.isValidSession(legacy.getSessionId()));
-      assertTrue(sessions.isValidSession(disabled.getSessionId()));
+  public void clientOfAnotherVersionIsRefusedWithAReasonItCanShow() throws Exception {
+    open(request().setProtocolVersion(rpcConstants.PROTOCOL_VERSION));
+    // The first is what every client released so far sends.
+    for (OpenSessionReq other :
+        new OpenSessionReq[] {
+          request(), request().setProtocolVersion(rpcConstants.PROTOCOL_VERSION + 1)
+        }) {
+      TApplicationException refused = assertThrows(TApplicationException.class, () -> open(other));
+      assertTrue(refused.getMessage(), refused.getMessage().contains("Client version mismatch"));
     }
   }
 
   @Test
-  public void failedAuthenticationNeverNegotiatesOrCreatesASession() {
+  public void failedAuthenticationNeverCreatesASession() {
     for (boolean secure : new boolean[] {false, true}) {
       SessionManager sessions = new SessionManager(name -> user, secure);
-      OpenSessionResp response =
-          sessions.openSession(request().setSupportsOrderedProjection(true).setPassword("wrong"));
+      OpenSessionResp response = sessions.openSession(request().setPassword("wrong"));
       assertEquals(RpcUtils.WRONG_USERNAME_OR_PASSWORD.code, response.getStatus().code);
       assertEquals(0L, response.getSessionId());
-      assertFalse(response.isSetSupportsOrderedProjection());
-      assertFalse(sessions.supportsOrderedProjection(0));
       assertTrue(sessions.getSessionIds().isEmpty());
     }
   }
 
   @Test
-  public void closeAndRevocationReleaseCapabilityAndCursorTogether() throws Exception {
+  public void closeAndRevocationReleaseTheCursor() {
     QueryResourceManager queries = QueryResourceManager.getInstance();
     for (boolean secure : new boolean[] {false, true}) {
       SessionManager sessions = new SessionManager(name -> user, secure);
-      long id = negotiate(sessions, request().setSupportsOrderedProjection(true)).getSessionId();
+      long id = sessions.openSession(request()).getSessionId();
       RequestContext context = new RequestContext(id);
       AtomicInteger closed = new AtomicInteger();
       Result result = new Result(RpcUtils.SUCCESS);
@@ -125,7 +129,7 @@ public class OrderedProjectionNegotiationTest {
         } else {
           sessions.closeSession(id);
         }
-        assertFalse(sessions.supportsOrderedProjection(id));
+        assertFalse(sessions.isValidSession(id));
         assertNull(queries.getQuery(context.getId()));
         assertEquals(1, closed.get());
       } finally {

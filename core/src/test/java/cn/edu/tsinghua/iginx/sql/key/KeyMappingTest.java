@@ -142,7 +142,7 @@ public class KeyMappingTest {
     check(wildcard.rows.get(1), 5, "ka.keY", "13");
     Data page = bind("SELECT FIRST(KEY),LAST(KEY+1) FROM ka ORDER BY KEY DESC LIMIT 1").run(null);
     assertEquals(1, page.rows.size());
-    check(page.rows.get(0), 5, "KEY+1", "6");
+    check(page.rows.get(0), 5, "KEY + 1", "6");
     Data empty = bind("SELECT FIRST(KEY) FROM ka WHERE KEY<0").run(null);
     assertTrue(empty.rows.isEmpty());
     assertEquals(3, empty.slots.size());
