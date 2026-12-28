@@ -28,7 +28,10 @@ import org.antlr.v4.runtime.tree.TerminalNode;
 public final class KeyBinding {
   private KeyBinding() {}
 
-  /** Preserve the existing pushed-down range scan for simple key bounds on ordinary queries. */
+  /**
+   * Simple bounds on the key of a stored path stay with the ordinary planner wherever they occur in
+   * a query, so that it can push them down to the storage engine and optimise the rest.
+   */
   public static boolean requiresBinding(ParseTree node) {
     if (node instanceof TableReferenceContext && ((TableReferenceContext) node).path() != null)
       return false;
@@ -38,7 +41,7 @@ public final class KeyBinding {
           && p.constant() != null
           && p.constant().INT() != null
           && p.comparisonOperator() != null
-          && p.comparisonOperator().getText().matches("=|<=?|>=?")
+          && p.comparisonOperator().getText().matches("==?|<=?|>=?")
           && p.constant().getText().length() < 19
           && simpleRange(p)) return false;
       if (p.predicate() != null
@@ -52,11 +55,10 @@ public final class KeyBinding {
       OrderByClauseContext sort = (OrderByClauseContext) node;
       if (sort.KEY() != null
           && sort.orderItem().isEmpty()
-          && top.cteClause() == null
           && s != null
           && s.fromClause() != null
-          && s.fromClause().tableReference().path() != null
           && s.fromClause().joinPart().isEmpty()
+          && passesThroughRowKey(s.fromClause().tableReference())
           && s.specialClause() == null
           && s.selectClause().DISTINCT() == null
           && s.selectClause().selectSublist().stream()
@@ -77,24 +79,60 @@ public final class KeyBinding {
 
   private static boolean simpleRange(PredicateContext ctx) {
     ParseTree p = ctx.getParent();
-    while (p instanceof AndExpressionContext || p instanceof OrExpressionContext) p = p.getParent();
+    while (p instanceof AndExpressionContext
+        || p instanceof OrExpressionContext
+        || isPlainGroup(p)) {
+      p = p.getParent();
+    }
     if (!(p instanceof WhereClauseContext) || !(p.getParent() instanceof SelectContext))
       return false;
     SelectContext select = (SelectContext) p.getParent();
     FromClauseContext from = select.fromClause();
     // A plain JOIN has no row key. Even a single bound must use AllKeys.
     if (from == null || !from.joinPart().isEmpty()) return false;
-    if (!passesThroughRowKey(from.tableReference())) return false;
-    ParseTree parent = select.getParent().getParent();
-    return parent instanceof SelectStatementContext
-        && ((SelectStatementContext) parent).cteClause() == null;
+    return passesThroughRowKey(from.tableReference()) && independent(select);
+  }
+
+  /** Parentheses without a NOT in front of them. */
+  private static boolean isPlainGroup(ParseTree node) {
+    return node instanceof PredicateContext
+        && ((PredicateContext) node).orExpression() != null
+        && ((PredicateContext) node).NOT() == null
+        && ((PredicateContext) node).EXCLAMATION() == null;
+  }
+
+  /**
+   * The planner turns the conditions of a correlated subquery into those of a join, whose rows have
+   * no key. INSERT maps the row keys of its query itself, and the streaming executor cannot plan a
+   * VALUE2META whose subquery has a filter.
+   */
+  private static boolean independent(SelectContext select) {
+    for (ParseTree node = select; node != null; node = node.getParent()) {
+      if (node instanceof SelectStatementContext) return true;
+      if (node instanceof SelectClauseContext
+          && ((SelectClauseContext) node).VALUE2META() != null) {
+        return false;
+      }
+      if (node instanceof SelectContext && CommaSources.isCorrelated((SelectContext) node)) {
+        return false;
+      }
+    }
+    return false;
   }
 
   // The legacy range filter silently drops rows without a key. Only bypass binding for
   // a physical source or a chain of ordinary projections known to preserve its row key.
   private static boolean passesThroughRowKey(TableReferenceContext source) {
-    while (source.subquery() != null) {
-      SelectContext inner = source.subquery().queryClause().select();
+    while (true) {
+      QueryClauseContext query;
+      if (source.subquery() != null) {
+        query = source.subquery().queryClause();
+      } else {
+        CommonTableExprContext cte = source.path() == null ? null : CommaSources.definition(source);
+        if (cte == null) return source.path() != null;
+        query = cte.queryClause();
+      }
+      SelectContext inner = query.select();
       if (inner == null
           || inner.fromClause() == null
           || !inner.fromClause().joinPart().isEmpty()
@@ -109,6 +147,5 @@ public final class KeyBinding {
       }
       source = inner.fromClause().tableReference();
     }
-    return source.path() != null;
   }
 }

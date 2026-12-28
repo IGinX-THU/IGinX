@@ -102,7 +102,7 @@ public final class CommaSources {
   }
 
   /** The CTE a source refers to. Within a CTE only the ones defined before it are visible. */
-  private static CommonTableExprContext definition(TableReferenceContext source) {
+  static CommonTableExprContext definition(TableReferenceContext source) {
     String name = KeyNames.path(source.path());
     ParseTree within = null;
     for (ParseTree node = source; node != null; node = node.getParent()) {
@@ -155,6 +155,11 @@ public final class CommaSources {
       if (hasRelatingSubquery(node.getChild(i), select)) return true;
     }
     return false;
+  }
+
+  /** Whether the select uses a column of a query around it. */
+  static boolean isCorrelated(SelectContext select) {
+    return referenced(select, select).contains(OUTER);
   }
 
   /** The sources of the select, or of a query around it, whose columns occur in the node. */
