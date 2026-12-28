@@ -25,25 +25,26 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.*;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 public class SecurityConfigTest {
+  @Rule public TemporaryFolder temp = TemporaryFolder.builder().assureDeletion().build();
+
   private Path file(String content) throws Exception {
-    Path file = Files.createTempFile("iginx-security-", ".properties");
+    Path file = temp.newFile().toPath();
     if (Files.getFileStore(file).supportsFileAttributeView("posix"))
       Files.setPosixFilePermissions(
           file, EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
     Files.write(file, content.getBytes(StandardCharsets.UTF_8));
-    file.toFile().deleteOnExit();
     return file;
   }
 
   @Test
   public void absentFileMeansDisabled() throws Exception {
     assertFalse(
-        SecurityConfig.load(
-                Files.createTempDirectory("absent-security-").resolve("security.properties"))
-            .isEnabled());
+        SecurityConfig.load(temp.getRoot().toPath().resolve("security.properties")).isEnabled());
     SecurityConfig empty = SecurityConfig.load(file(""));
     assertTrue(empty.isEnabled());
     assertNull(empty.get("internal.auth"));

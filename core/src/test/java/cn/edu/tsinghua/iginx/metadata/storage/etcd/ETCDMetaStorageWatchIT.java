@@ -27,6 +27,7 @@ import cn.edu.tsinghua.iginx.metadata.entity.UserMeta;
 import cn.edu.tsinghua.iginx.security.SecurityConfig;
 import cn.edu.tsinghua.iginx.thrift.AuthType;
 import cn.edu.tsinghua.iginx.thrift.UserType;
+import cn.edu.tsinghua.iginx.utils.ServerFolder;
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
 import java.net.ServerSocket;
@@ -46,6 +47,7 @@ import org.junit.After;
 import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
+import org.junit.ClassRule;
 import org.junit.Test;
 
 /**
@@ -54,6 +56,8 @@ import org.junit.Test;
  * explicitly with {@code IGINX_TEST_ETCD=/path/to/etcd mvn test -Dtest=ETCDMetaStorageWatchIT}.
  */
 public class ETCDMetaStorageWatchIT {
+
+  @ClassRule public static ServerFolder temp = new ServerFolder();
 
   private static final String PASSWORD = "test-only-password-123456789";
 
@@ -124,7 +128,11 @@ public class ETCDMetaStorageWatchIT {
         Thread.sleep(50);
       }
     }
-    throw new AssertionError("etcd not ready: " + directory.resolve("etcd.log"));
+    // The log is deleted with the directory, so report its content.
+    throw new AssertionError(
+        "etcd not ready:\n"
+            + new String(
+                Files.readAllBytes(directory.resolve("etcd.log")), StandardCharsets.UTF_8));
   }
 
   private static void stopEtcd() throws Exception {
@@ -147,7 +155,7 @@ public class ETCDMetaStorageWatchIT {
   public static void startCluster() throws Exception {
     executable = System.getProperty("iginx.test.etcd", System.getenv("IGINX_TEST_ETCD"));
     assertNotNull("Set IGINX_TEST_ETCD to an etcd 3.5 executable", executable);
-    directory = Files.createTempDirectory("iginx-etcd-watch-it-");
+    directory = temp.getRoot().toPath();
     clientPort = port();
     peerPort = port();
     startEtcd();

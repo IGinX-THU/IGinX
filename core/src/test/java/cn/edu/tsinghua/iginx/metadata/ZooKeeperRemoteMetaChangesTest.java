@@ -32,10 +32,10 @@ import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageUnitMeta;
 import cn.edu.tsinghua.iginx.metadata.storage.zk.ZooKeeperMetaStorage;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
+import cn.edu.tsinghua.iginx.utils.ServerFolder;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.net.InetSocketAddress;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -50,6 +50,7 @@ import org.apache.zookeeper.server.ServerCnxnFactory;
 import org.apache.zookeeper.server.ZooKeeperServer;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 
 /** Resharding seen through the listeners of the ZooKeeper meta storage. */
@@ -58,6 +59,8 @@ public class ZooKeeperRemoteMetaChangesTest {
   private static final long RESHARDING_NODE = 1;
 
   private static final long JOINED_NODE = 2;
+
+  @Rule public ServerFolder temp = new ServerFolder();
 
   private final Config config = ConfigDescriptor.getInstance().getConfig();
 
@@ -73,7 +76,7 @@ public class ZooKeeperRemoteMetaChangesTest {
 
   @Before
   public void start() throws Exception {
-    Path directory = Files.createTempDirectory("iginx-reshard-");
+    Path directory = temp.getRoot().toPath();
     server =
         new ZooKeeperServer(
             directory.resolve("snap").toFile(), directory.resolve("log").toFile(), 2000);
@@ -97,6 +100,7 @@ public class ZooKeeperRemoteMetaChangesTest {
     }
     factory.shutdown();
     server.shutdown();
+    server.getZKDatabase().close(); // shutdown() leaves the transaction log open
   }
 
   private String addUnit(boolean initial) throws Exception {

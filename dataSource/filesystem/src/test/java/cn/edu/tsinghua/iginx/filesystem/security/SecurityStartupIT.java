@@ -28,12 +28,15 @@ import java.nio.file.*;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import org.junit.Rule;
 import org.junit.Test;
 
 public class SecurityStartupIT {
+  @Rule public ServerFolder temp = new ServerFolder();
+
   @Test(timeout = 45000)
   public void invalidConfigurationsNeverOpenService() throws Exception {
-    Path home = Files.createTempDirectory("iginx-invalid-security-");
+    Path home = temp.getRoot().toPath();
     String secret = "startup-test-secret-never-log-123456";
     List<String> invalid =
         new ArrayList<>(Arrays.asList("reserved.prefixs=indagent", "reserved.prefixes=indagent"));
@@ -91,7 +94,10 @@ public class SecurityStartupIT {
           }
         }
       } finally {
-        if (process.isAlive()) process.destroyForcibly();
+        if (process.isAlive()) {
+          process.destroyForcibly();
+          assertTrue(process.waitFor(5, TimeUnit.SECONDS));
+        }
       }
     }
   }

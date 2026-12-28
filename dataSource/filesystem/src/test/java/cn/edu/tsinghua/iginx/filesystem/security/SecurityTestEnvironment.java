@@ -35,7 +35,10 @@ import org.apache.thrift.protocol.TBinaryProtocol;
 import org.apache.thrift.transport.TSocket;
 import org.apache.zookeeper.server.*;
 
-/** Independent JVMs, real public protocols, retained logs, no changes to a developer deployment. */
+/**
+ * Independent JVMs, real public protocols, retained logs, no changes to a developer deployment. The
+ * metadata databases are large and no evidence, so closing deletes them.
+ */
 final class SecurityTestEnvironment implements AutoCloseable {
   static final String SECRET = "acceptance-test-only-01234567890123456789";
   private static final Set<Integer> allocatedPorts = new HashSet<>();
@@ -500,6 +503,13 @@ final class SecurityTestEnvironment implements AutoCloseable {
       }
     factory.shutdown();
     zk.shutdown();
+    try {
+      zk.getZKDatabase().close(); // shutdown() leaves the transaction log open
+      ServerFolder.delete(directory.resolve("snap"));
+      ServerFolder.delete(directory.resolve("log"));
+    } catch (Exception e) {
+      if (failure == null) failure = e;
+    }
     if (failure != null) throw failure;
   }
 }

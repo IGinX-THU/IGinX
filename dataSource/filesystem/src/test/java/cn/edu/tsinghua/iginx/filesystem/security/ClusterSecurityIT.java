@@ -36,11 +36,14 @@ import java.util.concurrent.TimeUnit;
 import org.apache.thrift.protocol.TBinaryProtocol;
 import org.apache.thrift.transport.TSocket;
 import org.apache.zookeeper.server.*;
+import org.junit.Rule;
 import org.junit.Test;
 
 /** Three independent JVMs exercise real metadata watches, RPCs and asynchronous replicas. */
 public class ClusterSecurityIT {
   private static final String SECRET = "cluster-it-only-secret-1234567890";
+
+  @Rule public ServerFolder temp = new ServerFolder();
 
   private static int port() throws IOException {
     try (ServerSocket socket = new ServerSocket(0)) {
@@ -54,7 +57,7 @@ public class ClusterSecurityIT {
 
   @Test(timeout = 180000)
   public void replicasAndRevocationAcrossThreeNodes() throws Exception {
-    Path home = Files.createTempDirectory("iginx-security-cluster-");
+    Path home = temp.getRoot().toPath();
     ZooKeeperServer zk =
         new ZooKeeperServer(home.resolve("snap").toFile(), home.resolve("log").toFile(), 2000);
     ServerCnxnFactory factory =
@@ -159,6 +162,7 @@ public class ClusterSecurityIT {
       for (Node node : nodes) node.stop();
       factory.shutdown();
       zk.shutdown();
+      zk.getZKDatabase().close(); // shutdown() leaves the transaction log open
     }
   }
 
@@ -243,7 +247,7 @@ public class ClusterSecurityIT {
               .start();
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
       while (System.nanoTime() < deadline) {
-        assertTrue("Node exited; log: " + directory.resolve("node.log"), process.isAlive());
+        if (!process.isAlive()) fail("Node exited:\n" + log());
         socket = new TSocket("127.0.0.1", rpc, 1000);
         try {
           socket.open();
@@ -253,10 +257,15 @@ public class ClusterSecurityIT {
           Thread.sleep(100);
         }
       }
-      assertTrue("Node not listening; log: " + directory.resolve("node.log"), socket.isOpen());
+      if (!socket.isOpen()) fail("Node not listening:\n" + log());
       socket.setTimeout(15000);
       client = new IService.Client(new TBinaryProtocol(socket));
       root = login("root", "root");
+    }
+
+    /** The log is deleted with the directory, so failures report its content. */
+    String log() throws IOException {
+      return new String(Files.readAllBytes(directory.resolve("node.log")), StandardCharsets.UTF_8);
     }
 
     long login(String name, String password) throws Exception {
@@ -294,7 +303,10 @@ public class ClusterSecurityIT {
       if (socket != null) socket.close();
       if (process != null) {
         process.destroy();
-        if (!process.waitFor(5, TimeUnit.SECONDS)) process.destroyForcibly();
+        if (!process.waitFor(5, TimeUnit.SECONDS)) {
+          process.destroyForcibly();
+          assertTrue(process.waitFor(5, TimeUnit.SECONDS));
+        }
       }
     }
   }
