@@ -105,7 +105,9 @@ public class CaseWhenExpression implements Expression {
     for (Expression result : results) {
       result.accept(visitor);
     }
-    resultElse.accept(visitor);
+    if (resultElse != null) {
+      resultElse.accept(visitor);
+    }
   }
 
   @Override

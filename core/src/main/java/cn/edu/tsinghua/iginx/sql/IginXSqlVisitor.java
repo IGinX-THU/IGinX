@@ -149,6 +149,7 @@ import cn.edu.tsinghua.iginx.sql.SqlParser.TimeValueContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.WithClauseContext;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.key.CommaSources;
+import cn.edu.tsinghua.iginx.sql.key.ExactKeys;
 import cn.edu.tsinghua.iginx.sql.key.KeyNames;
 import cn.edu.tsinghua.iginx.sql.statement.*;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.CteFromPart;
@@ -204,6 +205,9 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
   /** The stored columns that each query needs, null if a query may name missing columns. */
   private Map<UnarySelectStatement, Set<String>> storedColumns = null;
 
+  /** Whether an integer overflow in the query is an error. */
+  private boolean exact = false;
+
   @Override
   public Statement visitSqlStatement(SqlStatementContext ctx) {
     return visit(ctx.statement());
@@ -230,6 +234,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
               valuesSpecContext.queryClause(),
               valuesSpecContext.orderByClause(),
               valuesSpecContext.limitClause());
+      ExactKeys.apply(selectStatement);
       long timeOffset = parseKeyOffset(valuesSpecContext.signedInteger());
       return new InsertFromSelectStatement(timeOffset, selectStatement, insertStatement);
     } else {
@@ -453,6 +458,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       SubqueryContext ctx, Map<UnarySelectStatement, Set<String>> storedColumns) {
     IginXSqlVisitor visitor = new IginXSqlVisitor();
     visitor.storedColumns = storedColumns;
+    visitor.exact = true;
     return visitor.parseQuery(null, ctx.queryClause(), ctx.orderByClause(), ctx.limitClause());
   }
 
@@ -1402,7 +1408,9 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       List<Expression> expressions = parseExpression(ctx.expr, selectStatement, pos);
       Operator operator = parseOperator(ctx);
       for (Expression expression : expressions) {
-        ret.add(new UnaryExpression(operator, expression));
+        UnaryExpression unary = new UnaryExpression(operator, expression);
+        unary.setExact(exact);
+        ret.add(unary);
       }
     } else if (ctx.leftExpr != null && ctx.rightExpr != null) {
       List<Expression> leftExpressions = parseExpression(ctx.leftExpr, selectStatement, pos);
@@ -1410,7 +1418,9 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       Operator operator = parseOperator(ctx);
       for (Expression leftExpression : leftExpressions) {
         for (Expression rightExpression : rightExpressions) {
-          ret.add(new BinaryExpression(leftExpression, rightExpression, operator));
+          BinaryExpression binary = new BinaryExpression(leftExpression, rightExpression, operator);
+          binary.setExact(exact);
+          ret.add(binary);
         }
       }
     } else if (ctx.subquery() != null) {
@@ -1510,6 +1520,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       }
     }
     FuncExpression function = new FuncExpression(funcName, columns, args, kwargs, isDistinct);
+    function.setExact(exact);
     if (pos == Pos.HavingClause) {
       selectStatement.addHiddenFunction(function);
     }

@@ -58,6 +58,11 @@ public class OptimizerUtils {
         return false;
       }
 
+      if (fc.getParams().isExact()) {
+        // Engines differ in what they do when an integer overflows.
+        return false;
+      }
+
       expressions.addAll(fc.getParams().getExpressions());
     }
 

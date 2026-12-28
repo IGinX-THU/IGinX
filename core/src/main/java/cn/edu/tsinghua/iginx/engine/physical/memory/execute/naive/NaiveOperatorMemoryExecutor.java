@@ -39,6 +39,7 @@ import static cn.edu.tsinghua.iginx.sql.SQLConstant.DOT;
 
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
+import cn.edu.tsinghua.iginx.engine.physical.exception.IntegerOverflowException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailureException;
@@ -300,6 +301,8 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
           if (row != null) {
             transformedRawRows.add(new Pair<>(new Pair<>(windowStartKey, windowEndKey), row));
           }
+        } catch (IntegerOverflowException e) {
+          throw e;
         } catch (Exception e) {
           throw new PhysicalTaskExecuteFailureException(
               "encounter error when execute set mapping function " + function.getIdentifier() + ".",
@@ -374,6 +377,8 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
         if (row != null) {
           rows.add(row);
         }
+      } catch (IntegerOverflowException e) {
+        throw e;
       } catch (Exception e) {
         throw new PhysicalTaskExecuteFailureException(
             "encounter error when execute set mapping function " + function.getIdentifier() + ".",

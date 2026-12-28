@@ -1501,6 +1501,51 @@ public class KeyQueryIT {
   }
 
   @Test
+  public void anOverflowNeverDeletesOrMovesARow() {
+    String max = "9223372036854775807";
+    IGINX.query("INSERT INTO over (KEY,v,big) VALUES (1,1,5),(2,2," + max + "),(3,3," + max + ");");
+    table("gone", "v", row(1, 1), row(2, 2), row(3, 3));
+    for (String subquery :
+        Arrays.asList(
+            "SELECT KEY FROM over WHERE KEY+" + max + ">0",
+            "SELECT KEY*" + max + " FROM over",
+            "SELECT 0-big-big FROM over",
+            "SELECT -(0-big-1) FROM over",
+            "SELECT KEY FROM over WHERE v>" + max + "+1",
+            "SELECT SUM(big) FROM over",
+            "SELECT SUM(big) FROM over GROUP BY v%2",
+            "SELECT v FROM over GROUP BY v HAVING SUM(big+1)>0",
+            "SELECT x.s FROM (SELECT big+1 AS s FROM over) AS x")) {
+      rejected("DELETE FROM gone.v WHERE KEY NOT IN (" + subquery + ")", "verflow");
+    }
+    for (String select :
+        Arrays.asList(
+            "SELECT KEY*6148914691236517206 AS KEY,v FROM over",
+            "SELECT SUM(big) AS KEY,1 FROM over",
+            "SELECT SUM(big) AS s,SUM(big) AS KEY FROM over",
+            "SELECT SUM(big+1) AS s,MAX(big+1) AS KEY FROM over",
+            "SELECT big+1 AS KEY,COUNT(v) FROM over GROUP BY big+1",
+            "SELECT KEY,v FROM over WHERE v>5 UNION ALL SELECT big+1 AS KEY,v FROM over",
+            "SELECT * FROM (SELECT KEY*6148914691236517206 AS KEY,v FROM over)",
+            "SELECT x.k AS KEY,x.v FROM (SELECT KEY*6148914691236517206 AS k,v FROM over) AS x",
+            "WITH c AS (SELECT KEY*6148914691236517206 AS k,v FROM over) SELECT k AS KEY,v FROM c",
+            "SELECT CASE WHEN v>0 THEN big+2 ELSE 1 END AS KEY,v FROM over")) {
+      rejected("INSERT INTO moved (KEY,v) VALUES (" + select + ")", "verflow");
+    }
+    sortedKeys("SELECT KEY FROM gone ORDER BY KEY", 1, 2, 3);
+    // Only the row key must be exact, ordinary columns wrap around.
+    IGINX.query("INSERT INTO moved (KEY,v) VALUES (SELECT KEY*10 AS KEY,big+1 FROM over);");
+    check(
+        "SELECT v FROM moved",
+        "K moved.v",
+        row(10, 6),
+        row(20, Long.MIN_VALUE),
+        row(30, Long.MIN_VALUE));
+    IGINX.query("DELETE FROM gone.v WHERE KEY NOT IN (SELECT KEY+1 FROM over);");
+    check("SELECT v FROM gone", "K gone.v", row(2, 2), row(3, 3));
+  }
+
+  @Test
   public void deleteReadsTheColumnThatItsSubquerySelects() {
     table("del.w", "x", row(1, 10), row(2, 20), row(3, 30), row(4, 40), row(5, 50), row(6, 60));
     String delete = "DELETE FROM del.w.x WHERE ";

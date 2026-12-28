@@ -25,6 +25,7 @@ import static cn.edu.tsinghua.iginx.sql.SQLConstant.DOT;
 
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
+import cn.edu.tsinghua.iginx.engine.physical.exception.IntegerOverflowException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailureException;
@@ -63,6 +64,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -735,6 +737,8 @@ public class RowUtils {
               hasAddedFields = true;
             }
           }
+        } catch (IntegerOverflowException e) {
+          throw e;
         } catch (Exception e) {
           throw new PhysicalTaskExecuteFailureException(
               "encounter error when execute set mapping function " + function.getIdentifier() + ".",
@@ -755,79 +759,92 @@ public class RowUtils {
       FunctionParams params = functionCall.getParams();
 
       AtomicBoolean hasAddedFields = new AtomicBoolean(false);
+      AtomicReference<IntegerOverflowException> overflow = new AtomicReference<>();
       ForkJoinPool pool = null;
       try {
         // 我们可能需要一种退化情况：获取不到线程池的时候，直接串行执行
         pool = poolQueue.take();
         pool.submit(
             () -> {
-              groups
-                  .entrySet()
-                  .parallelStream()
-                  .forEach(
-                      entry -> {
-                        List<Row> group = entry.getValue();
-                        Header tmpHeader = header;
-                        List<Row> transformedGroup = new ArrayList<>();
-                        if (functionCall.isNeedPreRowTransform()) {
-                          List<FunctionCall> list =
-                              FunctionUtils.getArithFunctionCalls(params.getExpressions());
-                          try {
-                            Table tmp = RowUtils.calRowTransform(new Table(header, group), list);
-                            tmpHeader = tmp.getHeader();
-                            transformedGroup.addAll(tmp.getRows());
-                          } catch (PhysicalException e) {
-                            LOGGER.error(
-                                "encounter error when execute set mapping function parameters", e);
-                          }
-                        } else {
-                          transformedGroup = group;
-                        }
-
-                        if (params.isDistinct()) {
-                          if (!isCanUseSetQuantifierFunction(function.getIdentifier())) {
-                            throw new IllegalArgumentException(
-                                "function " + function.getIdentifier() + " can't use DISTINCT");
-                          }
-                          // min和max无需去重
-                          if (!function.getIdentifier().equals(Max.MAX)
-                              && !function.getIdentifier().equals(Min.MIN)) {
-                            try (Table t =
-                                RowUtils.project(tmpHeader, transformedGroup, params.getPaths())) {
-                              transformedGroup = removeDuplicateRows(t.getRows());
-                              tmpHeader = t.getHeader();
+              try {
+                groups
+                    .entrySet()
+                    .parallelStream()
+                    .forEach(
+                        entry -> {
+                          List<Row> group = entry.getValue();
+                          Header tmpHeader = header;
+                          List<Row> transformedGroup = new ArrayList<>();
+                          if (functionCall.isNeedPreRowTransform()) {
+                            List<FunctionCall> list =
+                                FunctionUtils.getArithFunctionCalls(params.getExpressions());
+                            try {
+                              Table tmp = RowUtils.calRowTransform(new Table(header, group), list);
+                              tmpHeader = tmp.getHeader();
+                              transformedGroup.addAll(tmp.getRows());
                             } catch (PhysicalException e) {
                               LOGGER.error(
-                                  "encounter error when execute distinct in set mapping function {}",
-                                  function.getIdentifier(),
+                                  "encounter error when execute set mapping function parameters",
                                   e);
                             }
+                          } else {
+                            transformedGroup = group;
                           }
-                        }
 
-                        try {
-                          Row row =
-                              function.transform(new Table(tmpHeader, transformedGroup), params);
-                          if (row != null) {
-                            entry.getKey().getFuncRet().addAll(Arrays.asList(row.getValues()));
-                            if (hasAddedFields.compareAndSet(false, true)) {
-                              fields.addAll(row.getHeader().getFields());
+                          if (params.isDistinct()) {
+                            if (!isCanUseSetQuantifierFunction(function.getIdentifier())) {
+                              throw new IllegalArgumentException(
+                                  "function " + function.getIdentifier() + " can't use DISTINCT");
+                            }
+                            // min和max无需去重
+                            if (!function.getIdentifier().equals(Max.MAX)
+                                && !function.getIdentifier().equals(Min.MIN)) {
+                              try (Table t =
+                                  RowUtils.project(
+                                      tmpHeader, transformedGroup, params.getPaths())) {
+                                transformedGroup = removeDuplicateRows(t.getRows());
+                                tmpHeader = t.getHeader();
+                              } catch (PhysicalException e) {
+                                LOGGER.error(
+                                    "encounter error when execute distinct in set mapping function {}",
+                                    function.getIdentifier(),
+                                    e);
+                              }
                             }
                           }
-                        } catch (Exception e) {
-                          LOGGER.error(
-                              "encounter error when execute set mapping function {}.",
-                              function.getIdentifier(),
-                              e);
-                        }
-                      });
-              latch.countDown();
+
+                          try {
+                            Row row =
+                                function.transform(new Table(tmpHeader, transformedGroup), params);
+                            if (row != null) {
+                              entry.getKey().getFuncRet().addAll(Arrays.asList(row.getValues()));
+                              if (hasAddedFields.compareAndSet(false, true)) {
+                                fields.addAll(row.getHeader().getFields());
+                              }
+                            }
+                          } catch (IntegerOverflowException e) {
+                            throw e;
+                          } catch (Exception e) {
+                            LOGGER.error(
+                                "encounter error when execute set mapping function {}.",
+                                function.getIdentifier(),
+                                e);
+                          }
+                        });
+              } catch (IntegerOverflowException e) {
+                overflow.set(e);
+              } finally {
+                latch.countDown();
+              }
             });
 
         try {
           latch.await();
         } catch (InterruptedException e) {
           throw new PhysicalException("Interrupt when latch await ", e);
+        }
+        if (overflow.get() != null) {
+          throw overflow.get();
         }
       } catch (InterruptedException e) {
         throw new PhysicalException("Interrupt when parallel apply func", e);
@@ -1315,6 +1332,8 @@ public class RowUtils {
         if (column != null) {
           columnList.add(column);
         }
+      } catch (IntegerOverflowException e) {
+        throw e;
       } catch (Exception e) {
         throw new PhysicalTaskExecuteFailureException(
             "encounter error when execute row mapping function " + function.getIdentifier() + ".",
@@ -1408,6 +1427,8 @@ public class RowUtils {
         if (functable != null) {
           tableList.add(functable);
         }
+      } catch (IntegerOverflowException e) {
+        throw e;
       } catch (Exception e) {
         throw new PhysicalTaskExecuteFailureException(
             "encounter error when execute mapping function " + function.getIdentifier() + ".", e);

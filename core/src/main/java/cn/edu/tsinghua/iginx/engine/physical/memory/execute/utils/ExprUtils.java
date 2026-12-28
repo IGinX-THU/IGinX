@@ -19,6 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils;
 
+import cn.edu.tsinghua.iginx.engine.physical.exception.IntegerOverflowException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailureException;
@@ -209,6 +210,11 @@ public class ExprUtils {
       return value;
     }
 
+    if (unaryExpr.isExact()) {
+      Value zero = value.getDataType() == DataType.INTEGER ? new Value(0) : new Value(0L);
+      checkOverflow(Operator.MINUS, zero, value);
+    }
+
     switch (value.getDataType()) { // negative
       case INTEGER:
         return new Value(-value.getIntV());
@@ -243,6 +249,10 @@ public class ExprUtils {
       } else {
         return null;
       }
+    }
+
+    if (binaryExpr.isExact()) {
+      checkOverflow(operator, leftVal, rightVal);
     }
 
     switch (operator) {
@@ -325,6 +335,38 @@ public class ExprUtils {
       return calculateExpr(row, caseWhenExpr.getResultElse());
     }
     return null;
+  }
+
+  private static void checkOverflow(Operator operator, Value left, Value right) {
+    DataType type = right.getDataType();
+    if (left.isNull() || right.isNull() || !DataTypeUtils.isWholeNumber(type)) {
+      return;
+    }
+    boolean isInt = type == DataType.INTEGER;
+    long a = isInt ? left.getIntV() : left.getLongV();
+    long b = isInt ? right.getIntV() : right.getLongV();
+    try {
+      long result;
+      switch (operator) {
+        case PLUS:
+          result = Math.addExact(a, b);
+          break;
+        case MINUS:
+          result = Math.subtractExact(a, b);
+          break;
+        case STAR:
+          result = Math.multiplyExact(a, b);
+          break;
+        default:
+          return;
+      }
+      if (isInt) {
+        Math.toIntExact(result);
+      }
+    } catch (ArithmeticException e) {
+      throw new IntegerOverflowException(
+          String.format("%d %s %d", a, Operator.operatorToCalString(operator), b));
+    }
   }
 
   private static Value calculatePlus(Value left, Value right) {
@@ -514,6 +556,10 @@ public class ExprUtils {
    * @return 多叉树型表达式
    */
   public static Expression flattenExpression(Expression expr) {
+    if (expr.getType() == Expression.ExpressionType.Binary && ((BinaryExpression) expr).isExact()) {
+      // 改变计算顺序会改变是否溢出
+      return expr;
+    }
     switch (expr.getType()) {
       case Constant:
       case Key:
@@ -896,24 +942,33 @@ public class ExprUtils {
         for (Expression expr : funcExpression.getExpressions()) {
           newExpressions.add(ExprUtils.copy(expr));
         }
-        return new FuncExpression(
-            funcExpression.getFuncName(),
-            newExpressions,
-            new ArrayList<>(funcExpression.getArgs()),
-            new HashMap<>(funcExpression.getKvargs()),
-            funcExpression.isDistinct());
+        FuncExpression newFunction =
+            new FuncExpression(
+                funcExpression.getFuncName(),
+                newExpressions,
+                new ArrayList<>(funcExpression.getArgs()),
+                new HashMap<>(funcExpression.getKvargs()),
+                funcExpression.isDistinct());
+        newFunction.setExact(funcExpression.isExact());
+        return newFunction;
       case Bracket:
         return new BracketExpression(copy(((BracketExpression) expression).getExpression()));
       case Unary:
         UnaryExpression unaryExpression = (UnaryExpression) expression;
-        return new UnaryExpression(
-            unaryExpression.getOperator(), copy(unaryExpression.getExpression()));
+        UnaryExpression newUnary =
+            new UnaryExpression(
+                unaryExpression.getOperator(), copy(unaryExpression.getExpression()));
+        newUnary.setExact(unaryExpression.isExact());
+        return newUnary;
       case Binary:
         BinaryExpression binaryExpression = (BinaryExpression) expression;
-        return new BinaryExpression(
-            copy(binaryExpression.getLeftExpression()),
-            copy(binaryExpression.getRightExpression()),
-            binaryExpression.getOp());
+        BinaryExpression newBinary =
+            new BinaryExpression(
+                copy(binaryExpression.getLeftExpression()),
+                copy(binaryExpression.getRightExpression()),
+                binaryExpression.getOp());
+        newBinary.setExact(binaryExpression.isExact());
+        return newBinary;
       case Multiple:
         MultipleExpression multipleExpression = (MultipleExpression) expression;
         List<Expression> children = new ArrayList<>();

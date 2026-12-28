@@ -1182,13 +1182,16 @@ public class QueryGenerator extends AbstractGenerator {
 
   /** 从Expression中获取params */
   private static FunctionParams getFunctionParams(String functionName, FuncExpression expression) {
-    return FunctionUtils.isCanUseSetQuantifierFunction(functionName)
-        ? new FunctionParams(
-            expression.getExpressions(),
-            expression.getArgs(),
-            expression.getKvargs(),
-            expression.isDistinct())
-        : new FunctionParams(
-            expression.getExpressions(), expression.getArgs(), expression.getKvargs());
+    FunctionParams params =
+        FunctionUtils.isCanUseSetQuantifierFunction(functionName)
+            ? new FunctionParams(
+                expression.getExpressions(),
+                expression.getArgs(),
+                expression.getKvargs(),
+                expression.isDistinct())
+            : new FunctionParams(
+                expression.getExpressions(), expression.getArgs(), expression.getKvargs());
+    params.setExact(expression.isExact());
+    return params;
   }
 }

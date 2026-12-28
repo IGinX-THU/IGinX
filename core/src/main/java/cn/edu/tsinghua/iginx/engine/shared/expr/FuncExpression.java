@@ -35,6 +35,7 @@ public class FuncExpression implements Expression {
   private final boolean isDistinct;
   private final boolean isPyUDF;
   private String alias;
+  private boolean exact;
 
   public FuncExpression(String funcName, List<Expression> expressions) {
     this(funcName, expressions, new ArrayList<>(), new HashMap<>(), "", false);
@@ -87,6 +88,15 @@ public class FuncExpression implements Expression {
 
   public boolean isPyUDF() {
     return isPyUDF;
+  }
+
+  /** Whether an integer overflow is an error instead of wrapping around. */
+  public boolean isExact() {
+    return exact;
+  }
+
+  public void setExact(boolean exact) {
+    this.exact = exact;
   }
 
   @Override
