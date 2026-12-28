@@ -50,7 +50,7 @@ public class KeyBindingTest {
         "SELECT v FROM n WHERE KEY < 0 OR KEY == 0 OR KEY > 0",
         "SELECT v FROM n WHERE v > 1 AND (KEY <= -1 OR (w = 2 AND KEY >= 10))",
         "SELECT count(*) FROM (SELECT * FROM * WHERE key < 1000) GROUP BY n.v",
-        "SELECT * FROM (SELECT v FROM (SELECT v, w FROM n) WHERE key > 1) AS p JOIN m ON p.n.v = m.v",
+        "SELECT * FROM (SELECT v FROM (SELECT v, w FROM n) WHERE key > 1) AS p JOIN m ON p.v = m.v",
         "SELECT v FROM n WHERE key < 3 UNION SELECT v FROM m WHERE key >= 3",
         "WITH p(a) AS (SELECT v FROM n WHERE key < 100) SELECT * FROM p AS x, p AS y WHERE x.a = y.a",
         "SELECT v FROM n WHERE EXISTS (SELECT * FROM m WHERE key = 1)",

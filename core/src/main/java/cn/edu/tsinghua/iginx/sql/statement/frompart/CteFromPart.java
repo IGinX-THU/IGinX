@@ -112,4 +112,9 @@ public class CteFromPart implements FromPart {
   public List<String> getFreeVariables() {
     return Collections.emptyList();
   }
+
+  @Override
+  public void checkColumn(String path) {
+    cte.checkColumn(getPrefix(), path);
+  }
 }

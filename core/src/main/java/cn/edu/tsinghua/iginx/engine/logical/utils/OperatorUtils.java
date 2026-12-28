@@ -385,7 +385,8 @@ public class OperatorUtils {
             new Rename(
                 new OperatorSource(pushDownApply(apply, correlatedVariables)),
                 rename.getAliasList(),
-                ignorePatterns);
+                ignorePatterns,
+                rename.getReferences());
         break;
       case CrossJoin:
         CrossJoin crossJoin = (CrossJoin) operatorB;

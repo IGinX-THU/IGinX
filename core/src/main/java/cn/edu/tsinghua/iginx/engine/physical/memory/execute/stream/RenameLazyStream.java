@@ -48,9 +48,7 @@ public class RenameLazyStream extends UnaryLazyStream {
   @Override
   public Header getHeader() throws PhysicalException {
     if (header == null) {
-      Header header = stream.getHeader();
-      Pair<Header, Integer> pair =
-          header.renamedHeader(rename.getAliasList(), rename.getIgnorePatterns());
+      Pair<Header, Integer> pair = rename.rename(stream.getHeader());
       this.header = pair.k;
       this.colIndex = pair.v;
     }

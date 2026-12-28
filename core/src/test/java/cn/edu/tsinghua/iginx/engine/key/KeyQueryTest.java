@@ -1581,14 +1581,14 @@ public class KeyQueryTest {
   @Test
   public void derivedTablesAndCtesOnlyExposeTheirExportedRoles() throws Exception {
     check(
-        "SELECT s.a.KEY,s.a.`key` FROM (SELECT a.KEY,a.key FROM a JOIN b ON a.key=b.p) AS s"
-            + " WHERE s.a.key=7",
-        "s.a.KEY s.a.key",
+        "SELECT s.KEY,s.`key` FROM (SELECT a.KEY,a.key FROM a JOIN b ON a.key=b.p) AS s"
+            + " WHERE s.key=7",
+        "s.KEY s.key",
         row(42, 7),
         row(42, 7));
     String renamed = " FROM (SELECT a.key AS ak FROM a JOIN b ON a.key=b.p) AS s";
     check("SELECT s.ak" + renamed, "s.ak", row(1), row(7), row(7));
-    rejected("SELECT s.a.key" + renamed);
+    rejected("SELECT s.key" + renamed);
     keys("WITH c AS (SELECT KEY FROM a) SELECT KEY FROM c", 1, 2, 4, 7);
     rejected("WITH c AS (SELECT KEY FROM a) SELECT c.KEY FROM c");
     check(

@@ -24,7 +24,6 @@ import cn.edu.tsinghua.iginx.sql.statement.DataStatement;
 import cn.edu.tsinghua.iginx.sql.statement.StatementType;
 import cn.edu.tsinghua.iginx.sql.statement.select.subclause.LimitClause;
 import cn.edu.tsinghua.iginx.sql.statement.select.subclause.OrderByClause;
-import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -145,7 +144,8 @@ public abstract class SelectStatement extends DataStatement {
 
   public abstract void initFreeVariables();
 
-  public abstract List<Pair<String, String>> getSubQueryAliasList(String alias);
+  /** The names that the columns of this query start with, one for every source that has a name. */
+  public abstract Set<String> getSourceNames();
 
   public abstract boolean isSimpleQuery();
 

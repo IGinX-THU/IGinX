@@ -554,7 +554,7 @@ public final class KeyQuery extends UnarySelectStatement {
       if (alias == null) return child;
       List<Slot> slots = new ArrayList<>();
       for (Slot s : child.slots()) {
-        String name = s.name;
+        String name = s.column == null ? s.name : s.column;
         Field field =
             s.key() ? s.field : new Field(alias + "." + name, s.field.getType(), s.field.getTags());
         slots.add(new Slot(alias, name, field, s.role, s.hidden, s.explicit));

@@ -352,6 +352,7 @@ final class KeyProjection {
                 source.role,
                 false,
                 true);
+        slot.column = source.column == null && source.source != null ? source.name : source.column;
       }
       insert(slots.size(), slot, expr);
       if (asKey) {

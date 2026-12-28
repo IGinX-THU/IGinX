@@ -40,6 +40,8 @@ final class KeyPlan {
     final ColumnRole role;
     final boolean hidden;
     final boolean explicit;
+    /** The name inside the source that a derived JOIN no longer has, or null. */
+    String column;
 
     Slot(
         String source,

@@ -21,7 +21,6 @@ package cn.edu.tsinghua.iginx.sql.statement.select;
 
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
-import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -99,8 +98,8 @@ public class BinarySelectStatement extends SelectStatement {
   }
 
   @Override
-  public List<Pair<String, String>> getSubQueryAliasList(String alias) {
-    return leftQuery.getSubQueryAliasList(alias);
+  public Set<String> getSourceNames() {
+    return leftQuery.getSourceNames();
   }
 
   @Override

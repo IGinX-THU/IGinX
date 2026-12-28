@@ -20,8 +20,11 @@
 package cn.edu.tsinghua.iginx.sql.statement.frompart;
 
 import cn.edu.tsinghua.iginx.sql.statement.frompart.join.JoinCondition;
+import cn.edu.tsinghua.iginx.sql.statement.select.SubQueryAlias;
 import cn.edu.tsinghua.iginx.utils.Pair;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 public interface FromPart {
 
@@ -44,4 +47,12 @@ public interface FromPart {
   void setJoinCondition(JoinCondition joinCondition);
 
   List<String> getFreeVariables();
+
+  /** Report a reference to a column that this source cannot have, or has more than once. */
+  default void checkColumn(String path) {}
+
+  /** The references to check again when the columns are known, see {@link SubQueryAlias}. */
+  default Map<String, String> getReferences() {
+    return Collections.emptyMap();
+  }
 }

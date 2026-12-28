@@ -19,10 +19,6 @@
  */
 package cn.edu.tsinghua.iginx.sql.statement.select;
 
-import static cn.edu.tsinghua.iginx.sql.SQLConstant.DOT;
-import static cn.edu.tsinghua.iginx.sql.SQLConstant.L_PARENTHESES;
-import static cn.edu.tsinghua.iginx.sql.SQLConstant.R_PARENTHESES;
-
 import cn.edu.tsinghua.iginx.engine.logical.utils.OperatorUtils;
 import cn.edu.tsinghua.iginx.engine.logical.utils.PathUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
@@ -51,6 +47,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -453,33 +450,18 @@ public class UnarySelectStatement extends SelectStatement {
   }
 
   @Override
-  public List<Pair<String, String>> getSubQueryAliasList(String alias) {
-    List<Pair<String, String>> aliasList = new ArrayList<>();
-    getExpressions()
-        .forEach(
-            expression -> {
-              if (expression.hasAlias()) {
-                aliasList.add(
-                    new Pair<>(expression.getAlias(), alias + DOT + expression.getAlias()));
-              } else {
-                if (expression.getType().equals(Expression.ExpressionType.Binary)
-                    || expression.getType().equals(Expression.ExpressionType.Unary)) {
-                  aliasList.add(
-                      new Pair<>(
-                          expression.getColumnName(),
-                          alias
-                              + DOT
-                              + L_PARENTHESES
-                              + expression.getColumnName()
-                              + R_PARENTHESES));
-                } else {
-                  aliasList.add(
-                      new Pair<>(
-                          expression.getColumnName(), alias + DOT + expression.getColumnName()));
-                }
-              }
-            });
-    return aliasList;
+  public Set<String> getSourceNames() {
+    Set<String> names = new LinkedHashSet<>();
+    for (FromPart part : getFromParts()) {
+      if (part instanceof SubQueryFromPart && !part.hasAlias()) {
+        names.addAll(((SubQueryFromPart) part).getSubQuery().getSourceNames());
+      } else if (part.getType() != FromPartType.ShowColumns
+          && !StringUtils.isPattern(part.getPrefix())) {
+        // FROM us.* reads several sources, so its columns keep their full names.
+        names.add(part.getPrefix());
+      }
+    }
+    return names;
   }
 
   public boolean needRowTransform() {
@@ -599,6 +581,7 @@ public class UnarySelectStatement extends SelectStatement {
     for (int i = 0; i < endIndexOfFromPart; i++) {
       for (String pattern : getFromParts().get(i).getPatterns()) {
         if (StringUtils.match(path, pattern)) {
+          getFromParts().get(i).checkColumn(path);
           return true;
         }
       }
@@ -639,8 +622,12 @@ public class UnarySelectStatement extends SelectStatement {
       return path;
     }
     for (FromPart fromPart : getFromParts()) {
+      fromPart.checkColumn(path);
       for (String pattern : fromPart.getPatterns()) {
         if (StringUtils.match(path, pattern)) {
+          if (fromPart instanceof SubQueryFromPart && fromPart.hasAlias()) {
+            return PathUtils.recoverRenamedPattern(fromPart.getAliasList(), path).get(0);
+          }
           if (fromPart.hasAlias()) {
             if (!path.startsWith(fromPart.getPrefix())) {
               throw new RuntimeException(

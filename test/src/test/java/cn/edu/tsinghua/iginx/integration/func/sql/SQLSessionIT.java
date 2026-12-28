@@ -3760,16 +3760,16 @@ public class SQLSessionIT {
         "select * from (select v from test.n) as a cross join (select v from test.m where test.m.v < 3) as b;";
     expected =
         "ResultSets:\n"
-            + "+----------+----------+\n"
-            + "|a.test.n.v|b.test.m.v|\n"
-            + "+----------+----------+\n"
-            + "|         1|         1|\n"
-            + "|         1|         2|\n"
-            + "|         2|         1|\n"
-            + "|         2|         2|\n"
-            + "|         3|         1|\n"
-            + "|         3|         2|\n"
-            + "+----------+----------+\n"
+            + "+---+---+\n"
+            + "|a.v|b.v|\n"
+            + "+---+---+\n"
+            + "|  1|  1|\n"
+            + "|  1|  2|\n"
+            + "|  2|  1|\n"
+            + "|  2|  2|\n"
+            + "|  3|  1|\n"
+            + "|  3|  2|\n"
+            + "+---+---+\n"
             + "Total line number = 6\n";
     executor.executeAndCompare(statement, expected);
   }
@@ -4167,20 +4167,20 @@ public class SQLSessionIT {
         "SELECT * FROM (SELECT s1, s2 FROM us.d1 WHERE us.d1.s1 >= 1000 AND us.d1.s1 < 1010) AS rename_result_set;";
     expected =
         "ResultSets:\n"
-            + "+----+--------------------------+--------------------------+\n"
-            + "| key|rename_result_set.us.d1.s1|rename_result_set.us.d1.s2|\n"
-            + "+----+--------------------------+--------------------------+\n"
-            + "|1000|                      1000|                      1001|\n"
-            + "|1001|                      1001|                      1002|\n"
-            + "|1002|                      1002|                      1003|\n"
-            + "|1003|                      1003|                      1004|\n"
-            + "|1004|                      1004|                      1005|\n"
-            + "|1005|                      1005|                      1006|\n"
-            + "|1006|                      1006|                      1007|\n"
-            + "|1007|                      1007|                      1008|\n"
-            + "|1008|                      1008|                      1009|\n"
-            + "|1009|                      1009|                      1010|\n"
-            + "+----+--------------------------+--------------------------+\n"
+            + "+----+--------------------+--------------------+\n"
+            + "| key|rename_result_set.s1|rename_result_set.s2|\n"
+            + "+----+--------------------+--------------------+\n"
+            + "|1000|                1000|                1001|\n"
+            + "|1001|                1001|                1002|\n"
+            + "|1002|                1002|                1003|\n"
+            + "|1003|                1003|                1004|\n"
+            + "|1004|                1004|                1005|\n"
+            + "|1005|                1005|                1006|\n"
+            + "|1006|                1006|                1007|\n"
+            + "|1007|                1007|                1008|\n"
+            + "|1008|                1008|                1009|\n"
+            + "|1009|                1009|                1010|\n"
+            + "+----+--------------------+--------------------+\n"
             + "Total line number = 10\n";
     executor.executeAndCompare(statement, expected);
 
@@ -4232,20 +4232,20 @@ public class SQLSessionIT {
         "SELECT * FROM (SELECT s1 AS rename_series, s2 FROM us.d1 WHERE us.d1.s1 >= 1000 AND us.d1.s1 < 1010) AS rename_result_set;";
     expected =
         "ResultSets:\n"
-            + "+----+-------------------------------+--------------------------+\n"
-            + "| key|rename_result_set.rename_series|rename_result_set.us.d1.s2|\n"
-            + "+----+-------------------------------+--------------------------+\n"
-            + "|1000|                           1000|                      1001|\n"
-            + "|1001|                           1001|                      1002|\n"
-            + "|1002|                           1002|                      1003|\n"
-            + "|1003|                           1003|                      1004|\n"
-            + "|1004|                           1004|                      1005|\n"
-            + "|1005|                           1005|                      1006|\n"
-            + "|1006|                           1006|                      1007|\n"
-            + "|1007|                           1007|                      1008|\n"
-            + "|1008|                           1008|                      1009|\n"
-            + "|1009|                           1009|                      1010|\n"
-            + "+----+-------------------------------+--------------------------+\n"
+            + "+----+-------------------------------+--------------------+\n"
+            + "| key|rename_result_set.rename_series|rename_result_set.s2|\n"
+            + "+----+-------------------------------+--------------------+\n"
+            + "|1000|                           1000|                1001|\n"
+            + "|1001|                           1001|                1002|\n"
+            + "|1002|                           1002|                1003|\n"
+            + "|1003|                           1003|                1004|\n"
+            + "|1004|                           1004|                1005|\n"
+            + "|1005|                           1005|                1006|\n"
+            + "|1006|                           1006|                1007|\n"
+            + "|1007|                           1007|                1008|\n"
+            + "|1008|                           1008|                1009|\n"
+            + "|1009|                           1009|                1010|\n"
+            + "+----+-------------------------------+--------------------+\n"
             + "Total line number = 10\n";
     executor.executeAndCompare(statement, expected);
 
@@ -4253,20 +4253,20 @@ public class SQLSessionIT {
         "SELECT rename_result_set.* FROM (SELECT s1 AS rename_series, s2 FROM us.d1 WHERE us.d1.s1 >= 1000 AND us.d1.s1 < 1010) AS rename_result_set;";
     expected =
         "ResultSets:\n"
-            + "+----+-------------------------------+--------------------------+\n"
-            + "| key|rename_result_set.rename_series|rename_result_set.us.d1.s2|\n"
-            + "+----+-------------------------------+--------------------------+\n"
-            + "|1000|                           1000|                      1001|\n"
-            + "|1001|                           1001|                      1002|\n"
-            + "|1002|                           1002|                      1003|\n"
-            + "|1003|                           1003|                      1004|\n"
-            + "|1004|                           1004|                      1005|\n"
-            + "|1005|                           1005|                      1006|\n"
-            + "|1006|                           1006|                      1007|\n"
-            + "|1007|                           1007|                      1008|\n"
-            + "|1008|                           1008|                      1009|\n"
-            + "|1009|                           1009|                      1010|\n"
-            + "+----+-------------------------------+--------------------------+\n"
+            + "+----+-------------------------------+--------------------+\n"
+            + "| key|rename_result_set.rename_series|rename_result_set.s2|\n"
+            + "+----+-------------------------------+--------------------+\n"
+            + "|1000|                           1000|                1001|\n"
+            + "|1001|                           1001|                1002|\n"
+            + "|1002|                           1002|                1003|\n"
+            + "|1003|                           1003|                1004|\n"
+            + "|1004|                           1004|                1005|\n"
+            + "|1005|                           1005|                1006|\n"
+            + "|1006|                           1006|                1007|\n"
+            + "|1007|                           1007|                1008|\n"
+            + "|1008|                           1008|                1009|\n"
+            + "|1009|                           1009|                1010|\n"
+            + "+----+-------------------------------+--------------------+\n"
             + "Total line number = 10\n";
     executor.executeAndCompare(statement, expected);
 
@@ -4742,6 +4742,118 @@ public class SQLSessionIT {
   }
 
   @Test
+  public void testSubQueryAliasReplacesTheNameOfTheSource() {
+    executor.execute("insert into test(key, n.v, n.w) values (1, 1, 9), (2, 2, 3), (3, 3, 5);");
+    executor.execute("insert into test(key, m.v, m.w) values (1, 1, 7), (2, 2, 8), (5, 3, 9);");
+
+    String statement;
+    String expected;
+    statement = "select * from (select v, w from test.n) as p where p.v > 1;";
+    expected =
+        "ResultSets:\n"
+            + "+---+---+---+\n"
+            + "|key|p.v|p.w|\n"
+            + "+---+---+---+\n"
+            + "|  2|  2|  3|\n"
+            + "|  3|  3|  5|\n"
+            + "+---+---+---+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select p.v, max(p.w) from (select * from test.n) as p group by p.v order by p.v;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+\n"
+            + "|p.v|max(p.w)|\n"
+            + "+---+--------+\n"
+            + "|  1|       9|\n"
+            + "|  2|       3|\n"
+            + "|  3|       5|\n"
+            + "+---+--------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select * from (select * from (select v from test.n) as p) as q;";
+    expected =
+        "ResultSets:\n"
+            + "+---+---+\n"
+            + "|key|q.v|\n"
+            + "+---+---+\n"
+            + "|  1|  1|\n"
+            + "|  2|  2|\n"
+            + "|  3|  3|\n"
+            + "+---+---+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "with p as (select v from test.n) select v from p where v < 3;";
+    expected =
+        "ResultSets:\n"
+            + "+---+---+\n"
+            + "|key|p.v|\n"
+            + "+---+---+\n"
+            + "|  1|  1|\n"
+            + "|  2|  2|\n"
+            + "+---+---+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    // without an alias the columns keep the name of their source
+    statement = "select * from (select v from test.n);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+\n"
+            + "|key|test.n.v|\n"
+            + "+---+--------+\n"
+            + "|  1|       1|\n"
+            + "|  2|       2|\n"
+            + "|  3|       3|\n"
+            + "+---+--------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    // columns with the same name are only a problem for a query that refers to one of them
+    statement =
+        "select * from (select test.n.v, test.m.v from test.n join test.m on test.n.v = test.m.v) as p;";
+    expected =
+        "ResultSets:\n"
+            + "+---+---+\n"
+            + "|p.v|p.v|\n"
+            + "+---+---+\n"
+            + "|  1|  1|\n"
+            + "|  2|  2|\n"
+            + "|  3|  3|\n"
+            + "+---+---+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    executor.executeAndCompareErrMsg(
+        "select p.v from (select test.n.v, test.m.v from test.n join test.m on test.n.v = test.m.v) as p;",
+        "Column 'p.v' is ambiguous. Give the columns of the subquery different names with AS.");
+    executor.executeAndCompareErrMsg(
+        "select max(p.v) from (select * from test.n join test.m on test.n.v = test.m.v) as p;",
+        "Column 'p.v' is ambiguous. Give the columns of the subquery different names with AS.");
+
+    // the name of the source is no longer part of the name of a column
+    executor.executeAndCompareErrMsg(
+        "select p.test.n.v from (select v from test.n) as p;",
+        "Column 'p.test.n.v' does not exist. The alias 'p' replaces the name of the source, use"
+            + " 'p.v' instead.");
+    executor.executeAndCompareErrMsg(
+        "select p.v from (select * from test.n) as p where p.test.n.v > 1;",
+        "Column 'p.test.n.v' does not exist. The alias 'p' replaces the name of the source, use"
+            + " 'p.v' instead.");
+    executor.executeAndCompareErrMsg(
+        "select p.v from (select v from test.n) as p where exists (select * from test.m where test.m.v = p.test.n.v);",
+        "Column 'p.test.n.v' does not exist. The alias 'p' replaces the name of the source, use"
+            + " 'p.v' instead.");
+    executor.executeAndCompareErrMsg(
+        "with p as (select v from test.n) select x.test.n.v from p as x, p as y;",
+        "Column 'x.test.n.v' does not exist. The alias 'x' replaces the name of the source, use"
+            + " 'x.v' instead.");
+  }
+
+  @Test
   public void testFromSubQuery() {
     String insert = "INSERT INTO test(key, a.a, a.b) VALUES (1, 1, 1.1), (2, 3, 3.1), (3, 7, 7.1);";
     executor.execute(insert);
@@ -4795,19 +4907,19 @@ public class SQLSessionIT {
         "SELECT * FROM (SELECT * FROM test.a) AS sub1 CROSS JOIN (SELECT * FROM test.a) AS sub2;";
     expected =
         "ResultSets:\n"
-            + "+-------------+-------------+-------------+-------------+\n"
-            + "|sub1.test.a.a|sub1.test.a.b|sub2.test.a.a|sub2.test.a.b|\n"
-            + "+-------------+-------------+-------------+-------------+\n"
-            + "|            1|          1.1|            1|          1.1|\n"
-            + "|            1|          1.1|            3|          3.1|\n"
-            + "|            1|          1.1|            7|          7.1|\n"
-            + "|            3|          3.1|            1|          1.1|\n"
-            + "|            3|          3.1|            3|          3.1|\n"
-            + "|            3|          3.1|            7|          7.1|\n"
-            + "|            7|          7.1|            1|          1.1|\n"
-            + "|            7|          7.1|            3|          3.1|\n"
-            + "|            7|          7.1|            7|          7.1|\n"
-            + "+-------------+-------------+-------------+-------------+\n"
+            + "+------+------+------+------+\n"
+            + "|sub1.a|sub1.b|sub2.a|sub2.b|\n"
+            + "+------+------+------+------+\n"
+            + "|     1|   1.1|     1|   1.1|\n"
+            + "|     1|   1.1|     3|   3.1|\n"
+            + "|     1|   1.1|     7|   7.1|\n"
+            + "|     3|   3.1|     1|   1.1|\n"
+            + "|     3|   3.1|     3|   3.1|\n"
+            + "|     3|   3.1|     7|   7.1|\n"
+            + "|     7|   7.1|     1|   1.1|\n"
+            + "|     7|   7.1|     3|   3.1|\n"
+            + "|     7|   7.1|     7|   7.1|\n"
+            + "+------+------+------+------+\n"
             + "Total line number = 9\n";
     executor.executeAndCompare(statement, expected);
 
@@ -4895,13 +5007,13 @@ public class SQLSessionIT {
         "SELECT * FROM test.a, (SELECT * FROM (SELECT a FROM test.b WHERE test.b.a < 6 AND test.b.a < test.a.a), (SELECT b FROM test.c WHERE test.c.b = 1)) AS sub;";
     expected =
         "ResultSets:\n"
-            + "+------------+------------+--------+--------+\n"
-            + "|sub.test.b.a|sub.test.c.b|test.a.a|test.a.b|\n"
-            + "+------------+------------+--------+--------+\n"
-            + "|           2|           1|       3|     3.1|\n"
-            + "|           2|           1|       7|     7.1|\n"
-            + "|           4|           1|       7|     7.1|\n"
-            + "+------------+------------+--------+--------+\n"
+            + "+-----+-----+--------+--------+\n"
+            + "|sub.a|sub.b|test.a.a|test.a.b|\n"
+            + "+-----+-----+--------+--------+\n"
+            + "|    2|    1|       3|     3.1|\n"
+            + "|    2|    1|       7|     7.1|\n"
+            + "|    4|    1|       7|     7.1|\n"
+            + "+-----+-----+--------+--------+\n"
             + "Total line number = 3\n";
     executor.executeAndCompare(statement, expected);
 
@@ -4960,16 +5072,16 @@ public class SQLSessionIT {
         "SELECT * FROM test.a CROSS JOIN (SELECT * FROM (SELECT a FROM test.b WHERE test.b.a < 6) CROSS JOIN (SELECT b FROM test.c WHERE test.c.b = 1)) AS sub;";
     expected =
         "ResultSets:\n"
-            + "+------------+------------+--------+--------+\n"
-            + "|sub.test.b.a|sub.test.c.b|test.a.a|test.a.b|\n"
-            + "+------------+------------+--------+--------+\n"
-            + "|           2|           1|       1|     1.1|\n"
-            + "|           4|           1|       1|     1.1|\n"
-            + "|           2|           1|       3|     3.1|\n"
-            + "|           4|           1|       3|     3.1|\n"
-            + "|           2|           1|       7|     7.1|\n"
-            + "|           4|           1|       7|     7.1|\n"
-            + "+------------+------------+--------+--------+\n"
+            + "+-----+-----+--------+--------+\n"
+            + "|sub.a|sub.b|test.a.a|test.a.b|\n"
+            + "+-----+-----+--------+--------+\n"
+            + "|    2|    1|       1|     1.1|\n"
+            + "|    4|    1|       1|     1.1|\n"
+            + "|    2|    1|       3|     3.1|\n"
+            + "|    4|    1|       3|     3.1|\n"
+            + "|    2|    1|       7|     7.1|\n"
+            + "|    4|    1|       7|     7.1|\n"
+            + "+-----+-----+--------+--------+\n"
             + "Total line number = 6\n";
     executor.executeAndCompare(statement, expected);
 

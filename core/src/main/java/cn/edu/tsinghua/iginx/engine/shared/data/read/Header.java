@@ -30,6 +30,9 @@ import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.utils.StringUtils;
 import java.util.*;
 import java.util.function.Predicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 public final class Header {
 
@@ -371,12 +374,7 @@ public final class Header {
           break;
         } else {
           if (StringUtils.match(field.getName(), oldPattern)) {
-            if (newPattern.endsWith("." + oldPattern)) {
-              String prefix = newPattern.substring(0, newPattern.length() - oldPattern.length());
-              alias = prefix + field.getName();
-            } else {
-              alias = newPattern;
-            }
+            alias = renameByPattern(field.getName(), oldPattern, newPattern);
             break;
           }
         }
@@ -398,6 +396,25 @@ public final class Header {
       newHeader = withFields(newFields);
     }
     return new Pair<>(newHeader, colIndex);
+  }
+
+  /** Every wildcard of the new pattern stands for the text that the same wildcard matched. */
+  private static String renameByPattern(String name, String oldPattern, String newPattern) {
+    String[] oldParts = oldPattern.split("[*]", -1);
+    String[] newParts = newPattern.split("[*]", -1);
+    if (oldParts.length != newParts.length) {
+      return newPattern;
+    }
+    String regex = Arrays.stream(oldParts).map(Pattern::quote).collect(Collectors.joining("(.*)"));
+    Matcher matcher = Pattern.compile(regex, Pattern.DOTALL).matcher(name);
+    if (!matcher.matches()) {
+      return newPattern;
+    }
+    StringBuilder renamed = new StringBuilder(newParts[0]);
+    for (int i = 1; i < newParts.length; i++) {
+      renamed.append(matcher.group(i)).append(newParts[i]);
+    }
+    return renamed.toString();
   }
 
   public static class ReorderedHeaderWrapped {

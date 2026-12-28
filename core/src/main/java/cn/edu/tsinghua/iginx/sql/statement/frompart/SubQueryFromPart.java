@@ -23,9 +23,13 @@ import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.join.JoinCondition;
 import cn.edu.tsinghua.iginx.sql.statement.select.BinarySelectStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.SelectStatement;
+import cn.edu.tsinghua.iginx.sql.statement.select.SubQueryAlias;
 import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
 import cn.edu.tsinghua.iginx.utils.Pair;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 public class SubQueryFromPart implements FromPart {
 
@@ -33,15 +37,14 @@ public class SubQueryFromPart implements FromPart {
   private final List<String> patterns;
   private JoinCondition joinCondition;
   private final String alias;
+  private final SubQueryAlias columnNames;
 
   public SubQueryFromPart(SelectStatement subQuery) {
     this(subQuery, "");
   }
 
   public SubQueryFromPart(SelectStatement subQuery, String alias) {
-    this.subQuery = subQuery;
-    this.patterns = subQuery.calculatePrefixSet();
-    this.alias = alias;
+    this(subQuery, null, alias);
   }
 
   public SubQueryFromPart(SelectStatement subQuery, JoinCondition joinCondition) {
@@ -50,9 +53,21 @@ public class SubQueryFromPart implements FromPart {
 
   public SubQueryFromPart(SelectStatement subQuery, JoinCondition joinCondition, String alias) {
     this.subQuery = subQuery;
-    this.patterns = subQuery.calculatePrefixSet();
     this.joinCondition = joinCondition;
     this.alias = alias;
+    if (hasAlias()) {
+      this.columnNames = new SubQueryAlias(alias, subQuery);
+      this.patterns = new ArrayList<>();
+      this.patterns.add(alias + Constants.ALL_PATH_SUFFIX);
+      if (subQuery.getFirstUnarySelectStatement().hasDownsample()) {
+        // The bounds of a window never get the alias.
+        this.patterns.add(Constants.WINDOW_START_COL);
+        this.patterns.add(Constants.WINDOW_END_COL);
+      }
+    } else {
+      this.columnNames = null;
+      this.patterns = subQuery.calculatePrefixSet();
+    }
   }
 
   @Override
@@ -62,7 +77,7 @@ public class SubQueryFromPart implements FromPart {
 
   @Override
   public List<Pair<String, String>> getAliasList() {
-    return subQuery.getSubQueryAliasList(alias);
+    return hasAlias() ? columnNames.getAliasList() : Collections.emptyList();
   }
 
   @Override
@@ -134,5 +149,17 @@ public class SubQueryFromPart implements FromPart {
   @Override
   public List<String> getFreeVariables() {
     return subQuery.getFreeVariables();
+  }
+
+  @Override
+  public void checkColumn(String path) {
+    if (hasAlias()) {
+      columnNames.check(alias, path);
+    }
+  }
+
+  @Override
+  public Map<String, String> getReferences() {
+    return hasAlias() ? columnNames.getReferences() : Collections.emptyMap();
   }
 }

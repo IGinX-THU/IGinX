@@ -406,9 +406,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
   }
 
   private RowStream executeRename(Rename rename, Table table) throws PhysicalException {
-    Header header = table.getHeader();
-    List<Pair<String, String>> aliasList = rename.getAliasList();
-    Pair<Header, Integer> pair = header.renamedHeader(aliasList, rename.getIgnorePatterns());
+    Pair<Header, Integer> pair = rename.rename(table.getHeader());
     Header newHeader = pair.k;
     int colIndex = pair.v;
 

@@ -110,7 +110,7 @@ public class QueryGenerator extends AbstractGenerator {
         .forEach(
             cte -> {
               Operator root = generateRoot(cte.getStatement());
-              root = new Rename(new OperatorSource(root), cte.getAliasList());
+              root = rename(root, cte.getAliasList(), cte.getReferences());
               cte.setRoot(root);
             });
 
@@ -394,7 +394,7 @@ public class QueryGenerator extends AbstractGenerator {
         throw new RuntimeException("Unknown FromPart type: " + fromPart.getType());
     }
     if (fromPart.hasAlias()) {
-      root = new Rename(new OperatorSource(root), fromPart.getAliasList());
+      root = rename(root, fromPart.getAliasList(), fromPart.getReferences());
     }
     return root;
   }
@@ -405,6 +405,11 @@ public class QueryGenerator extends AbstractGenerator {
    * @param selectStatement select语句上下文
    * @return 以ConstantSource为输入Project操作符的操作符树；
    */
+  private static Operator rename(
+      Operator root, List<Pair<String, String>> aliasList, Map<String, String> references) {
+    return new Rename(new OperatorSource(root), aliasList, new ArrayList<>(), references);
+  }
+
   private Operator initSelectConstArith(UnarySelectStatement selectStatement) {
     if (!selectStatement.isAllConstArith() || !selectStatement.getFromParts().isEmpty()) {
       return null;
@@ -472,7 +477,7 @@ public class QueryGenerator extends AbstractGenerator {
                   throw new RuntimeException("Unknown FromPart type: " + fromPart.getType());
               }
               if (fromPart.hasAlias()) {
-                root = new Rename(new OperatorSource(root), fromPart.getAliasList());
+                root = rename(root, fromPart.getAliasList(), fromPart.getReferences());
               }
               joinList.add(root);
             });
