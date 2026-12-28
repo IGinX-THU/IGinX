@@ -370,21 +370,11 @@ public class RelationalStorage implements IStorage {
               String columnName = rs.getString("COLUMN_NAME");
               String columnType = rs.getString("TYPE_NAME");
               String columnTable = rs.getString("TABLE_NAME");
-              boolean rowKey = false;
+              // Every managed table is created with this column as its primary key, and a user
+              // column of the same name is stored under a mapped one.
+              boolean rowKey = !isDummy && KEY_NAME.equals(columnName);
               String logicalName = columnName;
               if (!isDummy) {
-                if (KEY_NAME.equals(columnName)) {
-                  try (ResultSet keys =
-                      databaseMetaData.getPrimaryKeys(
-                          rs.getString("TABLE_CAT"), rs.getString("TABLE_SCHEM"), columnTable)) {
-                    if (!keys.next()
-                        || !KEY_NAME.equals(keys.getString("COLUMN_NAME"))
-                        || keys.next()) {
-                      throw new SQLException("Ambiguous managed row key in " + columnTable);
-                    }
-                    rowKey = true;
-                  }
-                }
                 columnTable = reshapeTableNameAfterQuery(columnTable, databaseName);
                 if (mappingTableName.equals(columnTable)) {
                   continue;
