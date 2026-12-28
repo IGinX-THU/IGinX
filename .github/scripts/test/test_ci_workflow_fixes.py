@@ -102,6 +102,32 @@ class CiWorkflowFixesTests(unittest.TestCase):
                 self.assertIn("run_bounded.py", line, f"Unwrapped mvn command in {rel}: {line}")
                 self.assertIn("--retry-downloads", line, f"Missing --retry-downloads in {rel}: {line}")
 
+    def test_tpch_gives_the_new_and_the_old_iginx_separate_metadata_services(self):
+        workflow = (REPO_ROOT / ".github/workflows/tpc-h.yml").read_text(encoding="utf-8")
+        steps = re.findall(r"(?ms)^            - name: (Run (?:ZooKeeper|etcd)\d)\n(.*?)(?=^            (?:- |# )|\Z)", workflow)
+        found = {name: body for name, body in steps}
+        self.assertEqual({"Run ZooKeeper1", "Run ZooKeeper2", "Run etcd1", "Run etcd2"}, set(found))
+        for name, body in found.items():
+            kind = "zookeeper" if "ZooKeeper" in name else "etcd"
+            self.assertIn("if: matrix.metadata == '" + kind + "'\n", body, name)
+            self.assertIn("uses: ./.github/actions/" + kind + "Runner\n", body, name)
+        self.assertIn("port: 2182\n", found["Run ZooKeeper2"])
+        self.assertIn("port: 2381\n", found["Run etcd2"])
+        old = workflow[workflow.index("- name: Change Old IGinX Config"):workflow.index("- name: Use the release FileLsm write buffer")]
+        self.assertIn("zookeeper-port: 2182\n", old)
+        self.assertIn("etcd-port: 2381\n", old)
+
+        writer = (REPO_ROOT / ".github/actions/confWriter/action.yml").read_text(encoding="utf-8")
+        self.assertIn("etcdEndpoints=http://localhost:${{ inputs.etcd-port }}|g\n", writer)
+        service = (REPO_ROOT / ".github/actions/service/etcd/action.yml").read_text(encoding="utf-8")
+        # The default instance must stay as it was for every other workflow.
+        self.assertIn("run: nohup etcd >etcd.log 2>&1 & echo $! > etcd.pid\n", service)
+        for flag in ("--data-dir", "--listen-client-urls", "--advertise-client-urls", "--listen-peer-urls",
+                     "--initial-advertise-peer-urls", "--initial-cluster"):
+            self.assertIn(flag + " ", service)
+        runner = (REPO_ROOT / ".github/actions/etcdRunner/action.yml").read_text(encoding="utf-8")
+        self.assertEqual(3, runner.count("              port: ${{ inputs.port }}\n"))
+
     def test_union_rejects_missing_and_empty_test_plans(self):
         shell = "C:/Program Files/Git/bin/bash.exe" if os.name == "nt" else "bash"
         with tempfile.TemporaryDirectory() as tmp:
