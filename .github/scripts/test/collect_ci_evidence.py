@@ -40,6 +40,7 @@ def collect(root):
         if project.exists():
             for module in modules(project):
                 selected.extend([module / "target/surefire-reports", module / "target/security-acceptance"])
+    selected.extend((root / ".github/actions/service/etcd").glob("etcd-*.log"))
     selected.extend((root / ".github/actions/service/redis").glob("*/redis.log"))
     selected.extend((root / "neo4j_instances").glob("*/logs"))
     selected.extend((root / "neo4j_instances").glob("*/conf/neo4j.conf"))
