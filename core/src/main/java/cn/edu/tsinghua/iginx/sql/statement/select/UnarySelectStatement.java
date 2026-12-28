@@ -38,6 +38,7 @@ import cn.edu.tsinghua.iginx.sql.statement.frompart.FromPart;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.FromPartType;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.PathFromPart;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.SubQueryFromPart;
+import cn.edu.tsinghua.iginx.sql.statement.frompart.join.JoinCondition;
 import cn.edu.tsinghua.iginx.sql.statement.select.subclause.*;
 import cn.edu.tsinghua.iginx.sql.utils.ExpressionUtils;
 import cn.edu.tsinghua.iginx.thrift.AggregateType;
@@ -51,6 +52,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 public class UnarySelectStatement extends SelectStatement {
 
@@ -59,7 +61,7 @@ public class UnarySelectStatement extends SelectStatement {
   private final WhereClause whereClause;
   private final GroupByClause groupByClause;
   private final HavingClause havingClause;
-  private boolean retainAllNullColumns;
+  private final KeyClause keyClause;
   private boolean implicitDownsampleInterval;
 
   public UnarySelectStatement() {
@@ -75,6 +77,7 @@ public class UnarySelectStatement extends SelectStatement {
     this.whereClause = new WhereClause();
     this.groupByClause = new GroupByClause();
     this.havingClause = new HavingClause();
+    this.keyClause = new KeyClause();
   }
 
   // simple query
@@ -171,13 +174,89 @@ public class UnarySelectStatement extends SelectStatement {
     setHasValueFilter(true);
   }
 
-  /** Internal scans can bind columns even when none of the scanned rows has a value. */
-  public void setRetainAllNullColumns(boolean retainAllNullColumns) {
-    this.retainAllNullColumns = retainAllNullColumns;
+  public KeyClause getKeyClause() {
+    return keyClause;
   }
 
-  public boolean isRetainAllNullColumns() {
-    return retainAllNullColumns;
+  /** Whether the select list contains the row key itself, not only as a part of an expression. */
+  public boolean selectsKey() {
+    return getExpressions().stream()
+        .anyMatch(expression -> keyClause.isKeyColumn(expression.getColumnName()));
+  }
+
+  @Override
+  public boolean showsKey() {
+    return getExpressions().stream()
+        .anyMatch(
+            expression ->
+                !expression.hasAlias() && keyClause.isKeyColumn(expression.getColumnName()));
+  }
+
+  @Override
+  public void convertKeys(Supplier<String> names) {
+    getExpressions().stream()
+        .filter(expression -> keyClause.isKeyColumn(expression.getColumnName()))
+        .filter(expression -> !expression.hasAlias())
+        .forEach(expression -> expression.setAlias(names.get()));
+  }
+
+  /** Whether the rows that the query reads have a row key. */
+  public boolean isKeyed() {
+    return getKeyCount() == 1;
+  }
+
+  /** How many row keys a joined row has, or 0 if one of the sources has none. */
+  public int getKeyCount() {
+    int count = getFromParts().isEmpty() ? 0 : 1;
+    for (FromPart part : getFromParts()) {
+      if (!part.hasRowKey()) {
+        return 0;
+      }
+      JoinCondition joinCondition = part.getJoinCondition();
+      if (joinCondition != null && !joinCondition.isJoinByKey()) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  @Override
+  public boolean hasRowKey() {
+    if (keyClause.getReplacementColumn() != null || showsKey()) {
+      return true;
+    }
+    if (selectsKey() || isDistinct() || hasGroupBy()) {
+      return false;
+    }
+    if (hasDownsample() || hasValueToSelectedPath()) {
+      return true;
+    }
+    return getQueryType() == QueryType.SimpleQuery && isKeyed();
+  }
+
+  /**
+   * Whether a row belongs to the result even if all of its values are null. A stored row without
+   * any of the selected columns does not, unless the query computes something from it.
+   */
+  public boolean retainsAllNullRows() {
+    boolean hasValue = false;
+    for (Expression expression : getExpressions()) {
+      if (expression.getType() != Expression.ExpressionType.Base) {
+        return true;
+      }
+      boolean key = keyClause.isKeyColumn(expression.getColumnName());
+      hasValue |= !key || expression.hasAlias();
+      if (!key
+          && expression.hasAlias()
+          && expression.getAlias().equals(keyClause.getReplacementColumn())) {
+        return true;
+      }
+    }
+    return !hasValue
+        || hasJoinParts()
+        || hasGroupBy()
+        || hasDownsample()
+        || !getSelectSubQueryParts().isEmpty();
   }
 
   public boolean isDistinct() {
@@ -429,6 +508,11 @@ public class UnarySelectStatement extends SelectStatement {
     return this;
   }
 
+  /** Compute a function for HAVING or ORDER BY without returning it. */
+  public void addHiddenFunction(FuncExpression function) {
+    selectClause.addHiddenFunction(function);
+  }
+
   public void addSelectClauseExpression(Expression expression) {
     selectClause.addExpression(expression);
   }
@@ -561,6 +645,11 @@ public class UnarySelectStatement extends SelectStatement {
               toBeRemove.add(variable);
             }
           }
+          for (FuncExpression function : getTargetTypeFuncExprList(MappingType.SetMapping)) {
+            if (variable.equals(function.getColumnName())) {
+              toBeRemove.add(variable);
+            }
+          }
         });
     toBeRemove.forEach(set::remove);
 
@@ -577,6 +666,9 @@ public class UnarySelectStatement extends SelectStatement {
     }
     if (path.startsWith(MarkJoin.MARK_PREFIX)) {
       return true;
+    }
+    if (KeyClause.isInternal(path)) {
+      return keyClause.contains(path);
     }
     for (int i = 0; i < endIndexOfFromPart; i++) {
       for (String pattern : getFromParts().get(i).getPatterns()) {
@@ -618,7 +710,10 @@ public class UnarySelectStatement extends SelectStatement {
   }
 
   public String getOriginPath(String path) {
-    if (path.equals("*") || path.startsWith(MarkJoin.MARK_PREFIX)) {
+    if (KeyClause.isInternal(path)) {
+      return null;
+    }
+    if (path.startsWith("*") || path.startsWith(MarkJoin.MARK_PREFIX)) {
       return path;
     }
     for (FromPart fromPart : getFromParts()) {
@@ -664,7 +759,7 @@ public class UnarySelectStatement extends SelectStatement {
 
     boolean isAllExprNeedNoPath =
         getExpressions().stream().allMatch(UnarySelectStatement::isNeedNoPath);
-    if (isAllExprNeedNoPath) {
+    if (isAllExprNeedNoPath || (keyClause.getInputColumn() != null && retainsAllNullRows())) {
       fromClause
           .getFromParts()
           .forEach(
@@ -677,7 +772,9 @@ public class UnarySelectStatement extends SelectStatement {
 
     Set<MappingType> typeList = new HashSet<>();
     for (Expression expression : getExpressions()) {
-      typeList.add(ExpressionUtils.getExprMappingType(expression));
+      if (!expression.getColumnName().equals(keyClause.getWindowColumn())) {
+        typeList.add(ExpressionUtils.getExprMappingType(expression));
+      }
     }
     typeList.remove(null);
 
@@ -725,7 +822,9 @@ public class UnarySelectStatement extends SelectStatement {
   }
 
   private static boolean isNeedNoPath(Expression expression) {
-    if (expression instanceof KeyExpression || expression instanceof SequenceExpression) {
+    if (expression instanceof SequenceExpression
+        || (expression instanceof BaseExpression
+            && KeyClause.isInternal(expression.getColumnName()))) {
       return true;
     }
     return ExpressionUtils.isConstantArithmeticExpr(expression);

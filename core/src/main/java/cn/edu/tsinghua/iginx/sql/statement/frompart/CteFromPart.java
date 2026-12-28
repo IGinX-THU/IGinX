@@ -70,6 +70,11 @@ public class CteFromPart implements FromPart {
   }
 
   @Override
+  public boolean hasRowKey() {
+    return cte.getStatement().hasRowKey();
+  }
+
+  @Override
   public boolean hasSinglePrefix() {
     return true;
   }

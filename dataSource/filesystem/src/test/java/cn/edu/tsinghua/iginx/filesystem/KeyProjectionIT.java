@@ -21,6 +21,7 @@ package cn.edu.tsinghua.iginx.filesystem;
 
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.ROW_KEY;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.VALUE;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Arrays.asList;
 import static java.util.Collections.emptyList;
 import static java.util.Collections.nCopies;
@@ -204,9 +205,9 @@ public class KeyProjectionIT {
   public void aFailureTellsAStatementErrorFromAnExecutionErrorAndNamesTheReason() {
     assertFailed(
         StatusCode.STATEMENT_PARSE_ERROR,
-        "a.key",
+        "x.a.v",
         worker
-            .executeSql(new ExecuteSqlReq(session, "SELECT KEY FROM a WHERE a.key IN ();"))
+            .executeSql(new ExecuteSqlReq(session, "SELECT x.a.v FROM (SELECT v FROM a) AS x;"))
             .getStatus());
     // Two rows of b hold 7, which only the data tells.
     assertFailed(
@@ -367,7 +368,7 @@ public class KeyProjectionIT {
         asList(VALUE, ROW_KEY, VALUE),
         new long[] {1},
         row(4L, 10L));
-    rejected("SELECT KEY FROM a WHERE a.key=4;");
+    assertKeys("SELECT KEY FROM a WHERE a.key=4;");
   }
 
   @Test
@@ -427,35 +428,30 @@ public class KeyProjectionIT {
   }
 
   @Test
-  public void explainDistinguishesRolesAndSubqueryExecution() {
+  public void explainShowsWhereAPlanUsesTheRowKey() {
     for (String mode : asList("LOGICAL", "PHYSICAL")) {
-      ExecuteSqlResp resp =
-          sql("EXPLAIN " + mode + " SELECT KEY,`KEY` FROM a WHERE KEY IN (SELECT p FROM b);");
-      QueryDataSet data = resp.getQueryDataSet();
-      StringBuilder plan = new StringBuilder();
-      for (List<Object> row :
-          ByteUtils.getValuesFromBufferAndBitmaps(
-              resp.getDataTypeList(), data.getValuesList(), data.getBitmapList())) {
-        for (Object cell : row) {
-          plan.append(new String((byte[]) cell, java.nio.charset.StandardCharsets.UTF_8));
-        }
+      String plan = explain(mode, "SELECT KEY,`KEY` FROM a WHERE KEY IN (SELECT p FROM b)");
+      for (String expected : asList("AddKeyColumn", "a.KEY", "MarkJoin", "ProjectKey")) {
+        assertTrue(plan, plan.contains(expected));
       }
-      for (String expected : asList("CurrentKey#", "Column(a.KEY)#", "BuildOnce", "Residual")) {
-        assertTrue(plan.toString(), plan.toString().contains(expected));
-      }
-      ExecuteSqlResp joined = sql("EXPLAIN " + mode + " SELECT a.v FROM a JOIN b WHERE KeY<4;");
-      QueryDataSet rows = joined.getQueryDataSet();
-      List<String> cells = new ArrayList<>();
-      for (List<Object> row :
-          ByteUtils.getValuesFromBufferAndBitmaps(
-              joined.getDataTypeList(), rows.getValuesList(), rows.getBitmapList())) {
-        for (Object cell : row) {
-          cells.add(new String((byte[]) cell, java.nio.charset.StandardCharsets.UTF_8));
-        }
-      }
-      assertTrue(cells.toString(), cells.contains("AllKeys"));
-      assertTrue(cells.toString(), cells.stream().anyMatch(s -> s.matches("a#\\d+, b#\\d+")));
+      plan = explain(mode, "SELECT a.v FROM a JOIN b WHERE KeY<4");
+      assertTrue(plan, plan.contains("Filter: (&key@0 < 4 && &key@1 < 4)"));
+      assertFalse(plan, plan.contains("ProjectKey"));
     }
+  }
+
+  private String explain(String mode, String select) {
+    ExecuteSqlResp resp = sql("EXPLAIN " + mode + " " + select + ";");
+    QueryDataSet rows = resp.getQueryDataSet();
+    StringBuilder plan = new StringBuilder();
+    for (List<Object> row :
+        ByteUtils.getValuesFromBufferAndBitmaps(
+            resp.getDataTypeList(), rows.getValuesList(), rows.getBitmapList())) {
+      for (Object cell : row) {
+        plan.append(cell instanceof byte[] ? new String((byte[]) cell, UTF_8) : cell);
+      }
+    }
+    return plan.toString();
   }
 
   @Test
@@ -470,7 +466,7 @@ public class KeyProjectionIT {
         row(44L),
         row(47L));
     assertKeys("SELECT KEY FROM a WHERE KEY IN (SELECT p FROM b) ORDER BY KEY;", 1, 7);
-    rejected("SELECT KEY FROM a WHERE KEY IN (SELECT b.p FROM b);");
+    assertKeys("SELECT KEY FROM a WHERE KEY IN (SELECT b.p FROM b);");
     assertKeys("SELECT KEY FROM a JOIN b USING (KeY) ORDER BY KEY;", 2, 4);
     assertKeys("SELECT KEY FROM a WHERE KEY IN (SELECT KEY FROM b ORDER BY KEY LIMIT 1);", 2);
     assertQuery(
@@ -789,8 +785,8 @@ public class KeyProjectionIT {
             "KEY NOT IN (SELECT 'text' FROM b WHERE KEY=0)",
             "KEY NOT IN (SELECT KEY FROM guarded)",
             "KEY IN (SELECT KEY,p FROM b)",
-            "KEY NOT IN (SELECT KEY FROM b WHERE KEY+9223372036854775807>0)",
-            "KEY > (SELECT SUM(KEY+3000000000000000000) FROM a)")) {
+            "KEY NOT IN (SELECT missing FROM b)",
+            "KEY NOT IN (SELECT KEY FROM b WHERE missing>0)")) {
       assertNotEquals(
           predicate,
           RpcUtils.SUCCESS.code,

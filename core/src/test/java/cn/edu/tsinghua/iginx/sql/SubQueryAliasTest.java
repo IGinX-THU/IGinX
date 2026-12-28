@@ -50,7 +50,7 @@ public class SubQueryAliasTest {
     Rename rename =
         new Rename(
             EmptySource.EMPTY_SOURCE, part.getAliasList(), new ArrayList<>(), part.getReferences());
-    return rename.rename(new Header(Field.KEY, fields)).k.getFields().stream()
+    return rename.rename(new Header(Field.KEY, fields)).getFields().stream()
         .map(Field::getName)
         .collect(Collectors.joining(" "));
   }

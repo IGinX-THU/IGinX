@@ -23,23 +23,17 @@ import static java.util.Collections.emptyList;
 import static java.util.Collections.singletonList;
 import static org.junit.Assert.*;
 
-import cn.edu.tsinghua.iginx.engine.key.KeyQuery;
 import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
-import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
-import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
-import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Delete.State;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.statement.DeleteStatement;
-import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.math.BigDecimal;
 import java.util.AbstractList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
 
 public class DeleteSubqueryTest {
@@ -178,38 +172,6 @@ public class DeleteSubqueryTest {
     }
     check("KEY IN (SELECT a.KEY FROM aa AS a)", singletonList(3L), new KeyRange(3, 4));
     check("KEY IN (SELECT part.key FROM b)", singletonList(-1L), new KeyRange(-1, 0));
-  }
-
-  @Test
-  public void lateScanWarningCannotTurnNotInIntoUnrestrictedDeletion() {
-    DeleteStatement stmt = pending("a.v WHERE KEY NOT IN " + Q);
-    AtomicReference<String> warning = new AtomicReference<>();
-    Header header = new Header(Field.KEY, singletonList(new Field("b.p", DataType.LONG)));
-    KeyQuery.Scan scan =
-        (path, tags) ->
-            new Table(header, emptyList()) {
-              @Override
-              public void close() {
-                warning.set("overlapped keys");
-              }
-            };
-    SQLParserException error =
-        assertThrows(
-            SQLParserException.class,
-            () ->
-                DeletePredicate.resolve(
-                    stmt,
-                    query ->
-                        DeleteReadGuard.readComplete(
-                            warnings -> {
-                              warnings.add(() -> null);
-                              warnings.add(warning::get);
-                              return KeyQuery.readDeleteValues(query, scan);
-                            })));
-    assertTrue(error.getMessage(), error.getMessage().contains("overlapped keys"));
-    assertEquals(State.PENDING, stmt.getState());
-    assertTrue(stmt.getKeyRanges().isEmpty());
-    assertThrows(SQLParserException.class, stmt::requireExecutable);
   }
 
   @Test

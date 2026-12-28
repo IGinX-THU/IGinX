@@ -48,6 +48,9 @@ public interface FromPart {
 
   List<String> getFreeVariables();
 
+  /** Whether every row of this source has a row key. */
+  boolean hasRowKey();
+
   /** Report a reference to a column that this source cannot have, or has more than once. */
   default void checkColumn(String path) {}
 

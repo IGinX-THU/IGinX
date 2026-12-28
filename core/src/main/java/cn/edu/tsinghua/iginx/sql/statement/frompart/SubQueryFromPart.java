@@ -86,6 +86,11 @@ public class SubQueryFromPart implements FromPart {
   }
 
   @Override
+  public boolean hasRowKey() {
+    return subQuery.hasRowKey();
+  }
+
+  @Override
   public boolean hasSinglePrefix() {
     if (!subQuery.isSimpleQuery()) {
       return false;

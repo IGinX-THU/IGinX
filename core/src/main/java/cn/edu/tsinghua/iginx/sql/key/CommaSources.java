@@ -157,11 +157,6 @@ public final class CommaSources {
     return false;
   }
 
-  /** Whether the select uses a column of a query around it. */
-  static boolean isCorrelated(SelectContext select) {
-    return referenced(select, select).contains(OUTER);
-  }
-
   /** The sources of the select, or of a query around it, whose columns occur in the node. */
   private static Set<Integer> referenced(ParseTree node, SelectContext select) {
     Set<Integer> found = new HashSet<>();

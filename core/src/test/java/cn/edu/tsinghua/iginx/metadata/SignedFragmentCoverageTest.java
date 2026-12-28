@@ -25,7 +25,6 @@ import static cn.edu.tsinghua.iginx.thrift.DataType.LONG;
 import static java.util.Collections.singletonList;
 import static org.junit.Assert.*;
 
-import cn.edu.tsinghua.iginx.engine.key.KeyQuery;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.OperatorMemoryExecutor;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
@@ -49,6 +48,8 @@ import cn.edu.tsinghua.iginx.sql.TestUtils;
 import cn.edu.tsinghua.iginx.sql.statement.DeleteStatement;
 import java.lang.reflect.Proxy;
 import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.Test;
 
 public class SignedFragmentCoverageTest {
@@ -178,8 +179,16 @@ public class SignedFragmentCoverageTest {
           (DeleteStatement)
               TestUtils.buildStatement(
                   "DELETE FROM dst.v WHERE KEY NOT IN (SELECT KEY FROM nk WHERE a=10 AND c=20);");
-      DeletePredicate.resolve(
-          delete, query -> KeyQuery.readDeleteValues(query, (path, tags) -> legacyScan(executor)));
+      List<Object> keys = new ArrayList<>();
+      try (RowStream rows = legacyScan(executor)) {
+        while (rows.hasNext()) {
+          Row row = rows.next();
+          if (Arrays.equals(new Object[] {10L, 20L}, row.getValues())) {
+            keys.add(row.getKey());
+          }
+        }
+      }
+      DeletePredicate.resolve(delete, query -> keys);
       assertEquals(
           Arrays.asList(new KeyRange(KEY_MIN_VAL, -2), new KeyRange(-1, Long.MAX_VALUE)),
           delete.getKeyRanges());

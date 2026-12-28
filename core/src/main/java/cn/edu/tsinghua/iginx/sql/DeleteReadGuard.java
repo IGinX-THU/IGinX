@@ -33,8 +33,6 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.function.Function;
-import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.antlr.v4.runtime.tree.ParseTree;
 
@@ -43,19 +41,6 @@ public final class DeleteReadGuard {
   private final List<String> targets = new ArrayList<>();
   private final Set<String> targetNames = new HashSet<>();
   private ParseTree clockOwner;
-
-  /** Lazy scans can discover incomplete data while advancing or closing a subquery stream. */
-  public static List<Object> readComplete(Function<List<Supplier<String>>, List<Object>> read) {
-    List<Supplier<String>> warnings = new ArrayList<>();
-    List<Object> values = read.apply(warnings);
-    for (Supplier<String> source : warnings) {
-      String warning = source.get();
-      if (warning != null) {
-        throw new SQLParserException("Incomplete DELETE source: " + warning);
-      }
-    }
-    return values;
-  }
 
   DeleteReadGuard(List<String> paths) {
     if (paths.isEmpty()) {

@@ -25,6 +25,7 @@ import cn.edu.tsinghua.iginx.utils.StringUtils;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.regex.Matcher;
 
 public class PathUtils {
 
@@ -83,15 +84,16 @@ public class PathUtils {
         result.add(pair.k);
         continue;
       }
-      String oldPattern = pair.k.replace("*", "$1"); // 通配符转换为正则的捕获组
-      String newPattern = pair.v.replace("*", "(.*)"); // 使用反向引用保留原始匹配的部分
+      // 通配符转换为正则的捕获组，列名中的其他字符按原样匹配
+      String oldPattern = Matcher.quoteReplacement(pair.k).replace("*", "$1");
+      String newPattern = StringUtils.reformatPath(pair.v).replace(".*", "(.*)");
       if (pattern.matches(newPattern)) {
         // 如果旧模式中有通配符，但是新模式中没有，我们需要将新模式中的捕获组替换为通配符
-        if (oldPattern.contains("$1") && !newPattern.contains("*")) {
+        if (oldPattern.contains("$1") && !pair.v.contains("*")) {
           oldPattern = oldPattern.replace("$1", "*");
         }
         result.add(pattern.replaceAll(newPattern, oldPattern));
-      } else if (pattern.contains(".*") && newPattern.matches(StringUtils.reformatPath(pattern))) {
+      } else if (pattern.contains(".*") && pair.v.matches(StringUtils.reformatPath(pattern))) {
         result.add(pair.k);
       }
     }

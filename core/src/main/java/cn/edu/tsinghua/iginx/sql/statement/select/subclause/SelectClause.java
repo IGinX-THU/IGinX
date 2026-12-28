@@ -37,11 +37,13 @@ public class SelectClause {
   private boolean hasValueToSelectedPath = false;
   private boolean isAllConstArith = false;
   private final List<Expression> expressions;
+  private final List<FuncExpression> hiddenFunctions;
   private final Set<String> pathSet;
 
   public SelectClause() {
     this.selectSubQueryParts = new ArrayList<>();
     this.expressions = new ArrayList<>();
+    this.hiddenFunctions = new ArrayList<>();
     this.pathSet = new HashSet<>();
   }
 
@@ -95,7 +97,17 @@ public class SelectClause {
     for (Expression expression : expressions) {
       ret.addAll(getTargetTypeFuncExprList(mappingType, expression));
     }
-    return ret;
+    for (FuncExpression function : hiddenFunctions) {
+      ret.addAll(getTargetTypeFuncExprList(mappingType, function));
+    }
+    // Several expressions may use the same function.
+    List<FuncExpression> functions = new ArrayList<>();
+    for (FuncExpression function : ret) {
+      if (functions.stream().noneMatch(function::equalExceptAlias)) {
+        functions.add(function);
+      }
+    }
+    return functions;
   }
 
   private List<FuncExpression> getTargetTypeFuncExprList(MappingType mappingType, Expression expr) {
@@ -156,6 +168,10 @@ public class SelectClause {
 
   public void addExpression(Expression expression) {
     expressions.add(expression);
+  }
+
+  public void addHiddenFunction(FuncExpression function) {
+    hiddenFunctions.add(function);
   }
 
   public List<Expression> getExpressions() {

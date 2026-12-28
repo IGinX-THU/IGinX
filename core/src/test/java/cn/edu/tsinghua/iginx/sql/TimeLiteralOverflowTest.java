@@ -23,12 +23,13 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
-import cn.edu.tsinghua.iginx.engine.key.KeyQuery;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
+import cn.edu.tsinghua.iginx.engine.shared.expr.ConstantExpression;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Delete.State;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.statement.DeleteStatement;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
+import cn.edu.tsinghua.iginx.sql.statement.select.SelectStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
 import cn.edu.tsinghua.iginx.thrift.TimePrecision;
 import cn.edu.tsinghua.iginx.utils.TimeUtils;
@@ -37,6 +38,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Locale;
 import org.junit.Test;
 
@@ -58,12 +60,11 @@ public class TimeLiteralOverflowTest {
   private static void resolve(DeleteStatement statement) {
     DeletePredicate.resolve(
         statement,
-        query ->
-            KeyQuery.readDeleteValues(
-                query,
-                (path, tags) -> {
-                  throw new AssertionError("Unexpected scan: " + path);
-                }));
+        query -> {
+          SelectStatement select = IginXSqlVisitor.parseIndependentSubQuery(query, new HashMap<>());
+          return Collections.singletonList(
+              ((ConstantExpression) select.getExpressions().get(0)).getValue());
+        });
   }
 
   @Test

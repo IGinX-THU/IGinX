@@ -20,8 +20,6 @@
 package cn.edu.tsinghua.iginx.engine;
 
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.CLEAR_DUMMY_DATA_CAUTION;
-import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
-import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.NO_WRITABLE_FRAGMENT_CAUTION;
 
 import cn.edu.tsinghua.iginx.auth.PathAuthorizer;
@@ -30,7 +28,6 @@ import cn.edu.tsinghua.iginx.auth.StatementPermissions;
 import cn.edu.tsinghua.iginx.auth.UploadRegistry;
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
-import cn.edu.tsinghua.iginx.engine.key.KeyQuery;
 import cn.edu.tsinghua.iginx.engine.logical.constraint.ConstraintChecker;
 import cn.edu.tsinghua.iginx.engine.logical.constraint.ConstraintCheckerManager;
 import cn.edu.tsinghua.iginx.engine.logical.generator.*;
@@ -59,7 +56,6 @@ import cn.edu.tsinghua.iginx.engine.shared.file.write.ExportByteStream;
 import cn.edu.tsinghua.iginx.engine.shared.file.write.ExportCsv;
 import cn.edu.tsinghua.iginx.engine.shared.file.write.ExportFile;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
-import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.visitor.OperatorInfoVisitor;
 import cn.edu.tsinghua.iginx.engine.shared.processor.*;
 import cn.edu.tsinghua.iginx.exception.StatusCode;
@@ -68,7 +64,6 @@ import cn.edu.tsinghua.iginx.metadata.IMetaManager;
 import cn.edu.tsinghua.iginx.resource.ResourceManager;
 import cn.edu.tsinghua.iginx.security.SecurityConfig;
 import cn.edu.tsinghua.iginx.sql.DeletePredicate;
-import cn.edu.tsinghua.iginx.sql.DeleteReadGuard;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.statement.*;
 import cn.edu.tsinghua.iginx.sql.statement.select.SelectStatement;
@@ -86,7 +81,6 @@ import java.lang.reflect.InvocationTargetException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.util.*;
-import java.util.function.Supplier;
 import org.antlr.v4.runtime.misc.ParseCancellationException;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVParser;
@@ -389,15 +383,6 @@ public class StatementExecutor {
 
   private void process(RequestContext ctx) throws StatementExecutionException, PhysicalException {
     new PathAuthorizer(ctx).check(ctx.getStatement());
-    if (ctx.getStatement() instanceof KeyQuery) {
-      KeyQuery query = (KeyQuery) ctx.getStatement();
-      if (query.isNeedLogicalExplain() || query.isNeedPhysicalExplain()) {
-        explainKeyQuery(ctx, query);
-      } else {
-        setResult(ctx, query.open(keyScan(ctx)));
-      }
-      return;
-    }
     if (ctx.getStatement() instanceof DeleteStatement) {
       DeleteStatement delete = (DeleteStatement) ctx.getStatement();
       if (delete.getPendingDelete() != null
@@ -406,11 +391,7 @@ public class StatementExecutor {
           && !StatementPermissions.permits(ctx.getSessionId(), StatementType.SELECT)) {
         throw new SecurityException("DELETE subquery requires SELECT permission");
       }
-      DeletePredicate.resolve(
-          delete,
-          subquery ->
-              DeleteReadGuard.readComplete(
-                  warnings -> KeyQuery.readDeleteValues(subquery, keyScan(ctx, warnings))));
+      DeletePredicate.resolve(delete, new DeleteSubqueryReader(ctx, this::process)::read);
     }
     StatementType type = ctx.getStatement().getType();
     List<LogicalGenerator> generatorList = generatorMap.get(type);
@@ -454,120 +435,6 @@ public class StatementExecutor {
       }
     }
     throw new StatementExecutionException("Execute Error: can not construct a legal logical tree.");
-  }
-
-  private KeyQuery.Scan keyScan(RequestContext parent) {
-    return keyScan(parent, null);
-  }
-
-  private KeyQuery.Scan keyScan(RequestContext parent, List<Supplier<String>> deleteWarnings) {
-    return new KeyQuery.Scan() {
-      @Override
-      public boolean holdsStorageConnections() {
-        return config.isUseStreamExecutor();
-      }
-
-      @Override
-      public RowStream open(String path, TagFilter tags) throws PhysicalException {
-        return open(path, tags, KEY_MIN_VAL, KEY_MAX_VAL);
-      }
-
-      @Override
-      public RowStream open(String path, TagFilter tags, long start, long end)
-          throws PhysicalException {
-        String pattern = path.equals("*") ? "*" : path + ".*";
-        if (parent.getStatement() instanceof KeyQuery
-            && ((KeyQuery) parent.getStatement()).isNeedLogicalExplain()) {
-          ShowColumnsStatement catalog = new ShowColumnsStatement();
-          catalog.setPathRegex(pattern);
-          catalog.setTagFilter(tags);
-          List<Field> schema = new ArrayList<>();
-          try (RowStream columns = metadata(catalog)) {
-            while (columns.hasNext()) {
-              Row row = columns.next();
-              Pair<String, Map<String, String>> name =
-                  TagKVUtils.fromFullName(row.getAsValue(0).getAsString());
-              DataType type = DataTypeUtils.getDataTypeFromString(row.getAsValue(1).getAsString());
-              schema.add(new Field(name.k, type, name.v));
-            }
-          }
-          return new Table(new Header(Field.KEY, schema), Collections.emptyList());
-        }
-        UnarySelectStatement scan =
-            new UnarySelectStatement(Collections.singletonList(pattern), start, end);
-        scan.setRetainAllNullColumns(true);
-        scan.setTagFilter(tags);
-        return read(scan);
-      }
-
-      @Override
-      public RowStream metadata(ShowColumnsStatement statement) throws PhysicalException {
-        return read(statement);
-      }
-
-      @Override
-      public void authorize(Collection<String> paths) {
-        new PathAuthorizer(parent).checkPaths(paths);
-      }
-
-      private RowStream read(Statement statement) throws PhysicalException {
-        RequestContext child = parent.child(statement, true);
-        child.inheritControl(parent);
-        try {
-          process(child);
-        } catch (StatementExecutionException e) {
-          throw new PhysicalException(e.getMessage());
-        }
-        RowStream rows = child.getResult().getResultStream();
-        if (deleteWarnings != null) {
-          deleteWarnings.add(child::getWarningMsg);
-          if (child.getResult().getStatus().code != RpcUtils.SUCCESS.code) {
-            if (rows != null) rows.close();
-            throw new PhysicalException(
-                "Incomplete DELETE source: " + child.getResult().getStatus().message);
-          }
-        }
-        if (child.getWarningMsg() != null) {
-          if (parent.getStatement() instanceof DeleteStatement) {
-            if (rows != null) rows.close();
-            throw new PhysicalException("Incomplete DELETE source: " + child.getWarningMsg());
-          }
-          parent.setWarningMsg(child.getWarningMsg());
-        }
-        if (rows == null) throw new PhysicalException("Missing SELECT stream");
-        return rows;
-      }
-    };
-  }
-
-  private void explainKeyQuery(RequestContext ctx, KeyQuery query)
-      throws PhysicalException, StatementExecutionException {
-    boolean physical = query.isNeedPhysicalExplain();
-    String[] titles =
-        physical
-            ? new String[] {
-              "Physical Tree", "Execute Time", "Task Type", "Task Info", "Affect Rows"
-            }
-            : new String[] {"Logical Tree", "Operator Type", "Operator Info"};
-    List<Field> fields = new ArrayList<>();
-    for (String title : titles) fields.add(new Field(title, DataType.BINARY));
-    Header header = new Header(fields);
-    List<Row> rows = new ArrayList<>();
-    for (String[] stage : query.explain(keyScan(ctx))) {
-      String id = Integer.toString(rows.size());
-      String[] values =
-          physical
-              ? new String[] {
-                id,
-                stage.length > 2 ? stage[2] : "",
-                stage[0],
-                stage[1],
-                stage.length > 3 ? stage[3] : ""
-              }
-              : new String[] {id, stage[0], stage[1]};
-      rows.add(new Row(header, Arrays.stream(values).map(String::getBytes).toArray()));
-    }
-    setResult(ctx, new Table(header, rows));
   }
 
   private void processExplainLogicalStatement(RequestContext ctx, Operator root)

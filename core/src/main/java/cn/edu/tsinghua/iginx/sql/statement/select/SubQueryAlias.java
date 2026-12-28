@@ -76,7 +76,9 @@ public class SubQueryAlias {
             !expression.hasAlias()
                 && (expression.getType() == Expression.ExpressionType.Binary
                     || expression.getType() == Expression.ExpressionType.Unary);
-        add(name, alias + DOT + (arithmetic ? L_PARENTHESES + name + R_PARENTHESES : name));
+        // The alias `key` is shown with the source.
+        String outside = expression.hasAlias() ? withoutSource(name) : name;
+        add(name, alias + DOT + (arithmetic ? L_PARENTHESES + name + R_PARENTHESES : outside));
       } else {
         if (name.equals(Constants.ALL_PATH)) {
           for (String source : sources) {

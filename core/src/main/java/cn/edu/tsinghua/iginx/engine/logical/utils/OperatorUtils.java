@@ -35,7 +35,6 @@ import cn.edu.tsinghua.iginx.engine.shared.function.manager.FunctionManager;
 import cn.edu.tsinghua.iginx.engine.shared.operator.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
-import cn.edu.tsinghua.iginx.engine.shared.operator.filter.FilterType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.JoinAlgType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
@@ -193,26 +192,30 @@ public class OperatorUtils {
         new Project(new OperatorSource(left), correlatedVariables, null, false, true);
     applyCopy.setSourceA(new OperatorSource(operatorA));
     applyCopy.setPrefixA(null);
-    if (applyCopy.getType() == OperatorType.MarkJoin) {
-      MarkJoin markJoin = (MarkJoin) applyCopy;
-      if (markJoin.getFilter().getType().equals(FilterType.Bool)) {
+    if (applyCopy.getType() != OperatorType.InnerJoin && isAggregate(operatorB)) {
+      // 没有行可以聚合时也有结果
+      if (applyCopy.getType() == OperatorType.MarkJoin) {
         applyCopy =
-            new CrossJoin(
+            new SingleJoin(
                 applyCopy.getSourceA(),
                 applyCopy.getSourceB(),
-                applyCopy.getPrefixA(),
-                applyCopy.getPrefixB());
-      } else {
-        applyCopy =
-            new InnerJoin(
-                applyCopy.getSourceA(),
-                applyCopy.getSourceB(),
-                applyCopy.getPrefixA(),
-                applyCopy.getPrefixB(),
-                markJoin.getFilter(),
-                new ArrayList<>());
-        ((InnerJoin) applyCopy).reChooseJoinAlg();
+                new BoolFilter(true),
+                JoinAlgType.NestedLoopJoin);
       }
+    } else if (applyCopy.getType() == OperatorType.MarkJoin
+        || applyCopy.getType() == OperatorType.SingleJoin
+        || applyCopy.getType() == OperatorType.InnerJoin) {
+      // 连接条件由原算子判断，右子树只需要对每组关联变量求值
+      applyCopy =
+          new CrossJoin(
+              applyCopy.getSourceA(),
+              applyCopy.getSourceB(),
+              applyCopy.getPrefixA(),
+              applyCopy.getPrefixB());
+    }
+    if (apply.getType() != OperatorType.MarkJoin) {
+      // 左表中重复的关联变量会使右表返回重复的行，MarkJoin只判断右表中是否有匹配的行
+      distinctLeft(applyCopy, correlatedVariables);
     }
     Operator right = pushDownApply(applyCopy, correlatedVariables);
 
@@ -236,6 +239,24 @@ public class OperatorUtils {
       apply.setJoinAlgType(JoinAlgType.HashJoin);
     }
     return apply;
+  }
+
+  /** Whether a subquery aggregates all of its rows. */
+  private static boolean isAggregate(Operator root) {
+    while (isUnaryOperator(root.getType())
+        && root.getType() != OperatorType.SetTransform
+        && ((UnaryOperator) root).getSource().getType() == SourceType.Operator) {
+      root = ((OperatorSource) ((UnaryOperator) root).getSource()).getOperator();
+    }
+    return root.getType() == OperatorType.SetTransform;
+  }
+
+  private static void distinctLeft(AbstractJoin apply, List<String> correlatedVariables) {
+    if (((OperatorSource) apply.getSourceA()).getOperator().getType() != OperatorType.Distinct) {
+      apply.setSourceA(
+          new OperatorSource(
+              new Distinct(apply.getSourceA(), new ArrayList<>(correlatedVariables))));
+    }
   }
 
   private static void addCorVarsToLeft(Operator root, List<String> correlatedVariables) {
@@ -338,8 +359,7 @@ public class OperatorUtils {
         break;
       case SetTransform:
         SetTransform setTransform = (SetTransform) operatorB;
-        Operator newOperatorA = new Distinct(apply.getSourceA(), Collections.singletonList("*"));
-        apply.setSourceA(new OperatorSource(newOperatorA));
+        distinctLeft(apply, correlatedVariables);
 
         apply.setSourceB(setTransform.getSource());
         if (apply.getType().equals(OperatorType.SingleJoin)) {
@@ -366,6 +386,7 @@ public class OperatorUtils {
         break;
       case GroupBy:
         GroupBy groupBy = (GroupBy) operatorB;
+        distinctLeft(apply, correlatedVariables);
         apply.setSourceB(groupBy.getSource());
         List<Expression> groupByExpressions = groupBy.getGroupByExpressions();
         groupByExpressions.addAll(
@@ -387,6 +408,26 @@ public class OperatorUtils {
                 rename.getAliasList(),
                 ignorePatterns,
                 rename.getReferences());
+        break;
+      case Sort:
+        Sort sort = (Sort) operatorB;
+        apply.setSourceB(sort.getSource());
+        root =
+            new Sort(
+                new OperatorSource(pushDownApply(apply, correlatedVariables)),
+                sort.getSortByExpressions(),
+                sort.getSortTypes());
+        break;
+      case Limit:
+        Limit limit = (Limit) operatorB;
+        distinctLeft(apply, correlatedVariables);
+        apply.setSourceB(limit.getSource());
+        root =
+            new Limit(
+                new OperatorSource(pushDownApply(apply, correlatedVariables)),
+                limit.getLimit(),
+                limit.getOffset(),
+                correlatedVariables);
         break;
       case CrossJoin:
         CrossJoin crossJoin = (CrossJoin) operatorB;

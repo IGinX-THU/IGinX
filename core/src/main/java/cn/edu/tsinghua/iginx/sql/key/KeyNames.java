@@ -76,20 +76,4 @@ public final class KeyNames {
   public static String path(PathContext ctx) {
     return ctx.nodeName().stream().map(KeyNames::node).collect(Collectors.joining("."));
   }
-
-  /** Expression labels are display-only. Do not rewrite a physical path or a quoted literal. */
-  public static String expression(ParseTree tree) {
-    if (tree instanceof PathContext) {
-      PathContext path = (PathContext) tree;
-      if (path.getParent() instanceof TableReferenceContext || !isKey(path)) return path.getText();
-      String text = path.getText();
-      return text.substring(0, text.length() - 3) + "KEY";
-    }
-    if (tree instanceof TerminalNode) {
-      return isKeyword(tree) ? "KEY" : tree.getText();
-    }
-    StringBuilder label = new StringBuilder();
-    for (int i = 0; i < tree.getChildCount(); i++) label.append(expression(tree.getChild(i)));
-    return label.toString();
-  }
 }
