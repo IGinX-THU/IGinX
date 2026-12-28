@@ -36,6 +36,7 @@ import cn.edu.tsinghua.iginx.engine.shared.function.system.ArithmeticExpr;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.First;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Last;
 import cn.edu.tsinghua.iginx.engine.shared.operator.*;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Limit;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.AndTagFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
@@ -115,7 +116,9 @@ public class ColumnPruningRule extends Rule {
           for (String column : columns) {
             for (String pattern : reorder.getPatterns()) {
               if (StringUtils.match(column, pattern)) {
-                patterns.add(column);
+                // 同一列被选中多次时，上方的Rename会给每一次不同的名字
+                int times = Math.max(1, Collections.frequency(reorder.getPatterns(), column));
+                patterns.addAll(Collections.nCopies(times, column));
                 break;
               }
             }
@@ -165,7 +168,9 @@ public class ColumnPruningRule extends Rule {
       } else if (operator.getType() == OperatorType.Downsample) {
         Downsample downsample = (Downsample) operator;
         functionCallList = downsample.getFunctionCallList();
-      } else if (operator.getType() == OperatorType.Sort) {
+      } else if (operator.getType() == OperatorType.Limit && !columns.isEmpty()) {
+        columns.addAll(((Limit) operator).getGroupByColumns());
+      } else if (operator.getType() == OperatorType.Sort && !columns.isEmpty()) {
         Sort sort = (Sort) operator;
         functionCallList = new ArrayList<>();
         for (Expression sortByExpr : sort.getSortByExpressions()) {
@@ -201,6 +206,26 @@ public class ColumnPruningRule extends Rule {
         // 移除自增列算子中添加的列
         AddSequence addSequence = (AddSequence) operator;
         addSequence.getColumns().forEach(columns::remove);
+      } else if (operator.getType() == OperatorType.AddKeyColumn) {
+        AddKeyColumn addKeyColumn = (AddKeyColumn) operator;
+        if (columns.remove(addKeyColumn.getColumn())) {
+          // 裁剪掉的列也决定了有哪些行
+          columns.addAll(addKeyColumn.getRowPatterns());
+        }
+        if (columns.isEmpty() || columns.contains(Constants.ALL_PATH)) {
+          columns.clear();
+          columns.add(Constants.ALL_PATH);
+        }
+      } else if (operator.getType() == OperatorType.ProjectKey) {
+        ProjectKey projectKey = (ProjectKey) operator;
+        if (!columns.isEmpty()) {
+          if (projectKey.getKeyColumn() != null) {
+            columns.add(projectKey.getKeyColumn());
+          }
+          if (projectKey.getSourceKeyColumn() != null) {
+            columns.add(projectKey.getSourceKeyColumn());
+          }
+        }
       }
 
       if (newColumnList != null) {
@@ -251,6 +276,7 @@ public class ColumnPruningRule extends Rule {
         Filter filter = null;
         boolean isNaturalJoin = false;
         List<String> extraJoinPath = new ArrayList<>();
+        List<String> joinColumns = Collections.emptyList();
 
         if (operator.getType() == OperatorType.InnerJoin) {
           InnerJoin innerJoin = (InnerJoin) operator;
@@ -258,6 +284,7 @@ public class ColumnPruningRule extends Rule {
           PrefixB = innerJoin.getPrefixB();
           filter = innerJoin.getFilter();
           isNaturalJoin = innerJoin.isNaturalJoin();
+          joinColumns = innerJoin.getJoinColumns();
           extraJoinPath.addAll(innerJoin.getExtraJoinPrefix());
         } else if (operator.getType() == OperatorType.OuterJoin) {
           OuterJoin outerJoin = (OuterJoin) operator;
@@ -265,6 +292,7 @@ public class ColumnPruningRule extends Rule {
           PrefixB = outerJoin.getPrefixB();
           filter = outerJoin.getFilter();
           isNaturalJoin = outerJoin.isNaturalJoin();
+          joinColumns = outerJoin.getJoinColumns();
         } else if (operator.getType() == OperatorType.CrossJoin) {
           CrossJoin crossJoin = (CrossJoin) operator;
           PrefixA = crossJoin.getPrefixA();
@@ -291,6 +319,11 @@ public class ColumnPruningRule extends Rule {
         if (filter != null) {
           columns.addAll(getNewColumns(columns, FilterUtils.getAllPathsFromFilter(filter)));
         }
+        for (String joinColumn : joinColumns) {
+          columns.addAll(
+              getNewColumns(
+                  columns, Arrays.asList(PrefixA + "." + joinColumn, PrefixB + "." + joinColumn)));
+        }
 
         // 如果是MarkJoin或SingleJoin,要把columns中右侧的列去掉
         if (operator.getType() == OperatorType.MarkJoin
@@ -308,11 +341,12 @@ public class ColumnPruningRule extends Rule {
         // 将columns中的列名分成以PrefixA和PrefixB开头的两部分
         if (PrefixA != null && PrefixB != null) {
           for (String column : columns) {
-            if (column.contains("*")
-                && (!OperatorUtils.covers(PrefixA + ".*", column)
-                    && OperatorUtils.covers(column, PrefixA + ".*"))
-                && (!OperatorUtils.covers(PrefixB + ".*", column)
-                    && OperatorUtils.covers(column, PrefixB + ".*"))) {
+            if (column.startsWith("*")
+                || column.contains("*")
+                    && (!OperatorUtils.covers(PrefixA + ".*", column)
+                        && OperatorUtils.covers(column, PrefixA + ".*"))
+                    && (!OperatorUtils.covers(PrefixB + ".*", column)
+                        && OperatorUtils.covers(column, PrefixB + ".*"))) {
               /*
               如果现有的列中包含通配符*，这个通配符会受到当前Join算子的限制，不再能下推，再推下去会导致取的列过多
               例如最顶上Project的test.*，但是JOIN算子左右两侧是test.a.*和test.b.*，这是的test.*实际上取的列是test.a.*和test.b.*的并集

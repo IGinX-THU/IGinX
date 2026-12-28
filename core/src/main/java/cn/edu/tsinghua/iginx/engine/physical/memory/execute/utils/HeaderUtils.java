@@ -30,16 +30,15 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
-import cn.edu.tsinghua.iginx.engine.shared.expr.KeyExpression;
 import cn.edu.tsinghua.iginx.engine.shared.function.Function;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
 import cn.edu.tsinghua.iginx.engine.shared.function.manager.FunctionManager;
 import cn.edu.tsinghua.iginx.engine.shared.operator.GroupBy;
 import cn.edu.tsinghua.iginx.engine.shared.operator.RowTransform;
-import cn.edu.tsinghua.iginx.engine.shared.operator.Sort;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
 import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
+import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.ArrayList;
@@ -335,13 +334,24 @@ public class HeaderUtils {
     // 检查是否同时有或没有key列
     if (headerA.hasKey() ^ headerB.hasKey()) {
       throw new InvalidOperatorParameterException(
-          "Row stream to be union, except or intersect must have key or have not key at the same time.");
+          "Row stream to be union, except or intersect must have key or have not key at the same time. "
+              + "Select KEY explicitly or convert it to an ordinary column.");
     }
 
     // 检查fields数量是否相等
     if (headerA.getFieldSize() != headerB.getFieldSize()) {
       throw new InvalidOperatorParameterException(
           "Row stream to be union, except or intersect must have the same number of fields.");
+    }
+
+    // 检查key列的位置是否相同
+    for (int i = 0; headerA.hasKey() && i < headerA.getColumnRoles().size(); i++) {
+      if ((headerA.getColumnRoles().get(i) == ColumnRole.ROW_KEY)
+          != (i < headerB.getColumnRoles().size()
+              && headerB.getColumnRoles().get(i) == ColumnRole.ROW_KEY)) {
+        throw new InvalidOperatorParameterException(
+            "The set operands disagree on the row key at column " + (i + 1) + ".");
+      }
     }
 
     // 没有key列时，fields不能为空
@@ -380,27 +390,6 @@ public class HeaderUtils {
           header.getFields().stream().anyMatch(field -> field.getName().equals(exprName));
       if (!found) {
         appendExpressions.add(groupByExpr);
-      }
-    }
-
-    if (appendExpressions.isEmpty()) {
-      return null;
-    }
-    return appendArithExpressions(header, new ArrayList<>(appendExpressions));
-  }
-
-  public static RowTransform checkSortHeader(Header header, Sort sort) {
-    List<Expression> sortExpressions = new ArrayList<>(sort.getSortByExpressions());
-    if (sortExpressions.get(0) instanceof KeyExpression) {
-      sortExpressions.remove(0);
-    }
-    Set<Expression> appendExpressions = new HashSet<>();
-    for (Expression sortExpr : sortExpressions) {
-      String exprName = sortExpr.getColumnName();
-      boolean found =
-          header.getFields().stream().anyMatch(field -> field.getName().equals(exprName));
-      if (!found) {
-        appendExpressions.add(sortExpr);
       }
     }
 

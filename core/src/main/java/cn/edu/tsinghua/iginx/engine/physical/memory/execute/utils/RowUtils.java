@@ -34,6 +34,7 @@ import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
+import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.KeyExpression;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
@@ -42,6 +43,7 @@ import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
 import cn.edu.tsinghua.iginx.engine.shared.function.MappingFunction;
 import cn.edu.tsinghua.iginx.engine.shared.function.RowMappingFunction;
 import cn.edu.tsinghua.iginx.engine.shared.function.SetMappingFunction;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.ArithmeticExpr;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.First;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Last;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Max;
@@ -49,6 +51,7 @@ import cn.edu.tsinghua.iginx.engine.shared.function.system.Min;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUtils;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Downsample;
 import cn.edu.tsinghua.iginx.engine.shared.operator.GroupBy;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Sort;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.sql.utils.ExpressionUtils;
 import cn.edu.tsinghua.iginx.thrift.DataType;
@@ -214,6 +217,23 @@ public class RowUtils {
     return false;
   }
 
+  /** Whether the first columns of the operands of a set operator are numbers of any types. */
+  public static boolean needTypeCastInSet(Header headerA, Header headerB) {
+    return headerA.getFieldSize() > 0
+        && headerB.getFieldSize() > 0
+        && ValueUtils.isNumericType(headerA.getField(0).getType())
+        && ValueUtils.isNumericType(headerB.getField(0).getType());
+  }
+
+  /** The hash of a row of a set operator, which regards null values as equal. */
+  public static int getSetHash(Row row, boolean hasKey, boolean needTypeCast) {
+    if (hasKey) {
+      return Long.hashCode(row.getKey());
+    }
+    Value value = row.getAsValue(0);
+    return value.isNull() ? 0 : ValueUtils.getHash(value, needTypeCast);
+  }
+
   public static HashMap<Integer, List<Row>> establishHashMap(
       List<Row> rows, String joinPath, boolean needTypeCast) {
     HashMap<Integer, List<Row>> hashMap = new HashMap<>();
@@ -319,7 +339,9 @@ public class RowUtils {
             halfRow.getValues(), 0, valuesJoin, anotherRowSize, halfRow.getValues().length);
       }
     }
-    return new Row(header, valuesJoin);
+    return header.hasKey()
+        ? new Row(header, halfRow.getKey(), valuesJoin)
+        : new Row(header, valuesJoin);
   }
 
   public static Row constructNewRow(Header header, Row rowA, Row rowB, boolean remainKeyA) {
@@ -513,7 +535,7 @@ public class RowUtils {
     return new Row(header, valuesJoin);
   }
 
-  public static Row constructNewRowWithMark(Header header, Row row, boolean markValue) {
+  public static Row constructNewRowWithMark(Header header, Row row, Boolean markValue) {
     Object[] values = row.getValues();
     Object[] newValues = new Object[values.length + 1];
     System.arraycopy(values, 0, newValues, 0, values.length);
@@ -920,61 +942,66 @@ public class RowUtils {
     return ValueUtils.compare(a, b, type);
   }
 
-  public static void sortRows(List<Row> rows, List<Boolean> ascendingList, List<String> sortByCols)
-      throws PhysicalTaskExecuteFailureException {
+  public static void sortRows(List<Row> rows, Sort sort) throws PhysicalException {
     if (rows == null || rows.isEmpty()) {
       return;
     }
-    if (sortByCols == null || sortByCols.isEmpty()) {
-      return;
-    }
     Header header = rows.get(0).getHeader();
-
-    List<Integer> indexList = new ArrayList<>();
-    List<DataType> typeList = new ArrayList<>();
-    boolean hasKey = false;
-    for (String col : sortByCols) {
-      if (col.equals(Constants.KEY)) {
-        hasKey = true;
-        continue;
+    List<Expression> expressions = sort.getSortByExpressions();
+    List<Boolean> ascendingList = sort.getAscendingList();
+    List<Comparator<Pair<Row, Value[]>>> comparators = new ArrayList<>();
+    List<Expression> computed = new ArrayList<>();
+    for (int i = 0; i < expressions.size(); i++) {
+      Expression expression = expressions.get(i);
+      Comparator<Pair<Row, Value[]>> comparator;
+      if (expression instanceof KeyExpression) {
+        comparator = Comparator.comparingLong(pair -> pair.k.getKey());
+      } else {
+        String col = expression.getColumnName();
+        int index = header.indexOf(col);
+        if (index != -1) {
+          DataType type = header.getField(index).getType();
+          comparator = (a, b) -> compareNullable(a.k.getValue(index), b.k.getValue(index), type);
+        } else if (expression instanceof BaseExpression) {
+          throw new PhysicalTaskExecuteFailureException(
+              String.format("SortBy key [%s] doesn't exist in table.", col));
+        } else {
+          int position = computed.size();
+          computed.add(expression);
+          comparator = (a, b) -> compareNullable(a.v[position], b.v[position]);
+        }
       }
-      int index = header.indexOf(col);
-      if (index == -1) {
-        throw new PhysicalTaskExecuteFailureException(
-            String.format("SortBy key [%s] doesn't exist in table.", col));
-      }
-      indexList.add(index);
-      typeList.add(header.getField(index).getType());
+      comparators.add(ascendingList.get(i) ? comparator : comparator.reversed());
     }
 
-    boolean finalHasKey = hasKey;
-    rows.sort(
+    // The values that only sorting needs are not a part of the result.
+    List<Pair<Row, Value[]>> pairs = new ArrayList<>(rows.size());
+    for (Row row : rows) {
+      Value[] values = new Value[computed.size()];
+      for (int i = 0; i < values.length; i++) {
+        values[i] = ExprUtils.calculateExpr(row, computed.get(i));
+      }
+      pairs.add(new Pair<>(row, values));
+    }
+    pairs.sort(
         (a, b) -> {
-          if (finalHasKey) {
-            int cmp =
-                ascendingList.get(0)
-                    ? Long.compare(a.getKey(), b.getKey())
-                    : Long.compare(b.getKey(), a.getKey());
-            if (cmp != 0) {
-              return cmp;
-            }
-          }
-          for (int i = 0; i < indexList.size(); i++) {
-            boolean asc = finalHasKey ? ascendingList.get(i + 1) : ascendingList.get(i);
-            int cmp =
-                asc
-                    ? compareNullable(
-                        a.getValue(indexList.get(i)), b.getValue(indexList.get(i)), typeList.get(i))
-                    : compareNullable(
-                        b.getValue(indexList.get(i)),
-                        a.getValue(indexList.get(i)),
-                        typeList.get(i));
+          for (Comparator<Pair<Row, Value[]>> comparator : comparators) {
+            int cmp = comparator.compare(a, b);
             if (cmp != 0) {
               return cmp;
             }
           }
           return 0;
         });
+    for (int i = 0; i < pairs.size(); i++) {
+      rows.set(i, pairs.get(i).k);
+    }
+  }
+
+  private static int compareNullable(Value a, Value b) {
+    Object left = a == null ? null : a.getValue();
+    Object right = b == null ? null : b.getValue();
+    return compareNullable(left, right, left == null || right == null ? null : a.getDataType());
   }
 
   public static Row project(Row row, Header targetHeader, List<Integer> indexes) {
@@ -1267,15 +1294,9 @@ public class RowUtils {
 
     Map<List<String>, Row> rowTransformMap = new HashMap<>();
     List<Row> columnList = new ArrayList<>();
-    boolean remainKey = true;
     for (FunctionCall functionCall : functionCallList) {
       RowMappingFunction function = (RowMappingFunction) functionCall.getFunction();
       FunctionParams params = functionCall.getParams();
-      if (remainKey) { // 若有KeyExpression，则表示将key列降级为普通列，返回结果将没有key列
-        remainKey =
-            params.getExpressions().stream()
-                .noneMatch(expression -> expression instanceof KeyExpression);
-      }
 
       Row tmp = row;
       if (functionCall.isNeedPreRowTransform()) {
@@ -1305,7 +1326,7 @@ public class RowUtils {
       throw new PhysicalTaskExecuteFailureException(
           "encounter error when execute row mapping functions: " + functionCallList);
     }
-    return combineMultipleColumns(columnList, remainKey);
+    return combineMultipleColumns(columnList);
   }
 
   /**
@@ -1334,10 +1355,28 @@ public class RowUtils {
     // 重置table的迭代器，以便下次使用
     table.reset();
     if (rows.isEmpty()) {
-      return Table.EMPTY_TABLE;
+      Header header = getEmptyResultHeader(table.getHeader(), functionCallList);
+      return header == null ? Table.EMPTY_TABLE : new Table(header, rows);
     }
     Header header = rows.get(0).getHeader();
     return new Table(header, rows);
+  }
+
+  /** The columns that a row transform has without any rows, null if they cannot be told. */
+  public static Header getEmptyResultHeader(Header input, List<FunctionCall> functionCallList) {
+    List<Field> fields = new ArrayList<>();
+    for (FunctionCall functionCall : functionCallList) {
+      if (!(functionCall.getFunction() instanceof ArithmeticExpr)) {
+        return null;
+      }
+      Expression expression = functionCall.getParams().getExpression(0);
+      DataType type = ExprUtils.getDataType(input, expression);
+      if (type == null) {
+        return null;
+      }
+      fields.add(new Field(expression.getColumnName(), type));
+    }
+    return new Header(input.getKey(), fields);
   }
 
   /**
@@ -1396,6 +1435,25 @@ public class RowUtils {
     }
   }
 
+  /** The rows a set function works on: without repeated arguments if it is called with DISTINCT. */
+  public static Table distinctInput(Table table, FunctionCall functionCall)
+      throws PhysicalException {
+    FunctionParams params = functionCall.getParams();
+    if (!params.isDistinct()) {
+      return table;
+    }
+    String identifier = functionCall.getFunction().getIdentifier();
+    if (!isCanUseSetQuantifierFunction(identifier)) {
+      throw new IllegalArgumentException("function " + identifier + " can't use DISTINCT");
+    }
+    // min和max无需去重
+    if (identifier.equals(Max.MAX) || identifier.equals(Min.MIN)) {
+      return table;
+    }
+    Table arguments = project(table.getHeader(), table.getRows(), params.getPaths());
+    return new Table(arguments.getHeader(), removeDuplicateRows(arguments.getRows()));
+  }
+
   public static Table preRowTransform(
       Table table, Map<List<String>, Table> rowTransformMap, FunctionCall functionCall)
       throws PhysicalException {
@@ -1430,17 +1488,5 @@ public class RowUtils {
 
     Header header = new Header(fields);
     return new Row(header, values);
-  }
-
-  public static Row transformColumnToKey(Header header, Row row, int colIndex) {
-    long key = ValueUtils.transformToLong(row.getAsValue(colIndex));
-    Object[] oldValues = row.getValues();
-    Object[] newValues = new Object[header.getFieldSize()];
-    System.arraycopy(oldValues, 0, newValues, 0, colIndex);
-    if (colIndex < oldValues.length - 1) {
-      System.arraycopy(
-          oldValues, colIndex + 1, newValues, colIndex, header.getFieldSize() - colIndex);
-    }
-    return new Row(header, key, newValues);
   }
 }

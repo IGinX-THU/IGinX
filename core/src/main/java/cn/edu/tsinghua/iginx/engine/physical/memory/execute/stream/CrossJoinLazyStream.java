@@ -26,62 +26,39 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.CrossJoin;
-import java.util.ArrayList;
-import java.util.List;
 
-public class CrossJoinLazyStream extends BinaryLazyStream {
+public class CrossJoinLazyStream extends NestedLoopLazyStream {
 
   private final CrossJoin crossJoin;
 
-  private final List<Row> streamBCache;
-
   private Header header;
 
-  private int curStreamBIndex = 0;
-
-  private boolean hasInitialized = false;
-
-  private Row nextA;
-
-  private Row nextB;
+  private boolean hasNextPair = false;
 
   public CrossJoinLazyStream(CrossJoin crossJoin, RowStream streamA, RowStream streamB) {
     super(streamA, streamB);
     this.crossJoin = crossJoin;
-    this.streamBCache = new ArrayList<>();
-  }
-
-  private void initialize() throws PhysicalException {
-    if (hasInitialized) {
-      return;
-    }
-    this.header =
-        HeaderUtils.constructNewHead(
-            streamA.getHeader(),
-            streamB.getHeader(),
-            crossJoin.getPrefixA(),
-            crossJoin.getPrefixB());
-    this.hasInitialized = true;
   }
 
   @Override
   public Header getHeader() throws PhysicalException {
-    if (!hasInitialized) {
-      initialize();
+    if (header == null) {
+      header =
+          HeaderUtils.constructNewHead(
+              streamA.getHeader(),
+              streamB.getHeader(),
+              crossJoin.getPrefixA(),
+              crossJoin.getPrefixB());
     }
     return header;
   }
 
   @Override
   public boolean hasNext() throws PhysicalException {
-    if (!hasInitialized) {
-      initialize();
+    if (!hasNextPair) {
+      hasNextPair = advance();
     }
-    if (streamA.hasNext()) {
-      return true;
-    } else {
-      return curStreamBIndex < streamBCache.size();
-    }
+    return hasNextPair;
   }
 
   @Override
@@ -89,28 +66,8 @@ public class CrossJoinLazyStream extends BinaryLazyStream {
     if (!hasNext()) {
       throw new IllegalStateException("row stream doesn't have more data!");
     }
-
-    if (nextA == null && streamA.hasNext()) {
-      nextA = streamA.next();
-    }
-    if (nextB == null) {
-      if (streamB.hasNext()) {
-        nextB = streamB.next();
-        streamBCache.add(nextB);
-      } else if (curStreamBIndex < streamBCache.size()) {
-        nextB = streamBCache.get(curStreamBIndex);
-      } else { // streamB和streamA中的一行全部匹配过了一遍
-        nextA = streamA.next();
-        curStreamBIndex = 0;
-        nextB = streamBCache.get(curStreamBIndex);
-      }
-      curStreamBIndex++;
-    }
-
-    Row nextRow =
-        RowUtils.constructNewRow(
-            header, nextA, nextB, crossJoin.getPrefixA(), crossJoin.getPrefixB());
-    nextB = null;
-    return nextRow;
+    hasNextPair = false;
+    return RowUtils.constructNewRow(
+        getHeader(), nextA, nextB, crossJoin.getPrefixA(), crossJoin.getPrefixB());
   }
 }

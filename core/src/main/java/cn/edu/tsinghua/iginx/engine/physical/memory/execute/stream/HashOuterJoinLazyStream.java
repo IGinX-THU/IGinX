@@ -39,9 +39,10 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.type.OuterJoinType;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Set;
@@ -52,11 +53,11 @@ public class HashOuterJoinLazyStream extends BinaryLazyStream {
 
   private final HashMap<Integer, List<Row>> streamBHashMap;
 
-  private final List<Integer> streamBHashPutOrder;
+  private final List<Row> streamBRows;
 
   private final List<Row> unmatchedStreamARows; // 未被匹配过的StreamA的行
 
-  private final Set<Integer> matchedStreamBRowHashSet; // 已被匹配过的StreamB的行
+  private final Set<Row> matchedStreamBRows; // 已被匹配过的StreamB的行
 
   private final Deque<Row> cache;
 
@@ -84,9 +85,9 @@ public class HashOuterJoinLazyStream extends BinaryLazyStream {
     super(streamA, streamB);
     this.outerJoin = outerJoin;
     this.streamBHashMap = new HashMap<>();
-    this.streamBHashPutOrder = new LinkedList<>();
+    this.streamBRows = new ArrayList<>();
     this.unmatchedStreamARows = new ArrayList<>();
-    this.matchedStreamBRowHashSet = new HashSet<>();
+    this.matchedStreamBRows = Collections.newSetFromMap(new IdentityHashMap<>());
     this.cache = new LinkedList<>();
   }
 
@@ -149,6 +150,7 @@ public class HashOuterJoinLazyStream extends BinaryLazyStream {
 
     while (streamB.hasNext()) {
       Row rowB = streamB.next();
+      streamBRows.add(rowB);
       Value value = rowB.getAsValue(joinPathB);
       if (value.isNull()) {
         continue;
@@ -157,11 +159,7 @@ public class HashOuterJoinLazyStream extends BinaryLazyStream {
         value = ValueUtils.transformToDouble(value);
       }
       int hash = getHash(value, needTypeCast);
-      List<Row> rows = streamBHashMap.computeIfAbsent(hash, k -> new ArrayList<>());
-      rows.add(rowB);
-      if (rows.size() == 1) {
-        streamBHashPutOrder.add(hash);
-      }
+      streamBHashMap.computeIfAbsent(hash, k -> new ArrayList<>()).add(rowB);
     }
 
     // 计算连接之后的header
@@ -206,15 +204,12 @@ public class HashOuterJoinLazyStream extends BinaryLazyStream {
       anotherRowSize -= joinColumns.size();
       anotherRowSize -= extraJoinPaths.size();
 
-      for (int hash : streamBHashPutOrder) {
-        if (!matchedStreamBRowHashSet.contains(hash)) {
-          List<Row> unmatchedRows = streamBHashMap.get(hash);
-          for (Row halfRow : unmatchedRows) {
-            Row unmatchedRow =
-                RowUtils.constructUnmatchedRow(
-                    header, halfRow, outerJoin.getPrefixB(), anotherRowSize, false);
-            cache.add(unmatchedRow);
-          }
+      for (Row halfRow : streamBRows) {
+        if (!matchedStreamBRows.contains(halfRow)) {
+          Row unmatchedRow =
+              RowUtils.constructUnmatchedRow(
+                  header, halfRow, outerJoin.getPrefixB(), anotherRowSize, false);
+          cache.add(unmatchedRow);
         }
       }
     }
@@ -248,6 +243,8 @@ public class HashOuterJoinLazyStream extends BinaryLazyStream {
 
     Value value = rowA.getAsValue(joinPathA);
     if (value.isNull()) {
+      // 空值不与任何行匹配，但外连接仍保留该行
+      unmatchedStreamARows.add(rowA);
       return;
     }
     if (needTypeCast) {
@@ -255,9 +252,9 @@ public class HashOuterJoinLazyStream extends BinaryLazyStream {
     }
     int hash = getHash(value, needTypeCast);
 
+    boolean matched = false;
     if (streamBHashMap.containsKey(hash)) {
-      List<Row> rowsB = streamBHashMap.get(hash);
-      for (Row rowB : rowsB) {
+      for (Row rowB : streamBHashMap.get(hash)) {
         if (!equalOnSpecificPaths(rowA, rowB, extraJoinPaths)) {
           continue;
         } else if (!equalOnSpecificPaths(
@@ -280,9 +277,11 @@ public class HashOuterJoinLazyStream extends BinaryLazyStream {
           }
         }
         cache.addLast(joinedRow);
+        matchedStreamBRows.add(rowB);
+        matched = true;
       }
-      matchedStreamBRowHashSet.add(hash);
-    } else {
+    }
+    if (!matched) {
       unmatchedStreamARows.add(rowA);
     }
   }

@@ -23,6 +23,7 @@ import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterE
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailureException;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.expr.*;
 import cn.edu.tsinghua.iginx.engine.shared.function.Function;
@@ -37,6 +38,7 @@ import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.DataTypeUtils;
 import java.security.Key;
 import java.util.*;
+import java.util.Arrays;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -76,6 +78,61 @@ public class ExprUtils {
       default:
         throw new IllegalArgumentException(String.format("Unknown expr type: %s", expr.getType()));
     }
+  }
+
+  /** The type of an expression without functions of rows, null if the header does not tell it. */
+  public static DataType getDataType(Header header, Expression expr) {
+    switch (expr.getType()) {
+      case Constant:
+        return new Value(((ConstantExpression) expr).getValue()).getDataType();
+      case Key:
+        return DataType.LONG;
+      case Base:
+      case Function:
+        int index = header.indexOf(expr.getColumnName());
+        return index == -1 ? null : header.getField(index).getType();
+      case Bracket:
+        return getDataType(header, ((BracketExpression) expr).getExpression());
+      case Unary:
+        return getDataType(header, ((UnaryExpression) expr).getExpression());
+      case Binary:
+        BinaryExpression binary = (BinaryExpression) expr;
+        return getCommonDataType(
+            header, Arrays.asList(binary.getLeftExpression(), binary.getRightExpression()));
+      case Multiple:
+        return getCommonDataType(header, ((MultipleExpression) expr).getChildren());
+      case CaseWhen:
+        CaseWhenExpression caseWhen = (CaseWhenExpression) expr;
+        List<Expression> results = new ArrayList<>(caseWhen.getResults());
+        if (caseWhen.getResultElse() != null) {
+          results.add(caseWhen.getResultElse());
+        }
+        return getCommonDataType(header, results);
+      default:
+        return null;
+    }
+  }
+
+  /** NULL adapts to the other types, and numbers of different types become DOUBLE. */
+  private static DataType getCommonDataType(Header header, List<Expression> expressions) {
+    DataType common = null;
+    for (Expression expression : expressions) {
+      DataType type = getDataType(header, expression);
+      if (type == null
+          && !(expression instanceof ConstantExpression
+              && ((ConstantExpression) expression).getValue() == null)) {
+        return null;
+      }
+      if (common == null || type == null) {
+        common = common == null ? type : common;
+      } else if (common != type) {
+        if (!DataTypeUtils.isNumber(common) || !DataTypeUtils.isNumber(type)) {
+          return null;
+        }
+        common = DataType.DOUBLE;
+      }
+    }
+    return common;
   }
 
   private static Value calculateConstantExpr(ConstantExpression constantExpr) {
@@ -148,7 +205,7 @@ public class ExprUtils {
     Operator operator = unaryExpr.getOperator();
 
     Value value = calculateExpr(row, expr);
-    if (operator.equals(Operator.PLUS)) { // positive
+    if (value == null || value.isNull() || operator.equals(Operator.PLUS)) { // positive
       return value;
     }
 
@@ -174,6 +231,9 @@ public class ExprUtils {
 
     Value leftVal = calculateExpr(row, leftExpr);
     Value rightVal = calculateExpr(row, rightExpr);
+    if (leftVal == null || rightVal == null) {
+      return null;
+    }
 
     if (!leftVal.getDataType().equals(rightVal.getDataType())) { // 两值类型不同，但均为数值类型，转为double再运算
       if (DataTypeUtils.isNumber(leftVal.getDataType())
@@ -219,6 +279,9 @@ public class ExprUtils {
       Operator op = ops.get(i);
       Value left = values.get(i - 1);
       Value right = values.get(i);
+      if (left == null || right == null) {
+        return null;
+      }
       if (!left.getDataType().equals(right.getDataType())) {
         if (DataTypeUtils.isNumber(left.getDataType())
             && DataTypeUtils.isNumber(right.getDataType())) {

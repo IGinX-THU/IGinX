@@ -20,51 +20,54 @@
 package cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
-import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
-import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils;
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailureException;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
-import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
-import cn.edu.tsinghua.iginx.engine.shared.operator.MappingTransform;
+import cn.edu.tsinghua.iginx.engine.shared.operator.AddKeyColumn;
+import cn.edu.tsinghua.iginx.thrift.DataType;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
-public class MappingTransformLazyStream extends UnaryLazyStream {
+public class AddKeyColumnLazyStream extends UnaryLazyStream {
 
-  private final List<FunctionCall> functionCallList;
+  private final AddKeyColumn addKeyColumn;
 
-  private RowStream resultStream;
+  private Header header;
 
-  public MappingTransformLazyStream(MappingTransform transform, RowStream stream) {
+  public AddKeyColumnLazyStream(AddKeyColumn addKeyColumn, RowStream stream) {
     super(stream);
-    this.functionCallList = transform.getFunctionCallList();
+    this.addKeyColumn = addKeyColumn;
   }
 
   @Override
   public Header getHeader() throws PhysicalException {
-    if (resultStream == null) {
-      resultStream = calculateResults();
+    if (header == null) {
+      Header input = stream.getHeader();
+      List<Field> fields = new ArrayList<>(input.getFields());
+      fields.add(new Field(addKeyColumn.getColumn(), DataType.LONG));
+      header = new Header(input.getKey(), fields);
     }
-    return resultStream == null ? Header.EMPTY_HEADER : resultStream.getHeader();
+    return header;
   }
 
   @Override
   public boolean hasNext() throws PhysicalException {
-    if (resultStream == null) {
-      resultStream = calculateResults();
-    }
-    return resultStream != null && resultStream.hasNext();
+    return stream.hasNext();
   }
 
   @Override
   public Row next() throws PhysicalException {
-    if (!hasNext()) {
-      throw new IllegalStateException("row stream doesn't have more data!");
+    Header header = getHeader();
+    if (!header.hasKey()) {
+      throw new PhysicalTaskExecuteFailureException("The current query does not have a row key.");
     }
-    return resultStream.next();
-  }
-
-  private RowStream calculateResults() throws PhysicalException {
-    return RowUtils.calMappingTransform((Table) stream, functionCallList);
+    Row row = stream.next();
+    int size = row.getValues().length;
+    Object[] values = Arrays.copyOf(row.getValues(), size + 1);
+    values[size] = row.getKey();
+    return new Row(header, row.getKey(), values);
   }
 }

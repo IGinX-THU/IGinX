@@ -21,6 +21,8 @@ package cn.edu.tsinghua.iginx.engine.shared.operator;
 
 import static cn.edu.tsinghua.iginx.engine.shared.operator.type.JoinAlgType.chooseJoinAlg;
 
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
+import cn.edu.tsinghua.iginx.engine.shared.expr.KeyExpression;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.JoinAlgType;
@@ -88,6 +90,17 @@ public class MarkJoin extends AbstractJoin {
 
   public boolean isAntiJoin() {
     return isAntiJoin;
+  }
+
+  /** Whether a null among the compared values leaves the mark open, as for any row key. */
+  public boolean isNullAware() {
+    return FilterUtils.getAllPathsFromFilter(filter).stream()
+        .anyMatch(path -> path.startsWith(KeyExpression.KEY_PREFIX));
+  }
+
+  /** The mark of a row for which no condition held. */
+  public Boolean getUnmatchedMark(boolean unknown) {
+    return unknown ? null : isAntiJoin;
   }
 
   public void setFilter(Filter filter) {

@@ -34,10 +34,6 @@ public class ProjectLazyStream extends UnaryLazyStream {
 
   private Pair<Header, List<Integer>> projection;
 
-  private boolean retainEmptyRows;
-
-  private Row nextRow = null;
-
   public ProjectLazyStream(Project project, RowStream stream) {
     super(stream);
     this.project = project;
@@ -46,42 +42,18 @@ public class ProjectLazyStream extends UnaryLazyStream {
   @Override
   public Header getHeader() throws PhysicalException {
     if (projection == null) {
-      Header input = stream.getHeader();
-      projection = input.projectedHeader(project.getPatterns(), project.isRemainKey());
-      // A full scan must not discard a row that the storage stream already chose to return.
-      retainEmptyRows =
-          projection.k.isRetainAllNullRows()
-              || (input.hasKey() && input.getFields().equals(projection.k.getFields()));
+      projection = stream.getHeader().projectedHeader(project.getPatterns(), project.isRemainKey());
     }
     return projection.k;
   }
 
   @Override
   public boolean hasNext() throws PhysicalException {
-    if (nextRow == null) {
-      nextRow = calculateNext();
-    }
-    return nextRow != null;
-  }
-
-  private Row calculateNext() throws PhysicalException {
-    Header header = getHeader();
-    while (stream.hasNext()) {
-      Row row = RowUtils.project(stream.next(), header, projection.v);
-      if (retainEmptyRows || !row.isEmpty()) {
-        return row;
-      }
-    }
-    return null;
+    return stream.hasNext();
   }
 
   @Override
   public Row next() throws PhysicalException {
-    if (!hasNext()) {
-      throw new IllegalStateException("row stream doesn't have more data!");
-    }
-    Row row = nextRow;
-    nextRow = null;
-    return row;
+    return RowUtils.project(stream.next(), getHeader(), projection.v);
   }
 }

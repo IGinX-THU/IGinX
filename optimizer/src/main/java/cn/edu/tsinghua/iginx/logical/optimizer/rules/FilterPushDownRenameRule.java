@@ -53,10 +53,8 @@ public class FilterPushDownRenameRule extends Rule {
     Select select = (Select) call.getMatchedRoot();
     Rename rename = (Rename) ((OperatorSource) select.getSource()).getOperator();
     // A new name may stand for a column of one of several sources, known only at execution.
-    return rename.preservesKey()
-        && LogicalFilterUtils.getPathsFromFilter(select.getFilter()).stream()
-            .allMatch(
-                path -> PathUtils.recoverRenamedPattern(rename.getAliasList(), path).size() == 1);
+    return LogicalFilterUtils.getPathsFromFilter(select.getFilter()).stream()
+        .allMatch(path -> PathUtils.recoverRenamedPattern(rename.getAliasList(), path).size() == 1);
   }
 
   @Override

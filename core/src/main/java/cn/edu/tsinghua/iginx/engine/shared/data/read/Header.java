@@ -22,8 +22,8 @@ package cn.edu.tsinghua.iginx.engine.shared.data.read;
 import static cn.edu.tsinghua.iginx.engine.shared.Constants.RESERVED_COLS;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
-import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailureException;
-import cn.edu.tsinghua.iginx.engine.shared.Constants;
+import cn.edu.tsinghua.iginx.engine.shared.expr.KeyExpression;
+import cn.edu.tsinghua.iginx.engine.shared.operator.MarkJoin;
 import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
@@ -210,6 +210,17 @@ public final class Header {
     return !hasKey() && field.getRole() == ColumnRole.SOURCE_KEY;
   }
 
+  /** Columns that a plan adds for its own use are only selected by their full names. */
+  private static boolean isInternal(Field field) {
+    return field.getName().startsWith(KeyExpression.KEY_PREFIX)
+        || field.getName().startsWith(MarkJoin.MARK_PREFIX)
+        || field.getName().startsWith(MarkJoin.RENAMED_PREFIX);
+  }
+
+  private static boolean matches(Predicate<String> pattern, String text, Field field) {
+    return pattern.test(field.getName()) && !(isInternal(field) && StringUtils.isPattern(text));
+  }
+
   public List<Integer> patternIndexOf(String pattern) {
     if (patternIndexCache.containsKey(pattern)) {
       return patternIndexCache.get(pattern);
@@ -217,7 +228,7 @@ public final class Header {
       List<Integer> indexList = new ArrayList<>();
       Predicate<String> matches = StringUtils.toColumnMatcher(pattern);
       for (int i = 0; i < fields.size(); i++) {
-        if (!isJoinKey(fields.get(i)) && matches.test(fields.get(i).getName())) {
+        if (!isJoinKey(fields.get(i)) && matches(matches, pattern, fields.get(i))) {
           indexList.add(i);
         }
       }
@@ -276,7 +287,8 @@ public final class Header {
         continue;
       }
       for (int j = 0; j < matchers.size(); j++) {
-        if (matchers.get(j).test(field.getName()) || patterns.get(j).equals(field.getFullName())) {
+        if (matches(matchers.get(j), patterns.get(j), field)
+            || patterns.get(j).equals(field.getFullName())) {
           targetFields.add(field);
           indexList.add(i);
         }
@@ -313,12 +325,10 @@ public final class Header {
    * @param ignorePatterns Rename算子参数
    * @return pair.k表示重命名后的header;pair.v表示要升级成key列的普通列的下标,为-1时表示没有列需要升级成key列
    */
-  public Pair<Header, Integer> renamedHeader(
-      List<Pair<String, String>> aliasList, List<String> ignorePatterns) throws PhysicalException {
+  public Header renamedHeader(List<Pair<String, String>> aliasList, List<String> ignorePatterns)
+      throws PhysicalException {
     List<Field> newFields = new ArrayList<>();
     int size = getFieldSize();
-    int colIndex = -1;
-    scanFields:
     for (int i = 0; i < size; i++) {
       Field field = fields.get(i);
       // 如果列名在ignorePatterns中，对该列不执行rename
@@ -337,6 +347,9 @@ public final class Header {
       for (Pair<String, String> pair : aliasList) {
         String oldPattern = pair.k;
         String newPattern = pair.v;
+        if (isInternal(field) && StringUtils.isPattern(oldPattern)) {
+          continue;
+        }
         if (oldPattern.equals("*") && newPattern.endsWith(".*")) {
           String newPrefix = newPattern.substring(0, newPattern.length() - 1);
           alias = newPrefix + field.getName();
@@ -348,14 +361,6 @@ public final class Header {
             break;
           }
         } else if (oldPattern.equals(field.getName())) {
-          if (newPattern.equals(Constants.KEY)) {
-            if (colIndex != -1) {
-              throw new PhysicalTaskExecuteFailureException(
-                  "only one column can transform to key in each select");
-            }
-            colIndex = i;
-            continue scanFields;
-          }
           alias = newPattern;
           Set<Map<String, String>> tagSet = new HashSet<>();
           Field nextField = i < size - 1 ? fields.get(i + 1) : null;
@@ -386,16 +391,8 @@ public final class Header {
       }
     }
 
-    Header newHeader;
-    if (colIndex == -1) {
-      // Renaming does not move or collapse repeated ROW_KEY display positions.
-      newHeader = new Header(key, newFields, columnRoles, retainAllNullRows);
-    } else if (!hasKey()) {
-      newHeader = new Header(Field.KEY, newFields);
-    } else {
-      newHeader = withFields(newFields);
-    }
-    return new Pair<>(newHeader, colIndex);
+    // Renaming does not move or collapse repeated ROW_KEY display positions.
+    return new Header(key, newFields, columnRoles, retainAllNullRows);
   }
 
   /** Every wildcard of the new pattern stands for the text that the same wildcard matched. */
@@ -473,7 +470,9 @@ public final class Header {
       if (StringUtils.isPattern(pattern)) {
         for (int i = 0; i < fields.size(); i++) {
           Field field = getField(i);
-          if (!isJoinKey(field) && StringUtils.match(field.getName(), pattern)) {
+          if (!isJoinKey(field)
+              && !isInternal(field)
+              && StringUtils.match(field.getName(), pattern)) {
             matchedFields.add(new Pair<>(field, i));
           }
         }

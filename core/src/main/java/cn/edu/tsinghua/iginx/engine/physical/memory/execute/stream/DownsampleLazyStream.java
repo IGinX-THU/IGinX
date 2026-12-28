@@ -37,7 +37,9 @@ import cn.edu.tsinghua.iginx.engine.shared.function.SetMappingFunction;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Downsample;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class DownsampleLazyStream extends UnaryLazyStream {
 
@@ -88,12 +90,14 @@ public class DownsampleLazyStream extends UnaryLazyStream {
     while (row == null && (rows = windows.advance()) != null) {
       Table table = new Table(rows.get(0).getHeader(), rows);
 
+      Map<List<String>, Table> rowTransformMap = new HashMap<>();
       List<Row> subRowList = new ArrayList<>();
       for (FunctionCall functionCall : functionCallList) {
         FunctionParams params = functionCall.getParams();
         SetMappingFunction function = (SetMappingFunction) functionCall.getFunction();
         try {
-          subRowList.add(function.transform(table, params));
+          Table input = RowUtils.preRowTransform(table, rowTransformMap, functionCall);
+          subRowList.add(function.transform(RowUtils.distinctInput(input, functionCall), params));
         } catch (Exception e) {
           throw new PhysicalTaskExecuteFailureException(
               "encounter error when execute set mapping function " + function.getIdentifier() + ".",

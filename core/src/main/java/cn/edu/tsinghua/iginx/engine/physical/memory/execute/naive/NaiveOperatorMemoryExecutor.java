@@ -28,10 +28,11 @@ import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtil
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.equalOnSpecificPaths;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.establishHashMap;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.getSamePathWithSpecificPrefix;
+import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.getSetHash;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.isValueEqualRow;
+import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.needTypeCastInSet;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.removeDuplicateRows;
 import static cn.edu.tsinghua.iginx.engine.shared.Constants.*;
-import static cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils.isCanUseSetQuantifierFunction;
 import static cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUtils.getHash;
 import static cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUtils.isNumericType;
 import static cn.edu.tsinghua.iginx.sql.SQLConstant.DOT;
@@ -44,7 +45,10 @@ import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailur
 import cn.edu.tsinghua.iginx.engine.physical.exception.UnexpectedOperatorException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.OperatorMemoryExecutor;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.AddKeyColumnLazyStream;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.ProjectKeyLazyStream;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.GroupLimiter;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils;
 import cn.edu.tsinghua.iginx.engine.shared.Constants;
@@ -58,6 +62,8 @@ import cn.edu.tsinghua.iginx.engine.shared.expr.KeyExpression;
 import cn.edu.tsinghua.iginx.engine.shared.function.*;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Max;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Min;
+import cn.edu.tsinghua.iginx.engine.shared.operator.AbstractJoin;
+import cn.edu.tsinghua.iginx.engine.shared.operator.AddKeyColumn;
 import cn.edu.tsinghua.iginx.engine.shared.operator.AddSchemaPrefix;
 import cn.edu.tsinghua.iginx.engine.shared.operator.AddSequence;
 import cn.edu.tsinghua.iginx.engine.shared.operator.BinaryOperator;
@@ -75,6 +81,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.MarkJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.OuterJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.PathUnion;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Project;
+import cn.edu.tsinghua.iginx.engine.shared.operator.ProjectKey;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Rename;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Reorder;
 import cn.edu.tsinghua.iginx.engine.shared.operator.RowTransform;
@@ -86,6 +93,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.UnaryOperator;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Union;
 import cn.edu.tsinghua.iginx.engine.shared.operator.ValueToSelectedPath;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.type.JoinAlgType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OuterJoinType;
 import cn.edu.tsinghua.iginx.engine.shared.source.ConstantSource;
 import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
@@ -95,6 +103,9 @@ import cn.edu.tsinghua.iginx.utils.Bitmap;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.Arrays;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -142,6 +153,10 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
         return executeGroupBy((GroupBy) operator, table);
       case AddSequence:
         return executeAddSequence((AddSequence) operator, table);
+      case AddKeyColumn:
+        return transformToTable(new AddKeyColumnLazyStream((AddKeyColumn) operator, table));
+      case ProjectKey:
+        return transformToTable(new ProjectKeyLazyStream((ProjectKey) operator, table));
       case RemoveNullColumn:
         return executeRemoveNullColumn(table);
       case Distinct:
@@ -229,13 +244,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
   }
 
   private RowStream executeSort(Sort sort, Table table) throws PhysicalException {
-    RowTransform preRowTransform = HeaderUtils.checkSortHeader(table.getHeader(), sort);
-    if (preRowTransform != null) {
-      table = transformToTable(executeRowTransform(preRowTransform, table));
-    }
-
-    List<Boolean> ascendingList = sort.getAscendingList();
-    RowUtils.sortRows(table.getRows(), ascendingList, sort.getSortByCols());
+    RowUtils.sortRows(table.getRows(), sort);
     return table;
   }
 
@@ -243,7 +252,10 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     int rowSize = table.getRowSize();
     Header header = table.getHeader();
     List<Row> rows = new ArrayList<>();
-    if (rowSize > limit.getOffset()) { // 没有把所有的行都跳过
+    if (!limit.getGroupByColumns().isEmpty()) {
+      GroupLimiter limiter = new GroupLimiter(limit);
+      table.getRows().stream().filter(limiter::accepts).forEach(rows::add);
+    } else if (rowSize > limit.getOffset()) { // 没有把所有的行都跳过
       for (int i = limit.getOffset();
           i < rowSize && i - limit.getOffset() < limit.getLimit();
           i++) {
@@ -272,39 +284,19 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       FunctionParams params = functionCall.getParams();
 
       Table functable = RowUtils.preRowTransform(table, rowTransformMap, functionCall);
-      Header tmpHeader;
       TreeMap<Long, List<Row>> groups = RowUtils.computeDownsampleGroup(downsample, functable);
 
       // <<window_start, window_end> row>
       List<Pair<Pair<Long, Long>, Row>> transformedRawRows = new ArrayList<>();
       for (Map.Entry<Long, List<Row>> entry : groups.entrySet()) {
-        tmpHeader = functable.getHeader();
         long windowStartKey = entry.getKey();
         long windowEndKey = Math.addExact(windowStartKey, precision - 1);
         List<Row> group = entry.getValue();
 
-        if (params.isDistinct()) {
-          if (!isCanUseSetQuantifierFunction(function.getIdentifier())) {
-            throw new IllegalArgumentException(
-                "function " + function.getIdentifier() + " can't use DISTINCT");
-          }
-          // min和max无需去重
-          if (!function.getIdentifier().equals(Max.MAX)
-              && !function.getIdentifier().equals(Min.MIN)) {
-            try (Table t = RowUtils.project(tmpHeader, group, params.getPaths())) {
-              group = removeDuplicateRows(t.getRows());
-              tmpHeader = t.getHeader();
-            } catch (PhysicalException e) {
-              LOGGER.error(
-                  "encounter error when execute distinct in set mapping function {}",
-                  function.getIdentifier(),
-                  e);
-            }
-          }
-        }
+        Table input = RowUtils.distinctInput(new Table(functable.getHeader(), group), functionCall);
 
         try {
-          Row row = function.transform(new Table(tmpHeader, group), params);
+          Row row = function.transform(input, params);
           if (row != null) {
             transformedRawRows.add(new Pair<>(new Pair<>(windowStartKey, windowEndKey), row));
           }
@@ -363,7 +355,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       SetMappingFunction function = (SetMappingFunction) functionCall.getFunction();
       FunctionParams params = functionCall.getParams();
       Table functable = RowUtils.preRowTransform(table, rowTransformMap, functionCall);
-      if (setTransform.isDistinct()) {
+      if (params.isDistinct()) {
         // min和max无需去重
         if (!function.getIdentifier().equals(Max.MAX)
             && !function.getIdentifier().equals(Min.MIN)) {
@@ -406,25 +398,9 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
   }
 
   private RowStream executeRename(Rename rename, Table table) throws PhysicalException {
-    Pair<Header, Integer> pair = rename.rename(table.getHeader());
-    Header newHeader = pair.k;
-    int colIndex = pair.v;
-
+    Header newHeader = rename.rename(table.getHeader());
     List<Row> rows = new ArrayList<>();
-    if (colIndex == -1) {
-      table.getRows().forEach(row -> rows.add(new Row(newHeader, row.getKey(), row.getValues())));
-    } else {
-      HashSet<Long> keySet = new HashSet<>();
-      for (Row row : table.getRows()) {
-        Row newRow = RowUtils.transformColumnToKey(newHeader, row, colIndex);
-        if (keySet.contains(newRow.getKey())) {
-          throw new PhysicalTaskExecuteFailureException("duplicated key found: " + newRow.getKey());
-        }
-        keySet.add(newRow.getKey());
-        rows.add(newRow);
-      }
-    }
-
+    table.getRows().forEach(row -> rows.add(new Row(newHeader, row.getKey(), row.getValues())));
     return new Table(newHeader, rows);
   }
 
@@ -681,7 +657,14 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
               Collections.singletonList(Sort.SortType.ASC));
       tableA = transformToTable(executeSort(sortByKey, tableA));
       tableB = transformToTable(executeSort(sortByKey, tableB));
-      return executeJoinByKey(tableA, tableB, false, false);
+      return executeMergeByKey(
+          tableA,
+          tableB,
+          false,
+          false,
+          innerJoin.getPrefixA(),
+          innerJoin.getPrefixB(),
+          innerJoin.getJoinColumns());
     }
 
     switch (innerJoin.getJoinAlgType()) {
@@ -769,6 +752,109 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     }
 
     return new Table(newHeader, newRows);
+  }
+
+  /** 按行键连接两个已按行键升序排序的表，结果的行键是两侧共同的行键。与{@link #executeJoinByKey}不同，行键可以重复，并且可以指定其他连接列 */
+  private RowStream executeMergeByKey(
+      Table tableA,
+      Table tableB,
+      boolean isLeft,
+      boolean isRight,
+      String prefixA,
+      String prefixB,
+      List<String> joinColumns)
+      throws PhysicalException {
+    Header headerA = tableA.getHeader();
+    Header headerB = tableB.getHeader();
+    // 没有数据的一侧可能没有key
+    if ((!headerA.hasKey() && !tableA.isEmpty()) || (!headerB.hasKey() && !tableB.isEmpty())) {
+      throw new InvalidOperatorParameterException(
+          "row streams for join operator by key should have key.");
+    }
+    checkJoinColumns(joinColumns, headerA, headerB, prefixA, prefixB);
+
+    // 连接列只保留一侧的，另一侧独有的行也在这一列中给出它的值
+    boolean cutRight = isLeft || !isRight;
+    List<Field> fields = new ArrayList<>(headerA.getFields());
+    fields.addAll(headerB.getFields());
+    int[] shared = new int[fields.size()];
+    Arrays.fill(shared, -1);
+    boolean[] removed = new boolean[fields.size()];
+    for (String joinColumn : joinColumns) {
+      int indexA = headerA.indexOf(prefixA + "." + joinColumn);
+      int indexB = headerA.getFieldSize() + headerB.indexOf(prefixB + "." + joinColumn);
+      shared[cutRight ? indexA : indexB] = cutRight ? indexB : indexA;
+      removed[cutRight ? indexB : indexA] = true;
+    }
+    int[] positions = IntStream.range(0, removed.length).filter(i -> !removed[i]).toArray();
+    Header header =
+        new Header(
+            Field.KEY,
+            Arrays.stream(positions).mapToObj(fields::get).collect(Collectors.toList()),
+            null,
+            headerA.isRetainAllNullRows() || headerB.isRetainAllNullRows());
+
+    List<Row> rows = new ArrayList<>();
+    int startA = 0, startB = 0;
+    while (startA < tableA.getRowSize() || startB < tableB.getRowSize()) {
+      boolean hasA = startA < tableA.getRowSize(), hasB = startB < tableB.getRowSize();
+      long key =
+          !hasB || (hasA && tableA.getRow(startA).getKey() <= tableB.getRow(startB).getKey())
+              ? tableA.getRow(startA).getKey()
+              : tableB.getRow(startB).getKey();
+      List<Row> rowsA = getRowsWithKey(tableA, startA, key);
+      List<Row> rowsB = getRowsWithKey(tableB, startB, key);
+      startA += rowsA.size();
+      startB += rowsB.size();
+
+      boolean[] matchedB = new boolean[rowsB.size()];
+      for (Row rowA : rowsA) {
+        boolean matchedA = false;
+        for (int i = 0; i < matchedB.length; i++) {
+          Row rowB = rowsB.get(i);
+          if (RowUtils.equalOnSpecificPaths(rowA, rowB, prefixA, prefixB, joinColumns)) {
+            rows.add(mergeRows(header, key, rowA.getValues(), rowB.getValues(), positions, shared));
+            matchedA = true;
+            matchedB[i] = true;
+          }
+        }
+        if (!matchedA && isLeft) {
+          Object[] nullValues = new Object[headerB.getFieldSize()];
+          rows.add(mergeRows(header, key, rowA.getValues(), nullValues, positions, shared));
+        }
+      }
+      for (int i = 0; i < matchedB.length; i++) {
+        if (!matchedB[i] && isRight) {
+          Object[] nullValues = new Object[headerA.getFieldSize()];
+          rows.add(mergeRows(header, key, nullValues, rowsB.get(i).getValues(), positions, shared));
+        }
+      }
+    }
+    return new Table(header, rows);
+  }
+
+  private static List<Row> getRowsWithKey(Table table, int start, long key) {
+    int end = start;
+    while (end < table.getRowSize() && table.getRow(end).getKey() == key) {
+      end++;
+    }
+    return table.getRows().subList(start, end);
+  }
+
+  private static Row mergeRows(
+      Header header, long key, Object[] valuesA, Object[] valuesB, int[] positions, int[] shared) {
+    Object[] values = new Object[positions.length];
+    for (int i = 0; i < positions.length; i++) {
+      values[i] = getMergedValue(valuesA, valuesB, positions[i]);
+      if (values[i] == null && shared[positions[i]] >= 0) {
+        values[i] = getMergedValue(valuesA, valuesB, shared[positions[i]]);
+      }
+    }
+    return new Row(header, key, values);
+  }
+
+  private static Object getMergedValue(Object[] valuesA, Object[] valuesB, int position) {
+    return position < valuesA.length ? valuesA[position] : valuesB[position - valuesA.length];
   }
 
   private RowStream executeNestedLoopInnerJoin(InnerJoin innerJoin, Table tableA, Table tableB)
@@ -1178,7 +1264,14 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       tableB = transformToTable(executeSort(sortByKey, tableB));
       boolean isLeft = outerJoin.getOuterJoinType() != OuterJoinType.RIGHT;
       boolean isRight = outerJoin.getOuterJoinType() != OuterJoinType.LEFT;
-      return executeJoinByKey(tableA, tableB, isLeft, isRight);
+      return executeMergeByKey(
+          tableA,
+          tableB,
+          isLeft,
+          isRight,
+          outerJoin.getPrefixA(),
+          outerJoin.getPrefixB(),
+          outerJoin.getJoinColumns());
     }
 
     switch (outerJoin.getJoinAlgType()) {
@@ -1785,9 +1878,16 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     return new Table(newHeader, transformedRows);
   }
 
+  /** 没有数据的一侧可能缺少连接列，此时无法使用哈希连接 */
+  private static JoinAlgType chooseJoinAlg(AbstractJoin join, Table tableA, Table tableB) {
+    return tableA.isEmpty() || tableB.isEmpty()
+        ? JoinAlgType.NestedLoopJoin
+        : join.getJoinAlgType();
+  }
+
   private RowStream executeSingleJoin(SingleJoin singleJoin, Table tableA, Table tableB)
       throws PhysicalException {
-    switch (singleJoin.getJoinAlgType()) {
+    switch (chooseJoinAlg(singleJoin, tableA, tableB)) {
       case NestedLoopJoin:
         return executeNestedLoopSingleJoin(singleJoin, tableA, tableB);
       case HashJoin:
@@ -1917,7 +2017,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
   private RowStream executeMarkJoin(MarkJoin markJoin, Table tableA, Table tableB)
       throws PhysicalException {
-    switch (markJoin.getJoinAlgType()) {
+    switch (chooseJoinAlg(markJoin, tableA, tableB)) {
       case NestedLoopJoin:
         return executeNestedLoopMarkJoin(markJoin, tableA, tableB);
       case HashJoin:
@@ -1941,16 +2041,20 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     Header targetHeader = constructNewHead(tableA.getHeader(), markJoin.getMarkColumn());
     Header joinHeader = constructNewHead(tableA.getHeader(), tableB.getHeader(), true);
 
+    boolean nullAware = markJoin.isNullAware();
     List<Row> transformedRows = new ArrayList<>();
     tableScan:
     for (Row rowA : tableA.getRows()) {
+      boolean unknown = false;
       for (Row rowB : tableB.getRows()) {
         if (!equalOnSpecificPaths(rowA, rowB, extraJoinPaths)) {
           continue;
         }
         Row joinedRow = RowUtils.constructNewRow(joinHeader, rowA, rowB, true);
         if (markJoin.getFilter() != null) {
-          if (!FilterUtils.validate(markJoin.getFilter(), joinedRow)) {
+          Boolean matched = FilterUtils.evaluate(markJoin.getFilter(), joinedRow);
+          if (!Boolean.TRUE.equals(matched)) {
+            unknown |= nullAware && matched == null;
             continue;
           }
         }
@@ -1960,7 +2064,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
         continue tableScan;
       }
       Row unmatchedRow =
-          RowUtils.constructNewRowWithMark(targetHeader, rowA, markJoin.isAntiJoin());
+          RowUtils.constructNewRowWithMark(targetHeader, rowA, markJoin.getUnmatchedMark(unknown));
       transformedRows.add(unmatchedRow);
     }
     return new Table(targetHeader, transformedRows);
@@ -2005,13 +2109,22 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     Header newHeader = constructNewHead(tableA.getHeader(), markJoin.getMarkColumn());
     Header joinHeader = constructNewHead(tableA.getHeader(), tableB.getHeader(), true);
 
+    boolean nullAware = markJoin.isNullAware();
+    boolean hasNullB =
+        nullAware
+            && extraJoinPaths.isEmpty()
+            && tableB.getRows().stream().anyMatch(row -> row.getAsValue(joinPathB).isNull());
+
     List<Row> transformedRows = new ArrayList<>();
     tableScan:
     for (Row rowA : tableA.getRows()) {
       Value value = rowA.getAsValue(joinPathA);
       if (!compositeKey && value.isNull()) {
+        // 空值不可比较，标记为未知
+        transformedRows.add(RowUtils.constructNewRowWithMark(newHeader, rowA, null));
         continue;
       }
+      boolean unknown = hasNullB;
       Integer hash =
           compositeKey
               ? correlatedHash(rowA, extraJoinPaths)
@@ -2024,7 +2137,9 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
           }
           Row joinedRow = RowUtils.constructNewRow(joinHeader, rowA, rowB, true);
           if (markJoin.getFilter() != null) {
-            if (!FilterUtils.validate(markJoin.getFilter(), joinedRow)) {
+            Boolean matched = FilterUtils.evaluate(markJoin.getFilter(), joinedRow);
+            if (!Boolean.TRUE.equals(matched)) {
+              unknown |= nullAware && matched == null;
               continue;
             }
           }
@@ -2033,7 +2148,8 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
           continue tableScan;
         }
       }
-      Row unmatchedRow = RowUtils.constructNewRowWithMark(newHeader, rowA, markJoin.isAntiJoin());
+      Row unmatchedRow =
+          RowUtils.constructNewRowWithMark(newHeader, rowA, markJoin.getUnmatchedMark(unknown));
       transformedRows.add(unmatchedRow);
     }
     return new Table(newHeader, transformedRows);
@@ -2258,18 +2374,8 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     boolean hasKey = tableA.getHeader().hasKey();
     Header targetHeader = tableA.getHeader();
 
-    if (tableA.getHeader().getFields().isEmpty() || tableB.getHeader().getFields().isEmpty()) {
-      throw new InvalidOperatorParameterException(
-          "row stream to be union must have non-empty fields");
-    }
-
     // 检查是否需要类型转换
-    boolean needTypeCast =
-        checkNeedTypeCast(
-            tableA.getRows(),
-            tableB.getRows(),
-            tableA.getHeader().getField(0).getName(),
-            tableB.getHeader().getField(0).getName());
+    boolean needTypeCast = needTypeCastInSet(tableA.getHeader(), tableB.getHeader());
 
     int hash;
     List<Row> targetRows = new ArrayList<>();
@@ -2277,15 +2383,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     // 扫描左表建立哈希表
     tableAScan:
     for (Row rowA : tableA.getRows()) {
-      if (hasKey) {
-        hash = Objects.hash(rowA.getKey());
-      } else {
-        Value value = rowA.getAsValue(0);
-        if (value.isNull()) {
-          continue;
-        }
-        hash = getHash(value, needTypeCast);
-      }
+      hash = getSetHash(rowA, hasKey, needTypeCast);
       List<Row> rowsExist = hashMap.computeIfAbsent(hash, k -> new ArrayList<>());
       // 去重
       for (Row rowExist : rowsExist) {
@@ -2300,15 +2398,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     // 扫描右表
     tableBScan:
     for (Row rowB : tableB.getRows()) {
-      if (hasKey) {
-        hash = Objects.hash(rowB.getKey());
-      } else {
-        Value value = rowB.getAsValue(0);
-        if (value.isNull()) {
-          continue;
-        }
-        hash = getHash(value, needTypeCast);
-      }
+      hash = getSetHash(rowB, hasKey, needTypeCast);
 
       // 去重
       List<Row> rowsExist = hashMap.computeIfAbsent(hash, k -> new ArrayList<>());
@@ -2340,18 +2430,8 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     // 检查输入两表的header是否可比较
     checkHeadersComparable(tableA.getHeader(), tableB.getHeader());
 
-    if (tableA.getHeader().getFields().isEmpty() || tableB.getHeader().getFields().isEmpty()) {
-      throw new InvalidOperatorParameterException(
-          "row stream to be except must have non-empty fields");
-    }
-
     // 检查是否需要类型转换
-    boolean needTypeCast =
-        checkNeedTypeCast(
-            tableA.getRows(),
-            tableB.getRows(),
-            tableA.getHeader().getField(0).getName(),
-            tableB.getHeader().getField(0).getName());
+    boolean needTypeCast = needTypeCastInSet(tableA.getHeader(), tableB.getHeader());
 
     boolean isDistinct = except.isDistinct();
     boolean hasKey = tableA.getHeader().hasKey();
@@ -2362,15 +2442,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
     // 扫描右表建立哈希表
     for (Row rowB : tableB.getRows()) {
-      if (hasKey) {
-        hash = Objects.hash(rowB.getKey());
-      } else {
-        Value value = rowB.getAsValue(0);
-        if (value.isNull()) {
-          continue;
-        }
-        hash = getHash(value, needTypeCast);
-      }
+      hash = getSetHash(rowB, hasKey, needTypeCast);
       List<Row> rowsBExist = rowsBMap.computeIfAbsent(hash, k -> new ArrayList<>());
       rowsBExist.add(rowB);
     }
@@ -2378,15 +2450,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     // 扫描左表
     tableAScan:
     for (Row rowA : tableA.getRows()) {
-      if (hasKey) {
-        hash = Objects.hash(rowA.getKey());
-      } else {
-        Value value = rowA.getAsValue(0);
-        if (value.isNull()) {
-          continue;
-        }
-        hash = getHash(value, needTypeCast);
-      }
+      hash = getSetHash(rowA, hasKey, needTypeCast);
 
       // 筛去左表和右表的公共部分
       List<Row> rowsB = rowsBMap.computeIfAbsent(hash, k -> new ArrayList<>());
@@ -2424,18 +2488,8 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     // 检查输入两表的header是否可比较
     checkHeadersComparable(tableA.getHeader(), tableB.getHeader());
 
-    if (tableA.getHeader().getFields().isEmpty() || tableB.getHeader().getFields().isEmpty()) {
-      throw new InvalidOperatorParameterException(
-          "row stream to be intersect must have non-empty fields");
-    }
-
     // 检查是否需要类型转换
-    boolean needTypeCast =
-        checkNeedTypeCast(
-            tableA.getRows(),
-            tableB.getRows(),
-            tableA.getHeader().getField(0).getName(),
-            tableB.getHeader().getField(0).getName());
+    boolean needTypeCast = needTypeCastInSet(tableA.getHeader(), tableB.getHeader());
 
     boolean isDistinct = intersect.isDistinct();
     boolean hasKey = tableA.getHeader().hasKey();
@@ -2446,15 +2500,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
     // 扫描右表建立哈希表
     for (Row rowB : tableB.getRows()) {
-      if (hasKey) {
-        hash = Objects.hash(rowB.getKey());
-      } else {
-        Value value = rowB.getAsValue(0);
-        if (value.isNull()) {
-          continue;
-        }
-        hash = getHash(value, needTypeCast);
-      }
+      hash = getSetHash(rowB, hasKey, needTypeCast);
       List<Row> rowsBExist = rowsBMap.computeIfAbsent(hash, k -> new ArrayList<>());
       rowsBExist.add(rowB);
     }
@@ -2462,15 +2508,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     // 扫描左表
     tableAScan:
     for (Row rowA : tableA.getRows()) {
-      if (hasKey) {
-        hash = Objects.hash(rowA.getKey());
-      } else {
-        Value value = rowA.getAsValue(0);
-        if (value.isNull()) {
-          continue;
-        }
-        hash = getHash(value, needTypeCast);
-      }
+      hash = getSetHash(rowA, hasKey, needTypeCast);
       List<Row> rowsB = rowsBMap.computeIfAbsent(hash, k -> new ArrayList<>());
       List<Row> rowsExist = ret.computeIfAbsent(hash, k -> new ArrayList<>());
 

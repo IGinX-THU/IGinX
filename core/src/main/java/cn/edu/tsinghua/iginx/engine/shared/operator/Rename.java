@@ -20,7 +20,6 @@
 package cn.edu.tsinghua.iginx.engine.shared.operator;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
-import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
@@ -71,11 +70,6 @@ public class Rename extends AbstractUnaryOperator {
     return aliasList;
   }
 
-  /** Header.renamedHeader promotes a column aliased to key, replacing the input row key. */
-  public boolean preservesKey() {
-    return aliasList.stream().noneMatch(alias -> Constants.KEY.equalsIgnoreCase(alias.v));
-  }
-
   public List<String> getIgnorePatterns() {
     return ignorePatterns;
   }
@@ -85,16 +79,15 @@ public class Rename extends AbstractUnaryOperator {
   }
 
   /**
-   * @return the renamed header, and the index of the column that becomes the row key or -1
    * @throws PhysicalException if the query refers to a new name that no column or that different
    *     columns have
    */
-  public Pair<Header, Integer> rename(Header header) throws PhysicalException {
-    Pair<Header, Integer> renamed = header.renamedHeader(aliasList, ignorePatterns);
+  public Header rename(Header header) throws PhysicalException {
+    Header renamed = header.renamedHeader(aliasList, ignorePatterns);
     for (Map.Entry<String, String> reference : references.entrySet()) {
       Set<String> oldNames = new HashSet<>();
       for (int i = 0; i < header.getFieldSize(); i++) {
-        if (StringUtils.match(renamed.k.getField(i).getName(), reference.getKey())) {
+        if (StringUtils.match(renamed.getField(i).getName(), reference.getKey())) {
           oldNames.add(header.getField(i).getName());
         }
       }
