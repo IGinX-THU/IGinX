@@ -111,6 +111,8 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
   protected TreeCache maxActiveEndTimeStatisticsCache;
 
   private IginxChangeHook iginxChangeHook = null;
+
+  private volatile Runnable sessionRecoveryHook = null;
   private StorageChangeHook storageChangeHook = null;
   private StorageUnitChangeHook storageUnitChangeHook = null;
   private FragmentChangeHook fragmentChangeHook = null;
@@ -159,6 +161,19 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
 
   ZooKeeperMetaStorage(CuratorFramework client) {
     this.client = client;
+    // Everything this node owns here that is ephemeral dies with its session. After an
+    // interruption the session may be a new one, and nobody else puts those nodes back.
+    client
+        .getConnectionStateListenable()
+        .addListener(
+            (curator, state) -> {
+              Runnable hook = sessionRecoveryHook;
+              if (state == org.apache.curator.framework.state.ConnectionState.RECONNECTED
+                  && hook != null) {
+                LOGGER.info("connection to zookeeper is back");
+                hook.run();
+              }
+            });
     fragmentMutex = new InterProcessMutex(client, FRAGMENT_LOCK_NODE);
     storageUnitMutex = new InterProcessMutex(client, STORAGE_UNIT_LOCK_NODE);
     reshardStatusMutex = new InterProcessMutex(client, RESHARD_STATUS_LOCK_NODE);
@@ -262,6 +277,75 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
     }
   }
 
+  @Override
+  public void registerSessionRecoveryHook(Runnable hook) {
+    this.sessionRecoveryHook = hook;
+  }
+
+  @Override
+  public boolean ensureIginxRegistered(IginxMeta iginx) throws MetaStorageException {
+    InterProcessMutex mutex = new InterProcessMutex(client, IGINX_LOCK_NODE);
+    String path = generateId(IGINX_INFO_NODE, iginx.getId());
+    try {
+      mutex.acquire();
+      if (ownsEphemeral(path)) {
+        return false;
+      }
+      // In two steps, as registerIginx does it: the other nodes take a member in when its
+      // record is updated, not when the empty node appears.
+      this.client
+          .create()
+          .creatingParentsIfNeeded()
+          .withMode(CreateMode.EPHEMERAL)
+          .forPath(path, "".getBytes(StandardCharsets.UTF_8));
+      this.client.setData().forPath(path, JsonUtils.toJson(iginx));
+      return true;
+    } catch (Exception e) {
+      throw new MetaStorageException("get error when register iginx again", e);
+    } finally {
+      try {
+        mutex.release();
+      } catch (Exception e) {
+        throw new MetaStorageException(
+            "get error when release interprocess lock for " + IGINX_LOCK_NODE, e);
+      }
+    }
+  }
+
+  /**
+   * Whether the ephemeral node exists and belongs to the current session. A node left by an earlier
+   * session of this client, which the server has not expired yet, is removed: it would vanish
+   * later, taking the record with it.
+   */
+  private boolean ownsEphemeral(String path) throws Exception {
+    org.apache.zookeeper.data.Stat stat = client.checkExists().forPath(path);
+    if (stat == null) {
+      return false;
+    }
+    if (stat.getEphemeralOwner() == client.getZookeeperClient().getZooKeeper().getSessionId()) {
+      return true;
+    }
+    try {
+      client.delete().withVersion(stat.getVersion()).forPath(path);
+    } catch (KeeperException.NoNodeException expired) {
+      // the server expired the old session in between
+    }
+    return false;
+  }
+
+  /** Callers hold the lock of the node. */
+  private void writeEphemeral(String path, byte[] data) throws Exception {
+    if (ownsEphemeral(path)) {
+      this.client.setData().forPath(path, data);
+    } else {
+      this.client
+          .create()
+          .creatingParentsIfNeeded()
+          .withMode(CreateMode.EPHEMERAL)
+          .forPath(path, data);
+    }
+  }
+
   private void registerIginxListener() throws Exception {
     this.iginxCache = new TreeCache(this.client, IGINX_INFO_NODE_PREFIX);
     TreeCacheListener listener =
@@ -272,6 +356,16 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
           byte[] data;
           IginxMeta iginxMeta;
           switch (event.getType()) {
+            case NODE_ADDED:
+              // A member appears as an empty node and gets its record right after. A cache
+              // that reads the node only then sees both at once, as an addition with the
+              // record in it, and no update follows: without this case the member was missed.
+              data = event.getData().getData();
+              if (event.getData().getPath().equals(IGINX_INFO_NODE_PREFIX)
+                  || data == null
+                  || data.length == 0) {
+                break;
+              }
             case NODE_UPDATED:
               data = event.getData().getData();
               iginxMeta = JsonUtils.fromJson(data, IginxMeta.class);
@@ -623,14 +717,8 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
               e);
         }
       }
-      String nodeName =
-          this.client
-              .create()
-              .creatingParentsIfNeeded()
-              .withMode(CreateMode.EPHEMERAL)
-              .forPath(generateId(IGINX_CONNECTION_NODE, iginx.getId()));
       long[] ids = achievableIds.stream().mapToLong(Long::longValue).toArray();
-      this.client.setData().forPath(nodeName, JsonUtils.toJson(ids));
+      writeEphemeral(generateId(IGINX_CONNECTION_NODE, iginx.getId()), JsonUtils.toJson(ids));
     } catch (Exception e) {
       throw new MetaStorageException("get error when update achievable iginx", e);
     } finally {
@@ -642,6 +730,26 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
                 "get error when release interprocess lock for %s and %s",
                 IGINX_LOCK_NODE, IGINX_CONNECTION_LOCK_NODE),
             e);
+      }
+    }
+  }
+
+  @Override
+  public void updateAchievableIginx(IginxMeta iginx, Set<Long> reachable)
+      throws MetaStorageException {
+    InterProcessMutex mutex = new InterProcessMutex(client, IGINX_CONNECTION_LOCK_NODE);
+    try {
+      mutex.acquire();
+      long[] ids = reachable.stream().mapToLong(Long::longValue).sorted().toArray();
+      writeEphemeral(generateId(IGINX_CONNECTION_NODE, iginx.getId()), JsonUtils.toJson(ids));
+    } catch (Exception e) {
+      throw new MetaStorageException("get error when update achievable iginx", e);
+    } finally {
+      try {
+        mutex.release();
+      } catch (Exception e) {
+        throw new MetaStorageException(
+            "get error when release interprocess lock for " + IGINX_CONNECTION_LOCK_NODE, e);
       }
     }
   }

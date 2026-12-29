@@ -52,6 +52,23 @@ public interface IMetaStorage {
 
   void refreshAchievableIginx(IginxMeta iginx) throws MetaStorageException;
 
+  /** Replaces the record of the peers that the given node reaches. */
+  void updateAchievableIginx(IginxMeta iginx, Set<Long> reachable) throws MetaStorageException;
+
+  /**
+   * Puts the membership record of the given node back, under the id it has, if the record is gone
+   * (it is bound to the session of the node with this storage). Returns whether it was gone.
+   */
+  default boolean ensureIginxRegistered(IginxMeta iginx) throws MetaStorageException {
+    return false;
+  }
+
+  /**
+   * The hook runs whenever the connection to this storage is back after an interruption; the
+   * session may then be a new one. It runs on a thread of the client and must not block.
+   */
+  default void registerSessionRecoveryHook(Runnable hook) {}
+
   Map<Long, Set<Long>> refreshClusterIginxConnectivity() throws MetaStorageException;
 
   void addStorageConnection(long iginxId, List<StorageEngineMeta> storageEngines)

@@ -797,6 +797,30 @@ public class ETCDMetaStorage implements IMetaStorage {
   }
 
   @Override
+  public void updateAchievableIginx(IginxMeta iginx, Set<Long> reachable)
+      throws MetaStorageException {
+    try {
+      lockIginxConnection();
+      long[] ids = reachable.stream().mapToLong(Long::longValue).sorted().toArray();
+      this.client
+          .getKVClient()
+          .put(
+              ByteSequence.from(
+                  generateID(IGINX_CONNECTION_NODE_PREFIX, IGINX_NODE_LENGTH, iginx.getId())
+                      .getBytes()),
+              ByteSequence.from(JsonUtils.toJson(ids)))
+          .get();
+    } catch (ExecutionException | InterruptedException e) {
+      LOGGER.error("got error when update achievable iginx: ", e);
+      throw new MetaStorageException(e);
+    } finally {
+      if (iginxConnectionLease != -1) {
+        releaseIginxConnection();
+      }
+    }
+  }
+
+  @Override
   public void refreshAchievableIginx(IginxMeta iginx) throws MetaStorageException {
     try {
       lockIginx();

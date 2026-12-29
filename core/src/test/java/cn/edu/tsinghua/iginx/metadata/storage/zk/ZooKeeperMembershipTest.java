@@ -255,4 +255,97 @@ public class ZooKeeperMembershipTest {
     assertEquals(Collections.singleton(b), store.refreshClusterStorageConnections().get(30L));
     assertEquals(Collections.singleton(b), store.refreshClusterStorageConnections().get(10L));
   }
+
+  private static IginxMeta member(int port) {
+    return new IginxMeta(0, "127.0.0.1", port, Collections.emptyMap());
+  }
+
+  private void awaitTrue(String message, java.util.concurrent.Callable<Boolean> condition)
+      throws Exception {
+    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    while (!condition.call()) {
+      assertTrue(message, System.nanoTime() < end);
+      Thread.sleep(20);
+    }
+  }
+
+  /** The record of a node dies with its session; the node puts it back under the id it has. */
+  @Test(timeout = 60000)
+  public void nodeWhoseSessionExpiredRegistersAgainUnderTheSameId() throws Exception {
+    CuratorFramework observerClient = client();
+    ZooKeeperMetaStorage observer = new ZooKeeperMetaStorage(observerClient);
+    List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+    observer.registerIginxChangeHook(
+        (id, iginx) -> seen.add(iginx == null ? "left " + id : "joined " + id));
+    observer.loadIginx();
+
+    CuratorFramework nodeClient = client();
+    ZooKeeperMetaStorage node = new ZooKeeperMetaStorage(nodeClient);
+    java.util.concurrent.CountDownLatch restored = new java.util.concurrent.CountDownLatch(1);
+    node.registerSessionRecoveryHook(restored::countDown);
+    IginxMeta self = node.registerIginx(member(6888));
+    String record = String.format("/iginx/info/node%010d", self.getId());
+    node.updateAchievableIginx(self, new HashSet<>(Arrays.asList(7L)));
+    assertFalse("a record that is there is left alone", node.ensureIginxRegistered(self));
+    awaitTrue(
+        "the observer did not see the node join", () -> seen.contains("joined " + self.getId()));
+
+    long expired = nodeClient.getZookeeperClient().getZooKeeper().getSessionId();
+    server.closeSession(expired);
+    assertTrue("the client was not told", restored.await(30, TimeUnit.SECONDS));
+    awaitTrue("the record did not go", () -> seen.contains("left " + self.getId()));
+    assertNull(observerClient.checkExists().forPath(record));
+    seen.clear();
+
+    assertTrue(node.ensureIginxRegistered(self));
+    org.apache.zookeeper.data.Stat stat = observerClient.checkExists().forPath(record);
+    assertNotNull(stat);
+    assertEquals(
+        nodeClient.getZookeeperClient().getZooKeeper().getSessionId(), stat.getEphemeralOwner());
+    assertNotEquals(expired, stat.getEphemeralOwner());
+    IginxMeta back = JsonUtils.fromJson(observerClient.getData().forPath(record), IginxMeta.class);
+    assertEquals(self.getId(), back.getId());
+    assertEquals(6888, back.getPort());
+    awaitTrue("the others did not see it come back", () -> seen.contains("joined " + self.getId()));
+    assertFalse(node.ensureIginxRegistered(self));
+
+    // the record of the reachable peers was bound to the old session as well
+    node.updateAchievableIginx(self, new HashSet<>(Arrays.asList(7L, 8L)));
+    assertEquals(
+        new HashSet<>(Arrays.asList(7L, 8L)),
+        node.refreshClusterIginxConnectivity().get(self.getId()));
+  }
+
+  /** It used to create the node each time, and failed the second time. */
+  @Test(timeout = 30000)
+  public void reachablePeersCanBeRecordedMoreThanOnce() throws Exception {
+    ZooKeeperMetaStorage node = new ZooKeeperMetaStorage(client());
+    IginxMeta self = node.registerIginx(member(6888));
+    node.refreshAchievableIginx(self);
+    node.refreshAchievableIginx(self);
+    node.updateAchievableIginx(self, new HashSet<>(Arrays.asList(3L, 2L)));
+    node.updateAchievableIginx(self, Collections.emptySet());
+    node.updateAchievableIginx(self, new HashSet<>(Arrays.asList(2L)));
+    assertEquals(
+        Collections.singleton(2L), node.refreshClusterIginxConnectivity().get(self.getId()));
+  }
+
+  /** A record left by a session that the server has not expired yet would vanish later. */
+  @Test(timeout = 30000)
+  public void recordOfAnEarlierSessionIsReplaced() throws Exception {
+    CuratorFramework earlier = client();
+    ZooKeeperMetaStorage before = new ZooKeeperMetaStorage(earlier);
+    IginxMeta self = before.registerIginx(member(6888));
+    String record = String.format("/iginx/info/node%010d", self.getId());
+
+    CuratorFramework current = client();
+    ZooKeeperMetaStorage now = new ZooKeeperMetaStorage(current);
+    assertTrue(now.ensureIginxRegistered(self));
+    assertEquals(
+        current.getZookeeperClient().getZooKeeper().getSessionId(),
+        current.checkExists().forPath(record).getEphemeralOwner());
+    earlier.close(); // the old session ends: the record must stay
+    Thread.sleep(500);
+    assertNotNull(current.checkExists().forPath(record));
+  }
 }

@@ -73,7 +73,8 @@ public class DefaultMetaManager implements IMetaManager {
   private final List<StorageEngineChangeHook> storageEngineChangeHooks;
   private final List<StorageUnitHook> storageUnitHooks;
   private final RemoteMetaChanges remoteChanges;
-  private long id;
+  private IginxMembership membership;
+  private volatile long id;
 
   // Exclusive upper bound of notified writes. Migration padding is applied only when requested.
   private final AtomicLong maxActiveEndKey = new AtomicLong(Long.MIN_VALUE);
@@ -225,51 +226,16 @@ public class DefaultMetaManager implements IMetaManager {
   }
 
   private void initIginx() throws MetaStorageException {
-    storage.registerIginxChangeHook(
-        (id, iginx) -> {
-          if (iginx == null) {
-            cache.removeIginx(id);
-          } else {
-            cache.addIginx(iginx);
-            if (iginx.getIp().equals(config.getIp()) && iginx.getPort() == config.getPort()) {
-              return;
-            }
-            // 尝试与新进来的 iginx 建立连接
-            Session session = new Session(iginx.iginxMetaInfo());
-            int MAX_RETRY_COUNT = config.getRetryCount();
-            int count = 0;
-            while (count < MAX_RETRY_COUNT) {
-              try {
-                session.openSession();
-                LOGGER.info(
-                    "connect to iginx(id = {} ,ip = {} , port = {}), retry times = {}",
-                    iginx.getId(),
-                    iginx.getIp(),
-                    iginx.getPort(),
-                    count);
-                cache
-                    .getIginxConnectivity()
-                    .computeIfAbsent(getIginxId(), k -> new HashSet<>())
-                    .add(iginx.getId());
-                session.closeSession();
-                break;
-              } catch (SessionException e) {
-                LOGGER.info(
-                    "open session of iginx(id = {} ,ip = {} , port = {}) failed, because: ",
-                    iginx.getId(),
-                    iginx.getIp(),
-                    iginx.getPort(),
-                    e);
-                count++;
-                try {
-                  Thread.sleep(3000);
-                } catch (InterruptedException ex) {
-                  LOGGER.error("encounter error when connect to other iginx: ", e);
-                }
-              }
-            }
-          }
-        });
+    membership =
+        new IginxMembership(
+            cache,
+            storage,
+            () -> id,
+            DefaultMetaManager::reaches,
+            this::publishStorageConnections,
+            config.getRetryCount());
+    storage.registerIginxChangeHook(membership::onChange);
+    storage.registerSessionRecoveryHook(membership::sessionRestored);
     for (IginxMeta iginx : storage.loadIginx().values()) {
       cache.addIginx(iginx);
     }
@@ -277,8 +243,32 @@ public class DefaultMetaManager implements IMetaManager {
     iginx = storage.registerIginx(iginx);
     id = iginx.getId();
     SnowFlakeUtils.init(id);
-    storage.refreshAchievableIginx(iginx);
+    // The listener would add this node as well, but only once the event arrives.
+    cache.addIginx(iginx);
+    // Each peer is given a limited time to answer. This used to be storage.refreshAchievableIginx,
+    // which waited for every peer without limit while holding the lock of the member list: one
+    // peer that accepted the connection and did not answer kept this node from starting.
+    membership.probeAtStart();
     cache.refreshIginxConnectivity(storage.refreshClusterIginxConnectivity());
+    membership.start();
+  }
+
+  /** Whether a session with the given iginx can be opened from this one. */
+  private static boolean reaches(IginxMeta iginx) {
+    Session session = new Session(iginx.iginxMetaInfo());
+    try {
+      session.openSession();
+      session.closeSession();
+      return true;
+    } catch (SessionException e) {
+      LOGGER.info(
+          "open session of iginx(id = {} ,ip = {} , port = {}) failed, because: ",
+          iginx.getId(),
+          iginx.getIp(),
+          iginx.getPort(),
+          e);
+      return false;
+    }
   }
 
   private void initStorageEngine() throws MetaStorageException {
