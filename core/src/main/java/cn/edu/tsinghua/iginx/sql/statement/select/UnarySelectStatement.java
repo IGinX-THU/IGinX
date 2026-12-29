@@ -21,6 +21,7 @@ package cn.edu.tsinghua.iginx.sql.statement.select;
 
 import cn.edu.tsinghua.iginx.engine.logical.utils.OperatorUtils;
 import cn.edu.tsinghua.iginx.engine.logical.utils.PathUtils;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.ExprUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
 import cn.edu.tsinghua.iginx.engine.shared.expr.*;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
@@ -236,13 +237,22 @@ public class UnarySelectStatement extends SelectStatement {
 
   /**
    * Whether a row belongs to the result even if all of its values are null. A stored row without
-   * any of the selected columns does not, unless the query computes something from it.
+   * any of the columns that the select list reads does not, unless something is computed from its
+   * key.
    */
   public boolean retainsAllNullRows() {
     boolean hasValue = false;
     for (Expression expression : getExpressions()) {
       if (expression.getType() != Expression.ExpressionType.Base) {
-        return true;
+        MappingType type = ExpressionUtils.getExprMappingType(expression);
+        List<String> paths = ExprUtils.getPathFromExpr(expression);
+        if (type == MappingType.SetMapping
+            || type == MappingType.Mapping
+            || paths.stream().anyMatch(keyClause::isKeyColumn)) {
+          return true;
+        }
+        hasValue |= !paths.isEmpty();
+        continue;
       }
       boolean key = keyClause.isKeyColumn(expression.getColumnName());
       hasValue |= !key || expression.hasAlias();

@@ -20,7 +20,6 @@
 package cn.edu.tsinghua.iginx.sql;
 
 import static cn.edu.tsinghua.iginx.engine.shared.SqlControl.checkCancelled;
-import static cn.edu.tsinghua.iginx.sql.DeleteQueryValues.checked;
 
 import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
@@ -113,12 +112,12 @@ public final class DeletePredicate {
       KeyRangeSet conjunction = null;
       for (PredicateContext predicate : and.predicate()) {
         KeyRangeSet next = evaluate(predicate);
-        conjunction = checked(conjunction == null ? next : conjunction.and(next));
+        conjunction = conjunction == null ? next : conjunction.and(next);
       }
       if (conjunction == null) {
         throw new SQLParserException("Missing DELETE predicate.");
       }
-      result = checked(result == null ? conjunction : result.or(conjunction));
+      result = result == null ? conjunction : result.or(conjunction);
     }
     if (result == null) {
       throw new SQLParserException("Missing DELETE predicate.");

@@ -713,7 +713,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     return parseShowColumnsOptions(ctx.showColumnsOptions());
   }
 
-  public ShowColumnsStatement parseShowColumnsOptions(ShowColumnsOptionsContext ctx) {
+  private ShowColumnsStatement parseShowColumnsOptions(ShowColumnsOptionsContext ctx) {
     ShowColumnsStatement showColumnsStatement = new ShowColumnsStatement();
     if (ctx != null) {
       for (PathContext pathRegex : ctx.path()) {
@@ -1118,18 +1118,10 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     return new ShowRulesStatement();
   }
 
-  public static boolean hasKeyReplacement(SelectClauseContext ctx) {
-    boolean found = false;
-    for (SelectSublistContext item : ctx.selectSublist()) {
-      if (item.asKeyClause() == null) {
-        continue;
-      }
-      if (found) {
-        throw new SQLParserException("Only one 'AS KEY' can be used in each select at most.");
-      }
-      found = true;
+  private static void checkKeyReplacement(SelectClauseContext ctx) {
+    if (ctx.selectSublist().stream().filter(item -> item.asKeyClause() != null).count() > 1) {
+      throw new SQLParserException("Only one 'AS KEY' can be used in each select at most.");
     }
-    return found;
   }
 
   private void parseSelectPaths(SelectClauseContext ctx, UnarySelectStatement selectStatement) {
@@ -1142,7 +1134,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       selectStatement.setDistinct(true);
     }
 
-    hasKeyReplacement(ctx);
+    checkKeyReplacement(ctx);
     for (SelectSublistContext select : ctx.selectSublist()) {
       List<Expression> ret;
       if (select.expression() != null) {
@@ -1232,13 +1224,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       return parseOrderKey(sortedResult);
     }
     KeyClause keyClause = selectStatement.getKeyClause();
-    boolean aggregated =
-        pos == Pos.OrderByClause
-            && selectStatement.getQueryType() == UnarySelectStatement.QueryType.AggregateQuery;
-    int keyCount = pos == Pos.FromClause || aggregated ? 0 : selectStatement.getKeyCount();
-    if (keyCount == 0 || (keyCount > 1 && pos != Pos.WhereClause)) {
-      throw new SQLParserException(NO_ROW_KEY);
-    }
+    int keyCount = checkRowKey(selectStatement, pos);
     if (keyCount > 1) {
       while (keyClause.getSourceColumns().size() < keyCount) {
         keyClause.getSourceColumns().add(newKeyColumn());
@@ -1845,6 +1831,18 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     }
   }
 
+  /** Return how many row keys KEY means, which is more than one in the condition of a join. */
+  private static int checkRowKey(UnarySelectStatement selectStatement, Pos pos) {
+    boolean aggregated =
+        pos == Pos.OrderByClause
+            && selectStatement.getQueryType() == UnarySelectStatement.QueryType.AggregateQuery;
+    int keyCount = pos == Pos.FromClause || aggregated ? 0 : selectStatement.getKeyCount();
+    if (keyCount == 0 || (keyCount > 1 && pos != Pos.WhereClause)) {
+      throw new SQLParserException(NO_ROW_KEY);
+    }
+    return keyCount;
+  }
+
   private Expression parseOrderKey(SelectStatement selectStatement) {
     if (selectStatement.isResultSorted()) {
       if (!selectStatement.hasRowKey()) {
@@ -1853,10 +1851,11 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       return new KeyExpression(SQLConstant.KEY);
     }
     UnarySelectStatement statement = (UnarySelectStatement) selectStatement;
-    Expression key = parseKey(statement, Pos.OrderByClause);
-    return statement.isDistinct() || statement.hasGroupBy() || statement.hasDownsample()
-        ? key
-        : new KeyExpression(SQLConstant.KEY);
+    if (statement.isDistinct() || statement.hasGroupBy() || statement.hasDownsample()) {
+      return parseKey(statement, Pos.OrderByClause);
+    }
+    checkRowKey(statement, Pos.OrderByClause);
+    return new KeyExpression(SQLConstant.KEY);
   }
 
   /** ORDER BY after a set operator or after brackets works on the columns of the result. */
@@ -1977,7 +1976,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     selectStatement.setAscending(ctx.DESC() == null);
   }
 
-  public long parseAggLen(AggLenContext ctx) {
+  private long parseAggLen(AggLenContext ctx) {
     try {
       return ctx.TIME_WITH_UNIT() == null
           ? Integer.parseInt(ctx.INT().getText())
@@ -1987,7 +1986,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     }
   }
 
-  public Pair<Long, Long> parseTimeInterval(TimeIntervalContext interval) {
+  private Pair<Long, Long> parseTimeInterval(TimeIntervalContext interval) {
     if (interval == null) {
       return new Pair<>(KEY_MIN_VAL, KEY_MAX_VAL);
     }
@@ -2006,7 +2005,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     return new Pair<>(Math.max(startKey, KEY_MIN_VAL), Math.max(endKey, KEY_MIN_VAL));
   }
 
-  public TagFilter parseWithClause(WithClauseContext ctx) {
+  private TagFilter parseWithClause(WithClauseContext ctx) {
     if (ctx.WITHOUT() != null) {
       return new WithoutTagFilter();
     } else if (ctx.orTagExpression() != null) {
@@ -2595,14 +2594,15 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     if (size == 0) {
       throw new SQLParserException("INSERT VALUES requires at least one row.");
     }
-    int vSize = insertStatement.getPaths().size();
+    int vSize = insertMultiValues.get(0).constant().size();
     Long[] times = new Long[size];
     Object[][] values = new Object[vSize][size];
     DataType[] types = new DataType[vSize];
 
     for (int i = 0; i < insertMultiValues.size(); i++) {
       List<ConstantContext> constants = insertMultiValues.get(i).constant();
-      if (constants.size() != vSize) {
+      // the values that a row lacks compared with the first one are null
+      if (constants.size() > vSize) {
         throw new SQLParserException("Insert path size and value size must be equal.");
       }
       TimeValueContext key = insertMultiValues.get(i).timeValue();

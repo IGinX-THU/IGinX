@@ -645,7 +645,9 @@ public class StatementExecutor {
     InsertStatement insertStatement = statement.getSubInsertStatement();
     Result source = subSelectContext.getResult();
     try (RowStream rowStream = source.getResultStream()) {
-      if (source.getStatus().code != RpcUtils.SUCCESS.code) {
+      // rows whose key several sources have are complete, the query only warns about them
+      if (source.getStatus().code != RpcUtils.SUCCESS.code
+          && source.getStatus().code != StatusCode.PARTIAL_SUCCESS.getStatusCode()) {
         ctx.setResult(new Result(source.getStatus()));
         return;
       }

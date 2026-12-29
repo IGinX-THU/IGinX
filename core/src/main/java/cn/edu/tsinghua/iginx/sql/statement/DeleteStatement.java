@@ -35,8 +35,6 @@ import java.util.List;
 public class DeleteStatement extends DataStatement {
 
   public static final String EMPTY_DELETE = "This clause delete nothing, check your filter again.";
-  // The routed plan has a separate budget that includes duplication across fragments.
-  public static final int MAX_KEY_RANGES = 65_536;
 
   private State state = State.EMPTY;
   private transient SqlParser.DeleteStatementContext pendingDelete;
@@ -92,9 +90,6 @@ public class DeleteStatement extends DataStatement {
   }
 
   private void setNormalizedKeyRanges(List<KeyRange> normalized) {
-    if (normalized.size() > MAX_KEY_RANGES) {
-      throw new SQLParserException("DELETE exceeds the exact key range limit.");
-    }
     this.keyRanges = normalized;
     if (!this.keyRanges.isEmpty()) {
       state = State.EXACT;

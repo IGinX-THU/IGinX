@@ -84,6 +84,9 @@ public class PathUtils {
         result.add(pair.k);
         continue;
       }
+      if (!pattern.contains("*") && !pair.v.contains("*")) {
+        continue;
+      }
       // 通配符转换为正则的捕获组，列名中的其他字符按原样匹配
       String oldPattern = Matcher.quoteReplacement(pair.k).replace("*", "$1");
       String newPattern = StringUtils.reformatPath(pair.v).replace(".*", "(.*)");

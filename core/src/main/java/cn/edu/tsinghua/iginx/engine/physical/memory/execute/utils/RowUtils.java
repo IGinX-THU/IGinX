@@ -121,22 +121,13 @@ public class RowUtils {
   }
 
   public static Row combineMultipleColumns(List<Row> columnList) {
-    return combineMultipleColumns(columnList, true);
-  }
-
-  public static Row combineMultipleColumns(List<Row> columnList, boolean remainKey) {
     if (columnList == null || columnList.isEmpty()) {
       return Row.EMPTY_ROW;
     }
 
     Row row = columnList.get(0);
     if (columnList.size() == 1) {
-      if (remainKey) {
-        return row;
-      } else {
-        Header headerNoKey = new Header(row.getHeader().getFields());
-        return new Row(headerNoKey, row.getValues());
-      }
+      return row;
     }
 
     List<Field> fields = new ArrayList<>();
@@ -146,13 +137,9 @@ public class RowUtils {
       valuesCombine.addAll(Arrays.asList(cols.getValues()));
     }
 
-    if (remainKey) {
-      Header newHeader =
-          row.getHeader().hasKey() ? new Header(Field.KEY, fields) : new Header(fields);
-      return new Row(newHeader, row.getKey(), valuesCombine.toArray());
-    } else {
-      return new Row(new Header(fields), valuesCombine.toArray());
-    }
+    Header newHeader =
+        row.getHeader().hasKey() ? new Header(Field.KEY, fields) : new Header(fields);
+    return new Row(newHeader, row.getKey(), valuesCombine.toArray());
   }
 
   public static boolean isEqualRow(Row row1, Row row2, boolean compareKey)
@@ -966,43 +953,47 @@ public class RowUtils {
     Header header = rows.get(0).getHeader();
     List<Expression> expressions = sort.getSortByExpressions();
     List<Boolean> ascendingList = sort.getAscendingList();
-    List<Comparator<Pair<Row, Value[]>>> comparators = new ArrayList<>();
+    List<Comparator<Row>> comparators = new ArrayList<>();
+    // The values that only sorting needs are not a part of the result.
     List<Expression> computed = new ArrayList<>();
+    Map<Row, Value[]> computedValues = new IdentityHashMap<>();
     for (int i = 0; i < expressions.size(); i++) {
       Expression expression = expressions.get(i);
-      Comparator<Pair<Row, Value[]>> comparator;
+      Comparator<Row> comparator;
       if (expression instanceof KeyExpression) {
-        comparator = Comparator.comparingLong(pair -> pair.k.getKey());
+        comparator = Comparator.comparingLong(Row::getKey);
       } else {
         String col = expression.getColumnName();
         int index = header.indexOf(col);
         if (index != -1) {
           DataType type = header.getField(index).getType();
-          comparator = (a, b) -> compareNullable(a.k.getValue(index), b.k.getValue(index), type);
+          comparator = (a, b) -> compareNullable(a.getValue(index), b.getValue(index), type);
         } else if (expression instanceof BaseExpression) {
           throw new PhysicalTaskExecuteFailureException(
               String.format("SortBy key [%s] doesn't exist in table.", col));
         } else {
           int position = computed.size();
           computed.add(expression);
-          comparator = (a, b) -> compareNullable(a.v[position], b.v[position]);
+          comparator =
+              (a, b) ->
+                  compareNullable(computedValues.get(a)[position], computedValues.get(b)[position]);
         }
       }
       comparators.add(ascendingList.get(i) ? comparator : comparator.reversed());
     }
 
-    // The values that only sorting needs are not a part of the result.
-    List<Pair<Row, Value[]>> pairs = new ArrayList<>(rows.size());
-    for (Row row : rows) {
-      Value[] values = new Value[computed.size()];
-      for (int i = 0; i < values.length; i++) {
-        values[i] = ExprUtils.calculateExpr(row, computed.get(i));
+    if (!computed.isEmpty()) {
+      for (Row row : rows) {
+        Value[] values = new Value[computed.size()];
+        for (int i = 0; i < values.length; i++) {
+          values[i] = ExprUtils.calculateExpr(row, computed.get(i));
+        }
+        computedValues.put(row, values);
       }
-      pairs.add(new Pair<>(row, values));
     }
-    pairs.sort(
+    rows.sort(
         (a, b) -> {
-          for (Comparator<Pair<Row, Value[]>> comparator : comparators) {
+          for (Comparator<Row> comparator : comparators) {
             int cmp = comparator.compare(a, b);
             if (cmp != 0) {
               return cmp;
@@ -1010,9 +1001,6 @@ public class RowUtils {
           }
           return 0;
         });
-    for (int i = 0; i < pairs.size(); i++) {
-      rows.set(i, pairs.get(i).k);
-    }
   }
 
   private static int compareNullable(Value a, Value b) {

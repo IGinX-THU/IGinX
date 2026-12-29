@@ -22,7 +22,6 @@ package cn.edu.tsinghua.iginx.sql;
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
 import static cn.edu.tsinghua.iginx.engine.shared.SqlControl.checkCancelled;
-import static cn.edu.tsinghua.iginx.sql.statement.DeleteStatement.MAX_KEY_RANGES;
 
 import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
@@ -39,17 +38,6 @@ import java.util.TreeMap;
 /** Exact reduction of an already authorized, complete single-column read. */
 final class DeleteQueryValues {
   private DeleteQueryValues() {}
-
-  static KeyRangeSet checked(KeyRangeSet ranges) {
-    checkSize(ranges.matches().size());
-    return ranges;
-  }
-
-  private static void checkSize(int size) {
-    if (size > MAX_KEY_RANGES) {
-      throw new SQLParserException("DELETE exceeds the exact key range limit.");
-    }
-  }
 
   static KeyRangeSet truth(Boolean truth) {
     KeyRangeSet empty = KeyRangeSet.membership(Collections.emptyList(), truth == null);
@@ -187,7 +175,6 @@ final class DeleteQueryValues {
       }
       Long nextEnd = intervals.remove(end);
       intervals.put(start, nextEnd == null ? end : nextEnd);
-      checkSize(intervals.size());
     }
 
     KeyRangeSet build() {

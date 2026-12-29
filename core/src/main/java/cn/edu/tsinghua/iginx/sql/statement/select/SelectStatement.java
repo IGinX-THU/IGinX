@@ -178,13 +178,6 @@ public abstract class SelectStatement extends DataStatement {
     return freeVariables;
   }
 
-  public void addFreeVariable(String freeVariable) {
-    if (freeVariables == null) {
-      this.freeVariables = new ArrayList<>();
-    }
-    this.freeVariables.add(freeVariable);
-  }
-
   public abstract List<String> calculatePrefixSet();
 
   public abstract void initFreeVariables();

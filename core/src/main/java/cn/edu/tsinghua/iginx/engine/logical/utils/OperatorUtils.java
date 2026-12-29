@@ -35,6 +35,7 @@ import cn.edu.tsinghua.iginx.engine.shared.function.manager.FunctionManager;
 import cn.edu.tsinghua.iginx.engine.shared.operator.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.FilterType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.JoinAlgType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
@@ -213,8 +214,9 @@ public class OperatorUtils {
               applyCopy.getPrefixA(),
               applyCopy.getPrefixB());
     }
-    if (apply.getType() != OperatorType.MarkJoin) {
-      // 左表中重复的关联变量会使右表返回重复的行，MarkJoin只判断右表中是否有匹配的行
+    if (apply.getType() != OperatorType.MarkJoin
+        || ((MarkJoin) apply).getFilter().getType() != FilterType.Bool) {
+      // 左表中重复的关联变量会使右表返回重复的行，EXISTS只判断右表中是否有行
       distinctLeft(applyCopy, correlatedVariables);
     }
     Operator right = pushDownApply(applyCopy, correlatedVariables);

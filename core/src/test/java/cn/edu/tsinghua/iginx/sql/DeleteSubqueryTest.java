@@ -30,10 +30,11 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.statement.DeleteStatement;
 import java.math.BigDecimal;
-import java.util.AbstractList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+import java.util.stream.LongStream;
 import org.junit.Test;
 
 public class DeleteSubqueryTest {
@@ -205,28 +206,14 @@ public class DeleteSubqueryTest {
   }
 
   @Test
-  public void rangeBudgetCountsRunsNotRows() {
-    int count = DeleteStatement.MAX_KEY_RANGES + 1;
+  public void adjacentKeysFormOneRangeAndTheNumberOfRangesIsNotLimited() {
+    int count = 100_000;
     for (int step : new int[] {0, 1, 2}) {
       List<Object> rows =
-          new AbstractList<Object>() {
-            @Override
-            public int size() {
-              return count;
-            }
-
-            @Override
-            public Object get(int index) {
-              return (long) index * step;
-            }
-          };
-      if (step < 2) {
-        check("KEY IN " + Q, rows, new KeyRange(0, step == 0 ? 1 : count));
-      } else {
-        DeleteStatement stmt = pending("a.v WHERE KEY IN " + Q);
-        assertThrows(SQLParserException.class, () -> DeletePredicate.resolve(stmt, q -> rows));
-        assertThrows(SQLParserException.class, stmt::requireExecutable);
-      }
+          LongStream.range(0, count).mapToObj(i -> i * step).collect(Collectors.toList());
+      DeleteStatement stmt = pending("a.v WHERE KEY IN " + Q);
+      DeletePredicate.resolve(stmt, query -> rows);
+      assertEquals(step == 2 ? count : 1, stmt.getKeyRanges().size());
     }
   }
 

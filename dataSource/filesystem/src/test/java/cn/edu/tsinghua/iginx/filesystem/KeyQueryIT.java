@@ -24,20 +24,28 @@ import static cn.edu.tsinghua.iginx.thrift.ColumnRole.SOURCE_KEY;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.VALUE;
 import static org.junit.Assert.*;
 
+import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.thrift.ExecuteSqlResp;
 import cn.edu.tsinghua.iginx.utils.ByteUtils;
 import cn.edu.tsinghua.iginx.utils.RpcUtils;
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.stream.Collectors;
 import org.junit.BeforeClass;
 import org.junit.ClassRule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 
 /** What a query may do with the row key, and what it returns. */
 public class KeyQueryIT {
   @ClassRule public static final EmbeddedIginx IGINX = new EmbeddedIginx();
+  @ClassRule public static final TemporaryFolder READ_ONLY = new TemporaryFolder();
 
   private static final String[] SPELLINGS = {
     "key", "keY", "kEy", "kEY", "Key", "KeY", "KEy", "KEY"
@@ -506,12 +514,49 @@ public class KeyQueryIT {
         row(20, 2, 20, 2));
     empty("SELECT x,KEY,x,KEY FROM sparse WHERE KEY<0");
     ordered(
-        "SELECT x FROM sparse WHERE KEY IN (1,2,3) ORDER BY y,KEY",
+        "SELECT KEY,x FROM sparse WHERE KEY IN (1,2,3) ORDER BY y,KEY",
         "K sparse.x",
         row(2, 20),
         row(1, 10));
     check("SELECT KEY AS k FROM sparse", "k", row(1), row(2), row(3));
     check("SELECT KEY+1 AS k FROM sparse", "K k", row(1, 2), row(2, 3), row(3, 4));
+    // An expression of a missing value yields no row, whether or not the key is written.
+    for (String items : Arrays.asList("x+1", "KEY,x+1")) {
+      check("SELECT " + items + " AS s FROM sparse", "K s", row(1, 11), row(2, 21));
+    }
+    // The hidden sort key does not bring back a column that has no values.
+    for (String order : Arrays.asList("", " ORDER BY KEY")) {
+      ordered("SELECT x,y FROM sparse WHERE KEY<2" + order, "K sparse.x", row(1, 10));
+    }
+  }
+
+  @Test
+  public void sortReadsTheAliasOfAnAggregate() {
+    for (String order : Arrays.asList("m", "m DESC", "c,m")) {
+      ordered("SELECT MAX(v) AS m,COUNT(v) AS c FROM a ORDER BY " + order, "m c", row(20, 4));
+    }
+    ordered("SELECT MAX(v)+1 AS m FROM a ORDER BY m", "m", row(21));
+    ordered(
+        "SELECT g,MAX(v) AS m FROM a GROUP BY g ORDER BY m DESC", "a.g m", row(2, 20), row(1, 10));
+  }
+
+  @Test
+  public void equalitiesOfCorrelatedMembershipReachTheJoin() {
+    for (String predicate : Arrays.asList("g IN", "g = ANY")) {
+      String sql = "SELECT KEY FROM a WHERE " + predicate + " (SELECT g FROM b WHERE b.p=a.v)";
+      ExecuteSqlResp plan = query("EXPLAIN " + sql);
+      List<String> joins =
+          ByteUtils.getValuesFromBufferAndBitmaps(
+                  plan.getDataTypeList(),
+                  plan.getQueryDataSet().getValuesList(),
+                  plan.getQueryDataSet().getBitmapList())
+              .stream()
+              .map(row -> new String((byte[]) row.get(row.size() - 1), StandardCharsets.UTF_8))
+              .filter(info -> info.contains("MarkColumn"))
+              .collect(Collectors.toList());
+      assertEquals(sql, 1, joins.size());
+      assertTrue(sql + ": " + joins, joins.get(0).matches(".*Filter: .*==.*MarkColumn.*"));
+    }
   }
 
   @Test
@@ -1475,6 +1520,33 @@ public class KeyQueryIT {
         "INSERT INTO ins.d (KEY,v) VALUES (WITH c AS (SELECT KEY,g FROM a) SELECT g FROM c"
             + " WHERE KEY>2) TIME_OFFSET=10;");
     check("SELECT v FROM ins.d", "K ins.d.v", row(14, 2), row(17, 2));
+  }
+
+  @Test
+  public void insertFromSelectWritesARowOnceIfItsKeyIsStoredTwice() throws IOException {
+    Path mixed = READ_ONLY.newFolder("mixed").toPath();
+    Files.write(mixed.resolve("f"), "old".getBytes(StandardCharsets.UTF_8));
+    int port;
+    try (ServerSocket socket = new ServerSocket(0)) {
+      port = socket.getLocalPort();
+    }
+    IGINX.query(
+        String.format(
+            "ADD STORAGEENGINE (\"127.0.0.1\",%d,\"filesystem\",OPTIONS(dummy_dir '%s',"
+                + "has_data 'true',is_read_only 'true',iginx_port '%d'));",
+            port,
+            mixed.toString().replace('\\', '/'),
+            ConfigDescriptor.getInstance().getConfig().getPort()));
+    IGINX.query("INSERT INTO mixed (KEY,f,x) VALUES (0,\"new\",5),(1,\"new\",6);");
+    // A stream only finds the repeated key while it is read, after the status has been sent.
+    assertEquals(
+        ConfigDescriptor.getInstance().getConfig().isUseStreamExecutor()
+            ? RpcUtils.SUCCESS.code
+            : RpcUtils.PARTIAL_SUCCESS.code,
+        IGINX.execute("SELECT * FROM mixed;").getStatus().code);
+    IGINX.execute("INSERT INTO ins.e (KEY,f,x) VALUES (SELECT f,x FROM mixed);");
+    check("SELECT x FROM ins.e", "K ins.e.x", row(0, 5), row(1, 6));
+    check("SELECT COUNT(f) FROM ins.e", "count(ins.e.f)", row(2));
   }
 
   @Test
