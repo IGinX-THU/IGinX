@@ -252,22 +252,17 @@ public final class PagedParquetWriter implements Closeable {
       throws IOException {
     flushGroup();
     borrowing = true;
-    // A row group ends where one of buffered rows would: at its number of rows or at its bytes.
     int fixed = Long.BYTES; // what a row takes besides its byte arrays
-    int wide = 0;
-    for (Col c : columns) {
-      if (c.kind == 5) wide++;
-      else fixed += c.kind < 2 ? 8 : c.kind < 4 ? 4 : 1;
+    int[] wide = new int[columns.length];
+    int wides = 0;
+    for (int i = 0; i < columns.length; i++) {
+      if (columns[i].kind == 5) wide[wides++] = i;
+      else fixed += columns[i].kind < 2 ? 8 : columns[i].kind < 4 ? 4 : 1;
     }
+    wide = Arrays.copyOf(wide, wides);
     long[] own = keys;
     for (int from = 0, to; from < count; from = to) {
-      long size = 0;
-      for (to = from; to < count && to - from < GROUP_ROWS && size < GROUP_BYTES; to++) {
-        size += fixed;
-        for (int i = 0; wide > 0 && i < columns.length; i++)
-          if (columns[i].kind == 5 && (present[i] == null || present[i][to]))
-            size += 4 + ((byte[][]) data[i])[to].length;
-      }
+      to = groupEnd(from, count, fixed, wide, data, present);
       int n = to - from;
       rows = n;
       file.startBlock(n);
@@ -297,6 +292,36 @@ public final class PagedParquetWriter implements Closeable {
     }
     rows = 0;
     bytes = 0;
+  }
+
+  /**
+   * A row group of rows held as columns ends where one of buffered rows would: at its number of
+   * rows, or after the row that takes it to its bytes.
+   *
+   * @param fixed what a row takes besides its byte arrays
+   * @param wide the columns of byte arrays
+   */
+  private static int groupEnd(
+      int from, int count, int fixed, int[] wide, Object[] data, boolean[][] present) {
+    int end = (int) Math.min(count, (long) from + GROUP_ROWS);
+    // Nearly every row group is far below its bytes, which a pass over each column tells.
+    long size = (long) fixed * (end - from);
+    for (int i : wide) {
+      byte[][] cells = (byte[][]) data[i];
+      boolean[] has = present[i];
+      if (has == null) for (int r = from; r < end; r++) size += 4 + cells[r].length;
+      else for (int r = from; r < end; r++) if (has[r]) size += 4 + cells[r].length;
+    }
+    if (size < GROUP_BYTES) return end;
+    size = 0;
+    int to = from;
+    while (to < end && size < GROUP_BYTES) {
+      size += fixed;
+      for (int i : wide)
+        if (present[i] == null || present[i][to]) size += 4 + ((byte[][]) data[i])[to].length;
+      to++;
+    }
+    return to;
   }
 
   private static void borrow(Col c, Object array) {
