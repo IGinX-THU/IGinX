@@ -143,8 +143,26 @@ public final class OneTierDB implements Closeable {
   }
 
   public void insert(DataView data) throws IOException {
-    if (config == null || config.timeoutMillis > 0) insertBuffered(data);
-    else new Insert(data).commit();
+    insert(data, null);
+  }
+
+  /**
+   * Inserts, and lets the caller take the insert back while it waits in line for a commit.
+   *
+   * @param withdrawal receives, before the insert enters the line, the action that withdraws it;
+   *     null if the caller never withdraws. The action does nothing once a commit has taken the
+   *     insert: from then on its rows are written, and the insert returns as usual. A withdrawn
+   *     insert has written nothing and fails with an {@link InterruptedIOException}.
+   */
+  public void insert(DataView data, java.util.function.Consumer<Runnable> withdrawal)
+      throws IOException {
+    if (config == null || config.timeoutMillis > 0) {
+      insertBuffered(data);
+      return;
+    }
+    Insert insert = new Insert(data);
+    if (withdrawal != null) withdrawal.accept(insert::withdraw);
+    insert.commit();
   }
 
   private synchronized void insertBuffered(DataView data) throws IOException {
@@ -184,6 +202,8 @@ public final class OneTierDB implements Closeable {
     private final DataView data;
     // Written by the committing thread, then published under the arrivals lock.
     private boolean applied, done;
+    // Under the arrivals lock: whether it entered the line, and whether its caller took it back.
+    private boolean queued, withdrawn;
     private long sequence;
     private Throwable error;
 
@@ -191,16 +211,30 @@ public final class OneTierDB implements Closeable {
       this.data = data;
     }
 
+    /** Takes the insert out of the line, unless a commit has it already. */
+    private void withdraw() {
+      synchronized (arrivals) {
+        if (!queued) {
+          withdrawn = true; // it has not entered the line yet, and will not
+        } else if (!applied && arrivals.remove(this)) {
+          withdrawn = true;
+          arrivals.notifyAll();
+        }
+      }
+    }
+
     private void commit() throws IOException {
       boolean interrupted = false;
       List<Insert> group;
       synchronized (arrivals) {
+        if (withdrawn) throw new InterruptedIOException("FileLsm insert withdrawn before it began");
+        queued = true;
         arrivals.addLast(this);
       }
       try {
         while (true) {
           synchronized (arrivals) {
-            while (!done && committing) {
+            while (!done && !withdrawn && committing) {
               try {
                 arrivals.wait();
               } catch (InterruptedException e) {
@@ -210,6 +244,9 @@ public final class OneTierDB implements Closeable {
                   throw new InterruptedIOException("Interrupted waiting for a FileLsm commit");
               }
             }
+            if (withdrawn)
+              throw new InterruptedIOException(
+                  "FileLsm insert withdrawn while it waited for a commit");
             if (done) break;
             committing = true;
             group = new ArrayList<>(arrivals);
