@@ -1,0 +1,253 @@
+/*
+ * IGinX - the polystore system with high performance
+ * Copyright (C) Tsinghua University
+ * TSIGinX@gmail.com
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 3 of the License, or (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this program; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
+ */
+package cn.edu.tsinghua.iginx.metadata.storage.zk;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
+import cn.edu.tsinghua.iginx.metadata.entity.StorageUnitMeta;
+import cn.edu.tsinghua.iginx.metadata.entity.StorageUnitState;
+import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
+import cn.edu.tsinghua.iginx.utils.ServerFolder;
+import java.net.InetSocketAddress;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.concurrent.TimeUnit;
+import org.apache.curator.framework.CuratorFramework;
+import org.apache.curator.framework.CuratorFrameworkFactory;
+import org.apache.curator.retry.ExponentialBackoffRetry;
+import org.apache.zookeeper.data.Stat;
+import org.apache.zookeeper.server.ServerCnxnFactory;
+import org.apache.zookeeper.server.ZooKeeperServer;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+
+/** The state of a replica and the storage connections of a node, as ZooKeeper holds them. */
+public class ZooKeeperReplicaStateTest {
+  @Rule public ServerFolder temp = new ServerFolder();
+
+  private ZooKeeperServer server;
+  private ServerCnxnFactory factory;
+  private CuratorFramework client;
+  private ZooKeeperMetaStorage storage;
+
+  @Before
+  public void start() throws Exception {
+    Path directory = temp.getRoot().toPath();
+    server =
+        new ZooKeeperServer(
+            directory.resolve("snap").toFile(), directory.resolve("log").toFile(), 2000);
+    factory = ServerCnxnFactory.createFactory(new InetSocketAddress("127.0.0.1", 0), 100);
+    factory.startup(server);
+    client =
+        CuratorFrameworkFactory.newClient(
+            "127.0.0.1:" + factory.getLocalPort(), new ExponentialBackoffRetry(20, 2));
+    client.start();
+    assertTrue(client.blockUntilConnected(5, TimeUnit.SECONDS));
+    storage = new ZooKeeperMetaStorage(client);
+  }
+
+  @After
+  public void stop() throws Exception {
+    client.close();
+    factory.shutdown();
+    server.shutdown();
+    server.getZKDatabase().close(); // shutdown() leaves the transaction log open
+  }
+
+  private String addReplica() throws Exception {
+    storage.lockStorageUnit();
+    try {
+      String master = storage.addStorageUnit();
+      storage.updateStorageUnit(new StorageUnitMeta(master, 1, master, true));
+      String replica = storage.addStorageUnit();
+      storage.updateStorageUnit(new StorageUnitMeta(replica, 2, master, false));
+      return replica;
+    } finally {
+      storage.releaseStorageUnit();
+    }
+  }
+
+  private boolean change(String unit, EnumSet<StorageUnitState> from, StorageUnitState to)
+      throws Exception {
+    storage.lockStorageUnit();
+    try {
+      return storage.changeStorageUnitState(unit, from, to);
+    } finally {
+      storage.releaseStorageUnit();
+    }
+  }
+
+  private Stat stat(String unit) throws Exception {
+    return client.checkExists().forPath("/unit/" + unit);
+  }
+
+  private String stored(String unit) throws Exception {
+    return new String(client.getData().forPath("/unit/" + unit), "UTF-8");
+  }
+
+  @Test(timeout = 30000)
+  public void missedWritesAreRecordedOnceAndCostSixteenBytes() throws Exception {
+    String replica = addReplica();
+    Stat before = stat(replica);
+    assertFalse(stored(replica).contains("state"));
+
+    EnumSet<StorageUnitState> writable =
+        EnumSet.of(StorageUnitState.SYNCED, StorageUnitState.REPAIRING);
+    assertTrue(change(replica, writable, StorageUnitState.STALE));
+    Stat stale = stat(replica);
+    assertEquals(before.getDataLength() + 16, stale.getDataLength());
+    assertEquals(before.getVersion() + 1, stale.getVersion());
+
+    // a thousand more writes that miss the replica do not touch the record
+    for (int i = 0; i < 1000; i++) {
+      assertFalse(change(replica, writable, StorageUnitState.STALE));
+    }
+    assertEquals(stale.getVersion(), stat(replica).getVersion());
+    assertEquals(stale.getDataLength(), stat(replica).getDataLength());
+  }
+
+  @Test(timeout = 30000)
+  public void repairedReplicaIsStoredAsIfItHadNeverMissedAWrite() throws Exception {
+    String replica = addReplica();
+    String clean = stored(replica);
+    assertTrue(change(replica, EnumSet.of(StorageUnitState.SYNCED), StorageUnitState.STALE));
+    assertTrue(change(replica, EnumSet.of(StorageUnitState.STALE), StorageUnitState.REPAIRING));
+    assertEquals(clean.length() + 20, stored(replica).length());
+    assertTrue(change(replica, EnumSet.of(StorageUnitState.REPAIRING), StorageUnitState.SYNCED));
+    assertEquals(clean, stored(replica));
+  }
+
+  /** The check is made on what is stored: a repair must not hide a write missed meanwhile. */
+  @Test(timeout = 30000)
+  public void repairThatWasOvertakenByAMissedWriteDoesNotComplete() throws Exception {
+    String replica = addReplica();
+    assertTrue(change(replica, EnumSet.of(StorageUnitState.SYNCED), StorageUnitState.STALE));
+    assertTrue(change(replica, EnumSet.of(StorageUnitState.STALE), StorageUnitState.REPAIRING));
+    // another node: a write did not reach the replica while it was being repaired
+    assertTrue(
+        change(
+            replica,
+            EnumSet.of(StorageUnitState.SYNCED, StorageUnitState.REPAIRING),
+            StorageUnitState.STALE));
+    assertFalse(change(replica, EnumSet.of(StorageUnitState.REPAIRING), StorageUnitState.SYNCED));
+    assertTrue(stored(replica).contains("\"state\":\"STALE\""));
+  }
+
+  @Test(timeout = 30000)
+  public void unknownUnitChangesNothing() throws Exception {
+    addReplica();
+    try {
+      assertFalse(
+          change("unit9999999999", EnumSet.allOf(StorageUnitState.class), StorageUnitState.STALE));
+    } catch (Exception missing) {
+      // refusing is as good as changing nothing
+    }
+    assertNull(stat("unit9999999999"));
+  }
+
+  @Test(timeout = 30000)
+  public void lostStorageConnectionLeavesTheRecordOfTheNode() throws Exception {
+    long node = 0;
+    long first = storage.addStorageEngine(node, engine(6001));
+    long second = storage.addStorageEngine(node, engine(6002));
+    assertEquals(
+        new HashSet<>(Arrays.asList(first, second)),
+        storage.refreshClusterStorageConnections().get(node));
+
+    storage.removeStorageConnection(node, first);
+    assertEquals(
+        Collections.singleton(second), storage.refreshClusterStorageConnections().get(node));
+    storage.removeStorageConnection(node, first); // already out
+    storage.removeStorageConnection(node, second);
+    assertNull(storage.refreshClusterStorageConnections().get(node));
+    storage.removeStorageConnection(node, second); // nothing left at all
+
+    // it comes back when the engine does
+    StorageEngineMeta back = engine(6001);
+    back.setId(first);
+    storage.addStorageConnection(node, Collections.singletonList(back));
+    assertEquals(
+        Collections.singleton(first), storage.refreshClusterStorageConnections().get(node));
+  }
+
+  private static StorageEngineMeta engine(int port) {
+    return new StorageEngineMeta(
+        0, "127.0.0.1", port, new HashMap<>(), StorageEngineType.filesystem, 0);
+  }
+  /** One node repairs a unit at a time, and the record leaves nothing behind. */
+  @Test(timeout = 30000)
+  public void repairIsRunByOneNodeAndItsRecordLeavesNothingBehind() throws Exception {
+    String replica = addReplica();
+    assertNull(storage.getStorageUnitRepair(replica));
+    assertTrue(storage.listStorageUnitRepairs().isEmpty());
+    assertTrue(storage.beginStorageUnitRepair(replica, 1));
+    assertEquals(Collections.singleton(replica), storage.listStorageUnitRepairs());
+    assertFalse(storage.beginStorageUnitRepair(replica, 2));
+    assertEquals(Long.valueOf(1), storage.getStorageUnitRepair(replica).k);
+    assertTrue(storage.getStorageUnitRepair(replica).v.isEmpty());
+
+    storage.ackStorageUnitRepair(replica, 1);
+    storage.ackStorageUnitRepair(replica, 3);
+    storage.ackStorageUnitRepair(replica, 3); // twice is as good as once
+    assertEquals(new HashSet<>(Arrays.asList(1L, 3L)), storage.getStorageUnitRepair(replica).v);
+    // the acknowledgements of another unit do not count
+    storage.ackStorageUnitRepair("unit9999999999", 2);
+    assertEquals(2, storage.getStorageUnitRepair(replica).v.size());
+    // acknowledgements are not repairs
+    assertEquals(Collections.singleton(replica), storage.listStorageUnitRepairs());
+
+    storage.endStorageUnitRepair(replica);
+    assertNull(storage.getStorageUnitRepair(replica));
+    assertTrue(storage.listStorageUnitRepairs().isEmpty());
+    storage.endStorageUnitRepair("unit9999999999");
+    assertTrue(client.getChildren().forPath("/unit_repair").isEmpty());
+    storage.endStorageUnitRepair(replica); // nothing to end
+    assertTrue(storage.beginStorageUnitRepair(replica, 2)); // the next repair may begin
+  }
+
+  /** The record of a repair goes with the node that ran it. */
+  @Test(timeout = 30000)
+  public void recordOfARepairEndsWithTheSessionOfItsNode() throws Exception {
+    String replica = addReplica();
+    CuratorFramework other =
+        CuratorFrameworkFactory.newClient(
+            "127.0.0.1:" + factory.getLocalPort(), new ExponentialBackoffRetry(20, 2));
+    other.start();
+    assertTrue(other.blockUntilConnected(5, TimeUnit.SECONDS));
+    assertTrue(new ZooKeeperMetaStorage(other).beginStorageUnitRepair(replica, 7));
+    assertEquals(Long.valueOf(7), storage.getStorageUnitRepair(replica).k);
+    other.close();
+    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (storage.getStorageUnitRepair(replica) != null) {
+      assertTrue("the record outlived its node", System.nanoTime() < end);
+      Thread.sleep(20);
+    }
+  }
+}

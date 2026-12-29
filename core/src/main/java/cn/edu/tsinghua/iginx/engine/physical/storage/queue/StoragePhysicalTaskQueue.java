@@ -43,6 +43,10 @@ public class StoragePhysicalTaskQueue {
     }
   }
 
+  public int size() {
+    return tasks.size();
+  }
+
   public StoragePhysicalTask getTask() {
     try {
       return tasks.take();

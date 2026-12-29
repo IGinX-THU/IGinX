@@ -79,6 +79,41 @@ public interface IMetaManager {
 
   void updateStorageConnection(List<StorageEngineMeta> storageEngines);
 
+  /**
+   * 把存储节点从本 iginx 节点的连接信息里移出（执行任务时发现连接已断开）。
+   *
+   * @return 之前是否在连接信息里
+   */
+  boolean removeStorageConnection(long storageEngineId);
+
+  /**
+   * 记录某个副本存储单元缺了写入：它不再与主存储单元一致，补齐之前只在主存储单元不可达时才会被读到，且读取结果带警告。 已经记录过的不会重复写元数据。
+   *
+   * @return 这一次是否改变了状态
+   */
+  boolean markReplicaStale(String storageUnitId);
+
+  /**
+   * 修改副本存储单元的状态：只有当元数据里的状态是 from 之一时才修改，并通知所有节点。
+   *
+   * @return 是否修改了
+   */
+  boolean changeReplicaState(String storageUnitId, Set<StorageUnitState> from, StorageUnitState to);
+
+  /** 登记本节点开始补齐某个副本存储单元；已有别的节点在补齐时返回 false */
+  boolean beginReplicaRepair(String storageUnitId);
+
+  /** 本节点应答：补齐结束之前，不再让自己的写入到达这个副本存储单元 */
+  void ackReplicaRepair(String storageUnitId);
+
+  /** 谁在补齐这个副本存储单元、哪些节点已经应答；没有人在补齐时返回 null */
+  Pair<Long, Set<Long>> getReplicaRepair(String storageUnitId);
+
+  void endReplicaRepair(String storageUnitId);
+
+  /** 正在补齐的副本存储单元 */
+  Set<String> listReplicaRepairs();
+
   /** 获取集群中 iginx 节点与存储节点的连接信息 */
   Map<Long, Set<Long>> getStorageConnections();
 

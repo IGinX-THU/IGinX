@@ -415,4 +415,33 @@ public class RemoteMetaChangesTest {
       threads.shutdownNow();
     }
   }
+  /** The state of a replica is taken over in place, for the units this node created as well. */
+  @Test
+  public void stateOfAKnownReplicaIsTakenOver() {
+    StorageUnitMeta master = cache.getStorageUnit("unit0000000000");
+    StorageUnitMeta replica = new StorageUnitMeta("unit0000000001", 1, "unit0000000000", false);
+    replica.setCreatedBy(LOCAL);
+    master.addReplica(replica);
+    cache.addStorageUnit(replica);
+    cache.getStorageEngine(1).addStorageUnit(replica);
+
+    StorageUnitMeta stale = copy(replica);
+    stale.setInitialStorageUnit(true);
+    stale.setState(cn.edu.tsinghua.iginx.metadata.entity.StorageUnitState.STALE);
+    deliver(stale);
+    // the same object: the fragment reaches it through its master
+    assertSame(replica, cache.getStorageUnit("unit0000000001"));
+    assertSame(replica, initialFragment.getMasterStorageUnit().getReplicas().get(0));
+    assertEquals(cn.edu.tsinghua.iginx.metadata.entity.StorageUnitState.STALE, replica.state());
+    assertEquals(Collections.singletonList("changed unit0000000001"), unitHookCalls);
+
+    deliver(stale); // delivered twice: nothing more happens
+    assertEquals(1, unitHookCalls.size());
+
+    StorageUnitMeta repaired = copy(replica);
+    repaired.setInitialStorageUnit(true);
+    deliver(repaired);
+    assertEquals(cn.edu.tsinghua.iginx.metadata.entity.StorageUnitState.SYNCED, replica.state());
+    assertEquals(2, unitHookCalls.size());
+  }
 }

@@ -71,6 +71,27 @@ public interface IMetaStorage {
 
   Map<Long, Set<Long>> refreshClusterIginxConnectivity() throws MetaStorageException;
 
+  /**
+   * Opens the record of a repair of the replica storage unit, run by the given iginx. Returns false
+   * if another iginx holds the record. The record ends with {@link #endStorageUnitRepair}, and,
+   * where the storage can tell, with the iginx that opened it.
+   */
+  boolean beginStorageUnitRepair(String storageUnitId, long iginxId) throws MetaStorageException;
+
+  /** The given iginx lets no write of its own reach the storage unit until the repair ends. */
+  void ackStorageUnitRepair(String storageUnitId, long iginxId) throws MetaStorageException;
+
+  /** Who repairs the storage unit, and who acknowledged so far; null if nobody repairs it. */
+  Pair<Long, Set<Long>> getStorageUnitRepair(String storageUnitId) throws MetaStorageException;
+
+  void endStorageUnitRepair(String storageUnitId) throws MetaStorageException;
+
+  /** The storage units that are being repaired right now. */
+  Set<String> listStorageUnitRepairs() throws MetaStorageException;
+
+  /** Takes the storage engine out of the ones that the given iginx is connected to. */
+  void removeStorageConnection(long iginxId, long storageEngineId) throws MetaStorageException;
+
   void addStorageConnection(long iginxId, List<StorageEngineMeta> storageEngines)
       throws MetaStorageException;
 
@@ -85,6 +106,15 @@ public interface IMetaStorage {
   void updateStorageUnit(StorageUnitMeta storageUnitMeta) throws MetaStorageException;
 
   void releaseStorageUnit() throws MetaStorageException;
+
+  /**
+   * Changes the state of a storage unit, as it is in this storage and not in a cache: nothing
+   * happens, and false is returned, unless the state is one of {@code from}. Only called with the
+   * storage unit lock held.
+   */
+  boolean changeStorageUnitState(
+      String storageUnitId, java.util.Set<StorageUnitState> from, StorageUnitState to)
+      throws MetaStorageException;
 
   void registerStorageUnitChangeHook(StorageUnitChangeHook hook);
 

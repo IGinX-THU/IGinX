@@ -780,6 +780,142 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
     }
   }
 
+  // One flat directory: the record of a repair is /unit_repair/<unit>, an acknowledgement is
+  // /unit_repair/<unit>.<iginx>. All of them are ephemeral, so the record of a repair goes with
+  // the iginx that runs it, and nothing stays behind in the metadata.
+  private static final String STORAGE_UNIT_REPAIR_NODE_PREFIX = "/unit_repair";
+
+  @Override
+  public boolean beginStorageUnitRepair(String storageUnitId, long iginxId)
+      throws MetaStorageException {
+    String path = STORAGE_UNIT_REPAIR_NODE_PREFIX + "/" + storageUnitId;
+    try {
+      this.client
+          .create()
+          .creatingParentsIfNeeded()
+          .withMode(CreateMode.EPHEMERAL)
+          .forPath(path, JsonUtils.toJson(iginxId));
+      return true;
+    } catch (KeeperException.NodeExistsException running) {
+      return false;
+    } catch (Exception e) {
+      throw new MetaStorageException("get error when begin repair of storage unit", e);
+    }
+  }
+
+  @Override
+  public void ackStorageUnitRepair(String storageUnitId, long iginxId) throws MetaStorageException {
+    try {
+      this.client
+          .create()
+          .creatingParentsIfNeeded()
+          .withMode(CreateMode.EPHEMERAL)
+          .forPath(
+              STORAGE_UNIT_REPAIR_NODE_PREFIX + "/" + storageUnitId + "." + iginxId, new byte[0]);
+    } catch (KeeperException.NodeExistsException acknowledged) {
+      // twice is as good as once
+    } catch (Exception e) {
+      throw new MetaStorageException("get error when acknowledge repair of storage unit", e);
+    }
+  }
+
+  @Override
+  public Pair<Long, Set<Long>> getStorageUnitRepair(String storageUnitId)
+      throws MetaStorageException {
+    try {
+      long initiator =
+          JsonUtils.fromJson(
+              this.client.getData().forPath(STORAGE_UNIT_REPAIR_NODE_PREFIX + "/" + storageUnitId),
+              Long.class);
+      Set<Long> acknowledged = new HashSet<>();
+      String prefix = storageUnitId + ".";
+      for (String child : this.client.getChildren().forPath(STORAGE_UNIT_REPAIR_NODE_PREFIX)) {
+        if (child.startsWith(prefix)) {
+          acknowledged.add(Long.parseLong(child.substring(prefix.length())));
+        }
+      }
+      return new Pair<>(initiator, acknowledged);
+    } catch (KeeperException.NoNodeException none) {
+      return null;
+    } catch (Exception e) {
+      throw new MetaStorageException("get error when read repair of storage unit", e);
+    }
+  }
+
+  @Override
+  public Set<String> listStorageUnitRepairs() throws MetaStorageException {
+    try {
+      Set<String> units = new HashSet<>();
+      for (String child : this.client.getChildren().forPath(STORAGE_UNIT_REPAIR_NODE_PREFIX)) {
+        if (child.indexOf('.') < 0) {
+          units.add(child);
+        }
+      }
+      return units;
+    } catch (KeeperException.NoNodeException none) {
+      return Collections.emptySet();
+    } catch (Exception e) {
+      throw new MetaStorageException("get error when list repairs of storage units", e);
+    }
+  }
+
+  @Override
+  public void endStorageUnitRepair(String storageUnitId) throws MetaStorageException {
+    try {
+      String prefix = storageUnitId + ".";
+      List<String> children;
+      try {
+        children = this.client.getChildren().forPath(STORAGE_UNIT_REPAIR_NODE_PREFIX);
+      } catch (KeeperException.NoNodeException none) {
+        return;
+      }
+      for (String child : children) {
+        if (child.equals(storageUnitId) || child.startsWith(prefix)) {
+          try {
+            this.client.delete().forPath(STORAGE_UNIT_REPAIR_NODE_PREFIX + "/" + child);
+          } catch (KeeperException.NoNodeException gone) {
+            // its owner left meanwhile
+          }
+        }
+      }
+    } catch (Exception e) {
+      throw new MetaStorageException("get error when end repair of storage unit", e);
+    }
+  }
+
+  @Override
+  public void removeStorageConnection(long iginxId, long storageEngineId)
+      throws MetaStorageException {
+    InterProcessMutex mutex = new InterProcessMutex(this.client, STORAGE_CONNECTION_LOCK_NODE);
+    String path = generateId(STORAGE_CONNECTION_NODE, iginxId);
+    try {
+      mutex.acquire();
+      Stat stat = new Stat();
+      long[] ids =
+          JsonUtils.fromJson(client.getData().storingStatIn(stat).forPath(path), long[].class);
+      if (!StorageConnectionIds.contains(ids, storageEngineId)) {
+        return;
+      }
+      long[] remaining = StorageConnectionIds.without(ids, storageEngineId);
+      if (remaining.length == 0) {
+        client.delete().withVersion(stat.getVersion()).forPath(path);
+      } else {
+        client.setData().withVersion(stat.getVersion()).forPath(path, JsonUtils.toJson(remaining));
+      }
+    } catch (KeeperException.NoNodeException none) {
+      // not connected to anything
+    } catch (Exception e) {
+      throw new MetaStorageException("get error when remove storage connection", e);
+    } finally {
+      try {
+        mutex.release();
+      } catch (Exception e) {
+        throw new MetaStorageException(
+            "get error when release interprocess lock for " + STORAGE_CONNECTION_LOCK_NODE, e);
+      }
+    }
+  }
+
   @Override
   public void addStorageConnection(long iginxId, List<StorageEngineMeta> storageEngines)
       throws MetaStorageException {
@@ -942,6 +1078,25 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
               JsonUtils.toJson(storageUnitMeta));
     } catch (Exception e) {
       throw new MetaStorageException("add storage unit error: ", e);
+    }
+  }
+
+  @Override
+  public boolean changeStorageUnitState(
+      String storageUnitId, Set<StorageUnitState> from, StorageUnitState to)
+      throws MetaStorageException {
+    String path = STORAGE_UNIT_NODE_PREFIX + "/" + storageUnitId;
+    try {
+      StorageUnitMeta stored =
+          JsonUtils.fromJson(this.client.getData().forPath(path), StorageUnitMeta.class);
+      if (stored == null || !from.contains(stored.state())) {
+        return false;
+      }
+      stored.setState(to);
+      this.client.setData().forPath(path, JsonUtils.toJson(stored));
+      return true;
+    } catch (Exception e) {
+      throw new MetaStorageException("change state of storage unit error: ", e);
     }
   }
 

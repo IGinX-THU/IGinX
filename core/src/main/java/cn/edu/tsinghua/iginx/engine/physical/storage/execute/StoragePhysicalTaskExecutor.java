@@ -45,6 +45,7 @@ import cn.edu.tsinghua.iginx.engine.physical.task.GlobalPhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.MemoryPhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.StoragePhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.TaskExecuteResult;
+import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import cn.edu.tsinghua.iginx.engine.shared.SqlControl;
 import cn.edu.tsinghua.iginx.engine.shared.operator.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
@@ -53,6 +54,7 @@ import cn.edu.tsinghua.iginx.metadata.IMetaManager;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageUnitMeta;
+import cn.edu.tsinghua.iginx.metadata.entity.StorageUnitState;
 import cn.edu.tsinghua.iginx.metadata.hook.StorageEngineChangeHook;
 import cn.edu.tsinghua.iginx.metadata.hook.StorageUnitHook;
 import cn.edu.tsinghua.iginx.monitor.HotSpotMonitor;
@@ -84,10 +86,49 @@ public class StoragePhysicalTaskExecutor {
 
   private ReplicaDispatcher replicaDispatcher;
 
+  /**
+   * What holds the tasks of a replica storage unit back while the unit is repaired. During a repair
+   * nothing but the repair writes to the unit, on any node: a write that got in between could be
+   * overwritten with the older state the repair had read, or overwrite a newer one.
+   */
+  private static final class Gate {
+    boolean repairing;
+    // tasks handed to the storage and not finished yet
+    int running;
+    // when this node told the repair that it holds its writes back
+    long acknowledgedAt;
+    // Replica writes created before this are in the unit already: their master held them
+    // when the last repair that completed read it.
+    long coveredBefore;
+  }
+
+  private final Map<String, Gate> gates = new ConcurrentHashMap<>();
+
+  private final ExecutorService acknowledger =
+      Executors.newSingleThreadExecutor(
+          runnable -> {
+            Thread thread = new Thread(runnable, "replica-repair-ack");
+            thread.setDaemon(true);
+            return thread;
+          });
+
+  private final ReplicaRepairer replicaRepairer =
+      new ReplicaRepairer(this::executeDirectly, metaManager);
+
+  public ReplicaRepairer getReplicaRepairer() {
+    return replicaRepairer;
+  }
+
   private MemoryPhysicalTaskDispatcher memoryTaskExecutor;
 
   private final int maxCachedPhysicalTaskPerStorage =
       ConfigDescriptor.getInstance().getConfig().getMaxCachedPhysicalTaskPerStorage();
+
+  private final boolean rejectWriteOnReplicaUnreachable =
+      ConfigDescriptor.getInstance().getConfig().isRejectWriteOnReplicaUnreachable();
+
+  private final boolean allowReadStaleReplica =
+      ConfigDescriptor.getInstance().getConfig().isAllowReadStaleReplica();
 
   private StoragePhysicalTaskExecutor() {
     StorageUnitHook storageUnitHook =
@@ -106,6 +147,8 @@ public class StoragePhysicalTaskExecutor {
             dispatchers.put(id, dispatcher);
             dispatcher.submit(() -> runDispatcherTask(id, storageId, isDummy));
             LOGGER.info("process for new storage unit finished!");
+          } else if (before != null && before == after) { // 副本存储单元的状态变了
+            onReplicaState(after);
           }
         };
     StorageEngineChangeHook storageEngineChangeHook =
@@ -177,23 +220,8 @@ public class StoragePhysicalTaskExecutor {
 
             // 重连失败，尝试更换为副本中的数据
             if (!hasInitialized) {
-              boolean foundAvailableStorage = false;
-              task.recordReadFailure(storageUnit);
-              for (StorageUnitMeta replica : replicas) {
-                if (task.hasReadFailure(replica.getId())) {
-                  continue;
-                }
-                long replicaId = replica.getStorageEngineId();
-                if (metaManager.isStorageEngineInConnection(replicaId)
-                    || reconnectStorage(replicaId) != null) {
-                  foundAvailableStorage = true;
-                  storageTaskQueues.get(replica.getId()).addTask(task);
-                  break;
-                }
-              }
-
               // 未找到可用的存储单元，查询失败
-              if (!foundAvailableStorage) {
+              if (!rerouteRead(task, storageUnit, true)) {
                 List<Long> storageIds =
                     replicas.stream()
                         .map(StorageUnitMeta::getStorageEngineId)
@@ -213,10 +241,19 @@ public class StoragePhysicalTaskExecutor {
                 task.setResult(
                     new TaskExecuteResult(
                         new UnconnectedStorageException(op.getType(), storageId)));
+                if (task.isReplica()) {
+                  metaManager.markReplicaStale(storageUnit);
+                }
                 failToExecuteInsertOrDelete(task, replicas);
                 continue;
               }
               hasInitialized = true;
+            }
+
+            // 缺省情况下，副本连不上不影响写入：主副本写成功后把缺写的副本记为 STALE。
+            // 已经写进主副本的写入（副本任务）无论如何都要尝试。
+            if (task.isReplica() || !rejectWriteOnReplicaUnreachable) {
+              break;
             }
 
             boolean existUnconnectedStorage =
@@ -248,6 +285,9 @@ public class StoragePhysicalTaskExecutor {
 
         if (p.v.getQueue().size() > maxCachedPhysicalTaskPerStorage) {
           task.setResult(new TaskExecuteResult(new TooManyPhysicalTasksException(storageId)));
+          if (task.isReplica()) {
+            metaManager.markReplicaStale(storageUnit);
+          }
           continue;
         }
 
@@ -259,11 +299,35 @@ public class StoragePhysicalTaskExecutor {
           continue;
         }
 
+        Gate gate = isDummy ? null : gateOf(id);
+        if (gate != null) {
+          synchronized (gate) {
+            while (gate.repairing) {
+              gate.wait();
+            }
+            if (task.isReplica() && task.getCreatedNanos() < gate.coveredBefore) {
+              task.setResult(new TaskExecuteResult()); // the repair brought it over
+              continue;
+            }
+            gate.running++;
+          }
+        }
         Pair<IStorage, ThreadPoolExecutor> pair = p;
-        pair.v.execute(
-            new StorageTaskThreadPoolExecutor.Request(
-                task.getContext(),
-                () -> executeStorageTask(task, storageUnit, op, operators, pair)));
+        try {
+          pair.v.execute(
+              new StorageTaskThreadPoolExecutor.Request(
+                  task.getContext(),
+                  () -> {
+                    try {
+                      executeStorageTask(task, storageUnit, op, operators, pair);
+                    } finally {
+                      finished(gate);
+                    }
+                  }));
+        } catch (RuntimeException rejected) {
+          finished(gate);
+          throw rejected;
+        }
       }
     } catch (Exception e) {
       LOGGER.error(
@@ -330,12 +394,27 @@ public class StoragePhysicalTaskExecutor {
     } catch (Exception e) {
       // A connected engine can fail after initialization. Retry read-only tasks on each
       // remaining replica once; never replay a write or bypass an authorization failure.
+      if (isConnectionLost(e)) {
+        connectionLost(storageUnit);
+      }
       if (op.getType() == OperatorType.Project
           && !task.isDummyStorageUnit()
           && isConnectionFailure(e)
-          && retryReadReplica(task, storageUnit)) return;
+          && rerouteRead(task, storageUnit, false)) return;
       LOGGER.error("execute task error: ", e);
       result = new TaskExecuteResult(new PhysicalException(e));
+    }
+
+    // An engine reports a failure either way: by throwing, or in its result.
+    if (result != null
+        && result.getException() != null
+        && isConnectionLost(result.getException())) {
+      connectionLost(storageUnit);
+    }
+
+    // Its master holds this write. Whatever kept it from the replica, the two differ from now on.
+    if (task.isReplica() && result != null && result.getException() != null) {
+      metaManager.markReplicaStale(storageUnit);
     }
 
     try {
@@ -352,33 +431,151 @@ public class StoragePhysicalTaskExecutor {
 
     executeParentTaskIfNeed(task);
 
-    if (task.isNeedBroadcasting()
-        && (task.getContext() == null
-            || task.getContext().getSqlControl() == null
-            || task.getContext().getSqlControl().getCancellation() == null)) { // 需要传播
+    if (task.isNeedBroadcasting()) { // 需要传播
+      boolean cancelled =
+          task.getContext() != null
+              && task.getContext().getSqlControl() != null
+              && task.getContext().getSqlControl().getCancellation() != null;
       PhysicalException exception = result.getException();
       if (exception != null) {
-        LOGGER.error(
-            "task {} will not broadcasting to replicas for the sake of exception", task, exception);
-        task.setResult(new TaskExecuteResult(exception));
+        if (!cancelled) {
+          LOGGER.error(
+              "task {} will not broadcasting to replicas for the sake of exception",
+              task,
+              exception);
+          task.setResult(new TaskExecuteResult(exception));
+        }
       } else {
         StorageUnitMeta masterStorageUnit = task.getTargetFragment().getMasterStorageUnit();
-        List<String> replicaIds =
-            masterStorageUnit.getReplicas().stream()
-                .map(StorageUnitMeta::getId)
-                .collect(Collectors.toList());
-        replicaIds.add(masterStorageUnit.getId());
-        for (String replicaId : replicaIds) {
+        List<StorageUnitMeta> units = new ArrayList<>(masterStorageUnit.getReplicas());
+        units.add(masterStorageUnit);
+        for (StorageUnitMeta unit : units) {
+          String replicaId = unit.getId();
           if (replicaId.equals(task.getStorageUnit())) {
+            continue;
+          }
+          // The write is in this unit and will not reach that one: a request that was
+          // cancelled does no more work, and an engine known to be away is not waited for.
+          if (cancelled || !metaManager.isStorageEngineInConnection(unit.getStorageEngineId())) {
+            metaManager.markReplicaStale(replicaId);
             continue;
           }
           StoragePhysicalTask replicaTask =
               new StoragePhysicalTask(
                   task.getOperators(), false, false, task.getContext().replicaContext());
-          storageTaskQueues.get(replicaId).addTask(replicaTask);
+          replicaTask.setReplica(true);
+          StoragePhysicalTaskQueue queue = storageTaskQueues.get(replicaId);
+          // A repair that outlasts what this node can keep waiting is given up: the writes
+          // go to the replica as they are, and the replica is repaired again later.
+          if (unit.state() == StorageUnitState.REPAIRING
+              && queue.size() >= maxCachedPhysicalTaskPerStorage) {
+            metaManager.markReplicaStale(replicaId);
+          }
+          queue.addTask(replicaTask);
           LOGGER.info("broadcasting task {} to {}", task, replicaId);
         }
       }
+    }
+  }
+
+  /** The gate of a replica storage unit; a master storage unit is never repaired and has none. */
+  private Gate gateOf(String storageUnit) {
+    Gate gate = gates.get(storageUnit);
+    if (gate != null) {
+      return gate;
+    }
+    StorageUnitMeta unit = metaManager.getStorageUnit(storageUnit);
+    if (unit == null || unit.isMaster() || unit.isDummy()) {
+      return null;
+    }
+    gate = gates.computeIfAbsent(storageUnit, id -> new Gate());
+    if (unit.state() == StorageUnitState.REPAIRING) {
+      onReplicaState(unit); // a repair that began before this node knew the unit
+    }
+    return gate;
+  }
+
+  private static void finished(Gate gate) {
+    if (gate != null) {
+      synchronized (gate) {
+        gate.running--;
+        gate.notifyAll();
+      }
+    }
+  }
+
+  /** Follows the repair of a replica storage unit: hold the writes back, or let them go. */
+  private void onReplicaState(StorageUnitMeta unit) {
+    if (unit.isMaster() || unit.isDummy()) {
+      return;
+    }
+    String id = unit.getId();
+    Gate gate = gates.computeIfAbsent(id, key -> new Gate());
+    StorageUnitState state = unit.state();
+    synchronized (gate) {
+      if (state != StorageUnitState.REPAIRING) {
+        // Only what this node held back by its own acknowledgement is known to be covered.
+        if (gate.repairing
+            && state == StorageUnitState.SYNCED
+            && gate.acknowledgedAt != Long.MAX_VALUE) {
+          gate.coveredBefore = gate.acknowledgedAt;
+        }
+        gate.repairing = false;
+        gate.notifyAll();
+        return;
+      }
+      if (gate.repairing) {
+        return;
+      }
+      gate.repairing = true;
+      gate.acknowledgedAt = Long.MAX_VALUE; // nothing is covered until it is acknowledged
+    }
+    acknowledger.execute(
+        () -> {
+          try {
+            synchronized (gate) {
+              // what the storage already has in hand may still land: wait for it
+              while (gate.repairing && gate.running > 0) {
+                gate.wait(1000);
+              }
+              if (!gate.repairing) {
+                return;
+              }
+              gate.acknowledgedAt = System.nanoTime();
+            }
+            metaManager.ackReplicaRepair(id);
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          } catch (RuntimeException e) {
+            LOGGER.error("cannot acknowledge the repair of storage unit {}", id, e);
+          }
+        });
+  }
+
+  /**
+   * Runs one operator on a storage unit at once, on the calling thread and past the queue of the
+   * unit. Only the repair of a replica does that: the queue of the unit it writes to is held.
+   */
+  TaskExecuteResult executeDirectly(StorageUnitMeta unit, FragmentMeta fragment, Operator op) {
+    Pair<IStorage, ThreadPoolExecutor> pair = storageManager.getStorage(unit.getStorageEngineId());
+    if (pair == null) {
+      return new TaskExecuteResult(
+          new UnconnectedStorageException(op.getType(), unit.getStorageEngineId()));
+    }
+    DataArea dataArea = new DataArea(unit.getId(), fragment.getKeyInterval());
+    try {
+      switch (op.getType()) {
+        case Project:
+          return pair.k.executeProject((Project) op, dataArea);
+        case Insert:
+          return pair.k.executeInsert((Insert) op, dataArea);
+        case Delete:
+          return pair.k.executeDelete((Delete) op, dataArea);
+        default:
+          return new TaskExecuteResult(new UnsupportedPhysicalTaskException());
+      }
+    } catch (Exception e) {
+      return new TaskExecuteResult(new PhysicalException(e));
     }
   }
 
@@ -397,6 +594,9 @@ public class StoragePhysicalTaskExecutor {
   private void failToExecuteInsertOrDelete(
       StoragePhysicalTask task, List<StorageUnitMeta> replicas) {
     MemoryPhysicalTask followerTask = executeParentTaskIfNeed(task);
+    if (followerTask == null) {
+      return; // nobody waits for an asynchronous task, such as the copy of a write to a replica
+    }
     for (StorageUnitMeta replica : replicas) {
       if (replica.getId().equals(task.getStorageUnit())) {
         continue;
@@ -429,17 +629,80 @@ public class StoragePhysicalTaskExecutor {
     return null;
   }
 
-  private boolean retryReadReplica(StoragePhysicalTask task, String failedUnit) {
+  /**
+   * Sends a read that the given unit cannot serve to another unit of the same fragment: to one that
+   * holds everything if there is one, else, if the configuration allows it, to a replica known to
+   * have missed writes, with a warning in the answer. A replica under repair is never read.
+   */
+  private boolean rerouteRead(StoragePhysicalTask task, String failedUnit, boolean connectedOnly) {
     task.recordReadFailure(failedUnit);
     StorageUnitMeta master = task.getTargetFragment().getMasterStorageUnit();
-    List<StorageUnitMeta> replicas = new ArrayList<>(master.getReplicas());
-    replicas.add(master);
-    for (StorageUnitMeta replica : replicas) {
-      StoragePhysicalTaskQueue queue = storageTaskQueues.get(replica.getId());
-      if (queue != null && !task.hasReadFailure(replica.getId())) {
+    List<StorageUnitMeta> units = new ArrayList<>(master.getReplicas());
+    units.add(master);
+    StorageUnitMeta stale = null;
+    for (StorageUnitMeta unit : units) {
+      StoragePhysicalTaskQueue queue = storageTaskQueues.get(unit.getId());
+      if (queue == null || task.hasReadFailure(unit.getId())) {
+        continue;
+      }
+      long engine = unit.getStorageEngineId();
+      if (connectedOnly
+          && !metaManager.isStorageEngineInConnection(engine)
+          && reconnectStorage(engine) == null) {
+        continue;
+      }
+      if (unit.state() == StorageUnitState.SYNCED) {
         queue.addTask(task);
         return true;
       }
+      if (unit.state() == StorageUnitState.STALE && stale == null) {
+        stale = unit;
+      }
+    }
+    if (stale == null || !allowReadStaleReplica) {
+      return false;
+    }
+    String warning =
+        String.format(
+            "%s: storage unit %s may miss writes, master storage %d is unreachable.",
+            RequestContext.STALE_REPLICA, stale.getId(), master.getStorageEngineId());
+    LOGGER.warn(warning);
+    if (task.getContext() != null) {
+      task.getContext().setWarningMsg(warning);
+    }
+    storageTaskQueues.get(stale.getId()).addTask(task);
+    return true;
+  }
+
+  /**
+   * The engine of the unit stopped answering: say so to the cluster, which until now went on taking
+   * it for connected, and leave coming back to the reconnection job.
+   */
+  private void connectionLost(String storageUnit) {
+    StorageUnitMeta unit = metaManager.getStorageUnit(storageUnit);
+    if (unit == null || unit.isDummy()) {
+      return;
+    }
+    if (metaManager.removeStorageConnection(unit.getStorageEngineId())) {
+      StorageEngineMeta engine = metaManager.getStorageEngine(unit.getStorageEngineId());
+      if (engine != null) {
+        StorageReconnectionManager.getInstance().addStorageEngine(engine);
+      }
+    }
+  }
+
+  /** A failure that tells the peer is gone, as opposed to one that only tells it is slow. */
+  private static boolean isConnectionLost(Throwable error) {
+    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+      if (cause instanceof java.net.SocketTimeoutException) return false;
+      if (cause instanceof org.apache.thrift.transport.TTransportException
+          && ((org.apache.thrift.transport.TTransportException) cause).getType()
+              == org.apache.thrift.transport.TTransportException.TIMED_OUT) return false;
+    }
+    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+      if (cause instanceof org.apache.thrift.transport.TTransportException
+          || cause instanceof java.net.SocketException
+          || cause instanceof UnconnectedStorageException) return true;
     }
     return false;
   }

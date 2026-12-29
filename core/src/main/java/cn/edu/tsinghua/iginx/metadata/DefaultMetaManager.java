@@ -544,6 +544,122 @@ public class DefaultMetaManager implements IMetaManager {
   }
 
   @Override
+  public boolean removeStorageConnection(long storageEngineId) {
+    synchronized (connectionUpdates) {
+      if (!isStorageEngineInConnection(storageEngineId)) {
+        return false;
+      }
+      try {
+        storage.removeStorageConnection(id, storageEngineId);
+        cache.updateStorageConnections(storage.refreshClusterStorageConnections());
+        LOGGER.warn("IGinX {} lost its connection to storage engine {}", id, storageEngineId);
+        return true;
+      } catch (MetaStorageException e) {
+        LOGGER.error("Failed to remove storage connection {} of IGinX {}", storageEngineId, id, e);
+        return false;
+      }
+    }
+  }
+
+  @Override
+  public boolean markReplicaStale(String storageUnitId) {
+    if (!changeReplicaState(
+        storageUnitId,
+        EnumSet.of(StorageUnitState.SYNCED, StorageUnitState.REPAIRING),
+        StorageUnitState.STALE)) {
+      return false;
+    }
+    LOGGER.warn(
+        "replica storage unit {} missed a write: it is STALE until it is repaired", storageUnitId);
+    return true;
+  }
+
+  /**
+   * Changes the state of a replica storage unit if it is one of {@code from}, here and for every
+   * other node. The check is made on the stored state, under the storage unit lock: this node may
+   * not have seen the latest change of another one yet.
+   */
+  @Override
+  public boolean changeReplicaState(
+      String storageUnitId, Set<StorageUnitState> from, StorageUnitState to) {
+    StorageUnitMeta unit = cache.getStorageUnit(storageUnitId);
+    if (unit == null || unit.isMaster() || unit.isDummy()) {
+      return false;
+    }
+    // The usual case of a replica that keeps missing writes: no access to the storage at all.
+    if (to == StorageUnitState.STALE && unit.state() == StorageUnitState.STALE) {
+      return false;
+    }
+    try {
+      storage.lockStorageUnit();
+      try {
+        if (!storage.changeStorageUnitState(storageUnitId, from, to)) {
+          return false;
+        }
+      } finally {
+        storage.releaseStorageUnit();
+      }
+    } catch (MetaStorageException e) {
+      LOGGER.error("cannot set storage unit {} to {}: ", storageUnitId, to, e);
+      return false;
+    }
+    unit.setState(to);
+    LOGGER.info("replica storage unit {} is {} now", storageUnitId, to);
+    for (StorageUnitHook hook : storageUnitHooks) {
+      hook.onChange(unit, unit);
+    }
+    return true;
+  }
+
+  @Override
+  public boolean beginReplicaRepair(String storageUnitId) {
+    try {
+      return storage.beginStorageUnitRepair(storageUnitId, id);
+    } catch (MetaStorageException e) {
+      LOGGER.error("cannot begin the repair of storage unit {}: ", storageUnitId, e);
+      return false;
+    }
+  }
+
+  @Override
+  public void ackReplicaRepair(String storageUnitId) {
+    try {
+      storage.ackStorageUnitRepair(storageUnitId, id);
+    } catch (MetaStorageException e) {
+      LOGGER.error("cannot acknowledge the repair of storage unit {}: ", storageUnitId, e);
+    }
+  }
+
+  @Override
+  public Pair<Long, Set<Long>> getReplicaRepair(String storageUnitId) {
+    try {
+      return storage.getStorageUnitRepair(storageUnitId);
+    } catch (MetaStorageException e) {
+      LOGGER.error("cannot read the repair of storage unit {}: ", storageUnitId, e);
+      return null;
+    }
+  }
+
+  @Override
+  public Set<String> listReplicaRepairs() {
+    try {
+      return storage.listStorageUnitRepairs();
+    } catch (MetaStorageException e) {
+      LOGGER.error("cannot list the repairs of storage units: ", e);
+      return Collections.emptySet();
+    }
+  }
+
+  @Override
+  public void endReplicaRepair(String storageUnitId) {
+    try {
+      storage.endStorageUnitRepair(storageUnitId);
+    } catch (MetaStorageException e) {
+      LOGGER.error("cannot end the repair of storage unit {}: ", storageUnitId, e);
+    }
+  }
+
+  @Override
   public Map<Long, Set<Long>> getStorageConnections() {
     return new HashMap<>(cache.getStorageConnections());
   }

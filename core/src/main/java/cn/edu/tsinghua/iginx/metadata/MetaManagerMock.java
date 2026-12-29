@@ -134,6 +134,43 @@ public class MetaManagerMock implements IMetaManager {
   public void updateStorageConnection(List<StorageEngineMeta> storageEngines) {}
 
   @Override
+  public boolean removeStorageConnection(long storageEngineId) {
+    return false;
+  }
+
+  @Override
+  public boolean markReplicaStale(String storageUnitId) {
+    return false;
+  }
+
+  @Override
+  public boolean changeReplicaState(
+      String storageUnitId, Set<StorageUnitState> from, StorageUnitState to) {
+    return false;
+  }
+
+  @Override
+  public boolean beginReplicaRepair(String storageUnitId) {
+    return false;
+  }
+
+  @Override
+  public void ackReplicaRepair(String storageUnitId) {}
+
+  @Override
+  public Pair<Long, Set<Long>> getReplicaRepair(String storageUnitId) {
+    return null;
+  }
+
+  @Override
+  public void endReplicaRepair(String storageUnitId) {}
+
+  @Override
+  public Set<String> listReplicaRepairs() {
+    return Collections.emptySet();
+  }
+
+  @Override
   public Map<Long, Set<Long>> getStorageConnections() {
     return null;
   }

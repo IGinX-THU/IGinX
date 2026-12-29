@@ -42,6 +42,10 @@ public final class StorageUnitMeta {
 
   private boolean ifValid = true;
 
+  // Null while the unit is SYNCED: a null field is not serialized, so a unit that never missed
+  // a write is stored exactly as it was before this field existed.
+  private volatile StorageUnitState state;
+
   private transient List<StorageUnitMeta> replicas = new ArrayList<>();
 
   public StorageUnitMeta(String id, long storageEngineId, String masterId, boolean isMaster) {
@@ -171,6 +175,21 @@ public final class StorageUnitMeta {
 
   public void setIfValid(boolean ifValid) {
     this.ifValid = ifValid;
+  }
+
+  /** The stored form of {@link #state()}: null stands for SYNCED. */
+  public StorageUnitState getState() {
+    return state;
+  }
+
+  public void setState(StorageUnitState state) {
+    this.state = state == StorageUnitState.SYNCED ? null : state;
+  }
+
+  // Not named like a getter on purpose: the metadata serializer writes every getter as a field.
+  public StorageUnitState state() {
+    StorageUnitState current = state;
+    return current == null ? StorageUnitState.SYNCED : current;
   }
 
   public List<StorageUnitMeta> getReplicas() {

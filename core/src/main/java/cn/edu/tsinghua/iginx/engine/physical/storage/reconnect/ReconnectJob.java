@@ -61,6 +61,11 @@ public class ReconnectJob implements Job {
             meta.getIp(),
             meta.getPort());
         storageReconnectionManager.finish(meta, state);
+        // its replica storage units may have missed writes while it was away
+        cn.edu.tsinghua.iginx.engine.physical.storage.execute.StoragePhysicalTaskExecutor
+            .getInstance()
+            .getReplicaRepairer()
+            .kick();
         return;
       }
     } catch (RuntimeException e) {
