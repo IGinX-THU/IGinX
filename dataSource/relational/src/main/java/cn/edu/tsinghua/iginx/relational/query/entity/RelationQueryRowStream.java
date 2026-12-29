@@ -118,7 +118,8 @@ public class RelationQueryRowStream implements RowStream {
         relationalMeta,
         null,
         null,
-        false);
+        false,
+        Collections.nCopies(resultSets.size(), null));
   }
 
   public RelationQueryRowStream(
@@ -131,7 +132,8 @@ public class RelationQueryRowStream implements RowStream {
       AbstractRelationalMeta relationalMeta,
       Map<String, DataType> sumResType,
       Map<String, String> fullName2Name,
-      boolean isAgg)
+      boolean isAgg,
+      List<List<String>> columnTables)
       throws SQLException {
     this.resultSets = resultSets;
     this.isDummy = isDummy;
@@ -175,7 +177,10 @@ public class RelationQueryRowStream implements RowStream {
           key = Field.KEY;
           continue;
         }
-        String tableName = resultSetMetaData.getTableName(j);
+        String tableName =
+            columnTables.get(i) == null
+                ? resultSetMetaData.getTableName(j)
+                : columnTables.get(i).get(j - 2); // the key comes first
         String columnName = resultSetMetaData.getColumnLabel(j);
         String columnType = resultSetMetaData.getColumnTypeName(j);
         int precision = resultSetMetaData.getPrecision(j);

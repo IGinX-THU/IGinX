@@ -25,14 +25,17 @@ import static org.junit.Assert.*;
 import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
 import cn.edu.tsinghua.iginx.engine.physical.storage.domain.DataArea;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
+import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.InFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.KeyFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.OrFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.ValueFilter;
 import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.relational.meta.JDBCMeta;
@@ -84,17 +87,46 @@ public class RelationalKeyLayoutTest {
     List<List<String>> columns = Collections.singletonList(Arrays.asList("t.key", "t.KEY", "t.v"));
     PathFilter single =
         (PathFilter)
-            RelationalStorage.expandFilter(new PathFilter("*.key", Op.G_AND, "*.KEY"), columns);
+            RelationalStorage.expandFilter(
+                new PathFilter("*.key", Op.G_AND, "*.KEY"), columns, true);
     assertEquals("t.key", single.getPathA());
     assertEquals("t.KEY", single.getPathB());
 
-    Filter many = RelationalStorage.expandFilter(new PathFilter("*.v", Op.G_AND, "t.*"), columns);
+    Filter many =
+        RelationalStorage.expandFilter(new PathFilter("*.v", Op.G_AND, "t.*"), columns, true);
     List<Filter> terms = ((AndFilter) many).getChildren();
     assertEquals(3, terms.size());
     for (int i = 0; i < terms.size(); i++) {
       PathFilter term = (PathFilter) terms.get(i);
       assertEquals("t.v", term.getPathA());
       assertEquals(columns.get(0).get(i), term.getPathB());
+    }
+  }
+
+  @Test
+  public void conditionsOnMissingColumnsAreFalseInManagedTables() {
+    List<List<String>> columns =
+        Collections.singletonList(Arrays.asList("t.v", "t.w-k=v1", "t.w-k=v2"));
+    Value one = new Value(1);
+    for (boolean dummy : new boolean[] {false, true}) {
+      for (Filter missing :
+          Arrays.asList(
+              new ValueFilter("t.x", Op.G, one),
+              new InFilter("t.x", InFilter.InOp.IN_OR, Collections.singleton(one)),
+              new PathFilter("t.v", Op.G, "t.x"),
+              new PathFilter("t.x", Op.G, "t.v"))) {
+        Filter result = RelationalStorage.expandFilter(missing, columns, dummy);
+        assertEquals(dummy, ((BoolFilter) result).isTrue());
+      }
+    }
+    // a name without tags stands for the columns with any tags
+    for (Filter tagged :
+        Arrays.asList(
+            new ValueFilter("t.w", Op.G, one),
+            new InFilter("t.w", InFilter.InOp.IN_OR, Collections.singleton(one)),
+            new PathFilter("t.w", Op.G, "t.v"))) {
+      Filter result = RelationalStorage.expandFilter(tagged, columns, false);
+      assertEquals(2, ((OrFilter) result).getChildren().size());
     }
   }
 

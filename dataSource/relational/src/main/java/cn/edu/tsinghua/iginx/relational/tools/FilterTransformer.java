@@ -37,13 +37,11 @@ public class FilterTransformer {
     this(relationalMeta, null);
   }
 
-  public FilterTransformer(AbstractRelationalMeta relationalMeta, String keyTable) {
+  /** @param keyColumn the SQL expression of the row key, null for the column of a single table */
+  public FilterTransformer(AbstractRelationalMeta relationalMeta, String keyColumn) {
     this.relationalMeta = relationalMeta;
     this.engine = ((JDBCMeta) relationalMeta).getStorageEngineMeta().getExtraParams().get("engine");
-    this.keyColumn =
-        keyTable == null
-            ? getQuotName(KEY_NAME)
-            : RelationSchema.getQuoteFullName(keyTable, KEY_NAME, relationalMeta.getQuote());
+    this.keyColumn = keyColumn == null ? getQuotName(KEY_NAME) : keyColumn;
   }
 
   public String toString(Filter filter) {
