@@ -19,6 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.utils;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_NAME;
+
 import cn.edu.tsinghua.iginx.thrift.ExportCSV;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.QuoteMode;
@@ -55,13 +57,13 @@ public class CSVUtils {
     return builder;
   }
 
-  /** The format for reading a file, in which an unquoted NULL is a missing value. */
-  public static CSVFormat getInputFormat(CSVFormat.Builder builder, char quote) {
-    // In strict mode Commons CSV maps bare NULL to Java null but keeps "NULL" as a string.
-    return builder
-        .setQuote(quote == '\0' ? '"' : quote)
-        .setNullString("NULL")
-        .setQuoteMode(QuoteMode.ALL_NON_NULL)
-        .build();
+  /** An import takes the first column with such a header for the row key, in any case. */
+  public static boolean isKeyHeader(String header) {
+    return KEY_NAME.equalsIgnoreCase(header);
+  }
+
+  /** Quote the name of an ordinary column that an import would take for the row key. */
+  public static String encodeHeader(String name, boolean rowKey) {
+    return !rowKey && isKeyHeader(name) ? "`" + name + "`" : name;
   }
 }

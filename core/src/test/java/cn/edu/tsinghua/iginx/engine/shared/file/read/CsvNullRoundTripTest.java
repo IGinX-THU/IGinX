@@ -34,25 +34,23 @@ import org.apache.commons.csv.CSVRecord;
 import org.junit.Test;
 
 public class CsvNullRoundTripTest {
-  private final CSVFormat format = new ImportCsv("in.csv").getInputFormat();
+  private final CSVFormat format = new ImportCsv("in.csv").getCSVBuilder().build();
 
   @Test
-  public void missingCellsAndEncodedTextAreDistinct() throws Exception {
+  public void missingCellsAndTextAreDistinct() throws Exception {
     InsertStatement target = new InsertStatement(RawDataType.NonAlignedRow);
     target.setPrefixPath("dst");
-    String csv =
-        "key,NULL\n1,NULL\n2,null\n3,\n4,\"NULL\"\n5,~iginx~NULL\n6,~iginx~null\n"
-            + "7,~iginx~NuLl\n8,~iginx~\n9,~iginx~~iginx~NULL\n10,~iginx~old\n";
+    String csv = "key,NULL\n1,NULL\n2,null\n3,\n4,\"abc\"\n5,\"Heat\" (1995)\n6,nullable\n";
     try (CSVParser parser = CSVParser.parse(csv, format)) {
       List<CSVRecord> rows = parser.getRecords();
-      CsvInsertReader reader = new CsvInsertReader(target, rows.get(0), null, format);
+      CsvInsertReader reader = new CsvInsertReader(target, rows.get(0), null);
       assertTrue(reader.loadBatch(rows.subList(1, rows.size()), 0, 0));
       assertEquals(Collections.singletonList("dst.NULL"), target.getPaths());
       assertEquals(Collections.singletonList(DataType.BINARY), target.getTypes());
       for (int i = 0; i < 2; i++) {
         assertFalse(target.getBitmaps().get(i).get(0));
       }
-      String[] expected = {"", "NULL", "NULL", "null", "NuLl", "", "~iginx~NULL", "~iginx~old"};
+      String[] expected = {"", "\"abc\"", "\"Heat\" (1995)", "nullable"};
       for (int i = 0; i < expected.length; i++) {
         assertTrue(target.getBitmaps().get(i + 2).get(0));
         Object[] packed = (Object[]) target.getValues()[i + 2];
@@ -68,7 +66,7 @@ public class CsvNullRoundTripTest {
     String csv = "z,KEY,a,`key`\n,3,,x\ntext,1,12,\n,2,,y\n,4,,\n";
     try (CSVParser parser = CSVParser.parse(csv, format)) {
       List<CSVRecord> rows = parser.getRecords();
-      CsvInsertReader reader = new CsvInsertReader(target, rows.get(0), null, format);
+      CsvInsertReader reader = new CsvInsertReader(target, rows.get(0), null);
       assertTrue(reader.loadBatch(rows.subList(1, 4), 0, 0));
       assertEquals(Arrays.asList("dst.a", "dst.key", "dst.z"), target.getPaths());
       assertEquals(
@@ -97,9 +95,9 @@ public class CsvNullRoundTripTest {
     target.setPrefixPath("dst");
     target.setPath("z", Collections.singletonMap("tag", "last"));
     target.setPath("a", Collections.singletonMap("tag", "first"));
-    CsvInsertReader reader = new CsvInsertReader(target, null, null, format);
+    CsvInsertReader reader = new CsvInsertReader(target, null, null);
     try (CSVParser parser =
-        CSVParser.parse("4,true,NULL\n1,false,\n7,true,17\n2,false,12", format)) {
+        CSVParser.parse("4,true,NULL\n1,false,null\n7,true,17\n2,false,12", format)) {
       List<CSVRecord> rows = parser.getRecords();
       assertTrue(reader.loadBatch(rows.subList(0, 2), 0, 0));
       assertEquals(Collections.singletonList("dst.z"), target.getPaths());
@@ -122,7 +120,7 @@ public class CsvNullRoundTripTest {
     target.setPrefixPath("dst");
     try (CSVParser parser = CSVParser.parse("x\nNULL\nnull\n9", format)) {
       List<CSVRecord> rows = parser.getRecords();
-      CsvInsertReader reader = new CsvInsertReader(target, rows.get(0), null, format);
+      CsvInsertReader reader = new CsvInsertReader(target, rows.get(0), null);
       assertFalse(reader.loadBatch(rows.subList(1, 3), 0, 10));
       assertTrue(target.getTypes().isEmpty());
       assertTrue(reader.loadBatch(rows.subList(3, 4), 2, 10));

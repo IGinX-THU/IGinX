@@ -449,14 +449,13 @@ class Session(object):
         Session.verify_status(resp.status)
         return ClusterInfo(resp)
 
-    def execute_sql(self, statement, as_dataset=False):
-        """Return the original RPC response, or an ordered QueryDataSet for SQL queries."""
+    def execute_sql(self, statement):
         if isPyReg(statement):
             statement = process_py_reg(statement)
         req = ExecuteSqlReq(sessionId=self.__session_id, statement=statement)
         resp = self.__client.executeSql(req)
         Session.verify_status(resp.status)
-        return QueryDataSet.from_sql_response(resp) if as_dataset else resp
+        return resp
 
     def execute_statement(self, statement, fetch_size=2147483647):
         if fetch_size <= 0:
@@ -467,8 +466,7 @@ class Session(object):
         data = resp.queryDataSet
         return StatementExecuteDataSet(self, resp.queryId, resp.columns, resp.dataTypeList, fetch_size,
                                        data.valuesList if data else None, data.bitmapList if data else None,
-                                       resp.exportStreamDir, resp.exportCSV, resp.columnRoles, resp.hasRowKey,
-                                       resp.retainAllNullRows, resp.tagsList)
+                                       resp.exportStreamDir, resp.exportCSV, resp.columnRoles, resp.hasRowKey)
 
     def load_csv(self, statement):
         req = ExecuteSqlReq(sessionId=self.__session_id, statement=statement)
@@ -554,14 +552,13 @@ class Session(object):
         self.insert_row_records(paths=[data_path], timestamps=[index], values_list=[[chunk]],
                                 data_type_list=[DataType.BINARY])
 
-    def export_to_file(self, statement, *, lossless=False):
-        """Export display CSV by default. Use lossless=True for raw keys and reloadable NULLs."""
+    def export_to_file(self, statement):
         resp = self.execute_statement(statement)
         try:
             if resp.get_export_stream_dir():
                 self.export_stream(resp)
             if resp.get_export_csv():
-                self.export_csv(resp, lossless=lossless)
+                self.export_csv(resp)
         finally:
             resp.close()
 
@@ -627,8 +624,8 @@ class Session(object):
         return cache
 
     @staticmethod
-    def _format_value(value, role, format_time=True):
-        if format_time and role == ColumnRole.ROW_KEY and value is not None:
+    def _format_value(value, role):
+        if role == ColumnRole.ROW_KEY and value is not None:
             try:
                 return datetime.fromtimestamp(value).strftime("%Y-%m-%d %H:%M:%S")
             except (OverflowError, OSError, ValueError):
@@ -636,23 +633,11 @@ class Session(object):
         return value.decode("utf-8") if isinstance(value, bytes) else str(value)
 
     @staticmethod
-    def _csv_value(value, quoted, role=ColumnRole.VALUE):
-        if value is None:
-            return "null"
-        value = Session._format_value(value, role, format_time=False)
-        # Escape before CSV quoting, as in CSVTextCodec.
-        if quoted and value == "NULL":
-            return value
-        prefix = "~iginx~"
-        return prefix + value if not value or value.lower() == "null" or value.startswith(prefix) else value
-
-    @staticmethod
     def _csv_header(name, role):
-        # An import takes the first plain key header for the row key, as in CSVTextCodec.
+        # An import takes the first plain key header for the row key, as in CSVUtils.
         return f"`{name}`" if role != ColumnRole.ROW_KEY and name.lower() == "key" else name
 
-    def export_csv(self, resp, *, lossless=True):
-        """Write a query dataset for re-import, or use the legacy time/None display format."""
+    def export_csv(self, resp):
         export_csv = resp.get_export_csv()
 
         path = export_csv.exportCsvPath
@@ -681,14 +666,12 @@ class Session(object):
             while resp.has_more():
                 if index % 1000 == 0:
                     print(f"Writing #{index // 1000 + 1} 1000 records into file: {os.path.abspath(path)}...")
-                writer.writerow(self._csv_value(value, quote is not None, role) if lossless
-                                else self._format_value(value, role)
-                                for role, value in zip(roles, resp.next()))
+                writer.writerow(self._format_value(value, role) for role, value in zip(roles, resp.next()))
                 index += 1
 
         print(f"Successfully wrote csv file: \"{os.path.abspath(path)}\".")
 
-    def cache_result(self, dataset, skip_header, format_time=True):
+    def cache_result(self, dataset, skip_header):
         roles = dataset.column_roles()
         cache = []
         if not skip_header:
@@ -700,7 +683,7 @@ class Session(object):
         while row_index < fetch_size and dataset.has_more():
             row = dataset.next()
             if row is not None:
-                cache.append([self._format_value(value, role, format_time) for role, value in zip(roles, row)])
+                cache.append([self._format_value(value, role) for role, value in zip(roles, row)])
                 row_index += 1
 
         return cache

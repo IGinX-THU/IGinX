@@ -26,49 +26,70 @@ import static org.junit.Assert.assertThrows;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
-import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVParser;
 import org.apache.commons.csv.CSVRecord;
 import org.junit.Test;
 
 public class CSVValueReaderTest {
-  private static final CSVFormat FORMAT =
-      CSVUtils.getInputFormat(CSVFormat.Builder.create(CSVFormat.DEFAULT), '"');
 
-  private static List<CSVRecord> parse(String csv) throws IOException {
-    try (CSVParser parser = CSVParser.parse(csv, FORMAT)) {
+  private static List<CSVRecord> parse(String csv, char quote) throws IOException {
+    try (CSVParser parser =
+        CSVParser.parse(csv, CSVUtils.getCSVBuilder(",", false, quote, '\\', "\n").build())) {
       return parser.getRecords();
     }
   }
 
   @Test
   public void typesAreInferredFromTheFirstValueOfEachColumn() throws IOException {
-    CSVValueReader reader = new CSVValueReader(FORMAT, new int[] {1, -1, 0}, 2);
-    List<CSVRecord> batch = parse("NULL,skipped,\n7,skipped,\"NULL\"\n");
-    Object[][] values = new Object[2][2];
-    reader.readRow(batch, 0, values);
+    CSVValueReader reader = new CSVValueReader(new int[] {1, -1, 0}, 2);
+    Object[][] values = new Object[1][2];
+    reader.readBatch(parse("NULL,skipped,null\n", '\0'), values);
     assertEquals(Arrays.asList(null, null), reader.getTypes());
     assertArrayEquals(new Object[] {null, null}, values[0]);
 
-    reader.readRow(batch, 1, values);
+    values = new Object[3][2];
+    reader.readBatch(parse("NULL,skipped,\n7,skipped,text\n,skipped,null\n", '\0'), values);
     assertEquals(Arrays.asList(DataType.BINARY, DataType.INTEGER), reader.getTypes());
-    assertArrayEquals(new Object[] {"NULL".getBytes(), 7}, values[1]);
-    // The blank before the first text turns out to be empty text, but NULL stays missing.
+    // A blank in a text column is empty text, a blank number is missing.
     assertArrayEquals(new Object[] {new byte[0], null}, values[0]);
+    assertArrayEquals(new Object[] {"text".getBytes(), 7}, values[1]);
+    assertArrayEquals(new Object[] {null, null}, values[2]);
+  }
+
+  @Test
+  public void aColumnOfBlanksIsText() throws IOException {
+    CSVValueReader reader = new CSVValueReader(new int[] {0, 1}, 2);
+    Object[][] values = new Object[2][2];
+    reader.readBatch(parse(",null\nnull,NULL\n", '\0'), values);
+    assertEquals(Arrays.asList(DataType.BINARY, null), reader.getTypes());
+    assertArrayEquals(new Object[] {new byte[0], null}, values[0]);
+    assertArrayEquals(new Object[] {null, null}, values[1]);
+  }
+
+  @Test
+  public void quotesAreTextUnlessTheImportNamesAQuoteCharacter() throws IOException {
+    String csv = "\"Heat\" (1995),\"abc\"\n";
+    CSVValueReader reader = new CSVValueReader(new int[] {0, 1}, 2);
+    Object[][] values = new Object[1][2];
+    reader.readBatch(parse(csv, '\0'), values);
+    assertArrayEquals(new Object[] {"\"Heat\" (1995)".getBytes(), "\"abc\"".getBytes()}, values[0]);
+
+    reader = new CSVValueReader(new int[] {0}, 1);
+    values = new Object[1][1];
+    reader.readBatch(parse("\"a,b\"\n", '"'), values);
+    assertArrayEquals(new Object[] {"a,b".getBytes()}, values[0]);
   }
 
   @Test
   public void failuresNameTheLine() throws IOException {
-    CSVValueReader reader = new CSVValueReader(FORMAT, new int[] {0}, 1);
-    List<CSVRecord> batch = parse("1\n~iginx~\nabc\n");
-    Object[][] values = new Object[3][1];
-    reader.readRow(batch, 0, values);
-    IllegalArgumentException text =
-        assertThrows(IllegalArgumentException.class, () -> reader.readRow(batch, 1, values));
-    assertEquals("CSV text in a non-text column at line: 2", text.getMessage());
-    IllegalArgumentException number =
-        assertThrows(IllegalArgumentException.class, () -> reader.readRow(batch, 2, values));
-    assertEquals("Invalid CSV data at line: 3", number.getMessage());
+    CSVValueReader reader = new CSVValueReader(new int[] {0}, 1);
+    IllegalArgumentException error =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> reader.readBatch(parse("1\nabc\n", '\0'), new Object[2][1]));
+    assertEquals("Invalid CSV data at line: 2", error.getMessage());
+    assertEquals(Collections.singletonList(DataType.INTEGER), reader.getTypes());
   }
 }

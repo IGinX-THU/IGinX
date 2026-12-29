@@ -24,9 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVRecord;
-import org.apache.commons.csv.QuoteMode;
 
 /**
  * Converts the cells of CSV records to typed values. The type of a column is inferred from its
@@ -36,17 +34,14 @@ public final class CSVValueReader {
 
   private final int[] fieldIndex;
   private final List<DataType> types;
-  private final boolean distinguishesQuotedNull;
 
   /**
    * @param fieldIndex the index of the value for each column of the file, or -1 to skip the column
    * @param fieldNum the number of values in a row
    */
-  public CSVValueReader(CSVFormat format, int[] fieldIndex, int fieldNum) {
+  public CSVValueReader(int[] fieldIndex, int fieldNum) {
     this.fieldIndex = fieldIndex;
     this.types = new ArrayList<>(Collections.nCopies(fieldNum, null));
-    this.distinguishesQuotedNull =
-        "NULL".equals(format.getNullString()) && format.getQuoteMode() == QuoteMode.ALL_NON_NULL;
   }
 
   /** The inferred type of each value, null for a column without any value yet. */
@@ -55,39 +50,41 @@ public final class CSVValueReader {
   }
 
   /**
-   * Read a record of the batch into the same row of values, leaving missing values null.
+   * Read a batch into the rows of values, leaving missing values null.
    *
    * @throws IllegalArgumentException if a cell cannot be converted to the type of its column
    */
-  public void readRow(List<CSVRecord> batch, int row, Object[][] values) {
+  public void readBatch(List<CSVRecord> batch, Object[][] values) {
+    for (int row = 0; row < batch.size(); row++) {
+      readRow(batch, row, values);
+    }
+    // a column with nothing but blanks is text
+    for (int file = 0; file < fieldIndex.length; file++) {
+      int field = fieldIndex[file];
+      if (field >= 0 && types.get(field) == null && restoreEmptyText(batch, values, file)) {
+        types.set(field, DataType.BINARY);
+      }
+    }
+  }
+
+  private void readRow(List<CSVRecord> batch, int row, Object[][] values) {
     CSVRecord record = batch.get(row);
     for (int file = 0; file < fieldIndex.length; file++) {
       int field = fieldIndex[file];
       String value = record.get(file);
-      if (field < 0 || value == null) {
+      if (field < 0 || value.equalsIgnoreCase("null")) {
         continue;
       }
       DataType type = types.get(field);
       if (value.isEmpty() && type != DataType.BINARY) {
         continue;
       }
-      boolean literal = distinguishesQuotedNull && value.equals("NULL");
-      if (CSVTextCodec.isEncoded(value)) {
-        value = CSVTextCodec.decode(value);
-        literal = true;
-      } else if (!literal && value.equalsIgnoreCase("null")) {
-        continue;
-      }
-      if (literal && type != null && type != DataType.BINARY) {
-        throw new IllegalArgumentException(
-            "CSV text in a non-text column at line: " + record.getRecordNumber());
-      }
       try {
         if (type == null) {
-          type = literal ? DataType.BINARY : DataTypeInferenceUtils.getInferredDataType(value);
+          type = DataTypeInferenceUtils.getInferredDataType(value);
           types.set(field, type);
           if (type == DataType.BINARY) {
-            restoreLeadingEmptyText(batch, values, file, row);
+            restoreEmptyText(batch.subList(0, row), values, file);
           }
         }
         values[row][field] = parseValue(value, type);
@@ -98,15 +95,16 @@ public final class CSVValueReader {
     }
   }
 
-  // A blank cannot determine the type. Once the column is known to be text, restore only
-  // raw empty fields (not null markers) in the original, unsorted batch.
-  private void restoreLeadingEmptyText(
-      List<CSVRecord> batch, Object[][] values, int file, int firstTextRow) {
-    for (int row = 0; row < firstTextRow; row++) {
-      if ("".equals(batch.get(row).get(file))) {
+  /** A blank alone does not determine the type. Once the column is text, it is empty text. */
+  private boolean restoreEmptyText(List<CSVRecord> records, Object[][] values, int file) {
+    boolean found = false;
+    for (int row = 0; row < records.size(); row++) {
+      if (records.get(row).get(file).isEmpty()) {
         values[row][fieldIndex[file]] = new byte[0];
+        found = true;
       }
     }
+    return found;
   }
 
   private static Object parseValue(String value, DataType type) {

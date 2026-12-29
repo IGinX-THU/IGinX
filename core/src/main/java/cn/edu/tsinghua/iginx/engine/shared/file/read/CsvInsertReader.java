@@ -19,6 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.engine.shared.file.read;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_NAME;
 import static cn.edu.tsinghua.iginx.sql.utils.StringEscapeUtil.unescapeStringLiteral;
 import static cn.edu.tsinghua.iginx.utils.StringUtils.replaceSpecialCharsWithUnderscore;
 import static cn.edu.tsinghua.iginx.utils.StringUtils.tryParse2Key;
@@ -26,11 +27,10 @@ import static cn.edu.tsinghua.iginx.utils.StringUtils.tryParse2Key;
 import cn.edu.tsinghua.iginx.engine.shared.exception.StatementExecutionException;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
 import cn.edu.tsinghua.iginx.thrift.DataType;
-import cn.edu.tsinghua.iginx.utils.CSVTextCodec;
+import cn.edu.tsinghua.iginx.utils.CSVUtils;
 import cn.edu.tsinghua.iginx.utils.CSVValueReader;
 import java.time.DateTimeException;
 import java.util.*;
-import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVRecord;
 
 /**
@@ -46,11 +46,6 @@ public final class CsvInsertReader {
   private final List<Map<String, String>> sortedTags;
   private final CSVValueReader valueReader;
 
-  public static String headerName(String name) {
-    // Null markers are only meaningful in data, never in the file's column names.
-    return name == null ? "NULL" : name;
-  }
-
   public static String batchFailure(List<CSVRecord> records, long committed, String reason) {
     return "CSV batch lines "
         + records.get(0).getRecordNumber()
@@ -62,7 +57,7 @@ public final class CsvInsertReader {
         + committed;
   }
 
-  public CsvInsertReader(InsertStatement target, CSVRecord header, String keyName, CSVFormat format)
+  public CsvInsertReader(InsertStatement target, CSVRecord header, String keyName)
       throws StatementExecutionException {
     this.target = target;
     // An explicit SQL column list always consumes the first file column as KEY.
@@ -72,13 +67,14 @@ public final class CsvInsertReader {
     Set<String> paths = new HashSet<>();
     int field = 0;
     for (int file = 0; file < width; file++) {
-      if (file == keyIndex) {
+      // a column that SET KEY makes the row key remains an ordinary column as well
+      if (file == keyIndex && (header == null || CSVUtils.isKeyHeader(header.get(file)))) {
         fieldIndex[file] = -1;
         continue;
       }
       fieldIndex[file] = field++;
       if (header != null) {
-        String path = normalizePath(headerName(header.get(file)));
+        String path = normalizePath(header.get(file));
         if (path.isEmpty()) {
           throw new StatementExecutionException(
               "Empty name in the CSV header, column " + (file + 1) + ".");
@@ -95,21 +91,32 @@ public final class CsvInsertReader {
     columns = target.sortColumns();
     sortedPaths = target.getPaths();
     sortedTags = target.getTagsList();
-    valueReader = new CSVValueReader(format, fieldIndex, field);
+    valueReader = new CSVValueReader(fieldIndex, field);
   }
 
-  /** The first match is the row key, any later one is an ordinary column with the same name. */
+  /**
+   * The first match is the row key, any later one is an ordinary column with the same name. A name
+   * in another case only matches if there is no column with exactly the given name.
+   */
   private static int findKey(CSVRecord header, String keyName) throws StatementExecutionException {
+    int match = -1;
+    for (int i = header.size() - 1; i >= 0; i--) {
+      if ((keyName == null ? KEY_NAME : keyName).equalsIgnoreCase(header.get(i))) {
+        match = i;
+      }
+    }
+    if (keyName == null) {
+      return match;
+    }
     for (int i = 0; i < header.size(); i++) {
-      String raw = headerName(header.get(i));
-      if (keyName == null ? CSVTextCodec.isKeyHeader(raw) : keyName.equals(raw)) {
+      if (keyName.equals(header.get(i))) {
         return i;
       }
     }
-    if (keyName != null) {
+    if (match < 0) {
       throw new StatementExecutionException("The specified key column is not in file: " + keyName);
     }
-    return -1;
+    return match;
   }
 
   private static String normalizePath(String raw) {
@@ -137,7 +144,7 @@ public final class CsvInsertReader {
             "The paths' size doesn't match csv data at line: " + record.getRecordNumber());
       }
       try {
-        if (keyIndex >= 0 && record.get(keyIndex) == null) {
+        if (keyIndex >= 0 && record.get(keyIndex).equalsIgnoreCase("null")) {
           throw new StatementExecutionException(
               "Missing CSV key at line: " + record.getRecordNumber());
         }
@@ -152,11 +159,11 @@ public final class CsvInsertReader {
         throw new StatementExecutionException(
             "Invalid CSV data at line: " + record.getRecordNumber(), e);
       }
-      try {
-        valueReader.readRow(records, i, values);
-      } catch (IllegalArgumentException e) {
-        throw new StatementExecutionException(e.getMessage(), e);
-      }
+    }
+    try {
+      valueReader.readBatch(records, values);
+    } catch (IllegalArgumentException e) {
+      throw new StatementExecutionException(e.getMessage(), e);
     }
     // Do not create a BINARY column just because its first non-null value is in a later batch.
     // Filter the sorted positions together, retaining the original file indices for the values.

@@ -82,7 +82,6 @@ import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.util.*;
 import org.antlr.v4.runtime.misc.ParseCancellationException;
-import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVParser;
 import org.apache.commons.csv.CSVRecord;
 import org.slf4j.Logger;
@@ -556,11 +555,13 @@ public class StatementExecutor {
     long count = 0;
     long committed = 0;
     LOGGER.info("Begin to load data from csv file: {}", tmpCSV.getCanonicalPath());
-    CSVFormat format = importCsv.getInputFormat();
     try (CSVParser parser =
-        format.parse(
-            new InputStreamReader(
-                Files.newInputStream(tmpCSV.toPath()), CharsetDetector.detect(tmpCSV)))) {
+        importCsv
+            .getCSVBuilder()
+            .build()
+            .parse(
+                new InputStreamReader(
+                    Files.newInputStream(tmpCSV.toPath()), CharsetDetector.detect(tmpCSV)))) {
 
       Iterator<CSVRecord> iterator = parser.iterator();
       if (importCsv.isSkippingImportHeader() && iterator.hasNext()) {
@@ -576,11 +577,10 @@ public class StatementExecutor {
         header = iterator.next();
         for (String name : header) {
           authorizer.checkPaths(
-              Collections.singletonList(
-                  insertStatement.getPrefixPath() + "." + CsvInsertReader.headerName(name)));
+              Collections.singletonList(insertStatement.getPrefixPath() + "." + name));
         }
       }
-      CsvInsertReader reader = new CsvInsertReader(insertStatement, header, keyCol, format);
+      CsvInsertReader reader = new CsvInsertReader(insertStatement, header, keyCol);
       authorizer.check(insertStatement);
       List<String> allPaths = insertStatement.getPaths();
 

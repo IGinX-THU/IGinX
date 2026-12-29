@@ -45,20 +45,6 @@ def map_dtype(dtype):
         return DataType.BINARY  # all other types are treated as BINARY
 
 
-def _sql_frame(rows, columns, types):
-    # Build by position: a dict keyed by the label loses repeated projections. Nullable
-    # LONGs (including outer-join source keys) must not be coerced to imprecise floats.
-    rows = list(rows)
-    if not rows or not columns:
-        return pd.DataFrame(rows, columns=columns)
-    series = []
-    for i, (name, dtype) in enumerate(zip(columns, types)):
-        values = [row[i] for row in rows]
-        nullable_long = dtype == DataType.LONG and None in values
-        series.append(pd.Series(values, name=name, dtype="Int64" if nullable_long else None))
-    return pd.concat(series, axis=1)
-
-
 def column_dataset_from_df(df: pd.DataFrame, prefix: str = "", key_index="auto"):
     """A zero-based key_index selects one column, even with duplicate labels.
 
@@ -149,36 +135,8 @@ class Point(object):
 
 class QueryDataSet(object):
 
-    @classmethod
-    def from_sql_response(cls, resp: ExecuteSqlResp):
-        if resp.type != SqlType.Query:
-            raise ValueError("Expected a SQL query result")
-        data = resp.queryDataSet
-        keys = resp.keys
-        if keys is None and data is not None and (
-                resp.hasRowKey or ColumnRole.ROW_KEY in (resp.columnRoles or [])):
-            keys = data.keys
-        return cls(resp.paths, resp.dataTypeList, keys, data.valuesList if data else [],
-                   data.bitmapList if data else [], resp.columnRoles,
-                   keys is not None if resp.hasRowKey is None and resp.columnRoles is None else resp.hasRowKey,
-                   resp.retainAllNullRows, resp.tagsList)
-
-    def __init__(self, paths, types, timestamps, values_list, bitmap_list,
-                 column_roles=None, has_row_key=None, retain_all_null_rows=None, tags_list=None):
-        self.__paths = paths or []
-        self.__types = types or [None] * len(self.__paths)
-        self.__tags = tags_list if tags_list is not None else [{} for _ in self.__paths]
-        self.__path_api = column_roles is None and has_row_key is None
-        if column_roles is None:
-            keyed = timestamps is not None if has_row_key is None else has_row_key
-            column_roles = ([ColumnRole.ROW_KEY] if keyed else []) + [ColumnRole.VALUE] * len(self.__paths)
-        self.__roles = list(column_roles)
-        self.__retain_all_null_rows = retain_all_null_rows
-        if (len(self.__roles) - self.__roles.count(ColumnRole.ROW_KEY) != len(self.__paths)
-                or len(self.__paths) != len(self.__types)
-                or len(self.__tags) != len(self.__paths)
-                or (has_row_key is not None and self.has_row_key() != has_row_key)):
-            raise ValueError("Inconsistent SQL column layout")
+    def __init__(self, paths, types, timestamps, values_list, bitmap_list):
+        self.__paths = paths
 
         if timestamps is None:
             self.__timestamps = []
@@ -189,16 +147,14 @@ class QueryDataSet(object):
         if values_list is not None:
             for i in range(len(values_list)):
                 values = []
-                bitmap = Bitmap(len(self.__types), bitmap_list[i])
+                bitmap = Bitmap(len(types), bitmap_list[i])
                 value_parser = BytesParser(values_list[i])
-                for j in range(len(self.__types)):
+                for j in range(len(types)):
                     if bitmap.get(j):
-                        values.append(value_parser.next(self.__types[j]))
+                        values.append(value_parser.next(types[j]))
                     else:
                         values.append(None)
                 self.__values.append(values)
-        if self.has_row_key() and len(self.__timestamps) != len(self.__values):
-            raise ValueError("SQL row key and value counts differ")
 
     def get_paths(self):
         return self.__paths
@@ -209,44 +165,39 @@ class QueryDataSet(object):
     def get_values(self):
         return self.__values
 
-    def column_roles(self):
-        return list(self.__roles)
-
-    def has_row_key(self):
-        return ColumnRole.ROW_KEY in self.__roles
-
-    def retain_all_null_rows(self):
-        return self.__retain_all_null_rows
-
-    def _display(self, fields, key):
-        fields = iter(fields)
-        return [key if role == ColumnRole.ROW_KEY else next(fields) for role in self.__roles]
-
-    def columns(self):
-        return self._display(self.__paths, "key")
-
-    def types(self):
-        return self._display(self.__types, DataType.LONG)
-
-    def tags(self):
-        return self._display(self.__tags, {})
-
-    def rows(self):
-        keyed = self.has_row_key()
-        for i, row in enumerate(self.__values):
-            yield self._display(row, self.__timestamps[i] if keyed else None)
-
     def __str__(self):
-        header = self._display(self.__paths, "Time" if self.__path_api else "key")
-        suffix = "\t" if self.__path_api else ""
-        lines = ["\t".join(header) + suffix]
-        lines.extend("\t".join("null" if v is None else str(v) for v in row) + suffix for row in self.rows())
-        return "\n".join(lines) + "\n"
+        value = "Time\t"
+        for path in self.__paths:
+            value += path + "\t"
+        value += "\n"
+
+        for i in range(len(self.__timestamps)):
+            value += str(self.__timestamps[i]) + "\t"
+            for j in range(len(self.__paths)):
+                if self.__values[i][j] is None:
+                    value += "null\t"
+                else:
+                    value += str(self.__values[i][j]) + "\t"
+            value += "\n"
+        return value
 
     def to_df(self):
-        if self.__path_api:
-            return pd.DataFrame(list(self.rows()), columns=self.columns())
-        return _sql_frame(self.rows(), self.columns(), self.types())
+        has_key = self.__timestamps != []
+        columns = ["key"] if has_key else []
+        for column in self.__paths:
+            columns.append(str(column))
+
+        value_matrix = []
+        if has_key:
+            for i in range(len(self.__timestamps)):
+                value = [self.__timestamps[i]]
+                value.extend(self.__values[i])
+                value_matrix.append(value)
+        else:
+            for i in range(len(self.__values)):
+                value_matrix.append(self.__values[i])
+
+        return pd.DataFrame(value_matrix, columns=columns)
 
 
 class AggregateQueryDataSet(object):
@@ -313,12 +264,11 @@ class StatementExecuteDataSet(object):
         UNKNOWN = 3
 
     def __init__(self, session, query_id, columns, types, fetch_size, values_list, bitmap_list, exportStreamDir=None,
-                 exportCSV=None, column_roles=None, has_row_key=None, retain_all_null_rows=None, tags_list=None):
+                 exportCSV=None, column_roles=None, has_row_key=None):
         self.__session = session
         self.__query_id = query_id
         self.__columns = columns or []
         self.__types = types or []
-        self.__tags = tags_list if tags_list is not None else [{} for _ in self.__columns]
         if column_roles is None:
             column_roles = [ColumnRole.VALUE] * len(self.__columns)
             if has_row_key is None:
@@ -326,9 +276,7 @@ class StatementExecuteDataSet(object):
             if has_row_key and column_roles:
                 column_roles[0] = ColumnRole.ROW_KEY
         self.__roles = list(column_roles)
-        self.__retain_all_null_rows = retain_all_null_rows
         if (len(self.__roles) != len(self.__columns) or len(self.__columns) != len(self.__types)
-                or len(self.__tags) != len(self.__columns)
                 or (has_row_key is not None and self.has_row_key() != has_row_key)):
             raise ValueError("Inconsistent streaming SQL column layout")
         self.__fetch_size = fetch_size
@@ -411,15 +359,6 @@ class StatementExecuteDataSet(object):
 
     def has_row_key(self):
         return ColumnRole.ROW_KEY in self.__roles
-
-    def retain_all_null_rows(self):
-        return self.__retain_all_null_rows
-
-    def tags(self):
-        return self.__tags
-
-    def to_df(self):
-        return _sql_frame(iter(self.next, None), self.__columns, self.__types)
 
     def get_export_stream_dir(self):
         return self.__exportStreamDir

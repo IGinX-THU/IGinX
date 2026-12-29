@@ -28,7 +28,7 @@ from unittest.mock import Mock
 
 import pandas as pd
 
-from iginx_pyclient.dataset import QueryDataSet, StatementExecuteDataSet, column_dataset_from_df
+from iginx_pyclient.dataset import StatementExecuteDataSet, column_dataset_from_df
 from iginx_pyclient.session import Session
 from iginx_pyclient.thrift.rpc import ttypes as rpc
 
@@ -36,22 +36,13 @@ from iginx_pyclient.thrift.rpc import ttypes as rpc
 class OrderedSqlLayoutTest(unittest.TestCase):
     def test_keyless_join_keeps_real_key_columns_and_null_rows(self):
         names = ["a.key", "a.KEY", "KeY", "b.v"]
-        types = [rpc.DataType.LONG] * 4
-        roles = [rpc.ColumnRole.VALUE] * 4
         values = [struct.pack(">qqqq", 2**63 - 2, -1, 0, 10), b""]
         bitmaps = [b"\x0f", b"\x00"]
-        resp = rpc.ExecuteSqlResp(type=rpc.SqlType.Query, paths=names, dataTypeList=types, hasRowKey=False,
-                                  columnRoles=roles, retainAllNullRows=True,
-                                  queryDataSet=rpc.QueryDataSet(b"", values, bitmaps))
-        data = QueryDataSet.from_sql_response(resp)
-        self.assertFalse(data.has_row_key())
-        self.assertEqual(data.columns(), names)
-        self.assertEqual(list(data.rows()), [[2**63 - 2, -1, 0, 10], [None] * 4])
-        self.assertEqual(data.to_df().iloc[0, 0], 2**63 - 2)
         client = Mock()
         client._fetch.return_value = False, rpc.QueryDataSetV2(values[1:], bitmaps[1:])
-        stream = StatementExecuteDataSet(client, 1, names, types, 1, values[:1], bitmaps[:1],
-                                         column_roles=roles, has_row_key=False, retain_all_null_rows=True)
+        stream = StatementExecuteDataSet(client, 1, names, [rpc.DataType.LONG] * 4, 1, values[:1], bitmaps[:1],
+                                         column_roles=[rpc.ColumnRole.VALUE] * 4, has_row_key=False)
+        self.assertFalse(stream.has_row_key())
         self.assertEqual(stream.columns(), names)
         self.assertEqual(stream.next(), [2**63 - 2, -1, 0, 10])
         self.assertEqual(stream.next(), [None] * 4)
@@ -132,19 +123,6 @@ class OrderedSqlLayoutTest(unittest.TestCase):
             req = client.deleteDataInColumns.call_args[0][0]
             self.assertEqual((req.startKey, req.endKey, req.timePrecision), (-1, 1, unit))
 
-    def test_split_keys_and_empty_metadata(self):
-        roles = [rpc.ColumnRole.VALUE, rpc.ColumnRole.ROW_KEY] * 2
-        resp = rpc.ExecuteSqlResp(type=rpc.SqlType.Query, paths=["n.key"] * 2,
-                                  dataTypeList=[rpc.DataType.INTEGER] * 2,
-                                  hasRowKey=True, columnRoles=roles,
-                                  queryDataSet=rpc.QueryDataSet(b"", [], []))
-        empty = QueryDataSet.from_sql_response(resp).to_df()
-        self.assertEqual(empty.columns.tolist(), ["n.key", "key"] * 2)
-        self.assertTrue(empty.empty)
-        resp.queryDataSet = rpc.QueryDataSet(struct.pack(">q", 42), [struct.pack(">ii", 1, 7)], [b"\x03"])
-        frame = QueryDataSet.from_sql_response(resp).to_df()
-        self.assertEqual(frame.iloc[0].tolist(), [1, 42, 7, 42])
-
     def test_paged_bytes_only_remove_independent_keys(self):
         client = Mock()
         client._fetch.side_effect = [
@@ -159,23 +137,30 @@ class OrderedSqlLayoutTest(unittest.TestCase):
         self.assertEqual(data.next_row_as_bytes(True), [struct.pack(">q", 12)])
         self.assertFalse(data.has_more())
 
-    def test_display_export_and_reloadable_csv_preserve_column_roles(self):
+    def test_csv_export_preserves_column_roles(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "out.csv"
+            epoch = datetime.fromtimestamp(0).strftime("%Y-%m-%d %H:%M:%S")
+            # a key that is no valid date is written as it is
+            keys = {-(2**63) + 1: str(-(2**63) + 1), 0: epoch, 2**63 - 2: str(2**63 - 2)}
+            data = Mock()
+            data.get_export_stream_dir.return_value = None
+            data.get_export_csv.return_value = rpc.ExportCSV(str(path), True, ",", False, 0, ord("\\"), "\n")
+            data.columns.return_value = ["a.key", "key", "src.key", "key", "key", "v"]
+            data.column_roles.return_value = [
+                rpc.ColumnRole.VALUE, rpc.ColumnRole.ROW_KEY, rpc.ColumnRole.SOURCE_KEY,
+                rpc.ColumnRole.ROW_KEY, rpc.ColumnRole.VALUE, rpc.ColumnRole.VALUE,
+            ]
+            data.has_more.side_effect = [True] * len(keys) + [False]
+            data.next.side_effect = [[0, k, 2, k, b"text", None] for k in keys]
             session = Session("localhost", 0)
-            for options, expected in [({}, [datetime.fromtimestamp(0).strftime("%Y-%m-%d %H:%M:%S"), "0", "None"]),
-                                      ({"lossless": True}, ["0", "0", "null"])]:
-                data = Mock()
-                data.get_export_stream_dir.return_value = None
-                data.get_export_csv.return_value = rpc.ExportCSV(str(path), True, ",", False, 0, 0, "\n")
-                data.columns.return_value = ["key", "a.key", "a.x"]
-                data.column_roles.return_value = [rpc.ColumnRole.ROW_KEY, rpc.ColumnRole.VALUE, rpc.ColumnRole.VALUE]
-                data.has_more.side_effect = [True, False]
-                data.next.return_value = [0, 0, None]
-                session.execute_statement = Mock(return_value=data)
-                session.export_to_file("select * from a into outfile ...", **options)
-                self.assertEqual(path.read_text().splitlines(), ["key,a.key,a.x", ",".join(expected)])
-                data.close.assert_called_once()
+            session.execute_statement = Mock(return_value=data)
+            session.export_to_file("select * from a into outfile ...")
+            self.assertEqual(path.read_text(encoding="utf-8").splitlines(), [
+                "a.key,key,src.key,key,`key`,v",
+                *[f"0,{k},2,{k},text,None" for k in keys.values()],
+            ])
+            data.close.assert_called_once()
 
     def test_keyless_csv_and_indexed_import(self):
         with tempfile.TemporaryDirectory() as tmp:

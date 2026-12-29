@@ -36,7 +36,7 @@ import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.ExportCSV;
 import cn.edu.tsinghua.iginx.thrift.FileChunk;
 import cn.edu.tsinghua.iginx.thrift.LoadUDFResp;
-import cn.edu.tsinghua.iginx.utils.CSVTextCodec;
+import cn.edu.tsinghua.iginx.utils.CSVUtils;
 import cn.edu.tsinghua.iginx.utils.FormatUtils;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.io.*;
@@ -465,20 +465,24 @@ public class IginxClient {
 
     int pageSize = queryDataSet.hasMore() ? queryDataSet.getActualSize() : 0;
     for (int rowIndex = 0; rowIndex < pageSize; rowIndex++) {
-      List<String> strRow = new ArrayList<>();
       Object[] nextRow = queryDataSet.nextRow();
       if (nextRow != null) {
-        for (int i = 0; i < nextRow.length; i++) {
-          strRow.add(
-              roles.get(i) == ColumnRole.ROW_KEY && isSetTimeUnit()
-                  ? SessionExecuteSqlResult.formatRowKey(
-                      (Long) nextRow[i], FormatUtils.DEFAULT_TIME_FORMAT, timestampPrecision)
-                  : FormatUtils.valueToString(nextRow[i]));
-        }
-        cache.add(strRow);
+        cache.add(formatRow(nextRow, roles));
       }
     }
     return cache;
+  }
+
+  private static List<String> formatRow(Object[] row, List<ColumnRole> roles) {
+    List<String> strRow = new ArrayList<>();
+    for (int i = 0; i < row.length; i++) {
+      strRow.add(
+          roles.get(i) == ColumnRole.ROW_KEY && isSetTimeUnit()
+              ? SessionExecuteSqlResult.formatRowKey(
+                  (Long) row[i], FormatUtils.DEFAULT_TIME_FORMAT, timestampPrecision)
+              : FormatUtils.valueToString(row[i]));
+    }
+    return strRow;
   }
 
   private static void processExportByteStream(QueryDataSet res)
@@ -571,18 +575,14 @@ public class IginxClient {
       if (exportCSV.isExportHeader) {
         for (int i = 0; i < res.getColumnList().size(); i++) {
           printer.print(
-              CSVTextCodec.encodeHeader(
+              CSVUtils.encodeHeader(
                   res.getColumnList().get(i), res.getColumnRoles().get(i) == ColumnRole.ROW_KEY));
         }
         printer.println();
       }
 
       while (res.hasMore()) {
-        for (Object value : res.nextRow()) {
-          // Keys are exported as raw longs regardless of the time settings of the CLI.
-          printer.print(CSVTextCodec.encode(value, exportCSV.quote != 0));
-        }
-        printer.println();
+        printer.printRecord(formatRow(res.nextRow(), res.getColumnRoles()));
       }
     } catch (IOException e) {
       System.out.println(

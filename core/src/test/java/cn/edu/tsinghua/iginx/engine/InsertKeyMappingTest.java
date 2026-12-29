@@ -176,7 +176,7 @@ public class InsertKeyMappingTest {
     assertThrows(SQLParserException.class, () -> parse(load + "9223372036854775808;"));
     InsertStatement target = csvLoad.getSubInsertStatement();
     assertEquals(Collections.singletonList("dst.part.key"), target.getPaths());
-    CsvInsertReader reader = new CsvInsertReader(target, null, null, CSVFormat.DEFAULT);
+    CsvInsertReader reader = new CsvInsertReader(target, null, null);
     reader.loadBatch(csv("1,30\n-1,20\n0,10"), 0, csvLoad.getKeyBase());
     assertEquals(Arrays.asList(-2L, -1L, 0L), target.getKeys());
     assertEquals("key -2 at CSV line: 2", target.describeKey(0));
@@ -213,16 +213,44 @@ public class InsertKeyMappingTest {
         () -> parse("INSERT INTO dst(KEY,part.key,part.`key`) VALUES (1,2,3);"));
     assertThrows(
         SQLParserException.class, () -> parse("INSERT INTO dst(KEY,v) VALUES (1,2),(2,3,4);"));
+    assertThrows(SQLParserException.class, () -> parse("INSERT INTO dst(KEY,v,w) VALUES (1,2);"));
     assertThrows(
         SQLParserException.class,
         () -> parse("INSERT INTO dst(KEY,v) VALUES (9223372036854775807,2);"));
   }
 
   @Test
+  public void shortRowsArePaddedWithNull() {
+    InsertStatement insert =
+        (InsertStatement) parse("INSERT INTO dst(KEY,v,w) VALUES (1,2,3),(2,4),(3,5,6);");
+    assertEquals(Arrays.asList("dst.v", "dst.w"), insert.getPaths());
+    boolean[][] expected = {{true, true, true}, {true, false, true}};
+    for (int column = 0; column < 2; column++) {
+      for (int row = 0; row < 3; row++) {
+        assertEquals(expected[column][row], insert.getBitmaps().get(column).get(row));
+      }
+    }
+  }
+
+  @Test
+  public void theColumnNamedBySetKeyIsStoredAsWell() throws Exception {
+    CSVRecord header = csv("ID,v").get(0);
+    InsertStatement insert = target();
+    new CsvInsertReader(insert, header, "id").loadBatch(csv("3,8\n1,9"), 0, 0);
+    assertEquals(Arrays.asList(1L, 3L), insert.getKeys());
+    assertEquals(Arrays.asList("dst.ID", "dst.v"), insert.getPaths());
+    assertArrayEquals(new Object[] {1, 9}, (Object[]) insert.getValues()[0]);
+
+    InsertStatement exact = target();
+    new CsvInsertReader(exact, csv("ID,id").get(0), "id").loadBatch(csv("3,8"), 0, 0);
+    assertEquals(Collections.singletonList(8L), exact.getKeys());
+  }
+
+  @Test
   public void csvUsesRawNamesBeforeDecodingAndNormalization() throws Exception {
     InsertStatement target = target();
     List<CSVRecord> input = csv("`keY`,\"KeY\",`KEY`\n3,1,8\n,2,30\n");
-    CsvInsertReader reader = new CsvInsertReader(target, input.get(0), null, CSVFormat.DEFAULT);
+    CsvInsertReader reader = new CsvInsertReader(target, input.get(0), null);
     reader.loadBatch(input.subList(1, 3), 0, 10);
     assertEquals(Arrays.asList("dst.KEY", "dst.keY"), target.getPaths());
     assertEquals(Arrays.asList(11L, 12L), target.getKeys());
@@ -232,31 +260,29 @@ public class InsertKeyMappingTest {
 
     CSVRecord header = csv("keY,KeY,KEY").get(0);
     InsertStatement first = target();
-    new CsvInsertReader(first, header, null, CSVFormat.DEFAULT).loadBatch(csv("3,1,8"), 0, 0);
+    new CsvInsertReader(first, header, null).loadBatch(csv("3,1,8"), 0, 0);
     assertEquals(Collections.singletonList(3L), first.getKeys());
     assertEquals(Arrays.asList("dst.KEY", "dst.KeY"), first.getPaths());
     assertArrayEquals(new Object[] {8, 1}, (Object[]) first.getValues()[0]);
     InsertStatement named = target();
-    new CsvInsertReader(named, header, "keY", CSVFormat.DEFAULT).loadBatch(csv("3,1,8"), 0, 0);
+    new CsvInsertReader(named, header, "keY").loadBatch(csv("3,1,8"), 0, 0);
     assertEquals(Collections.singletonList(3L), named.getKeys());
     assertEquals(Arrays.asList("dst.KEY", "dst.KeY"), named.getPaths());
     assertArrayEquals(new Object[] {8, 1}, (Object[]) named.getValues()[0]);
     assertThrows(
-        StatementExecutionException.class,
-        () -> new CsvInsertReader(target(), header, "key", CSVFormat.DEFAULT));
+        StatementExecutionException.class, () -> new CsvInsertReader(target(), header, "id"));
     for (String invalid :
         Arrays.asList("KEY", "x,`x`", "x-y,x y", "key,key,key", "key,KEY,`KEY`")) {
       assertThrows(
           StatementExecutionException.class,
-          () -> new CsvInsertReader(target(), csv(invalid).get(0), null, CSVFormat.DEFAULT));
+          () -> new CsvInsertReader(target(), csv(invalid).get(0), null));
     }
   }
 
   @Test
   public void csvBatchesPreserveNullsAndFieldPositions() throws Exception {
     InsertStatement target = target();
-    CsvInsertReader reader =
-        new CsvInsertReader(target, csv("y,key,x").get(0), null, CSVFormat.DEFAULT);
+    CsvInsertReader reader = new CsvInsertReader(target, csv("y,key,x").get(0), null);
     List<CSVRecord> data = csv("40,4,10\nNULL,7,10\n,1,20\n20,2,10");
     reader.loadBatch(data, 0, 0);
     assertEquals(Arrays.asList(1L, 2L, 4L, 7L), target.getKeys());
@@ -277,8 +303,7 @@ public class InsertKeyMappingTest {
   public void csvUsesFileOrdinalOrExplicitFirstColumn() throws Exception {
     InsertStatement generated = target();
     generated.setGlobalTags(Collections.singletonMap("machine", "host1"));
-    CsvInsertReader reader =
-        new CsvInsertReader(generated, csv("v,`KEY`").get(0), null, CSVFormat.DEFAULT);
+    CsvInsertReader reader = new CsvInsertReader(generated, csv("v,`KEY`").get(0), null);
     reader.loadBatch(csv("true,3\nfalse,2"), 0, 9);
     assertEquals(Arrays.asList(9L, 10L), generated.getKeys());
     reader.loadBatch(csv("false,8"), 2, 9);
@@ -292,8 +317,7 @@ public class InsertKeyMappingTest {
         (InsertFromCsvStatement)
             parse("LOAD DATA FROM INFILE 'a.csv' AS CSV INTO dst(KeY,z[host=b],`KEY`[host=a]);");
     InsertStatement explicit = load.getSubInsertStatement();
-    new CsvInsertReader(explicit, null, null, CSVFormat.DEFAULT)
-        .loadBatch(csv("4,10,8\n4,11,9"), 0, 0);
+    new CsvInsertReader(explicit, null, null).loadBatch(csv("4,10,8\n4,11,9"), 0, 0);
     assertEquals("a", explicit.getTagsList().get(0).get("host"));
     assertEquals("b", explicit.getTagsList().get(1).get("host"));
     assertArrayEquals(new Object[] {8, 10}, (Object[]) explicit.getValues()[0]);
