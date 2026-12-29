@@ -38,7 +38,6 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.PathUnion;
 import cn.edu.tsinghua.iginx.metadata.entity.ColumnsInterval;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
-import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageUnitMeta;
 import cn.edu.tsinghua.iginx.metadata.exception.MetaStorageException;
 import cn.edu.tsinghua.iginx.metadata.storage.IMetaStorage;
@@ -53,88 +52,106 @@ import java.util.List;
 import org.junit.Test;
 
 public class SignedFragmentCoverageTest {
-  @Test
-  public void fillOnlyGapsAcrossDifferentColumnCuts() throws Exception {
-    StorageUnitMeta owner = new StorageUnitMeta("old", 7, "old", true);
-    owner.addReplica(new StorageUnitMeta("oldReplica", 8, "old", false));
-    Map<String, StorageUnitMeta> units = new HashMap<>();
-    units.put(owner.getId(), owner);
+  /** A metadata store that applies the changes of fragments to the list and can fail. */
+  private static IMetaStorage storage(List<FragmentMeta> stored, String failing) {
+    return (IMetaStorage)
+        Proxy.newProxyInstance(
+            IMetaStorage.class.getClassLoader(),
+            new Class<?>[] {IMetaStorage.class},
+            (proxy, method, args) -> {
+              if (method.getName().equals(failing)) {
+                throw new MetaStorageException(failing);
+              }
+              switch (method.getName()) {
+                case "addFragment":
+                  stored.add((FragmentMeta) args[0]);
+                  return null;
+                case "removeFragment":
+                  assertTrue(stored.remove((FragmentMeta) args[0]));
+                  return null;
+                default:
+                  throw new AssertionError(method);
+              }
+            });
+  }
+
+  private static Map<ColumnsInterval, List<FragmentMeta>> snapshot(List<FragmentMeta> stored) {
     Map<ColumnsInterval, List<FragmentMeta>> fragments = new HashMap<>();
-    FragmentMeta original = new FragmentMeta(null, null, 0, Long.MAX_VALUE, owner);
-    FragmentMeta left = new FragmentMeta(null, "b", KEY_MIN_VAL, 0, owner);
-    FragmentMeta partial = new FragmentMeta("b", "d", -1, 0, owner);
-    for (FragmentMeta fragment : Arrays.asList(original, left, partial)) {
-      fragments.put(fragment.getColumnsInterval(), new ArrayList<>(singletonList(fragment)));
+    for (FragmentMeta fragment : stored) {
+      fragments
+          .computeIfAbsent(fragment.getColumnsInterval(), columns -> new ArrayList<>())
+          .add(fragment);
     }
-    List<FragmentMeta> added = new ArrayList<>();
-    IMetaStorage storage =
-        (IMetaStorage)
-            Proxy.newProxyInstance(
-                IMetaStorage.class.getClassLoader(),
-                new Class<?>[] {IMetaStorage.class},
-                (proxy, method, args) -> {
-                  switch (method.getName()) {
-                    case "addStorageUnit":
-                      return "unit" + units.size();
-                    case "updateStorageUnit":
-                      return null;
-                    case "addFragment":
-                      added.add((FragmentMeta) args[0]);
-                      return null;
-                    default:
-                      throw new AssertionError(method);
-                  }
-                });
-    SignedFragmentCoverage.complete(storage, units, fragments, 1);
-    SignedFragmentCoverage.complete(storage, units, fragments, 1);
-    assertEquals(2, added.size());
-    assertEquals(new FragmentMeta("b", "d", KEY_MIN_VAL, -1), added.get(0));
-    assertEquals(new FragmentMeta("d", null, KEY_MIN_VAL, 0), added.get(1));
-    assertEquals(5, units.size());
-    for (FragmentMeta fragment : added) {
-      StorageUnitMeta master = fragment.getMasterStorageUnit();
-      assertNotEquals(owner.getId(), master.getId());
-      assertEquals(7L, master.getStorageEngineId());
-      assertEquals(8L, master.getReplicas().get(0).getStorageEngineId());
-      assertEquals(master.getId(), master.getReplicas().get(0).getMasterId());
-    }
-    assertSame(owner, original.getMasterStorageUnit());
-    assertEquals(new KeyInterval(0, Long.MAX_VALUE), original.getKeyInterval());
+    return fragments;
   }
 
   @Test
-  public void missingZeroOwnerFailsBeforeAnyBackfill() throws Exception {
-    IMetaStorage storage =
-        (IMetaStorage)
-            Proxy.newProxyInstance(
-                IMetaStorage.class.getClassLoader(),
-                new Class<?>[] {IMetaStorage.class},
-                (proxy, method, args) -> {
-                  throw new AssertionError(method);
-                });
-    StorageUnitMeta owner = new StorageUnitMeta("old", 7, "old", true);
-    Map<String, StorageUnitMeta> units = Collections.singletonMap(owner.getId(), owner);
-    FragmentMeta left = new FragmentMeta(null, "b", 0, Long.MAX_VALUE, owner);
-    FragmentMeta dummy = new FragmentMeta("b", null, 0, Long.MAX_VALUE, owner);
+  public void firstFragmentsAreExtendedInTheirOwnUnit() throws Exception {
+    StorageUnitMeta unit = new StorageUnitMeta("old", 7, "old", true);
+    StorageUnitMeta later = new StorageUnitMeta("later", 8, "later", true);
+    FragmentMeta dummy = new FragmentMeta("a", "b", 0, Long.MAX_VALUE, later);
     dummy.setDummyFragment(true);
-    Map<ColumnsInterval, List<FragmentMeta>> fragments = new HashMap<>();
-    fragments.put(dummy.getColumnsInterval(), singletonList(dummy));
-    SignedFragmentCoverage.complete(storage, units, fragments, 1);
-
-    // The left range needs a prefix, but the later range has no managed owner at zero.
-    fragments.put(left.getColumnsInterval(), singletonList(left));
-    for (FragmentMeta right :
-        Arrays.asList(
-            new FragmentMeta("b", null, 1, Long.MAX_VALUE, owner),
-            new FragmentMeta("b", null, -1, 0, owner))) {
-      fragments.put(right.getColumnsInterval(), Arrays.asList(dummy, right));
-      MetaStorageException error =
-          assertThrows(
-              MetaStorageException.class,
-              () -> SignedFragmentCoverage.complete(storage, units, fragments, 1));
-      assertTrue(error.getMessage().contains("key 0"));
-      assertEquals(singletonList(left), fragments.get(left.getColumnsInterval()));
+    FragmentMeta last = new FragmentMeta(null, "m", 100, Long.MAX_VALUE, later);
+    List<FragmentMeta> stored =
+        new ArrayList<>(
+            Arrays.asList(
+                new FragmentMeta(null, "m", 0, 100, unit),
+                last,
+                new FragmentMeta("m", null, 0, Long.MAX_VALUE, unit),
+                dummy));
+    Map<ColumnsInterval, List<FragmentMeta>> fragments = snapshot(stored);
+    // the second start finds nothing to do
+    for (int start = 0; start < 2; start++) {
+      SignedFragmentCoverage.complete(storage(stored, null), fragments);
+      assertEquals(4, stored.size());
+      assertEquals(new HashSet<>(stored), flatten(fragments));
+      assertTrue(stored.contains(new FragmentMeta(null, "m", KEY_MIN_VAL, 100)));
+      assertTrue(stored.contains(new FragmentMeta("m", null, KEY_MIN_VAL, Long.MAX_VALUE)));
+      assertTrue(stored.contains(last));
+      assertTrue(stored.contains(dummy));
+      for (FragmentMeta fragment : stored) {
+        if (fragment.getKeyInterval().getStartKey() == KEY_MIN_VAL) {
+          assertEquals("old", fragment.getMasterStorageUnitId());
+        }
+      }
     }
+  }
+
+  @Test
+  public void anInterruptedExtensionIsFinishedByTheNextStart() throws Exception {
+    StorageUnitMeta unit = new StorageUnitMeta("old", 7, "old", true);
+    for (String failing : Arrays.asList("addFragment", "removeFragment")) {
+      List<FragmentMeta> stored =
+          new ArrayList<>(singletonList(new FragmentMeta(null, null, 0, Long.MAX_VALUE, unit)));
+      assertThrows(
+          MetaStorageException.class,
+          () -> SignedFragmentCoverage.complete(storage(stored, failing), snapshot(stored)));
+      Map<ColumnsInterval, List<FragmentMeta>> fragments = snapshot(stored);
+      SignedFragmentCoverage.complete(storage(stored, null), fragments);
+      assertEquals(
+          singletonList(new FragmentMeta(null, null, KEY_MIN_VAL, Long.MAX_VALUE)), stored);
+      assertEquals(new HashSet<>(stored), flatten(fragments));
+    }
+  }
+
+  @Test
+  public void columnsWithNegativeFragmentsAreLeftAlone() throws Exception {
+    StorageUnitMeta unit = new StorageUnitMeta("old", 7, "old", true);
+    StorageUnitMeta negative = new StorageUnitMeta("negative", 7, "negative", true);
+    List<FragmentMeta> stored =
+        new ArrayList<>(
+            Arrays.asList(
+                new FragmentMeta(null, "m", 0, Long.MAX_VALUE, unit),
+                new FragmentMeta(null, "c", KEY_MIN_VAL, 0, negative)));
+    List<FragmentMeta> before = new ArrayList<>(stored);
+    SignedFragmentCoverage.complete(storage(stored, null), snapshot(stored));
+    assertEquals(before, stored);
+  }
+
+  private static Set<FragmentMeta> flatten(Map<ColumnsInterval, List<FragmentMeta>> fragments) {
+    Set<FragmentMeta> all = new HashSet<>();
+    fragments.values().forEach(all::addAll);
+    return all;
   }
 
   private static List<OperatorMemoryExecutor> executors() {
@@ -234,6 +251,5 @@ public class SignedFragmentCoverageTest {
     assertFalse(FragmentUtils.mayMatchKeys(negative, singletonList(new KeyRange(0, 1))));
     assertFalse(FragmentUtils.mayMatchKeys(negative, singletonList(new KeyRange(-1, -1))));
     assertTrue(FragmentUtils.mayMatchKeys(negative, Collections.emptyList()));
-    assertEquals(Long.MAX_VALUE, KeyInterval.getDefaultKeyInterval().getSpan());
   }
 }

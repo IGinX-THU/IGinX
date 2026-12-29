@@ -1071,7 +1071,7 @@ public class DefaultMetaManager implements IMetaManager {
       if (globalStorageUnits != null && !globalStorageUnits.isEmpty()) { // 服务器上已经有人创建过了，本地只需要加载
         Map<ColumnsInterval, List<FragmentMeta>> globalFragmentMap = storage.loadFragment();
         try {
-          SignedFragmentCoverage.complete(storage, globalStorageUnits, globalFragmentMap, id);
+          SignedFragmentCoverage.complete(storage, globalFragmentMap);
         } catch (MetaStorageException e) {
           throw new IllegalStateException("Cannot initialize signed fragment coverage", e);
         }

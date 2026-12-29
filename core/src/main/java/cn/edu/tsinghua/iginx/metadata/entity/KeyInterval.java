@@ -44,8 +44,7 @@ public final class KeyInterval {
   }
 
   public long getSpan() {
-    // A valid signed interval can be wider than Long.MAX_VALUE.
-    return startKey < 0 && endKey > Long.MAX_VALUE + startKey ? Long.MAX_VALUE : endKey - startKey;
+    return endKey - startKey;
   }
 
   public long getEndKey() {

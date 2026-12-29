@@ -1120,7 +1120,7 @@ public class ETCDMetaStorage implements IMetaStorage {
           (o1, o2) -> {
             long s1 = o1.getKeyInterval().getStartKey();
             long s2 = o2.getKeyInterval().getStartKey();
-            return Long.compare(s1, s2);
+            return Long.compare(s2, s1);
           });
       return fragments;
     } catch (ExecutionException | InterruptedException e) {

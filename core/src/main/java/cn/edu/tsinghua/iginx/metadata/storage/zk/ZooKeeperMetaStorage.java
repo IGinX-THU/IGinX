@@ -889,12 +889,40 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
   @Override
   public List<FragmentMeta> getFragmentListByColumnNameAndKeyInterval(
       String columnName, KeyInterval keyInterval) {
-    return getFragmentMapByColumnsIntervalAndKeyInterval(
-            new ColumnsInterval(columnName, columnName), keyInterval)
-        .values().stream()
-        .flatMap(List::stream)
-        .sorted(Comparator.comparingLong(f -> f.getKeyInterval().getStartKey()))
-        .collect(Collectors.toList());
+    try {
+      List<String> columnsIntervalNames = this.client.getChildren().forPath(FRAGMENT_NODE_PREFIX);
+      for (String columnsIntervalName : columnsIntervalNames) {
+        ColumnsInterval columnsInterval = fromString(columnsIntervalName);
+        if (columnsInterval.isContain(columnName)) {
+          List<FragmentMeta> fragments = new ArrayList<>();
+          List<String> keyIntervalNames =
+              this.client.getChildren().forPath(FRAGMENT_NODE_PREFIX + "/" + columnsIntervalName);
+          for (String keyIntervalName : keyIntervalNames) {
+            if (Long.parseLong(keyIntervalName) >= keyInterval.getEndKey()) {
+              break;
+            }
+            FragmentMeta fragmentMeta =
+                JsonUtils.fromJson(
+                    this.client
+                        .getData()
+                        .forPath(
+                            FRAGMENT_NODE_PREFIX
+                                + "/"
+                                + columnsIntervalName
+                                + "/"
+                                + keyIntervalName),
+                    FragmentMeta.class);
+            if (fragmentMeta.getKeyInterval().getEndKey() > keyInterval.getStartKey()) {
+              fragments.add(fragmentMeta);
+            }
+          }
+          return fragments;
+        }
+      }
+    } catch (Exception e) {
+      LOGGER.error("get error when query fragment by columnName and keyInterval");
+    }
+    return new ArrayList<>();
   }
 
   @Override
