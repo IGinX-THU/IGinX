@@ -138,7 +138,7 @@ public final class DeletePredicate {
     if (ctx.predicateWithSubquery() != null) {
       return subquery(ctx.predicateWithSubquery());
     }
-    if (ctx.array() != null && ctx.functionName() == null) {
+    if (ctx.array() != null) {
       requireKey(unwrap(ctx.getChild(0)));
       return membership(ctx);
     }

@@ -1736,11 +1736,12 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
   private Expression parseGroupByItem(
       GroupByItemContext ctx, UnarySelectStatement selectStatement) {
-    if (ctx.path() != null) {
-      if (KeyNames.isKey(ctx.path())) {
+    PathContext groupByPath = ctx.expression().path();
+    if (groupByPath != null) {
+      if (KeyNames.isKey(groupByPath)) {
         return parseKey(selectStatement, Pos.GroupByClause);
       }
-      String path = parsePath(ctx.path());
+      String path = parsePath(groupByPath);
       if (path.contains("*")) {
         throw new SQLParserException(
             String.format("GROUP BY column '%s' has '*', which is not supported.", path));
@@ -1860,8 +1861,8 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
   /** ORDER BY after a set operator or after brackets works on the columns of the result. */
   private void parseResultOrderItem(OrderItemContext ctx, SelectStatement selectStatement) {
-    if (ctx.path() != null) {
-      String path = parsePath(ctx.path());
+    if (ctx.expression().path() != null) {
+      String path = parsePath(ctx.expression().path());
       if (path.contains("*")) {
         throw new SQLParserException(
             String.format("ORDER BY column '%s' has '*', which is not supported.", path));
@@ -1896,14 +1897,12 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
   private void parseOrderItem(OrderItemContext ctx, SelectStatement selectStatement) {
     UnarySelectStatement statement = selectStatement.getFirstUnarySelectStatement();
-    ExpressionContext expression = KeyNames.unwrap(ctx.expression());
-    PathContext orderPath = expression == null ? ctx.path() : expression.path();
-    if (orderPath != null && KeyNames.isKey(orderPath)) {
+    if (KeyNames.isKey(KeyNames.operand(ctx.expression()))) {
       selectStatement.setOrderByExpr(parseOrderKey(selectStatement));
     } else if (selectStatement.isResultSorted()) {
       parseResultOrderItem(ctx, selectStatement);
-    } else if (ctx.path() != null) {
-      String path = parsePath(ctx.path());
+    } else if (ctx.expression().path() != null) {
+      String path = parsePath(ctx.expression().path());
 
       // 同一列可能被选择多次
       Map<String, Expression> orderByExprs = new HashMap<>();
@@ -1940,7 +1939,6 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
         selectStatement.setOrderByExpr(orderByExprs.values().iterator().next());
       }
     } else {
-      assert ctx.expression() != null;
       if (ctx.expression().subquery() != null) {
         throw new SQLParserException("Subquery is not supported in ORDER BY columns.");
       }
@@ -2103,35 +2101,66 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       if (ctx.predicateWithSubquery() != null) {
         return parseFilterWithSubQuery(
             ctx.predicateWithSubquery(), (UnarySelectStatement) statement, pos);
-      } else if (ctx.KEY() != null) {
-        return parseKeyFilter(ctx, (UnarySelectStatement) statement, pos);
-      } else if (ctx.expression().size() == 2) {
-        return parseExprFilter(ctx, (UnarySelectStatement) statement, pos);
-      } else if (ctx.expression().size() == 1) {
-        return parseExprValueFilter(ctx, (UnarySelectStatement) statement, pos);
-      } else if (ctx.path().size() == 1 && ctx.array() == null) {
-        return parseValueFilter(ctx, (UnarySelectStatement) statement, pos);
-      } else if (ctx.array() != null) {
+      } else if (ctx.comparisonOperator() != null) {
+        return parseComparisonFilter(ctx, (UnarySelectStatement) statement, pos);
+      } else if (ctx.array() != null && getInFilterPath(ctx.expression(0)) != null) {
         return parseInFilter(ctx, (UnarySelectStatement) statement, pos);
-      } else if (ctx.path().size() == 2) {
-        return parsePathFilter(ctx, (UnarySelectStatement) statement, pos);
+      } else if (ctx.array() == null && ctx.expression(0).path() != null) {
+        return parseValueFilter(ctx, (UnarySelectStatement) statement, pos);
       } else {
-        throw new SQLParserException("Illegal predicate.");
+        return parseExprValueFilter(ctx, (UnarySelectStatement) statement, pos);
       }
     }
   }
 
+  private FilterData parseComparisonFilter(
+      PredicateContext ctx, UnarySelectStatement statement, Pos pos) {
+    PathContext pathA = ctx.expression(0).path();
+    PathContext pathB = ctx.expression(1).path();
+    if (pathA != null && pathB != null) {
+      return parsePathFilter(ctx, statement, pos);
+    } else if ((pathA != null || pathB != null) && getConstant(ctx) != null) {
+      return KeyNames.isKey(pathA != null ? pathA : pathB)
+          ? parseKeyFilter(ctx, statement, pos)
+          : parseValueFilter(ctx, statement, pos);
+    } else {
+      return parseExprFilter(ctx, statement, pos);
+    }
+  }
+
+  /** The constant that a comparison has as an operand. */
+  private static ConstantContext getConstant(PredicateContext ctx) {
+    ConstantContext constant = ctx.expression(0).constant();
+    return constant != null ? constant : ctx.expression(1).constant();
+  }
+
+  /** The path if the operand of IN is a path or a function of nothing but a path. */
+  private static PathContext getInFilterPath(ExpressionContext operand) {
+    FunctionContext function = operand.function();
+    if (function == null) {
+      return operand.path();
+    }
+    boolean hasOnlyOneParam =
+        function.expression().size() == 1
+            && function.param().isEmpty()
+            && function.ALL() == null
+            && function.DISTINCT() == null;
+    return hasOnlyOneParam ? function.expression(0).path() : null;
+  }
+
   private FilterData parseInFilter(PredicateContext ctx, UnarySelectStatement statement, Pos pos) {
-    if (ctx.functionName() == null && KeyNames.isKey(ctx.path(0))) {
+    FunctionContext function = ctx.expression(0).function();
+    PathContext pathContext = getInFilterPath(ctx.expression(0));
+    if (function == null && KeyNames.isKey(pathContext)) {
       return parseKeyInFilter(ctx, statement, pos);
     }
-    String path = parseColumn(ctx.path().get(0), statement, pos);
+    String path = parseColumn(pathContext, statement, pos);
     List<Value> values = new ArrayList<>();
 
     // deal with having filter with functions like having avg(a) > 3.
     // we need a instead of avg(a) to combine fragments' raw data.
-    if (ctx.functionName() != null) {
-      String funcName = ctx.functionName().getText();
+    if (function != null) {
+      String funcName = function.functionName().getText();
       if (FunctionUtils.isSysFunc(funcName)) {
         funcName = funcName.toLowerCase();
       }
@@ -2146,7 +2175,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     FilterData filterData =
         new FilterData(
             new InFilter(path, InFilter.InOp.str2Op(inOperatorContext.getText()), values));
-    filterData.addPaths(getPathsFromPredicate(ctx, statement));
+    filterData.addPaths(getPathsFromPredicate(statement, pathContext));
     return filterData;
   }
 
@@ -2177,10 +2206,10 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     // A row has a single key, so there is no difference between any and all.
     Op op = Op.getOpposite(Op.getOpposite(Op.str2Op(ctx.comparisonOperator().getText())));
     // deal with sub clause like 100 < key
-    if (ctx.children.get(0) instanceof ConstantContext) {
+    if (ctx.expression(0).constant() != null) {
       op = Op.getDirectionOpposite(op);
     }
-    return new FilterData(createKeyFilter(op, parseValue(ctx.constant()), statement, pos));
+    return new FilterData(createKeyFilter(op, parseValue(getConstant(ctx)), statement, pos));
   }
 
   /** An expression with IN and a list, or with LIKE. */
@@ -2190,7 +2219,8 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     Filter filter;
     if (ctx.array() == null) {
       String operator = ctx.stringLikeOperator().getText().trim().toLowerCase();
-      Op op = Op.str2Op(ctx.NOT() == null ? operator : "not " + operator);
+      boolean isNot = ctx.NOT() != null || ctx.EXCLAMATION() != null;
+      Op op = Op.str2Op(isNot ? "not " + operator : operator);
       byte[] regex = unescapeStringLiteral(ctx.regex.getText()).getBytes();
       filter = new ExprFilter(expression, op, new ConstantExpression(regex));
     } else {
@@ -2226,7 +2256,11 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
   private FilterData parseValueFilter(
       PredicateContext ctx, UnarySelectStatement statement, Pos pos) {
-    String path = parseColumn(ctx.path().get(0), statement, pos);
+    PathContext pathContext = ctx.expression(0).path();
+    if (pathContext == null) {
+      pathContext = ctx.expression(1).path();
+    }
+    String path = parseColumn(pathContext, statement, pos);
 
     Op op;
     if (ctx.stringLikeOperator() != null) {
@@ -2238,7 +2272,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     } else {
       op = Op.str2Op(ctx.comparisonOperator().getText().trim().toLowerCase());
       // deal with sub clause like 100 < path
-      if (ctx.children.get(0) instanceof ConstantContext) {
+      if (ctx.expression(0).constant() != null) {
         op = Op.getDirectionOpposite(op);
       }
     }
@@ -2251,24 +2285,26 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       String regex = ctx.regex.getText();
       value = new Value(unescapeStringLiteral(regex));
     } else {
-      value = new Value(parseValue(ctx.constant()));
+      value = new Value(parseValue(getConstant(ctx)));
     }
 
     FilterData filterData = new FilterData(new ValueFilter(path, op, value));
-    filterData.addPaths(getPathsFromPredicate(ctx, statement));
+    filterData.addPaths(getPathsFromPredicate(statement, pathContext));
 
     return filterData;
   }
 
   private FilterData parsePathFilter(
       PredicateContext ctx, UnarySelectStatement statement, Pos pos) {
-    String pathA = parseColumn(ctx.path().get(0), statement, pos);
-    String pathB = parseColumn(ctx.path().get(1), statement, pos);
+    PathContext pathContextA = ctx.expression(0).path();
+    PathContext pathContextB = ctx.expression(1).path();
+    String pathA = parseColumn(pathContextA, statement, pos);
+    String pathB = parseColumn(pathContextB, statement, pos);
 
     Op op = Op.str2Op(ctx.comparisonOperator().getText().trim().toLowerCase());
 
     FilterData filterData = new FilterData(new PathFilter(pathA, op, pathB));
-    filterData.addPaths(getPathsFromPredicate(ctx, statement));
+    filterData.addPaths(getPathsFromPredicate(statement, pathContextA, pathContextB));
     return filterData;
   }
 
@@ -2718,11 +2754,11 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
   }
 
   private List<String> getPathsFromPredicate(
-      PredicateContext predicateContext, UnarySelectStatement statement) {
+      UnarySelectStatement statement, PathContext... pathContexts) {
     List<String> paths = new ArrayList<>();
-    for (int i = 0; i < 2 && i < predicateContext.path().size(); i++) {
-      if (!KeyNames.isKey(predicateContext.path(i))) {
-        String path = parsePath(predicateContext.path(i));
+    for (PathContext pathContext : pathContexts) {
+      if (!KeyNames.isKey(pathContext)) {
+        String path = parsePath(pathContext);
         paths.addAll(transformPath(getFullPath(path, statement, Pos.WhereClause), statement));
       }
     }

@@ -186,17 +186,10 @@ andExpression
    ;
 
 predicate
-   : (KEY | path) comparisonOperator constant
-   | constant comparisonOperator (KEY | path)
-   | (path | functionName LR_BRACKET path RR_BRACKET) inOperator array
-   | path comparisonOperator path
-   | path (NOT | EXCLAMATION)? stringLikeOperator regex = stringLiteral
-   | (NOT | EXCLAMATION)? LR_BRACKET orExpression RR_BRACKET
+   : (NOT | EXCLAMATION)? LR_BRACKET orExpression RR_BRACKET
    | predicateWithSubquery
-   | expression comparisonOperator expression
-   | expression inOperator array
+   | expression (comparisonOperator expression | inOperator array | (NOT | EXCLAMATION)? stringLikeOperator regex = stringLiteral)
    | NOT predicate
-   | expression NOT? stringLikeOperator regex = stringLiteral
    ;
 
 predicateWithSubquery
@@ -315,8 +308,7 @@ groupByClause
    ;
 
 groupByItem
-   : path
-   | expression
+   : expression
    ;
 
 havingClause
@@ -328,7 +320,7 @@ orderByClause
    ;
 
 orderItem
-   : (path | expression) (DESC | ASC)?
+   : expression (DESC | ASC)?
    ;
 
 downsampleClause
