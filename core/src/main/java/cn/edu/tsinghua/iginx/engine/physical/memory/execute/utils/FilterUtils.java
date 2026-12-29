@@ -37,7 +37,24 @@ public class FilterUtils {
 
   /** Whether the condition holds. It does not if a null value leaves the answer open. */
   public static boolean validate(Filter filter, Row row) throws PhysicalException {
-    return Boolean.TRUE.equals(evaluate(filter, row));
+    switch (filter.getType()) {
+      case Or:
+        for (Filter childFilter : ((OrFilter) filter).getChildren()) {
+          if (validate(childFilter, row)) { // 任何一个子条件满足，都直接返回
+            return true;
+          }
+        }
+        return false;
+      case And:
+        for (Filter childFilter : ((AndFilter) filter).getChildren()) {
+          if (!validate(childFilter, row)) { // 任何一个子条件不满足或未知，都直接返回
+            return false;
+          }
+        }
+        return true;
+      default:
+        return Boolean.TRUE.equals(evaluate(filter, row));
+    }
   }
 
   /** @return null if the answer is unknown because of a null value */

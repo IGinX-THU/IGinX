@@ -187,6 +187,9 @@ public class ExprUtils {
 
     Row ret = RowUtils.calRowTransform(row, Collections.singletonList(functionCall), false);
     int retValueSize = ret.getValues().length;
+    if (retValueSize == 0) { // 参数为null时，函数没有返回值
+      return null;
+    }
     if (retValueSize != 1) {
       throw new InvalidOperatorParameterException(
           "the func in the expr can only have one return value");

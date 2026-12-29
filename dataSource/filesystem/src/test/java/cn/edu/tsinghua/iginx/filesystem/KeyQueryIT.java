@@ -604,6 +604,17 @@ public class KeyQueryIT {
   }
 
   @Test
+  public void functionsOfNullLeaveAConditionUnknown() {
+    IGINX.query(
+        "INSERT INTO phone(KEY,v,s,w) VALUES"
+            + " (1,1,'13a',1),(2,NULL,NULL,2),(3,3,NULL,3),(4,4,'31b',4);");
+    keys("SELECT KEY FROM phone WHERE v>0 AND SUBSTRING(s,1,2)='13'", 1);
+    keys("SELECT KEY FROM phone WHERE SUBSTRING(s,1,2)='13' AND v>0", 1);
+    keys("SELECT KEY FROM phone WHERE SUBSTRING(s,1,2)='13' OR v=3", 1, 3);
+    keys("SELECT KEY FROM phone WHERE NOT (v>1 AND SUBSTRING(s,1,2)='13')", 1, 4);
+  }
+
+  @Test
   public void caseEvaluatesOnlyTheSelectedBranchAndKeepsNullComputations() {
     ordered(
         "SELECT CASE `keY` WHEN 1 THEN `KEY` ELSE KEY END AS r,"
