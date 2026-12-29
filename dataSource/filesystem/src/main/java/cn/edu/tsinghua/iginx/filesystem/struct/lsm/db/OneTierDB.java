@@ -53,6 +53,8 @@ public final class OneTierDB implements Closeable {
   private static final int FAN_IN = 8;
   private static final long MERGE_BYTES = 128L << 20;
   private static final long SMALL_SEGMENT_BYTES = 16L << 10;
+  // A run may hold one segment up to SKEW times as large as the rest of it together.
+  private static final int SKEW = 2;
   // At most one outstanding merge per writer and two running merges across all units.
   private static final ExecutorService MERGES =
       Executors.newFixedThreadPool(
@@ -62,7 +64,7 @@ public final class OneTierDB implements Closeable {
             thread.setDaemon(true);
             return thread;
           });
-  private boolean compacting, closing, dirty;
+  private boolean compacting, closing, dirty, stuck;
   private long closeBytes;
   private int closeRounds;
   private final FileLsmConfig config;
@@ -366,7 +368,7 @@ public final class OneTierDB implements Closeable {
     int best = -1, count = 1;
     long bestCost = Long.MAX_VALUE;
     for (int i = 0; i < segments.size() - 1; i++) {
-      long bytes = 0, smallest = Long.MAX_VALUE, largest = 0;
+      long bytes = 0, largest = 0;
       for (int j = i; j < Math.min(segments.size(), i + FAN_IN); j++) {
         Segment s = segments.get(j);
         if (adjacent && j > i) {
@@ -377,9 +379,12 @@ public final class OneTierDB implements Closeable {
         for (Manifest.FileRef delta : s.tombstones) size += delta.size;
         if (size > MERGE_BYTES - bytes) break;
         bytes += size;
-        smallest = Math.min(smallest, size);
         largest = Math.max(largest, size);
-        if (largest > smallest * 8) break;
+        // Judge the run by its total, not by its smallest member: wide and narrow batches
+        // written in turn differ by far more than any fixed ratio, and no two neighbours ever
+        // qualified. A large segment waits until the small ones beside it add up, so each
+        // merge still grows it by at least 1/SKEW. Keep widening instead of giving up.
+        if (largest > (bytes - largest) * SKEW) continue;
         int length = j - i + 1;
         if (length >= 2 && (length > count || (length == count && bytes < bestCost))) {
           best = i;
@@ -402,7 +407,19 @@ public final class OneTierDB implements Closeable {
     // a dozen tiny files. Do not turn every new micro-batch into a whole-unit rewrite.
     if (size < COMPACT_AT && (!draining || size <= FAN_IN)) return;
     Manifest batch = selectInputs();
-    if (batch == null) return;
+    if (batch == null) {
+      // Nothing forces a merge here: say so once, instead of letting the manifest grow unseen.
+      if (size >= BACKLOG && !stuck) {
+        stuck = true;
+        LoggerFactory.getLogger(OneTierDB.class)
+            .warn(
+                "FileLsm {} holds {} segments and no run of them can be merged",
+                committed.unit,
+                size);
+      }
+      return;
+    }
+    stuck = false;
     if (size < COMPACT_AT
         && (batch.segments.size() < FAN_IN
             || batch.segments.stream()

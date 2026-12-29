@@ -417,4 +417,44 @@ public class FileLsmReliabilityTest {
     db.close();
     assertThrows(IOException.class, () -> db.delete(at(99L)));
   }
+
+  private static DataView wide(long firstKey, int rows, Random random) {
+    List<Long> keys = new ArrayList<>();
+    List<Object[]> values = new ArrayList<>();
+    for (int i = 0; i < rows; i++) {
+      keys.add(firstKey + i);
+      byte[] text = new byte[16];
+      random.nextBytes(text);
+      values.add(new Object[] {random.nextLong(), text});
+    }
+    Map<String, String> tags = Collections.singletonMap("owner", "a");
+    return DataViewGenerator.genRowDataView(
+        Arrays.asList("a.x", "a.y"),
+        Arrays.asList(tags, tags),
+        Arrays.asList(DataType.LONG, DataType.BINARY),
+        keys,
+        values);
+  }
+
+  /** A wide batch and a one-row batch written in turn: every neighbour differs by far over 8x. */
+  @Test(timeout = 300000)
+  public void segmentsOfVeryDifferentSizesStillMerge() throws Exception {
+    int rounds = 100, rows = 4000;
+    Random random = new Random(7);
+    try (OneTierDB db = open()) {
+      for (int round = 0; round < rounds; round++) {
+        long base = round * 100000L;
+        db.insert(wide(base, rows, random));
+        db.insert(data(base + 50000));
+      }
+    }
+    cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.Manifest m =
+        new ManifestStore(unit, stage -> {}).open(null);
+    assertTrue(
+        "segments did not merge: " + m.segments.size() + " left of " + 2 * rounds,
+        m.segments.size() < 64);
+    try (OneTierDB db = open()) {
+      assertEquals(rounds * (rows + 1), keys(db.query(ALL, null)).size());
+    }
+  }
 }
