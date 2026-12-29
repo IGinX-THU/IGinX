@@ -23,6 +23,7 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.List;
 import shaded.iginx.org.apache.parquet.ParquetWriteOptions;
 import shaded.iginx.org.apache.parquet.bytes.HeapByteBufferAllocator;
 import shaded.iginx.org.apache.parquet.column.ParquetProperties.WriterVersion;
@@ -92,6 +93,11 @@ public class IParquetWriter implements Closeable {
       ParquetRecordWriter<IRecord> recordWriter =
           new ParquetRecordWriter<>(fileWriter, new IRecordDematerializer(schema), options);
       return new IParquetWriter(recordWriter, fileWriter);
+    }
+
+    /** A writer for the flat columns of a FileLsm segment that encodes its pages itself. */
+    public PagedParquetWriter buildForPages(List<Field> fields) throws IOException {
+      return new PagedParquetWriter(outputFile, schema, fields, optionsBuilder.build());
     }
 
     public Builder withMaxPaddingSize(int size) {

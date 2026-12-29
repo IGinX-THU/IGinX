@@ -96,6 +96,7 @@ public final class OneTierDB implements Closeable {
       }
     }
     io = new SegmentIO(store, committed.format);
+    if (config != null) SegmentIO.warmUp(committed.format);
     tombstones = new Tombstones(store, io);
     version = committed.sequence;
     if (config != null && config.timeoutMillis > 0) {
@@ -550,14 +551,9 @@ public final class OneTierDB implements Closeable {
       if (closed) throw new IOException("FileLsm is closed");
       manifest = committed;
       mem = memory;
-      mem.pin();
       store.pin();
     }
-    Runnable release =
-        () -> {
-          mem.release();
-          store.release();
-        };
+    Runnable release = store::release;
     boolean handedOff = false;
     try {
       List<Field> output = new ArrayList<>(), selected = new ArrayList<>();
