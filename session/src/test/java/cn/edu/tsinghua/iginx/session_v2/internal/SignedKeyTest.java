@@ -22,7 +22,6 @@ package cn.edu.tsinghua.iginx.session_v2.internal;
 import static org.junit.Assert.*;
 
 import cn.edu.tsinghua.iginx.session.Session;
-import cn.edu.tsinghua.iginx.session_v2.internal.QueryClientImpl.QueryRange;
 import cn.edu.tsinghua.iginx.session_v2.query.AggregateQuery;
 import cn.edu.tsinghua.iginx.session_v2.query.DownsampleQuery;
 import cn.edu.tsinghua.iginx.session_v2.query.LastQuery;
@@ -175,20 +174,5 @@ public class SignedKeyTest {
             .build();
     assertEquals(-1L, window.getStartKey());
     assertEquals(0L, window.getEndKey());
-  }
-
-  @Test
-  public void normalizeOnlyWhenRequiredAndDoNotWrapExtremeEndpoints() {
-    assertNull(new QueryRange(-1, 1, null, 0).unit);
-    assertNull(new QueryRange(MIN, 1, null, 0).unit);
-    assertEquals(TimePrecision.MS, new QueryRange(-1, 1, "ms", 0).unit);
-    QueryRange range = new QueryRange(-1, END, "MS", 2);
-    assertEquals(TimePrecision.NS, range.unit);
-    assertEquals(-1_000_000L, range.start);
-    assertEquals(END, range.end);
-    assertEquals(2_000_000L, range.width);
-    assertEquals(MIN, new QueryRange(MIN, MIN + 1, "s", 0).end);
-    assertEquals(END, new QueryRange(END - 1, END, "us", 0).start);
-    assertThrows(ArithmeticException.class, () -> new QueryRange(MIN, END, "ms", END));
   }
 }

@@ -55,8 +55,6 @@ public class QueryDataSet implements AutoCloseable {
 
   private final List<Map<String, String>> tagsList;
 
-  private final boolean retainAllNullRows;
-
   private final int fetchSize;
 
   private List<ByteBuffer> valuesList;
@@ -97,8 +95,7 @@ public class QueryDataSet implements AutoCloseable {
         exportCSV,
         null,
         null,
-        null,
-        false);
+        null);
   }
 
   public QueryDataSet(
@@ -114,8 +111,7 @@ public class QueryDataSet implements AutoCloseable {
       ExportCSV exportCSV,
       List<Map<String, String>> tagsList,
       List<ColumnRole> columnRoles,
-      Boolean hasRowKey,
-      boolean retainAllNullRows) {
+      Boolean hasRowKey) {
     this.session = session;
     this.queryId = queryId;
     List<String> labels = columnList == null ? Collections.emptyList() : columnList;
@@ -142,7 +138,6 @@ public class QueryDataSet implements AutoCloseable {
     }
     this.columnRoles = Collections.unmodifiableList(new ArrayList<>(columnRoles));
     this.columnList = labels;
-    this.retainAllNullRows = retainAllNullRows;
     this.fetchSize = fetchSize;
     this.valuesList = valuesList;
     this.bitmapList = bitmapList;
@@ -241,10 +236,6 @@ public class QueryDataSet implements AutoCloseable {
 
   public boolean hasRowKey() {
     return columnRoles.contains(ColumnRole.ROW_KEY);
-  }
-
-  public boolean isRetainAllNullRows() {
-    return retainAllNullRows;
   }
 
   public String getWarningMsg() {

@@ -29,26 +29,24 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Function;
 import javax.annotation.WillCloseWhenClosed;
+import shaded.iginx.org.apache.parquet.schema.MessageType;
 
 public class ParquetFormatRowStream extends FileSystemRowStream {
 
   private final IParquetReader reader;
   private final Header header;
-  private final int keyIndex;
   private Row nextRow;
 
   public ParquetFormatRowStream(
       @WillCloseWhenClosed IParquetReader reader, Function<String, String> nameMapper)
       throws IOException {
     this.reader = reader;
-    this.keyIndex =
-        reader.getLayout().isVersioned() ? reader.getLayout().keyIndex(reader.getSchema()) : -1;
-    this.header = new Header(Field.KEY, toFields(reader, nameMapper));
+    this.header = new Header(Field.KEY, toFields(reader.getSchema(), nameMapper));
     this.nextRow = fetchNext();
   }
 
-  private static List<Field> toFields(IParquetReader reader, Function<String, String> nameMapper) {
-    List<Field> fields = ProjectUtils.toFields(reader.getSchema(), reader.getLayout());
+  private static List<Field> toFields(MessageType schema, Function<String, String> nameMapper) {
+    List<Field> fields = ProjectUtils.toFields(schema);
     List<Field> result = new ArrayList<>();
     for (Field field : fields) {
       String rawName = field.getName();
@@ -64,7 +62,7 @@ public class ParquetFormatRowStream extends FileSystemRowStream {
       return null;
     }
     long key = reader.getCurrentRowIndex();
-    return ProjectUtils.toRow(header, key, record, keyIndex);
+    return ProjectUtils.toRow(header, key, record);
   }
 
   @Override

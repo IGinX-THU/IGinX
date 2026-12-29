@@ -1087,8 +1087,7 @@ public class Session {
         exportCSV,
         ref.resp.getTagsList(),
         ref.resp.getColumnRoles(),
-        ref.resp.isSetHasRowKey() ? ref.resp.isHasRowKey() : null,
-        ref.resp.isRetainAllNullRows());
+        ref.resp.isSetHasRowKey() ? ref.resp.isHasRowKey() : null);
   }
 
   Pair<QueryDataSetV2, Boolean> fetchResult(long queryId, int fetchSize) throws SessionException {

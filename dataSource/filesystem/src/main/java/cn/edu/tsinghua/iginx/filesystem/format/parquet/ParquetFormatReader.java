@@ -37,7 +37,6 @@ public class ParquetFormatReader implements FileFormat.Reader {
   private final String prefix;
   private final IParquetReader.Builder builder;
   private final ParquetMetadata footer;
-  private final ParquetLayout layout;
   private final Map<String, DataType> fields = new HashMap<>();
   private final Map<String, String> fieldToRawName = new HashMap<>();
   private final Map<String, String> rawNameToField = new HashMap<>();
@@ -48,12 +47,11 @@ public class ParquetFormatReader implements FileFormat.Reader {
     this.prefix = prefix;
     this.builder = Objects.requireNonNull(builder);
     this.footer = Objects.requireNonNull(footer);
-    this.layout = ParquetLayout.read(footer);
     initSchema();
   }
 
   private void initSchema() throws IOException {
-    List<Field> fields = ProjectUtils.toFields(footer.getFileMetaData().getSchema(), layout);
+    List<Field> fields = ProjectUtils.toFields(footer.getFileMetaData().getSchema());
     for (Field field : fields) {
       String rawName = field.getName();
       String fullName = IginxPaths.join(prefix, rawName);
@@ -89,7 +87,7 @@ public class ParquetFormatReader implements FileFormat.Reader {
       rawFields.add(fieldToRawName.get(field));
     }
 
-    IParquetReader reader = builder.project(rawFields, layout.isVersioned()).build(footer);
+    IParquetReader reader = builder.project(rawFields, false).build(footer);
 
     RowStream rowStream = new ParquetFormatRowStream(reader, rawNameToField::get);
     return RowStreams.filtered(rowStream, filter);

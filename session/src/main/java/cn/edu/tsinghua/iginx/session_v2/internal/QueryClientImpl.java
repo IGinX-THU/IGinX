@@ -19,8 +19,6 @@
  */
 package cn.edu.tsinghua.iginx.session_v2.internal;
 
-import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
-import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
 import static cn.edu.tsinghua.iginx.utils.ByteUtils.getLongArrayFromByteBuffer;
 import static cn.edu.tsinghua.iginx.utils.ByteUtils.getValueFromByteBufferByDataType;
 
@@ -50,8 +48,6 @@ import cn.edu.tsinghua.iginx.thrift.TimePrecision;
 import cn.edu.tsinghua.iginx.utils.Bitmap;
 import cn.edu.tsinghua.iginx.utils.ByteUtils;
 import cn.edu.tsinghua.iginx.utils.StatusUtils;
-import cn.edu.tsinghua.iginx.utils.TimeUtils;
-import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -85,56 +81,19 @@ public class QueryClientImpl extends AbstractFunctionClient implements QueryClie
     return name == null ? null : TimePrecision.valueOf(name.toUpperCase(Locale.ROOT));
   }
 
-  // Thrift requires both bounds and accepts only one unit. When a bound is implicit, keep
-  // it in ns and convert the other bound and window width together. A null unit on an
-  // explicit time must still use the server's configured precision.
-  static final class QueryRange {
-    final long start;
-    final long end;
-    final long width;
-    final TimePrecision unit;
-
-    QueryRange(long start, long end, String precision, long width) {
-      TimePrecision requested = precision(precision);
-      if (requested != null && (start == KEY_MIN_VAL || end == KEY_MAX_VAL)) {
-        long scale = TimeUtils.getTimeInNs(1, requested);
-        this.start = start == KEY_MIN_VAL ? start : endpoint(start, scale);
-        this.end = end == KEY_MAX_VAL ? end : endpoint(end, scale);
-        this.width = Math.multiplyExact(width, scale);
-        this.unit = TimePrecision.NS;
-      } else {
-        this.start = start;
-        this.end = end;
-        this.width = width;
-        this.unit =
-            start == KEY_MIN_VAL && end == KEY_MAX_VAL && width == 0 ? TimePrecision.NS : requested;
-      }
-    }
-
-    private static long endpoint(long time, long scale) {
-      return BigInteger.valueOf(time)
-          .multiply(BigInteger.valueOf(scale))
-          .max(BigInteger.valueOf(KEY_MIN_VAL))
-          .min(BigInteger.valueOf(KEY_MAX_VAL))
-          .longValueExact();
-    }
-  }
-
   private IginXTable simpleQuery(SimpleQuery query) {
     List<String> measurements = new ArrayList<>(query.getMeasurements());
-    QueryRange range =
-        new QueryRange(query.getStartKey(), query.getEndKey(), query.getTimePrecision(), 0);
     QueryDataReq req =
         new QueryDataReq(
             sessionId,
             MeasurementUtils.mergeAndSortMeasurements(measurements),
-            range.start,
-            range.end);
+            query.getStartKey(),
+            query.getEndKey());
 
     if (query.getTagsList() != null) {
       req.setTagsList(query.getTagsList());
     }
-    req.setTimePrecision(range.unit);
+    req.setTimePrecision(precision(query.getTimePrecision()));
 
     QueryDataResp resp;
 
@@ -153,20 +112,18 @@ public class QueryClientImpl extends AbstractFunctionClient implements QueryClie
 
   private IginXTable aggregateQuery(AggregateQuery query) throws IginXException {
     List<String> measurements = new ArrayList<>(query.getMeasurements());
-    QueryRange range =
-        new QueryRange(query.getStartKey(), query.getEndKey(), query.getTimePrecision(), 0);
     AggregateQueryReq req =
         new AggregateQueryReq(
             sessionId,
             MeasurementUtils.mergeAndSortMeasurements(measurements),
-            range.start,
-            range.end,
+            query.getStartKey(),
+            query.getEndKey(),
             query.getAggregateType());
 
     if (query.getTagsList() != null) {
       req.setTagsList(query.getTagsList());
     }
-    req.setTimePrecision(range.unit);
+    req.setTimePrecision(precision(query.getTimePrecision()));
 
     AggregateQueryResp resp;
 
@@ -199,22 +156,19 @@ public class QueryClientImpl extends AbstractFunctionClient implements QueryClie
 
   private IginXTable downsampleQuery(DownsampleQuery query) throws IginXException {
     List<String> measurements = new ArrayList<>(query.getMeasurements());
-    QueryRange range =
-        new QueryRange(
-            query.getStartKey(), query.getEndKey(), query.getTimePrecision(), query.getPrecision());
     DownsampleQueryReq req =
         new DownsampleQueryReq(
             sessionId,
             MeasurementUtils.mergeAndSortMeasurements(measurements),
-            range.start,
-            range.end,
+            query.getStartKey(),
+            query.getEndKey(),
             query.getAggregateType(),
-            range.width);
+            query.getPrecision());
 
     if (query.getTagsList() != null) {
       req.setTagsList(query.getTagsList());
     }
-    req.setTimePrecision(range.unit);
+    req.setTimePrecision(precision(query.getTimePrecision()));
 
     DownsampleQueryResp resp;
     synchronized (iginXClient) {
@@ -241,10 +195,7 @@ public class QueryClientImpl extends AbstractFunctionClient implements QueryClie
     if (query.getTagsList() != null) {
       req.setTagsList(query.getTagsList());
     }
-    req.setTimePrecision(
-        query.getStartKey() == KEY_MIN_VAL
-            ? TimePrecision.NS
-            : precision(query.getTimePrecision()));
+    req.setTimePrecision(precision(query.getTimePrecision()));
 
     LastQueryResp resp;
     synchronized (iginXClient) {

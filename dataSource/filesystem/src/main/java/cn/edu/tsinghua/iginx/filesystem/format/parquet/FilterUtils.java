@@ -31,58 +31,46 @@ import shaded.iginx.org.apache.parquet.filter2.predicate.FilterPredicate;
 import shaded.iginx.org.apache.parquet.filter2.predicate.Operators;
 
 class FilterUtils {
-  private final Operators.LongColumn keyColumn;
-
-  FilterUtils(String physicalKey) {
-    keyColumn = physicalKey == null ? null : FilterApi.longColumn(physicalKey);
-  }
 
   public static Pair<FilterPredicate, Boolean> toFilterPredicate(Filter filter) {
-    return new FilterUtils(Constants.KEY).convert(filter);
-  }
-
-  Pair<FilterPredicate, Boolean> convert(Filter filter) {
     switch (filter.getType()) {
       case Key:
-        if (keyColumn == null) {
-          throw new IllegalArgumentException("Cannot push a row-key predicate into a keyless file");
-        }
-        return convert((KeyFilter) filter);
+        return toFilterPredicate((KeyFilter) filter);
       case And:
-        return convert((AndFilter) filter);
+        return toFilterPredicate((AndFilter) filter);
       case Or:
-        return convert((OrFilter) filter);
+        return toFilterPredicate((OrFilter) filter);
       default:
         return new Pair<>(null, true);
     }
   }
 
-  private Pair<FilterPredicate, Boolean> convert(KeyFilter filter) {
+  private static Pair<FilterPredicate, Boolean> toFilterPredicate(KeyFilter filter) {
     Pair<FilterPredicate, Boolean> result = new Pair<>(null, null);
     switch (filter.getOp()) {
       case GE:
       case GE_AND:
-        result.k = FilterApi.gtEq(keyColumn, filter.getValue());
+        result.k = FilterApi.gtEq(getKeyColumn(), filter.getValue());
         break;
       case G:
       case G_AND:
-        result.k = FilterApi.gt(keyColumn, filter.getValue());
+        result.k = FilterApi.gt(getKeyColumn(), filter.getValue());
         break;
       case LE:
       case LE_AND:
-        result.k = FilterApi.ltEq(keyColumn, filter.getValue());
+        result.k = FilterApi.ltEq(getKeyColumn(), filter.getValue());
         break;
       case L:
       case L_AND:
-        result.k = FilterApi.lt(keyColumn, filter.getValue());
+        result.k = FilterApi.lt(getKeyColumn(), filter.getValue());
         break;
       case E:
       case E_AND:
-        result.k = FilterApi.eq(keyColumn, filter.getValue());
+        result.k = FilterApi.eq(getKeyColumn(), filter.getValue());
         break;
       case NE:
       case NE_AND:
-        result.k = FilterApi.notEq(keyColumn, filter.getValue());
+        result.k = FilterApi.notEq(getKeyColumn(), filter.getValue());
         break;
       default:
         result.v = true;
@@ -90,16 +78,20 @@ class FilterUtils {
     return result;
   }
 
-  private Pair<FilterPredicate, Boolean> convert(AndFilter filter) {
+  private static Operators.LongColumn getKeyColumn() {
+    return FilterApi.longColumn(Constants.KEY);
+  }
+
+  private static Pair<FilterPredicate, Boolean> toFilterPredicate(AndFilter filter) {
     if (filter.getChildren().stream()
-        .map(this::convert)
+        .map(FilterUtils::toFilterPredicate)
         .map(Pair::getV)
         .filter(Objects::nonNull)
         .anyMatch(v -> !v)) {
       return new Pair<>(null, false);
     }
     return filter.getChildren().stream()
-        .map(this::convert)
+        .map(FilterUtils::toFilterPredicate)
         .map(Pair::getK)
         .filter(Objects::nonNull)
         .reduce(FilterApi::and)
@@ -107,9 +99,9 @@ class FilterUtils {
         .orElseGet(() -> new Pair<>(null, true));
   }
 
-  private Pair<FilterPredicate, Boolean> convert(OrFilter filter) {
+  private static Pair<FilterPredicate, Boolean> toFilterPredicate(OrFilter filter) {
     if (filter.getChildren().stream()
-        .map(this::convert)
+        .map(FilterUtils::toFilterPredicate)
         .map(Pair::getV)
         .filter(Objects::nonNull)
         .anyMatch(v -> v)) {
@@ -117,7 +109,7 @@ class FilterUtils {
     }
     // children that are always false (v == false, no predicate) drop out of a disjunction
     return filter.getChildren().stream()
-        .map(this::convert)
+        .map(FilterUtils::toFilterPredicate)
         .map(Pair::getK)
         .filter(Objects::nonNull)
         .reduce(FilterApi::or)

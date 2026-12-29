@@ -21,12 +21,13 @@ package cn.edu.tsinghua.iginx.filesystem.format.parquet;
 
 import static cn.edu.tsinghua.iginx.filesystem.format.parquet.IRecordDematerializer.OBJECT_MODEL_NAME_VALUE;
 
+import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.thrift.DataType;
-import cn.edu.tsinghua.iginx.utils.TagKVUtils;
 import java.util.*;
+import javax.annotation.Nullable;
 import shaded.iginx.org.apache.parquet.schema.MessageType;
 import shaded.iginx.org.apache.parquet.schema.PrimitiveType;
 import shaded.iginx.org.apache.parquet.schema.Type;
@@ -56,23 +57,20 @@ public class ProjectUtils {
   }
 
   static MessageType projectMessageType(
-      MessageType schema, Set<String> fields, boolean hasKey, ParquetLayout layout) {
-    Types.MessageTypeBuilder builder = Types.buildMessage();
-    if (hasKey && layout.keyName() != null) {
-      builder.addField(schema.getType(layout.keyName()));
+      MessageType schema, @Nullable Set<String> fields, boolean hasKey) {
+    Set<String> schemaFields = new HashSet<>(Objects.requireNonNull(fields));
+    if (hasKey) {
+      schemaFields.add(Constants.KEY);
     }
-    for (String field : fields) {
-      String physical = layout.physicalName(field);
-      if (!layout.isVersioned() && !hasKey) {
-        // File-tree mounts historically expose every raw field and synthesize a row index.
-        physical = schema.containsField(field) ? field : null;
-      }
-      if (physical != null) {
-        Type type = schema.getType(physical);
+
+    Types.MessageTypeBuilder builder = Types.buildMessage();
+    for (String field : schemaFields) {
+      if (schema.containsField(field)) {
+        Type type = schema.getType(field);
         if (!type.isPrimitive()) {
           throw new IllegalArgumentException("not primitive type is not supported: " + field);
         }
-        builder.addField(type);
+        builder.addField(schema.getType(field));
       }
     }
 
@@ -80,22 +78,12 @@ public class ProjectUtils {
   }
 
   public static List<Field> toFields(MessageType schema) {
-    return toFields(schema, null);
-  }
-
-  static List<Field> toFields(MessageType schema, ParquetLayout layout) {
     List<Field> fields = new ArrayList<>();
     for (Type type : schema.getFields()) {
       if (!type.isPrimitive()) {
         continue;
       }
       String rawName = type.getName();
-      if (layout != null && layout.isVersioned()) {
-        rawName = layout.logicalName(rawName);
-        if (rawName == null) {
-          continue;
-        }
-      }
       DataType iType = IParquetReader.toIginxType(type.asPrimitiveType());
       fields.add(new Field(rawName, iType));
     }
@@ -104,14 +92,13 @@ public class ProjectUtils {
 
   public static MessageType toMessageType(Header header) {
     List<Type> parquetFields = new ArrayList<>();
-    for (Field field : header.getFields()) {
-      String name =
-          field.getTags().isEmpty()
-              ? field.getName()
-              : TagKVUtils.toFullName(field.getName(), field.getTags());
-      parquetFields.add(getParquetType(name, field.getType(), Type.Repetition.OPTIONAL));
+    if (header.hasKey()) {
+      parquetFields.add(getParquetType(Constants.KEY, DataType.LONG, Type.Repetition.REQUIRED));
     }
-    return ParquetLayout.schema(OBJECT_MODEL_NAME_VALUE, header.hasKey(), parquetFields);
+    for (Field field : header.getFields()) {
+      parquetFields.add(getParquetType(field.getName(), field.getType(), Type.Repetition.OPTIONAL));
+    }
+    return new MessageType(OBJECT_MODEL_NAME_VALUE, parquetFields);
   }
 
   public static IRecord toRecord(Row row) {
@@ -130,21 +117,12 @@ public class ProjectUtils {
   }
 
   public static Row toRow(Header header, long key, IRecord record) {
-    return toRow(header, key, record, -1);
-  }
-
-  static Row toRow(Header header, long key, IRecord record, int keyIndex) {
     if (!header.hasKey()) {
       throw new IllegalArgumentException("header does not have key field");
     }
     Object[] values = new Object[header.getFields().size()];
     for (Map.Entry<Integer, Object> entry : record) {
-      int index = entry.getKey();
-      if (index == keyIndex) {
-        key = (Long) entry.getValue();
-      } else {
-        values[keyIndex >= 0 && index > keyIndex ? index - 1 : index] = entry.getValue();
-      }
+      values[entry.getKey()] = entry.getValue();
     }
     return new Row(header, key, values);
   }
