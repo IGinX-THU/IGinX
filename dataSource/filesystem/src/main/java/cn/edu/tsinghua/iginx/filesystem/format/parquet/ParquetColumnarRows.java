@@ -30,6 +30,7 @@ import com.google.common.collect.Range;
 import com.google.common.collect.RangeSet;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.nio.Buffer;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -92,15 +93,20 @@ public final class ParquetColumnarRows extends FileSystemRowStream {
             new LocalInputFile(file),
             footer,
             ParquetReadOptions.builder().withCodecFactory(new ParquetCodecs()).build());
-    reader.setRequestedSchema(requested);
-    groups = reader.getRowGroups();
-    keyColumn = requested.getColumnDescription(new String[] {Constants.KEY});
-    columns = new ColumnDescriptor[names.size()];
-    types = new DataType[names.size()];
-    for (int i = 0; i < columns.length; i++) {
-      types[i] = header.getFields().get(i).getType();
-      if (names.get(i) != null && requested.containsField(names.get(i)))
-        columns[i] = requested.getColumnDescription(new String[] {names.get(i)});
+    try {
+      reader.setRequestedSchema(requested);
+      groups = reader.getRowGroups();
+      keyColumn = requested.getColumnDescription(new String[] {Constants.KEY});
+      columns = new ColumnDescriptor[names.size()];
+      types = new DataType[names.size()];
+      for (int i = 0; i < columns.length; i++) {
+        types[i] = header.getFields().get(i).getType();
+        if (names.get(i) != null && requested.containsField(names.get(i)))
+          columns[i] = requested.getColumnDescription(new String[] {names.get(i)});
+      }
+    } catch (RuntimeException e) {
+      reader.close();
+      throw new IOException("Not the Parquet file of a segment: " + file, e);
     }
     data = new Object[columns.length];
     present = new boolean[columns.length][];
@@ -214,7 +220,7 @@ public final class ParquetColumnarRows extends FileSystemRowStream {
         int width = type == DataType.DOUBLE || type == DataType.LONG ? 8 : 4;
         int at = bytes.position() + skipped * width;
         if (!nulls) {
-          bytes.position(at);
+          ((Buffer) bytes).position(at); // ByteBuffer.position only exists for Java 9
           int count = to - from;
           switch (type) {
             case DOUBLE:

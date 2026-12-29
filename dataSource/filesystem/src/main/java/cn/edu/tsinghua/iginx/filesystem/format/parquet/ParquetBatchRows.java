@@ -29,6 +29,7 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.nio.Buffer;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -107,14 +108,19 @@ public final class ParquetBatchRows extends FileSystemRowStream {
             new LocalInputFile(file),
             footer,
             ParquetReadOptions.builder().withCodecFactory(new ParquetCodecs()).build());
-    reader.setRequestedSchema(requested);
-    columns = new Column[requested.getFieldCount()];
-    for (int i = 0; i < columns.length; i++)
-      columns[i] =
-          new Column(
-              requested.getColumnDescription(new String[] {requested.getFieldName(i)}),
-              requested.getType(i).asPrimitiveType(),
-              fields.get(i).getType());
+    try {
+      reader.setRequestedSchema(requested);
+      columns = new Column[requested.getFieldCount()];
+      for (int i = 0; i < columns.length; i++)
+        columns[i] =
+            new Column(
+                requested.getColumnDescription(new String[] {requested.getFieldName(i)}),
+                requested.getType(i).asPrimitiveType(),
+                fields.get(i).getType());
+    } catch (RuntimeException e) {
+      reader.close();
+      throw new IOException("Cannot read Parquet file " + file, e);
+    }
   }
 
   private final class Column {
@@ -231,20 +237,25 @@ public final class ParquetBatchRows extends FileSystemRowStream {
       switch (conversion) {
         case INT:
           plain.asIntBuffer().get((int[]) out, at, n);
-          plain.position(plain.position() + 4 * n);
+          skip(4 * n);
           break;
         case LONG:
           plain.asLongBuffer().get((long[]) out, at, n);
-          plain.position(plain.position() + 8 * n);
+          skip(8 * n);
           break;
         case FLOAT:
           plain.asFloatBuffer().get((float[]) out, at, n);
-          plain.position(plain.position() + 4 * n);
+          skip(4 * n);
           break;
         default:
           plain.asDoubleBuffer().get((double[]) out, at, n);
-          plain.position(plain.position() + 8 * n);
+          skip(8 * n);
       }
+    }
+
+    // Buffer.position, because ByteBuffer.position only exists in classes built for Java 9.
+    private void skip(int bytes) {
+      ((Buffer) plain).position(plain.position() + bytes);
     }
 
     private void decode(int at, int n) throws IOException {

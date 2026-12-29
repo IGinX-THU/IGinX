@@ -100,7 +100,8 @@ public final class ArrowFormatRowStream extends FileSystemRowStream {
   }
 
   private boolean load() throws IOException {
-    if (span == null) return false;
+    // Without a wanted key nothing is read, except where keys can only be checked by reading.
+    if (span == null && (keyVector == null || batches != null)) return false;
     if (batches == null) {
       if (!input.reader.loadNextBatch()) return false;
       window();
@@ -127,6 +128,7 @@ public final class ArrowFormatRowStream extends FileSystemRowStream {
     int rows = input.root.getRowCount();
     index = 0;
     end = rows;
+    if (span == null) end = 0;
     if (keyVector == null) {
       // The key of a row is its position in the file.
       base = ordinal;
@@ -157,6 +159,7 @@ public final class ArrowFormatRowStream extends FileSystemRowStream {
         throw new IOException("Unordered Arrow key " + keyVector.getName());
       previous = loaded[row];
     }
+    if (span == null) return;
     if (span.hasLowerBound())
       index = bound(loaded, rows, span.lowerEndpoint(), span.lowerBoundType() == BoundType.OPEN);
     if (span.hasUpperBound())

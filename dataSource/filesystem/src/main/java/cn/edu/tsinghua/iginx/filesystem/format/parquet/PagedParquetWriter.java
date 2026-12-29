@@ -252,23 +252,23 @@ public final class PagedParquetWriter implements Closeable {
       throws IOException {
     flushGroup();
     borrowing = true;
-    int step = GROUP_ROWS;
-    for (int i = 0; i < columns.length; i++) {
-      if (columns[i].kind != 5) continue;
-      // Wide values: keep a row group within the size that buffered rows would give it.
-      byte[][] cells = (byte[][]) data[i];
-      long sample = 0;
-      int seen = 0;
-      for (int r = 0; r < count && seen < 1024; r++)
-        if (cells[r] != null && (present[i] == null || present[i][r])) {
-          sample += 4 + cells[r].length;
-          seen++;
-        }
-      if (seen > 0) step = (int) Math.max(1, Math.min(step, GROUP_BYTES * seen / sample));
+    // A row group ends where one of buffered rows would: at its number of rows or at its bytes.
+    int fixed = Long.BYTES; // what a row takes besides its byte arrays
+    int wide = 0;
+    for (Col c : columns) {
+      if (c.kind == 5) wide++;
+      else fixed += c.kind < 2 ? 8 : c.kind < 4 ? 4 : 1;
     }
     long[] own = keys;
-    for (int from = 0; from < count; from += step) {
-      int to = Math.min(count, from + step), n = to - from;
+    for (int from = 0, to; from < count; from = to) {
+      long size = 0;
+      for (to = from; to < count && to - from < GROUP_ROWS && size < GROUP_BYTES; to++) {
+        size += fixed;
+        for (int i = 0; wide > 0 && i < columns.length; i++)
+          if (columns[i].kind == 5 && (present[i] == null || present[i][to]))
+            size += 4 + ((byte[][]) data[i])[to].length;
+      }
+      int n = to - from;
       rows = n;
       file.startBlock(n);
       keys = rowKeys;

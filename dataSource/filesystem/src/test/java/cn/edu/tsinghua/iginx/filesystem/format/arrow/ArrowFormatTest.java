@@ -258,4 +258,50 @@ public class ArrowFormatTest {
       }
     }
   }
+
+  @Test
+  public void keysOfAKeyColumnAreCheckedEvenIfNoneIsWanted() throws Exception {
+    for (boolean stream : new boolean[] {false, true}) {
+      Path file = temp.newFile().toPath();
+      try (RootAllocator allocator = new RootAllocator(16L << 20);
+          VectorSchemaRoot root =
+              VectorSchemaRoot.of(
+                  new BigIntVector("id", allocator), new BigIntVector("l", allocator));
+          FileChannel channel = FileChannel.open(file, StandardOpenOption.WRITE);
+          ArrowWriter writer =
+              stream
+                  ? new ArrowStreamWriter(root, null, channel)
+                  : new ArrowFileWriter(root, null, channel)) {
+        writer.start();
+        root.allocateNew();
+        long[] keys = {10, 30, 20}; // not ascending
+        for (int n = 0; n < keys.length; n++) {
+          ((BigIntVector) root.getVector(0)).setSafe(n, keys[n]);
+          ((BigIntVector) root.getVector(1)).setSafe(n, n);
+        }
+        root.setRowCount(keys.length);
+        writer.writeBatch();
+        writer.end();
+      }
+      List<Filter> filters =
+          Arrays.asList(
+              new BoolFilter(true),
+              new KeyFilter(Op.E, 10),
+              // No key can match, but the file is still not one with an ordered key.
+              new AndFilter(Arrays.asList(new KeyFilter(Op.G, 50), new KeyFilter(Op.L, 40))));
+      for (Filter filter : filters) {
+        try (FileFormat.Reader reader =
+            new ArrowFormat().newReader("f", file, ConfigFactory.parseString("keyColumn=id"))) {
+          assertThrows(
+              (stream ? "stream " : "file ") + filter,
+              Exception.class,
+              () -> {
+                try (RowStream rows = reader.read(Collections.singletonList("f.l"), filter)) {
+                  while (rows.hasNext()) rows.next();
+                }
+              });
+        }
+      }
+    }
+  }
 }

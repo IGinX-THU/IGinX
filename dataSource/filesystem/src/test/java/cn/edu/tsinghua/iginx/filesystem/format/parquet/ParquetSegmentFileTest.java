@@ -366,4 +366,77 @@ public class ParquetSegmentFileTest {
       }
     }
   }
+
+  @Test
+  public void wideValuesEndARowGroupWhereBufferedRowsWould() throws Exception {
+    List<Field> fields =
+        Arrays.asList(
+            new Field("c0", DataType.BINARY),
+            new Field("c1", DataType.BINARY),
+            new Field("c2", DataType.LONG));
+    Header header = new Header(Field.KEY, fields);
+    MessageType schema = ProjectUtils.toMessageType(header);
+    // Small values first, so that the size of a row cannot be guessed from the first rows.
+    int count = 3000;
+    long[] keys = new long[count];
+    byte[][] c0 = new byte[count][], c1 = new byte[count][];
+    long[] c2 = new long[count];
+    boolean[] has = new boolean[count];
+    List<Row> rows = new ArrayList<>();
+    for (int r = 0; r < count; r++) {
+      keys[r] = r * 2L;
+      c0[r] = new byte[r < 1200 ? 10 : 8 * 1024];
+      Arrays.fill(c0[r], (byte) r);
+      if (has[r] = r % 3 != 0) {
+        c1[r] = new byte[r < 1200 ? 3 : 8 * 1024];
+        Arrays.fill(c1[r], (byte) (r + 1));
+      }
+      c2[r] = r;
+      rows.add(new Row(header, keys[r], new Object[] {c0[r], c1[r], c2[r]}));
+    }
+    Path asRows = temp.newFile().toPath(), asColumns = temp.newFile().toPath();
+    try (PagedParquetWriter writer = IParquetWriter.builder(asRows, schema).buildForPages(fields)) {
+      for (Row row : rows) writer.write(row);
+    }
+    try (PagedParquetWriter writer =
+        IParquetWriter.builder(asColumns, schema).buildForPages(fields)) {
+      writer.writeColumns(
+          keys, count, new Object[] {c0, c1, c2}, new boolean[][] {null, has, null});
+    }
+    List<Long> expected = new ArrayList<>();
+    for (Path file : new Path[] {asRows, asColumns}) {
+      ParquetMetadata footer = IParquetReader.builder(file).footer();
+      List<Long> groups = new ArrayList<>();
+      for (BlockMetaData group : footer.getBlocks()) {
+        groups.add(group.getRowCount());
+        assertTrue(file + ": " + group.getTotalByteSize(), group.getTotalByteSize() < (9L << 20));
+      }
+      assertTrue(groups.toString(), groups.size() >= 3);
+      if (expected.isEmpty()) expected.addAll(groups);
+      assertEquals(expected, groups);
+      assertRows(
+          file.toString(),
+          rows,
+          new ParquetColumnarRows(file, footer, header, Arrays.asList("c0", "c1", "c2"), ALL));
+    }
+  }
+
+  @Test
+  public void aFileWithoutAKeyIsRefusedAndNotLeftOpen() throws Exception {
+    List<Field> fields = Collections.singletonList(new Field("c0", DataType.LONG));
+    Header keyless = new Header(fields);
+    Path file = temp.newFile().toPath();
+    try (IParquetWriter writer =
+        IParquetWriter.builder(file, ProjectUtils.toMessageType(keyless)).build()) {
+      writer.write(ProjectUtils.toRecord(new Row(keyless, new Object[] {1L})));
+    }
+    ParquetMetadata footer = IParquetReader.builder(file).footer();
+    assertThrows(
+        java.io.IOException.class,
+        () ->
+            new ParquetColumnarRows(
+                file, footer, new Header(Field.KEY, fields), Collections.singletonList("c0"), ALL));
+    // On Windows a file that is still open cannot be deleted.
+    java.nio.file.Files.delete(file);
+  }
 }
