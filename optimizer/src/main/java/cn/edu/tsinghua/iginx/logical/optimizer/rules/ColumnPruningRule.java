@@ -97,354 +97,366 @@ public class ColumnPruningRule extends Rule {
       TagFilter tagFilter,
       List<Operator> visitedOperators) {
     if (OperatorType.isUnaryOperator(operator.getType())) {
-      List<String> newColumnList = null;
-      List<FunctionCall> functionCallList = null;
-
-      if (operator.getType() == OperatorType.Select) {
-        // 提取filter中的列
-        Select select = (Select) operator;
-        Filter filter = select.getFilter();
-        newColumnList = FilterUtils.getAllPathsFromFilter(filter);
-      } else if (operator.getType() == OperatorType.Reorder) {
-        Reorder reorder = (Reorder) operator;
-        if (columns.isEmpty()
-            || (hasWildCard(columns) && PathUtils.checkCoverage(columns, reorder.getPatterns()))) {
-          columns.clear();
-          columns.addAll(reorder.getPatterns());
-        } else {
-          ArrayList<String> patterns = new ArrayList<>();
-          for (String column : columns) {
-            for (String pattern : reorder.getPatterns()) {
-              if (StringUtils.match(column, pattern)) {
-                // 同一列被选中多次时，上方的Rename会给每一次不同的名字
-                int times = Math.max(1, Collections.frequency(reorder.getPatterns(), column));
-                patterns.addAll(Collections.nCopies(times, column));
-                break;
-              }
-            }
-          }
-          Collections.sort(patterns);
-          reorder.setPatterns(patterns);
-        }
-      } else if (operator.getType() == OperatorType.Project) {
-        Project project = (Project) operator;
-        if (columns.isEmpty()
-            || hasWildCard(columns) && PathUtils.checkCoverage(columns, project.getPatterns())) {
-          columns.clear();
-          columns.addAll(project.getPatterns());
-          tagFilter = project.getTagFilter();
-        } else {
-          ArrayList<String> patterns = new ArrayList<>();
-          for (String column : columns) {
-            for (String pattern : project.getPatterns()) {
-              if (StringUtils.match(column, pattern)) {
-                patterns.add(column);
-                break;
-              }
-            }
-          }
-          Collections.sort(patterns);
-          project.setPatterns(patterns);
-          if (tagFilter == null) {
-            tagFilter = project.getTagFilter();
-          } else if (!Objects.equals(tagFilter.toString(), project.getTagFilter().toString())) {
-            tagFilter = new AndTagFilter(Arrays.asList(tagFilter, project.getTagFilter()));
-          }
-        }
-      } else if (operator.getType() == OperatorType.Rename) {
-        Rename rename = (Rename) operator;
-        List<Pair<String, String>> aliasList = rename.getAliasList();
-        columns =
-            new HashSet<>(PathUtils.recoverRenamedPatterns(aliasList, new ArrayList<>(columns)));
-
-      } else if (operator.getType() == OperatorType.GroupBy) {
-        GroupBy groupBy = (GroupBy) operator;
-        functionCallList = new ArrayList<>(groupBy.getFunctionCallList());
-        for (Expression groupByExpr : groupBy.getGroupByExpressions()) {
-          functionCallList.add(
-              new FunctionCall(
-                  functionManager.getFunction(ARITHMETIC_EXPR), new FunctionParams(groupByExpr)));
-        }
-      } else if (operator.getType() == OperatorType.Downsample) {
-        Downsample downsample = (Downsample) operator;
-        functionCallList = downsample.getFunctionCallList();
-      } else if (operator.getType() == OperatorType.Limit && !columns.isEmpty()) {
-        columns.addAll(((Limit) operator).getGroupByColumns());
-      } else if (operator.getType() == OperatorType.Sort && !columns.isEmpty()) {
-        Sort sort = (Sort) operator;
-        functionCallList = new ArrayList<>();
-        for (Expression sortByExpr : sort.getSortByExpressions()) {
-          if (!(sortByExpr instanceof KeyExpression)) {
-            functionCallList.add(
-                new FunctionCall(
-                    functionManager.getFunction(ARITHMETIC_EXPR), new FunctionParams(sortByExpr)));
-          }
-        }
-      } else if (operator.getType() == OperatorType.AddSchemaPrefix) {
-        String prefix = ((AddSchemaPrefix) operator).getSchemaPrefix();
-        if (prefix != null) {
-          Set<String> newColumns = new HashSet<>();
-          for (String column : columns) {
-            if (column.startsWith(prefix + ".")) {
-              newColumns.add(column.substring(prefix.length() + 1));
-            } else {
-              newColumns.add(column);
-            }
-          }
-          columns = newColumns;
-        }
-      } else if (operator.getType() == OperatorType.SetTransform) {
-        SetTransform setTransform = (SetTransform) operator;
-        functionCallList = setTransform.getFunctionCallList();
-      } else if (operator.getType() == OperatorType.RowTransform) {
-        RowTransform rowTransform = (RowTransform) operator;
-        functionCallList = rowTransform.getFunctionCallList();
-      } else if (operator.getType() == OperatorType.MappingTransform) {
-        MappingTransform mappingTransform = (MappingTransform) operator;
-        functionCallList = mappingTransform.getFunctionCallList();
-      } else if (operator.getType() == OperatorType.AddSequence) {
-        // 移除自增列算子中添加的列
-        AddSequence addSequence = (AddSequence) operator;
-        addSequence.getColumns().forEach(columns::remove);
-      } else if (operator.getType() == OperatorType.AddKeyColumn) {
-        AddKeyColumn addKeyColumn = (AddKeyColumn) operator;
-        if (columns.remove(addKeyColumn.getColumn())) {
-          // 裁剪掉的列也决定了有哪些行
-          columns.addAll(addKeyColumn.getRowPatterns());
-        }
-        if (columns.isEmpty() || columns.contains(Constants.ALL_PATH)) {
-          columns.clear();
-          columns.add(Constants.ALL_PATH);
-        }
-      } else if (operator.getType() == OperatorType.ProjectKey) {
-        ProjectKey projectKey = (ProjectKey) operator;
-        if (!columns.isEmpty()) {
-          if (projectKey.getKeyColumn() != null) {
-            columns.add(projectKey.getKeyColumn());
-          }
-          if (projectKey.getSourceKeyColumn() != null) {
-            columns.add(projectKey.getSourceKeyColumn());
-          }
-        }
-      }
-
-      if (newColumnList != null) {
-        Set<String> removeCoveredColumnList = getNewColumns(columns, newColumnList);
-
-        // 如果有新列，且该节点的父节点不是Project,
-        // 说明我们应该在该节点上方加入一个Project节点，来裁剪掉不需要的列
-        if (!visitedOperators.isEmpty() && !removeCoveredColumnList.isEmpty()) {
-          Operator parent = visitedOperators.get(visitedOperators.size() - 1);
-          if (parent.getType() != OperatorType.Project
-              && parent.getType() != OperatorType.Reorder) {
-            Project project =
-                new Project(new OperatorSource(operator), new ArrayList<>(columns), tagFilter);
-            if (OperatorType.isUnaryOperator(parent.getType())) {
-              ((UnaryOperator) parent).setSource(new OperatorSource(project));
-            } else if (OperatorType.isBinaryOperator(parent.getType())) {
-              if (((OperatorSource) ((BinaryOperator) parent).getSourceA()).getOperator()
-                  == operator) {
-                ((BinaryOperator) parent).setSourceA(new OperatorSource(project));
-              } else {
-                ((BinaryOperator) parent).setSourceB(new OperatorSource(project));
-              }
-            }
-          }
-        }
-
-        columns.addAll(removeCoveredColumnList);
-      }
-      if (functionCallList != null) {
-        changeColumnsFromFunctionCallList(functionCallList, columns);
-      }
-
-      // 递归处理下一个节点
-      visitedOperators.add(operator);
-      Source source = ((UnaryOperator) operator).getSource();
-      if (source instanceof FragmentSource || source instanceof ConstantSource) {
-        return;
-      }
-      collectColumns(((OperatorSource) source).getOperator(), columns, tagFilter, visitedOperators);
-
+      collectColumnsOfUnaryOperator(operator, columns, tagFilter, visitedOperators);
     } else if (OperatorType.isBinaryOperator(operator.getType())) {
-      // 下面是处理BinaryOperator的情况，其中只有Join操作符需要处理
+      collectColumnsOfBinaryOperator(operator, columns, tagFilter, visitedOperators);
+    }
+  }
 
-      Set<String> leftColumns = new HashSet<>();
-      Set<String> rightColumns = new HashSet<>();
-      if (OperatorType.isJoinOperator(operator.getType())) {
-        String PrefixA = null, PrefixB = null;
-        Filter filter = null;
-        boolean isNaturalJoin = false;
-        List<String> extraJoinPath = new ArrayList<>();
-        List<String> joinColumns = Collections.emptyList();
+  private void collectColumnsOfUnaryOperator(
+      Operator operator,
+      Set<String> columns,
+      TagFilter tagFilter,
+      List<Operator> visitedOperators) {
+    List<String> newColumnList = null;
+    List<FunctionCall> functionCallList = null;
 
-        if (operator.getType() == OperatorType.InnerJoin) {
-          InnerJoin innerJoin = (InnerJoin) operator;
-          PrefixA = innerJoin.getPrefixA();
-          PrefixB = innerJoin.getPrefixB();
-          filter = innerJoin.getFilter();
-          isNaturalJoin = innerJoin.isNaturalJoin();
-          joinColumns = innerJoin.getJoinColumns();
-          extraJoinPath.addAll(innerJoin.getExtraJoinPrefix());
-        } else if (operator.getType() == OperatorType.OuterJoin) {
-          OuterJoin outerJoin = (OuterJoin) operator;
-          PrefixA = outerJoin.getPrefixA();
-          PrefixB = outerJoin.getPrefixB();
-          filter = outerJoin.getFilter();
-          isNaturalJoin = outerJoin.isNaturalJoin();
-          joinColumns = outerJoin.getJoinColumns();
-        } else if (operator.getType() == OperatorType.CrossJoin) {
-          CrossJoin crossJoin = (CrossJoin) operator;
-          PrefixA = crossJoin.getPrefixA();
-          PrefixB = crossJoin.getPrefixB();
-          extraJoinPath.addAll(crossJoin.getExtraJoinPrefix());
-        } else if (operator.getType() == OperatorType.MarkJoin) {
-          MarkJoin markJoin = (MarkJoin) operator;
-          // 在columns中找到&mark的列，删除，这是由于MarkFilter引入的列，不用于后续计算
-          columns.removeIf(column -> column.startsWith(MarkJoin.MARK_PREFIX));
-          // MarkJoin的左侧是普通子树，右侧是WHERE关联子查询子树，我们只处理左侧，裁剪右侧的列会导致语义变化
-          filter = markJoin.getFilter();
-          extraJoinPath.addAll(markJoin.getExtraJoinPrefix());
-        } else if (operator.getType() == OperatorType.SingleJoin) {
-          SingleJoin singleJoin = (SingleJoin) operator;
-          filter = singleJoin.getFilter();
-          extraJoinPath.addAll(singleJoin.getExtraJoinPrefix());
-        }
-
-        if (isNaturalJoin) {
-          // NaturalJoin可能会用到所有的列，因此我们直接返回，不继续优化
-          return;
-        }
-
-        if (filter != null) {
-          columns.addAll(getNewColumns(columns, FilterUtils.getAllPathsFromFilter(filter)));
-        }
-        for (String joinColumn : joinColumns) {
-          columns.addAll(
-              getNewColumns(
-                  columns, Arrays.asList(PrefixA + "." + joinColumn, PrefixB + "." + joinColumn)));
-        }
-
-        // 如果是MarkJoin或SingleJoin,要把columns中右侧的列去掉
-        if (operator.getType() == OperatorType.MarkJoin
-            || operator.getType() == OperatorType.SingleJoin) {
-          List<String> rightPatterns =
-              OperatorUtils.getPatternFromOperatorChildren(
-                  ((OperatorSource) ((BinaryOperator) operator).getSourceB()).getOperator(),
-                  new ArrayList<>());
-          leftColumns.addAll(getNewColumns(rightPatterns, columns));
-          if (!extraJoinPath.isEmpty()) {
-            leftColumns.addAll(getNewColumns(leftColumns, extraJoinPath));
-          }
-        }
-
-        // 将columns中的列名分成以PrefixA和PrefixB开头的两部分
-        if (PrefixA != null && PrefixB != null) {
-          for (String column : columns) {
-            if (column.startsWith("*")
-                || column.contains("*")
-                    && (!OperatorUtils.covers(PrefixA + ".*", column)
-                        && OperatorUtils.covers(column, PrefixA + ".*"))
-                    && (!OperatorUtils.covers(PrefixB + ".*", column)
-                        && OperatorUtils.covers(column, PrefixB + ".*"))) {
-              /*
-              如果现有的列中包含通配符*，这个通配符会受到当前Join算子的限制，不再能下推，再推下去会导致取的列过多
-              例如最顶上Project的test.*，但是JOIN算子左右两侧是test.a.*和test.b.*，这是的test.*实际上取的列是test.a.*和test.b.*的并集
-              但如果将test.*下推到JOIN算子后，会取到test.a.*和test.b.*之外的列，因此我们丢弃所有列，让子树重新计算
-              */
-              leftColumns.clear();
-              rightColumns.clear();
-              leftColumns.add(PrefixA + ".*");
-              rightColumns.add(PrefixB + ".*");
-
-              // 以及不在左右Prefix的列要加入左子树中
-              for (String c : columns) {
-                if (!c.startsWith(PrefixA + ".") && !c.startsWith(PrefixB + "."))
-                  leftColumns.add(c);
-              }
+    if (operator.getType() == OperatorType.Select) {
+      // 提取filter中的列
+      Select select = (Select) operator;
+      Filter filter = select.getFilter();
+      newColumnList = FilterUtils.getAllPathsFromFilter(filter);
+    } else if (operator.getType() == OperatorType.Reorder) {
+      Reorder reorder = (Reorder) operator;
+      if (columns.isEmpty()
+          || (hasWildCard(columns) && PathUtils.checkCoverage(columns, reorder.getPatterns()))) {
+        columns.clear();
+        columns.addAll(reorder.getPatterns());
+      } else {
+        ArrayList<String> patterns = new ArrayList<>();
+        for (String column : columns) {
+          for (String pattern : reorder.getPatterns()) {
+            if (StringUtils.match(column, pattern)) {
+              // 同一列被选中多次时，上方的Rename会给每一次不同的名字
+              int times = Math.max(1, Collections.frequency(reorder.getPatterns(), column));
+              patterns.addAll(Collections.nCopies(times, column));
               break;
             }
-
-            if (OperatorUtils.covers(PrefixA + ".*", column)
-                || OperatorUtils.covers(column, PrefixA + ".*")) {
-              leftColumns.add(column);
-            } else if (OperatorUtils.covers(PrefixB + ".*", column)
-                || OperatorUtils.covers(column, PrefixB + ".*")) {
-              rightColumns.add(column);
-            } else {
-              // 如果没有匹配的话，可能是连续JOIN的情况，即SELECT t1.*, t2.*, t3.* FROM t1 JOIN t2 JOIN t3;(这里省略了ON条件）
-              // 目前看来第一个InnerJoin只有t1、t2的信息，t3的InnerJoin放在左子树(PrefixA)中
-              leftColumns.add(column);
+          }
+        }
+        Collections.sort(patterns);
+        reorder.setPatterns(patterns);
+      }
+    } else if (operator.getType() == OperatorType.Project) {
+      Project project = (Project) operator;
+      if (columns.isEmpty()
+          || hasWildCard(columns) && PathUtils.checkCoverage(columns, project.getPatterns())) {
+        columns.clear();
+        columns.addAll(project.getPatterns());
+        tagFilter = project.getTagFilter();
+      } else {
+        ArrayList<String> patterns = new ArrayList<>();
+        for (String column : columns) {
+          for (String pattern : project.getPatterns()) {
+            if (StringUtils.match(column, pattern)) {
+              patterns.add(column);
+              break;
             }
           }
+        }
+        Collections.sort(patterns);
+        project.setPatterns(patterns);
+        if (tagFilter == null) {
+          tagFilter = project.getTagFilter();
+        } else if (!Objects.equals(tagFilter.toString(), project.getTagFilter().toString())) {
+          tagFilter = new AndTagFilter(Arrays.asList(tagFilter, project.getTagFilter()));
+        }
+      }
+    } else if (operator.getType() == OperatorType.Rename) {
+      Rename rename = (Rename) operator;
+      List<Pair<String, String>> aliasList = rename.getAliasList();
+      columns =
+          new HashSet<>(PathUtils.recoverRenamedPatterns(aliasList, new ArrayList<>(columns)));
 
-          if (!extraJoinPath.isEmpty()) {
-            leftColumns.addAll(getNewColumns(leftColumns, extraJoinPath));
-            rightColumns.addAll(getNewColumns(rightColumns, extraJoinPath));
+    } else if (operator.getType() == OperatorType.GroupBy) {
+      GroupBy groupBy = (GroupBy) operator;
+      functionCallList = new ArrayList<>(groupBy.getFunctionCallList());
+      for (Expression groupByExpr : groupBy.getGroupByExpressions()) {
+        functionCallList.add(
+            new FunctionCall(
+                functionManager.getFunction(ARITHMETIC_EXPR), new FunctionParams(groupByExpr)));
+      }
+    } else if (operator.getType() == OperatorType.Downsample) {
+      Downsample downsample = (Downsample) operator;
+      functionCallList = downsample.getFunctionCallList();
+    } else if (operator.getType() == OperatorType.Limit && !columns.isEmpty()) {
+      columns.addAll(((Limit) operator).getGroupByColumns());
+    } else if (operator.getType() == OperatorType.Sort && !columns.isEmpty()) {
+      Sort sort = (Sort) operator;
+      functionCallList = new ArrayList<>();
+      for (Expression sortByExpr : sort.getSortByExpressions()) {
+        if (!(sortByExpr instanceof KeyExpression)) {
+          functionCallList.add(
+              new FunctionCall(
+                  functionManager.getFunction(ARITHMETIC_EXPR), new FunctionParams(sortByExpr)));
+        }
+      }
+    } else if (operator.getType() == OperatorType.AddSchemaPrefix) {
+      String prefix = ((AddSchemaPrefix) operator).getSchemaPrefix();
+      if (prefix != null) {
+        Set<String> newColumns = new HashSet<>();
+        for (String column : columns) {
+          if (column.startsWith(prefix + ".")) {
+            newColumns.add(column.substring(prefix.length() + 1));
+          } else {
+            newColumns.add(column);
           }
         }
-
-      } else if (OperatorType.isSetOperator(operator.getType())) {
-        Pair<List<String>, List<String>> orderPair = getSetOperatorOrder(operator);
-        List<String> leftOrder = orderPair.getK(), rightOrder = orderPair.getV();
-        // 如果左侧将要替换的columns和右侧order有*的话，我们无法确定具体*对应的列数，因此不裁剪，继续往下递归
-        if (hasPatternOperator(visitedOperators)
-            && !(columns.isEmpty() || hasWildCard(columns) || hasWildCard(rightOrder))) {
-          // SetOperator要求左右两侧的列数相同，我们只对左侧进行列裁剪，然后右侧相应减少对应的列（有顺序要求）
-          List<String> newLeftOrder = getOrderListFromColumns(columns, leftOrder);
-          List<String> newRightOrder = new ArrayList<>();
-          // 去除右侧，索引超出左侧的列
-          for (int i = 0; i < newLeftOrder.size(); i++) {
-            newRightOrder.add(rightOrder.get(i));
-          }
-          setSetOperatorOrder(operator, newLeftOrder, newRightOrder);
-          leftColumns.addAll(newLeftOrder);
-          rightColumns.addAll(newRightOrder);
-        } else {
-          leftColumns.addAll(leftOrder);
-          rightColumns.addAll(rightOrder);
+        columns = newColumns;
+      }
+    } else if (operator.getType() == OperatorType.SetTransform) {
+      SetTransform setTransform = (SetTransform) operator;
+      functionCallList = setTransform.getFunctionCallList();
+    } else if (operator.getType() == OperatorType.RowTransform) {
+      RowTransform rowTransform = (RowTransform) operator;
+      functionCallList = rowTransform.getFunctionCallList();
+    } else if (operator.getType() == OperatorType.MappingTransform) {
+      MappingTransform mappingTransform = (MappingTransform) operator;
+      functionCallList = mappingTransform.getFunctionCallList();
+    } else if (operator.getType() == OperatorType.AddSequence) {
+      // 移除自增列算子中添加的列
+      AddSequence addSequence = (AddSequence) operator;
+      addSequence.getColumns().forEach(columns::remove);
+    } else if (operator.getType() == OperatorType.AddKeyColumn) {
+      AddKeyColumn addKeyColumn = (AddKeyColumn) operator;
+      if (columns.remove(addKeyColumn.getColumn())) {
+        // 裁剪掉的列也决定了有哪些行
+        columns.addAll(addKeyColumn.getRowPatterns());
+      }
+      if (columns.isEmpty() || columns.contains(Constants.ALL_PATH)) {
+        columns.clear();
+        columns.add(Constants.ALL_PATH);
+      }
+    } else if (operator.getType() == OperatorType.ProjectKey) {
+      ProjectKey projectKey = (ProjectKey) operator;
+      if (!columns.isEmpty()) {
+        if (projectKey.getKeyColumn() != null) {
+          columns.add(projectKey.getKeyColumn());
         }
-      } else if (operator.getType().equals(OperatorType.Join)) {
-        List<String> leftPatterns =
-            OperatorUtils.getPatternFromOperatorChildren(
-                ((OperatorSource) ((BinaryOperator) operator).getSourceA()).getOperator(),
-                new ArrayList<>());
+        if (projectKey.getSourceKeyColumn() != null) {
+          columns.add(projectKey.getSourceKeyColumn());
+        }
+      }
+    }
+
+    if (newColumnList != null) {
+      Set<String> removeCoveredColumnList = getNewColumns(columns, newColumnList);
+
+      // 如果有新列，且该节点的父节点不是Project,
+      // 说明我们应该在该节点上方加入一个Project节点，来裁剪掉不需要的列
+      if (!visitedOperators.isEmpty() && !removeCoveredColumnList.isEmpty()) {
+        Operator parent = visitedOperators.get(visitedOperators.size() - 1);
+        if (parent.getType() != OperatorType.Project && parent.getType() != OperatorType.Reorder) {
+          Project project =
+              new Project(new OperatorSource(operator), new ArrayList<>(columns), tagFilter);
+          if (OperatorType.isUnaryOperator(parent.getType())) {
+            ((UnaryOperator) parent).setSource(new OperatorSource(project));
+          } else if (OperatorType.isBinaryOperator(parent.getType())) {
+            if (((OperatorSource) ((BinaryOperator) parent).getSourceA()).getOperator()
+                == operator) {
+              ((BinaryOperator) parent).setSourceA(new OperatorSource(project));
+            } else {
+              ((BinaryOperator) parent).setSourceB(new OperatorSource(project));
+            }
+          }
+        }
+      }
+
+      columns.addAll(removeCoveredColumnList);
+    }
+    if (functionCallList != null) {
+      changeColumnsFromFunctionCallList(functionCallList, columns);
+    }
+
+    // 递归处理下一个节点
+    visitedOperators.add(operator);
+    Source source = ((UnaryOperator) operator).getSource();
+    if (source instanceof FragmentSource || source instanceof ConstantSource) {
+      return;
+    }
+    collectColumns(((OperatorSource) source).getOperator(), columns, tagFilter, visitedOperators);
+  }
+
+  /** 处理BinaryOperator的情况，其中只有Join操作符需要处理 */
+  private void collectColumnsOfBinaryOperator(
+      Operator operator,
+      Set<String> columns,
+      TagFilter tagFilter,
+      List<Operator> visitedOperators) {
+    Set<String> leftColumns = new HashSet<>();
+    Set<String> rightColumns = new HashSet<>();
+    if (OperatorType.isJoinOperator(operator.getType())) {
+      String PrefixA = null, PrefixB = null;
+      Filter filter = null;
+      boolean isNaturalJoin = false;
+      List<String> extraJoinPath = new ArrayList<>();
+      List<String> joinColumns = Collections.emptyList();
+
+      if (operator.getType() == OperatorType.InnerJoin) {
+        InnerJoin innerJoin = (InnerJoin) operator;
+        PrefixA = innerJoin.getPrefixA();
+        PrefixB = innerJoin.getPrefixB();
+        filter = innerJoin.getFilter();
+        isNaturalJoin = innerJoin.isNaturalJoin();
+        joinColumns = innerJoin.getJoinColumns();
+        extraJoinPath.addAll(innerJoin.getExtraJoinPrefix());
+      } else if (operator.getType() == OperatorType.OuterJoin) {
+        OuterJoin outerJoin = (OuterJoin) operator;
+        PrefixA = outerJoin.getPrefixA();
+        PrefixB = outerJoin.getPrefixB();
+        filter = outerJoin.getFilter();
+        isNaturalJoin = outerJoin.isNaturalJoin();
+        joinColumns = outerJoin.getJoinColumns();
+      } else if (operator.getType() == OperatorType.CrossJoin) {
+        CrossJoin crossJoin = (CrossJoin) operator;
+        PrefixA = crossJoin.getPrefixA();
+        PrefixB = crossJoin.getPrefixB();
+        extraJoinPath.addAll(crossJoin.getExtraJoinPrefix());
+      } else if (operator.getType() == OperatorType.MarkJoin) {
+        MarkJoin markJoin = (MarkJoin) operator;
+        // 在columns中找到&mark的列，删除，这是由于MarkFilter引入的列，不用于后续计算
+        columns.removeIf(column -> column.startsWith(MarkJoin.MARK_PREFIX));
+        // MarkJoin的左侧是普通子树，右侧是WHERE关联子查询子树，我们只处理左侧，裁剪右侧的列会导致语义变化
+        filter = markJoin.getFilter();
+        extraJoinPath.addAll(markJoin.getExtraJoinPrefix());
+      } else if (operator.getType() == OperatorType.SingleJoin) {
+        SingleJoin singleJoin = (SingleJoin) operator;
+        filter = singleJoin.getFilter();
+        extraJoinPath.addAll(singleJoin.getExtraJoinPrefix());
+      }
+
+      if (isNaturalJoin) {
+        // NaturalJoin可能会用到所有的列，因此我们直接返回，不继续优化
+        return;
+      }
+
+      if (filter != null) {
+        columns.addAll(getNewColumns(columns, FilterUtils.getAllPathsFromFilter(filter)));
+      }
+      for (String joinColumn : joinColumns) {
+        columns.addAll(
+            getNewColumns(
+                columns, Arrays.asList(PrefixA + "." + joinColumn, PrefixB + "." + joinColumn)));
+      }
+
+      // 如果是MarkJoin或SingleJoin,要把columns中右侧的列去掉
+      if (operator.getType() == OperatorType.MarkJoin
+          || operator.getType() == OperatorType.SingleJoin) {
         List<String> rightPatterns =
             OperatorUtils.getPatternFromOperatorChildren(
                 ((OperatorSource) ((BinaryOperator) operator).getSourceB()).getOperator(),
                 new ArrayList<>());
-        for (String column : columns) {
-          for (String leftPattern : leftPatterns) {
-            if (Pattern.matches(StringUtils.reformatPath(leftPattern), column)) {
-              leftColumns.add(column);
-              break;
-            }
-          }
-          for (String rightPattern : rightPatterns) {
-            if (Pattern.matches(StringUtils.reformatPath(rightPattern), column)) {
-              rightColumns.add(column);
-              break;
-            }
-          }
+        leftColumns.addAll(getNewColumns(rightPatterns, columns));
+        if (!extraJoinPath.isEmpty()) {
+          leftColumns.addAll(getNewColumns(leftColumns, extraJoinPath));
         }
-      } else {
-        leftColumns.addAll(columns);
-        rightColumns.addAll(columns);
       }
 
-      // 递归处理下一个节点
-      visitedOperators.add(operator);
-      collectColumns(
-          ((OperatorSource) ((BinaryOperator) operator).getSourceA()).getOperator(),
-          leftColumns,
-          tagFilter,
-          visitedOperators);
-      collectColumns(
-          ((OperatorSource) ((BinaryOperator) operator).getSourceB()).getOperator(),
-          rightColumns,
-          tagFilter,
-          new ArrayList<>(visitedOperators));
+      // 将columns中的列名分成以PrefixA和PrefixB开头的两部分
+      if (PrefixA != null && PrefixB != null) {
+        for (String column : columns) {
+          if (column.startsWith("*")
+              || column.contains("*")
+                  && (!OperatorUtils.covers(PrefixA + ".*", column)
+                      && OperatorUtils.covers(column, PrefixA + ".*"))
+                  && (!OperatorUtils.covers(PrefixB + ".*", column)
+                      && OperatorUtils.covers(column, PrefixB + ".*"))) {
+            /*
+            如果现有的列中包含通配符*，这个通配符会受到当前Join算子的限制，不再能下推，再推下去会导致取的列过多
+            例如最顶上Project的test.*，但是JOIN算子左右两侧是test.a.*和test.b.*，这是的test.*实际上取的列是test.a.*和test.b.*的并集
+            但如果将test.*下推到JOIN算子后，会取到test.a.*和test.b.*之外的列，因此我们丢弃所有列，让子树重新计算
+            */
+            leftColumns.clear();
+            rightColumns.clear();
+            leftColumns.add(PrefixA + ".*");
+            rightColumns.add(PrefixB + ".*");
+
+            // 以及不在左右Prefix的列要加入左子树中
+            for (String c : columns) {
+              if (!c.startsWith(PrefixA + ".") && !c.startsWith(PrefixB + ".")) leftColumns.add(c);
+            }
+            break;
+          }
+
+          if (OperatorUtils.covers(PrefixA + ".*", column)
+              || OperatorUtils.covers(column, PrefixA + ".*")) {
+            leftColumns.add(column);
+          } else if (OperatorUtils.covers(PrefixB + ".*", column)
+              || OperatorUtils.covers(column, PrefixB + ".*")) {
+            rightColumns.add(column);
+          } else {
+            // 如果没有匹配的话，可能是连续JOIN的情况，即SELECT t1.*, t2.*, t3.* FROM t1 JOIN t2 JOIN t3;(这里省略了ON条件）
+            // 目前看来第一个InnerJoin只有t1、t2的信息，t3的InnerJoin放在左子树(PrefixA)中
+            leftColumns.add(column);
+          }
+        }
+
+        if (!extraJoinPath.isEmpty()) {
+          leftColumns.addAll(getNewColumns(leftColumns, extraJoinPath));
+          rightColumns.addAll(getNewColumns(rightColumns, extraJoinPath));
+        }
+      }
+
+    } else if (OperatorType.isSetOperator(operator.getType())) {
+      Pair<List<String>, List<String>> orderPair = getSetOperatorOrder(operator);
+      List<String> leftOrder = orderPair.getK(), rightOrder = orderPair.getV();
+      // 如果左侧将要替换的columns和右侧order有*的话，我们无法确定具体*对应的列数，因此不裁剪，继续往下递归
+      if (hasPatternOperator(visitedOperators)
+          && !(columns.isEmpty() || hasWildCard(columns) || hasWildCard(rightOrder))) {
+        // SetOperator要求左右两侧的列数相同，我们只对左侧进行列裁剪，然后右侧相应减少对应的列（有顺序要求）
+        List<String> newLeftOrder = getOrderListFromColumns(columns, leftOrder);
+        List<String> newRightOrder = new ArrayList<>();
+        // 去除右侧，索引超出左侧的列
+        for (int i = 0; i < newLeftOrder.size(); i++) {
+          newRightOrder.add(rightOrder.get(i));
+        }
+        setSetOperatorOrder(operator, newLeftOrder, newRightOrder);
+        leftColumns.addAll(newLeftOrder);
+        rightColumns.addAll(newRightOrder);
+      } else {
+        leftColumns.addAll(leftOrder);
+        rightColumns.addAll(rightOrder);
+      }
+    } else if (operator.getType().equals(OperatorType.Join)) {
+      List<String> leftPatterns =
+          OperatorUtils.getPatternFromOperatorChildren(
+              ((OperatorSource) ((BinaryOperator) operator).getSourceA()).getOperator(),
+              new ArrayList<>());
+      List<String> rightPatterns =
+          OperatorUtils.getPatternFromOperatorChildren(
+              ((OperatorSource) ((BinaryOperator) operator).getSourceB()).getOperator(),
+              new ArrayList<>());
+      for (String column : columns) {
+        for (String leftPattern : leftPatterns) {
+          if (Pattern.matches(StringUtils.reformatPath(leftPattern), column)) {
+            leftColumns.add(column);
+            break;
+          }
+        }
+        for (String rightPattern : rightPatterns) {
+          if (Pattern.matches(StringUtils.reformatPath(rightPattern), column)) {
+            rightColumns.add(column);
+            break;
+          }
+        }
+      }
+    } else {
+      leftColumns.addAll(columns);
+      rightColumns.addAll(columns);
     }
+
+    // 递归处理下一个节点
+    visitedOperators.add(operator);
+    collectColumns(
+        ((OperatorSource) ((BinaryOperator) operator).getSourceA()).getOperator(),
+        leftColumns,
+        tagFilter,
+        visitedOperators);
+    collectColumns(
+        ((OperatorSource) ((BinaryOperator) operator).getSourceB()).getOperator(),
+        rightColumns,
+        tagFilter,
+        new ArrayList<>(visitedOperators));
   }
 
   /**
