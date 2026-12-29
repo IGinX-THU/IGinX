@@ -276,23 +276,26 @@ public final class OneTierDB implements Closeable {
   }
 
   private interface Transaction {
+    /** The manifest to publish, or null when the transaction changes nothing. */
     Manifest prepare() throws IOException;
   }
 
-  private void commit(Transaction transaction, MemTable retained) throws IOException {
+  /** Returns false, having written nothing, if the transaction had nothing to change. */
+  private boolean commit(Transaction transaction, MemTable retained) throws IOException {
     IOException problem = null;
     for (int attempt = 0; attempt < 3; attempt++) {
       try {
         if (Thread.currentThread().isInterrupted())
           throw new InterruptedIOException("FileLsm commit interrupted");
         Manifest next = transaction.prepare();
+        if (next == null) return false;
         store.publish(committed, next);
         dirty = true;
         synchronized (snapshots) {
           committed = next;
           memory = retained;
         }
-        return;
+        return true;
       } catch (IOException | RuntimeException e) {
         store.abort();
         problem =
@@ -514,22 +517,32 @@ public final class OneTierDB implements Closeable {
     writable();
     RangeSet<Long> ranges = Filters.toRangeSet(target.getFilter());
     Predicate<Field> matches = field -> matches(field, target);
-    MemTable retained = memory.delete(matches, ranges);
+    MemTable buffered = memory, retained = buffered.delete(matches, ranges);
     long sequence = ++version;
+    boolean changed;
     try {
-      commit(
-          () -> {
-            Manifest next = new Manifest(committed.unit, committed.format, sequence);
-            for (Segment segment : committed.segments) {
-              Segment updated = tombstones.delete(segment, sequence, matches, ranges);
-              if (updated != null) next.segments.add(updated);
-            }
-            return next;
-          },
-          retained);
+      changed =
+          commit(
+              () -> {
+                // Both report "untouched" by handing back the object they were given.
+                boolean touched = retained != buffered;
+                Manifest next = new Manifest(committed.unit, committed.format, sequence);
+                for (Segment segment : committed.segments) {
+                  Segment updated = tombstones.delete(segment, sequence, matches, ranges);
+                  touched |= updated != segment;
+                  if (updated != null) next.segments.add(updated);
+                }
+                return touched ? next : null;
+              },
+              retained);
     } catch (IOException e) {
       version--;
       throw e;
+    }
+    if (!changed) {
+      // Nothing was hidden, so there is nothing to make durable: no manifest, no fsync.
+      version--;
+      return;
     }
     // A delete commits disk masks but never acknowledges unrelated buffered inserts.
     if (!retained.empty()) version++;

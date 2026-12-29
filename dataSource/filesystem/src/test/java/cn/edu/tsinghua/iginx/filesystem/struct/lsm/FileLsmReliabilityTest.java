@@ -347,4 +347,74 @@ public class FileLsmReliabilityTest {
     assertTrue("did not drain: " + m.segments.size(), m.segments.size() < 16);
     assertTrue("compaction rewrote the whole unit", m.segments.size() > 1);
   }
+  /** Counts manifest publications; the data files of a commit are synced before each of them. */
+  private static final class Publications implements ManifestStore.Faults {
+    final java.util.concurrent.atomic.AtomicInteger
+        writes = new java.util.concurrent.atomic.AtomicInteger(),
+        published = new java.util.concurrent.atomic.AtomicInteger();
+
+    @Override
+    public void check(ManifestStore.Stage stage) {
+      if (stage == ManifestStore.Stage.PUBLISH) published.incrementAndGet();
+      else writes.incrementAndGet();
+    }
+  }
+
+  @Test
+  public void deleteThatHidesNothingWritesNothing() throws Exception {
+    Publications disk = new Publications();
+    DataTarget otherColumn = new DataTarget(null, Collections.singletonList("b.*"), null);
+    try (OneTierDB db = new OneTierDB(unit, config, disk)) {
+      db.insert(data(10L, 20L));
+      int published = disk.published.get(), writes = disk.writes.get();
+      byte[] manifest = Files.readAllBytes(unit.resolve("MANIFEST"));
+      db.delete(at(99L)); // no such key
+      db.delete(otherColumn); // no such column
+      db.delete(at(99L));
+      assertEquals(published, disk.published.get());
+      assertEquals(writes, disk.writes.get());
+      assertArrayEquals(manifest, Files.readAllBytes(unit.resolve("MANIFEST")));
+
+      db.delete(at(20L)); // hides a row: this one must be durable
+      assertEquals(published + 1, disk.published.get());
+      db.delete(at(20L)); // nothing left to hide
+      assertEquals(published + 1, disk.published.get());
+
+      // The sequence did not drift: later writes still commit and survive a restart.
+      db.insert(data(30L));
+      assertEquals(published + 2, disk.published.get());
+      assertEquals(Arrays.asList(10L, 30L), keys(db.query(ALL, null)));
+    }
+    try (OneTierDB db = open()) {
+      assertEquals(Arrays.asList(10L, 30L), keys(db.query(ALL, null)));
+    }
+  }
+
+  @Test
+  public void emptyDeleteLeavesBufferedRowsToTheNextFlush() throws Exception {
+    Publications disk = new Publications();
+    try (OneTierDB db = new OneTierDB(unit, buffered(), disk)) {
+      db.insert(data(10L, 20L));
+      db.delete(at(99L));
+      assertEquals(0, disk.published.get());
+      db.delete(at(20L)); // hides a buffered row
+      assertEquals(1, disk.published.get());
+      db.delete(at(99L));
+      db.insert(data(30L));
+      db.delete(at(99L));
+      assertEquals(1, disk.published.get());
+      assertEquals(Arrays.asList(10L, 30L), keys(db.query(ALL, null)));
+    }
+    try (OneTierDB db = open()) {
+      assertEquals(Arrays.asList(10L, 30L), keys(db.query(ALL, null)));
+    }
+  }
+
+  @Test
+  public void emptyDeleteStillFailsOnAClosedUnit() throws Exception {
+    OneTierDB db = open();
+    db.insert(data(10L));
+    db.close();
+    assertThrows(IOException.class, () -> db.delete(at(99L)));
+  }
 }
