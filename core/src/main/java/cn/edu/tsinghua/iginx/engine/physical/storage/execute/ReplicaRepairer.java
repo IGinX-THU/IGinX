@@ -33,6 +33,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.Delete;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Insert;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Project;
+import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.source.FragmentSource;
 import cn.edu.tsinghua.iginx.metadata.IMetaManager;
 import cn.edu.tsinghua.iginx.metadata.entity.ColumnsInterval;
@@ -68,18 +69,20 @@ import org.slf4j.LoggerFactory;
  * Brings the replica storage units that missed writes (STALE) level with their master again, once
  * the storage engines of both are connected.
  *
- * <p>A repair holds every other write to the replica back, on all nodes, and replaces what the
- * replica holds by what the master holds, one batch of keys at a time:
+ * <p>A repair holds every other write to the replica back, on all nodes, and makes the replica hold
+ * what the master holds, one batch of keys at a time:
  *
  * <ol>
  *   <li>the unit goes from STALE to REPAIRING; every node stops handing tasks to it and says so;
- *   <li>the master is read in key order, and for each batch the key range of the batch is deleted
- *       from the replica and the batch is written to it;
- *   <li>the unit goes back to SYNCED, and the nodes run the writes that waited.
+ *   <li>the master is read in key order and compared with the same keys of the replica; where the
+ *       two differ, the key range of the batch is deleted from the replica and the batch of the
+ *       master is written to it;
+ *   <li>the unit goes back to SYNCED, and the nodes run the writes that waited, in their order.
  * </ol>
  *
  * <p>The replica is never emptied first: it may be the only copy that can be read while the master
- * is away, and a repair that stops halfway leaves it no worse than it was, short of one batch.
+ * is away, and a repair that stops halfway leaves it no worse than it was, short of one batch. What
+ * such a repair did is not lost either: the next one finds those keys equal and passes them by.
  *
  * <p>Whatever goes wrong, the unit goes back to STALE and is tried again at a later round.
  */
@@ -90,6 +93,9 @@ public class ReplicaRepairer {
   private static final long ROUND_SECONDS = 30;
 
   private static final long ACKNOWLEDGE_MILLIS = 30_000;
+
+  // For a node that joined while the replica was copied.
+  private static final long LATE_ACKNOWLEDGE_MILLIS = 5_000;
 
   /** Runs an operator on a storage unit at once, past the queue of the unit. */
   interface Units {
@@ -202,6 +208,7 @@ public class ReplicaRepairer {
           giveUpIfAbandoned(unit);
         } else {
           abandoned.remove(unit.getId());
+          deferred.remove(unit.getId());
         }
       }
     } catch (Exception | Error e) {
@@ -212,40 +219,59 @@ public class ReplicaRepairer {
   /** A repair whose node died would hold the writes to the unit back for ever. */
   private void giveUpIfAbandoned(StorageUnitMeta unit) {
     String id = unit.getId();
+    // The record of a repair goes with the node that runs it, so a unit under repair without
+    // one has lost its node. A record of this node that it is not working on is a leftover.
     Pair<Long, Set<Long>> repair = metaManager.getReplicaRepair(id);
     boolean alive =
-        repair != null
-            && (repair.k == metaManager.getIginxId() ? id.equals(repairing) : isMember(repair.k));
+        repair != null && (repair.k != metaManager.getIginxId() || id.equals(repairing));
     if (alive) {
       abandoned.remove(id);
       return;
     }
     if (abandoned.add(id)) {
-      return; // seen for the first time: its node may be about to write its record
+      return; // seen for the first time: look again at the next round
     }
     abandoned.remove(id);
+    if (repair != null) {
+      metaManager.endReplicaRepair(id);
+    }
     if (metaManager.changeReplicaState(
         id, EnumSet.of(StorageUnitState.REPAIRING), StorageUnitState.STALE)) {
       LOGGER.warn("repair of storage unit {} was abandoned by its node and is given up", id);
-      metaManager.endReplicaRepair(id);
     }
   }
 
-  private boolean isMember(long iginxId) {
-    for (IginxMeta iginx : metaManager.getIginxList()) {
-      if (iginx.getId() == iginxId) {
-        return true;
+  /**
+   * The nodes a repair waits for: those that can still write to a storage unit. The member list may
+   * hold nodes that are gone, and with etcd it holds every node there ever was. So of the nodes
+   * registered at one address only the last one counts, and a node that this one cannot reach is
+   * not waited for.
+   *
+   * @param reachable the nodes this one reaches, null if it has not looked yet
+   */
+  static Set<Long> required(List<IginxMeta> members, long self, Set<Long> reachable) {
+    Map<String, Long> last = new HashMap<>();
+    for (IginxMeta iginx : members) {
+      last.merge(iginx.getIp() + ":" + iginx.getPort(), iginx.getId(), Math::max);
+    }
+    Set<Long> ids = new TreeSet<>();
+    for (long id : last.values()) {
+      if (id == self || reachable == null || reachable.contains(id)) {
+        ids.add(id);
       }
     }
-    return false;
+    return ids;
   }
 
-  private Set<Long> members() {
-    Set<Long> ids = new HashSet<>();
-    for (IginxMeta iginx : metaManager.getIginxList()) {
-      ids.add(iginx.getId());
-    }
-    return ids;
+  private Set<Long> required() {
+    long self = metaManager.getIginxId();
+    return required(metaManager.getIginxList(), self, metaManager.getIginxConnectivity().get(self));
+  }
+
+  /** Whether the record of the repair of the unit is still the one this node opened. */
+  private boolean owns(String id) {
+    Pair<Long, Set<Long>> repair = metaManager.getReplicaRepair(id);
+    return repair != null && repair.k == metaManager.getIginxId();
   }
 
   private void repair(StorageUnitMeta replica) {
@@ -271,7 +297,6 @@ public class ReplicaRepairer {
     boolean started = false;
     long begin = System.currentTimeMillis();
     try {
-      Set<Long> members = members();
       if (!metaManager.changeReplicaState(
           id, EnumSet.of(StorageUnitState.STALE), StorageUnitState.REPAIRING)) {
         return;
@@ -279,49 +304,66 @@ public class ReplicaRepairer {
       started = true;
       repairing = id;
       LOGGER.info("repair of storage unit {} from {} begins", id, master.getId());
-      awaitAcknowledgements(id, members);
-      long rows = 0;
+      awaitAcknowledgements(id, ACKNOWLEDGE_MILLIS);
+      // A node that stood still for long loses the record of its repair, and another node may
+      // have begun the repair anew: from then on this one must not touch the replica.
+      Units guarded =
+          (unit, fragment, operator) ->
+              unit == replica && operator.getType() != OperatorType.Project && !owns(id)
+                  ? new TaskExecuteResult(
+                      new PhysicalException(
+                          "the repair of storage unit " + id + " is no longer of this node"))
+                  : units.execute(unit, fragment, operator);
+      long compared = 0;
+      long written = 0;
       for (FragmentMeta fragment : metaManager.getFragmentsByStorageUnit(master.getId())) {
-        rows += copy(units, fragment, master, replica, batchRows);
+        long[] rows = copy(guarded, fragment, master, replica, batchRows);
+        compared += rows[0];
+        written += rows[1];
       }
-      if (!members.equals(members())) {
-        throw new PhysicalException("the members of the cluster changed during the repair");
-      }
+      // a node that came meanwhile holds its writes back as well, or the copy does not count
+      awaitAcknowledgements(id, LATE_ACKNOWLEDGE_MILLIS);
       if (metaManager.changeReplicaState(
           id, EnumSet.of(StorageUnitState.REPAIRING), StorageUnitState.SYNCED)) {
         started = false;
         LOGGER.info(
-            "repair of storage unit {} is complete: {} rows in {} ms",
+            "repair of storage unit {} is complete: {} rows compared, {} written, in {} ms",
             id,
-            rows,
+            compared,
+            written,
             System.currentTimeMillis() - begin);
       }
     } catch (Exception | Error e) {
       LOGGER.warn("repair of storage unit {} failed and will be tried again: ", id, e);
     } finally {
       repairing = null;
-      if (started) {
-        // does nothing if a write that missed the unit meanwhile already set it to STALE
-        metaManager.changeReplicaState(
-            id, EnumSet.of(StorageUnitState.REPAIRING), StorageUnitState.STALE);
+      // Not if the repair is another node's by now: that node looks after it.
+      if (owns(id)) {
+        if (started) {
+          // does nothing if a write that missed the unit meanwhile already set it to STALE
+          metaManager.changeReplicaState(
+              id, EnumSet.of(StorageUnitState.REPAIRING), StorageUnitState.STALE);
+        }
+        metaManager.endReplicaRepair(id);
       }
-      metaManager.endReplicaRepair(id);
     }
   }
 
-  private void awaitAcknowledgements(String id, Set<Long> members)
+  private void awaitAcknowledgements(String id, long millis)
       throws PhysicalException, InterruptedException {
-    long end = System.currentTimeMillis() + ACKNOWLEDGE_MILLIS;
+    long end = System.currentTimeMillis() + millis;
     while (true) {
       Pair<Long, Set<Long>> repair = metaManager.getReplicaRepair(id);
-      if (repair != null && repair.v.containsAll(members)) {
+      if (repair == null || repair.k != metaManager.getIginxId()) {
+        throw new PhysicalException(
+            "the repair of storage unit " + id + " is no longer of this node");
+      }
+      Set<Long> missing = required();
+      missing.removeAll(repair.v);
+      if (missing.isEmpty()) {
         return;
       }
       if (System.currentTimeMillis() > end) {
-        Set<Long> missing = new TreeSet<>(members);
-        if (repair != null) {
-          missing.removeAll(repair.v);
-        }
         throw new PhysicalException("no acknowledgement of the repair from iginx " + missing);
       }
       Thread.sleep(100);
@@ -346,8 +388,15 @@ public class ReplicaRepairer {
     }
   }
 
-  /** Replaces what the replica holds of the fragment by what the master holds; the rows copied. */
-  static long copy(
+  /**
+   * Makes the replica hold, of the fragment, what the master holds. The two are compared one batch
+   * of keys at a time, and only where they differ the replica is written to: the key range of the
+   * batch is cleared and the rows of the master are written. A replica that missed little is
+   * therefore read, hardly written, and a repair that was stopped does not start from nothing.
+   *
+   * @return the rows of the master that were compared, and those that were written to the replica
+   */
+  static long[] copy(
       Units units,
       FragmentMeta fragment,
       StorageUnitMeta master,
@@ -357,122 +406,185 @@ public class ReplicaRepairer {
     ColumnsInterval columns = fragment.getColumnsInterval();
     KeyInterval keys = fragment.getKeyInterval();
     Project all = new Project(new FragmentSource(fragment), Collections.singletonList("*"), null);
-
-    // The paths to clear: those of the master, and those only the replica still has.
-    Set<String> paths = new TreeSet<>();
-    try (RowStream there = rows(units.execute(replica, fragment, all))) {
-      if (there != null) {
-        for (Field field : there.getHeader().getFields()) {
-          if (columns.isContain(field.getName())) {
-            paths.add(field.getName());
-          }
-        }
-      }
-    }
-
-    long copied = 0;
+    long compared = 0;
+    long written = 0;
     try (RowStream source = rows(units.execute(master, fragment, all))) {
       List<Integer> picked = new ArrayList<>();
-      List<String> names = new ArrayList<>();
-      List<Map<String, String>> tags = new ArrayList<>();
-      List<DataType> types = new ArrayList<>();
+      List<Field> fields = new ArrayList<>();
       if (source != null) {
-        List<Field> fields = source.getHeader().getFields();
-        for (int i = 0; i < fields.size(); i++) {
-          Field field = fields.get(i);
-          if (columns.isContain(field.getName())) {
+        List<Field> header = source.getHeader().getFields();
+        for (int i = 0; i < header.size(); i++) {
+          if (columns.isContain(header.get(i).getName())) {
             picked.add(i);
-            names.add(field.getName());
-            tags.add(field.getTags());
-            types.add(field.getType());
-            paths.add(field.getName());
+            fields.add(header.get(i));
           }
         }
       }
-      if (paths.isEmpty()) {
-        return 0;
-      }
-      List<String> patterns = new ArrayList<>(paths);
       List<Long> batchKeys = new ArrayList<>();
       List<Object[]> batchValues = new ArrayList<>();
+      boolean more = source != null && !fields.isEmpty();
       long from = keys.getStartKey();
-      boolean open = true; // whether keys from "from" on are still to be cleared
-      while (source != null && !names.isEmpty() && source.hasNext()) {
-        Row row = source.next();
-        // The engine is asked for the keys of the fragment; do not rely on it for what is
-        // deleted from the replica next.
-        if (row.getKey() < keys.getStartKey()
-            || (row.getKey() >= keys.getEndKey() && keys.getEndKey() != Long.MAX_VALUE)) {
-          continue;
+      while (true) {
+        batchKeys.clear();
+        batchValues.clear();
+        while (more && batchKeys.size() < batchRows) {
+          if (!source.hasNext()) {
+            more = false;
+            break;
+          }
+          Row row = source.next();
+          // The engine is asked for the keys of the fragment; do not rely on it for what is
+          // deleted from the replica next.
+          if (row.getKey() < keys.getStartKey()
+              || (row.getKey() >= keys.getEndKey() && keys.getEndKey() != Long.MAX_VALUE)) {
+            continue;
+          }
+          Object[] values = new Object[picked.size()];
+          boolean any = false;
+          for (int i = 0; i < values.length; i++) {
+            values[i] = row.getValues()[picked.get(i)];
+            any |= values[i] != null;
+          }
+          if (any) {
+            batchKeys.add(row.getKey());
+            batchValues.add(values);
+          }
         }
-        Object[] values = new Object[picked.size()];
-        boolean any = false;
-        for (int i = 0; i < values.length; i++) {
-          values[i] = row.getValues()[picked.get(i)];
-          any |= values[i] != null;
+        // The batch stands for the keys up to its last row; the last one for the rest of the
+        // fragment, where the replica must hold nothing more.
+        long to;
+        if (more) {
+          to = batchKeys.get(batchKeys.size() - 1);
+        } else if (keys.getEndKey() == Long.MAX_VALUE) {
+          to = Long.MAX_VALUE;
+        } else {
+          to = keys.getEndKey() - 1;
         }
-        if (!any) {
-          continue;
+        if (from > to) {
+          break;
         }
-        batchKeys.add(row.getKey());
-        batchValues.add(values);
-        if (batchKeys.size() >= batchRows) {
-          long last = batchKeys.get(batchKeys.size() - 1);
-          replace(
-              units, fragment, replica, patterns, names, tags, types, from, batchKeys, batchValues);
-          copied += batchKeys.size();
-          batchKeys.clear();
-          batchValues.clear();
-          open = last != Long.MAX_VALUE;
-          from = last + 1;
+        compared += batchKeys.size();
+        if (level(units, fragment, replica, fields, from, to, batchKeys, batchValues)) {
+          written += batchKeys.size();
         }
-      }
-      if (!batchKeys.isEmpty()) {
-        long last = batchKeys.get(batchKeys.size() - 1);
-        replace(
-            units, fragment, replica, patterns, names, tags, types, from, batchKeys, batchValues);
-        copied += batchKeys.size();
-        open = last != Long.MAX_VALUE;
-        from = last + 1;
-      }
-      // what the replica holds beyond the last row of the master
-      if (open && from < keys.getEndKey()) {
-        clear(
-            units, fragment, replica, patterns, new KeyRange(from, true, keys.getEndKey(), false));
-      } else if (open && keys.getEndKey() == Long.MAX_VALUE) {
-        clear(units, fragment, replica, patterns, new KeyRange(from, true, Long.MAX_VALUE, true));
+        if (!more || to == Long.MAX_VALUE) {
+          break;
+        }
+        from = to + 1;
       }
     }
-    return copied;
+    return new long[] {compared, written};
   }
 
-  private static void clear(
+  private static boolean same(Object left, Object right) {
+    if (left == null || right == null) {
+      return left == right;
+    }
+    if (left instanceof byte[] && right instanceof byte[]) {
+      return java.util.Arrays.equals((byte[]) left, (byte[]) right);
+    }
+    return left.equals(right);
+  }
+
+  /**
+   * Makes the replica hold, of the keys from..to of the fragment, exactly the given rows of the
+   * master. Returns whether the replica had to be written to.
+   */
+  private static boolean level(
       Units units,
       FragmentMeta fragment,
       StorageUnitMeta replica,
-      List<String> patterns,
-      KeyRange range)
-      throws PhysicalException {
-    Operator delete =
-        new Delete(new FragmentSource(fragment), Collections.singletonList(range), patterns, null);
-    check(replica, units.execute(replica, fragment, delete));
-  }
-
-  private static void replace(
-      Units units,
-      FragmentMeta fragment,
-      StorageUnitMeta replica,
-      List<String> patterns,
-      List<String> names,
-      List<Map<String, String>> tags,
-      List<DataType> types,
+      List<Field> fields,
       long from,
+      long to,
       List<Long> batchKeys,
       List<Object[]> batchValues)
       throws PhysicalException {
-    long last = batchKeys.get(batchKeys.size() - 1);
-    clear(units, fragment, replica, patterns, new KeyRange(from, true, last, true));
+    ColumnsInterval columns = fragment.getColumnsInterval();
+    // Only these keys are read from the replica: it may live on another node, and what a node
+    // reads from another one arrives in one piece.
+    FragmentMeta window =
+        new FragmentMeta(
+            columns,
+            new KeyInterval(from, to == Long.MAX_VALUE ? Long.MAX_VALUE : to + 1),
+            fragment.getMasterStorageUnitId());
+    Project read = new Project(new FragmentSource(window), Collections.singletonList("*"), null);
+    Set<String> paths = new TreeSet<>();
+    for (Field field : fields) {
+      paths.add(field.getName());
+    }
+    boolean equal = true;
+    try (RowStream held = rows(units.execute(replica, window, read))) {
+      if (held != null) {
+        List<Field> header = held.getHeader().getFields();
+        Map<String, Integer> position = new HashMap<>();
+        for (int i = 0; i < header.size(); i++) {
+          if (columns.isContain(header.get(i).getName())) {
+            position.put(header.get(i).getFullName(), i);
+            paths.add(header.get(i).getName());
+          }
+        }
+        // where the replica has each column of the master, and the columns only it has
+        int[] there = new int[fields.size()];
+        Set<Integer> extra = new HashSet<>(position.values());
+        for (int i = 0; i < there.length; i++) {
+          Integer at = position.get(fields.get(i).getFullName());
+          there[i] = at == null ? -1 : at;
+          extra.remove(at);
+        }
+        int next = 0;
+        while (equal && held.hasNext()) {
+          Row row = held.next();
+          if (row.getKey() < from || row.getKey() > to) {
+            continue;
+          }
+          Object[] values = row.getValues();
+          boolean any = false;
+          for (int at : position.values()) {
+            any |= values[at] != null;
+          }
+          if (!any) {
+            continue;
+          }
+          if (next >= batchKeys.size() || batchKeys.get(next) != row.getKey()) {
+            equal = false;
+            break;
+          }
+          Object[] expected = batchValues.get(next++);
+          for (int i = 0; equal && i < there.length; i++) {
+            equal = same(expected[i], there[i] < 0 ? null : values[there[i]]);
+          }
+          for (int at : extra) {
+            equal &= values[at] == null;
+          }
+        }
+        equal &= next == batchKeys.size();
+      } else {
+        equal = batchKeys.isEmpty();
+      }
+    }
+    if (equal || paths.isEmpty()) {
+      return false;
+    }
+    Operator delete =
+        new Delete(
+            new FragmentSource(fragment),
+            Collections.singletonList(new KeyRange(from, true, to, true)),
+            new ArrayList<>(paths),
+            null);
+    check(replica, units.execute(replica, fragment, delete));
+    if (batchKeys.isEmpty()) {
+      return true;
+    }
 
+    List<String> names = new ArrayList<>();
+    List<Map<String, String>> tags = new ArrayList<>();
+    List<DataType> types = new ArrayList<>();
+    for (Field field : fields) {
+      names.add(field.getName());
+      tags.add(field.getTags());
+      types.add(field.getType());
+    }
     List<ByteBuffer> values = new ArrayList<>();
     List<Bitmap> bitmaps = new ArrayList<>();
     List<ByteBuffer> bitmapBuffers = new ArrayList<>();
@@ -499,5 +611,6 @@ public class ReplicaRepairer {
     RowDataView view = new RowDataView(data, 0, names.size(), 0, batchKeys.size());
     Operator insert = new Insert(new FragmentSource(fragment), view);
     check(replica, units.execute(replica, fragment, insert));
+    return true;
   }
 }

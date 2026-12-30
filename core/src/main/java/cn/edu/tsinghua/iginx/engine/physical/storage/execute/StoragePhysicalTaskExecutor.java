@@ -45,8 +45,10 @@ import cn.edu.tsinghua.iginx.engine.physical.task.GlobalPhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.MemoryPhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.StoragePhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.TaskExecuteResult;
+import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import cn.edu.tsinghua.iginx.engine.shared.SqlControl;
+import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
 import cn.edu.tsinghua.iginx.engine.shared.operator.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.metadata.DefaultMetaManager;
@@ -100,6 +102,73 @@ public class StoragePhysicalTaskExecutor {
     // Replica writes created before this are in the unit already: their master held them
     // when the last repair that completed read it.
     long coveredBefore;
+    // The keys of the writes that the storage has in hand, first and last of each.
+    final List<long[]> writing = new ArrayList<>();
+    // What the writes weigh that wait for the repair that runs now.
+    long held;
+
+    boolean isWriting(long[] keys) {
+      for (long[] other : writing) {
+        if (keys[0] <= other[1] && other[0] <= keys[1]) {
+          return true;
+        }
+      }
+      return false;
+    }
+  }
+
+  /** The first and the last key a write touches; null for what is not a write. */
+  private static long[] keysOf(Operator op) {
+    if (op instanceof Insert) {
+      DataView data = ((Insert) op).getData();
+      long first = Long.MAX_VALUE;
+      long last = Long.MIN_VALUE;
+      for (int i = 0; i < data.getKeySize(); i++) {
+        first = Math.min(first, data.getKey(i));
+        last = Math.max(last, data.getKey(i));
+      }
+      return first > last ? null : new long[] {first, last};
+    }
+    if (op instanceof Delete) {
+      List<KeyRange> ranges = ((Delete) op).getKeyRanges();
+      if (ranges == null || ranges.isEmpty()) {
+        return new long[] {Long.MIN_VALUE, Long.MAX_VALUE};
+      }
+      long first = Long.MAX_VALUE;
+      long last = Long.MIN_VALUE;
+      for (KeyRange range : ranges) {
+        first = Math.min(first, range.getActualBeginKey());
+        last = Math.max(last, range.getActualEndKey());
+      }
+      return new long[] {first, last};
+    }
+    return null;
+  }
+
+  // Of its heap, what a node keeps waiting for one replica under repair. Beyond that the repair
+  // is given up: the writes go to the replica as they are, and it is repaired again later.
+  private static final long HELD_WRITES_LIMIT = Runtime.getRuntime().maxMemory() / 16;
+
+  /** Roughly the memory a write keeps while it waits. */
+  private static long weigh(Operator op) {
+    long bytes = 2048; // the task, its context and what wraps its values
+    if (op instanceof Insert) {
+      DataView data = ((Insert) op).getData();
+      bytes += (long) data.getKeySize() * data.getPathNum() * 48;
+    }
+    return bytes;
+  }
+
+  /** Counts one more write that waits for the repair of the unit; false if that is too many. */
+  private boolean mayWait(String storageUnit, Operator op) {
+    Gate gate = gateOf(storageUnit);
+    if (gate == null) {
+      return true;
+    }
+    synchronized (gate) {
+      gate.held += weigh(op);
+      return gate.held <= HELD_WRITES_LIMIT;
+    }
   }
 
   private final Map<String, Gate> gates = new ConcurrentHashMap<>();
@@ -300,17 +369,40 @@ public class StoragePhysicalTaskExecutor {
         }
 
         Gate gate = isDummy ? null : gateOf(id);
+        long[] keys = gate != null && task.isReplica() ? keysOf(op) : null;
+        boolean covered = false;
         if (gate != null) {
           synchronized (gate) {
-            while (gate.repairing) {
-              gate.wait();
+            while (true) {
+              while (gate.repairing) {
+                gate.wait();
+              }
+              if (task.isReplica() && task.getCreatedNanos() < gate.coveredBefore) {
+                covered = true; // the repair brought it over
+                break;
+              }
+              // The storage runs what it is handed on several threads, so two writes handed
+              // over one after the other may arrive the other way round. To a master they come
+              // from clients, and one that waits for its answer cannot overtake itself. To a
+              // replica they come from this queue, many at once after a repair: a write to
+              // keys that an earlier one still writes waits for it, or the older value could
+              // land last.
+              if (keys == null || !gate.isWriting(keys)) {
+                break;
+              }
+              gate.wait(); // then look again: a repair may have begun meanwhile
             }
-            if (task.isReplica() && task.getCreatedNanos() < gate.coveredBefore) {
-              task.setResult(new TaskExecuteResult()); // the repair brought it over
-              continue;
+            if (!covered) {
+              if (keys != null) {
+                gate.writing.add(keys);
+              }
+              gate.running++;
             }
-            gate.running++;
           }
+        }
+        if (covered) {
+          task.setResult(new TaskExecuteResult());
+          continue;
         }
         Pair<IStorage, ThreadPoolExecutor> pair = p;
         try {
@@ -321,11 +413,11 @@ public class StoragePhysicalTaskExecutor {
                     try {
                       executeStorageTask(task, storageUnit, op, operators, pair);
                     } finally {
-                      finished(gate);
+                      finished(gate, keys);
                     }
                   }));
         } catch (RuntimeException rejected) {
-          finished(gate);
+          finished(gate, keys);
           throw rejected;
         }
       }
@@ -467,8 +559,7 @@ public class StoragePhysicalTaskExecutor {
           StoragePhysicalTaskQueue queue = storageTaskQueues.get(replicaId);
           // A repair that outlasts what this node can keep waiting is given up: the writes
           // go to the replica as they are, and the replica is repaired again later.
-          if (unit.state() == StorageUnitState.REPAIRING
-              && queue.size() >= maxCachedPhysicalTaskPerStorage) {
+          if (unit.state() == StorageUnitState.REPAIRING && !mayWait(replicaId, op)) {
             metaManager.markReplicaStale(replicaId);
           }
           queue.addTask(replicaTask);
@@ -495,10 +586,11 @@ public class StoragePhysicalTaskExecutor {
     return gate;
   }
 
-  private static void finished(Gate gate) {
+  private static void finished(Gate gate, long[] keys) {
     if (gate != null) {
       synchronized (gate) {
         gate.running--;
+        gate.writing.remove(keys);
         gate.notifyAll();
       }
     }
@@ -521,13 +613,20 @@ public class StoragePhysicalTaskExecutor {
           gate.coveredBefore = gate.acknowledgedAt;
         }
         gate.repairing = false;
+        gate.held = 0;
         gate.notifyAll();
         return;
       }
       if (gate.repairing) {
+        // The repair may be a new one that began before this node saw the last one end. It has
+        // held its writes back all along, so what it said then holds for this one too.
+        if (gate.acknowledgedAt != Long.MAX_VALUE) {
+          acknowledger.execute(() -> metaManager.ackReplicaRepair(id));
+        }
         return;
       }
       gate.repairing = true;
+      gate.held = 0;
       gate.acknowledgedAt = Long.MAX_VALUE; // nothing is covered until it is acknowledged
     }
     acknowledger.execute(
