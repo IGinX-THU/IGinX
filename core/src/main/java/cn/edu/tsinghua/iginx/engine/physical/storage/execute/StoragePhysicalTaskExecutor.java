@@ -495,6 +495,16 @@ public class StoragePhysicalTaskExecutor {
           && rerouteRead(task, storageUnit, false)) return;
       LOGGER.error("execute task error: ", e);
       result = new TaskExecuteResult(new PhysicalException(e));
+    } catch (Error e) {
+      // Out of memory, most of the time. The request waits for the result of this task, and
+      // this thread is the only one that knows there will be none: without the line below the
+      // request would wait for ever. The result first, while there is little memory to spare.
+      result = new TaskExecuteResult(new PhysicalException("storage task failed: " + e, e));
+      try {
+        LOGGER.error("execute task error: ", e);
+      } catch (Error again) {
+        // nothing left to write it with
+      }
     }
 
     // An engine reports a failure either way: by throwing, or in its result.
