@@ -411,6 +411,19 @@ public class OperatorUtils {
                 ignorePatterns,
                 rename.getReferences());
         break;
+      case ProjectKey:
+        ProjectKey projectKey = (ProjectKey) operatorB;
+        if (projectKey.getKeyType() != ProjectKey.KeyType.Checked) {
+          throw new RuntimeException("Unexpected operator type: " + operatorB.getType());
+        }
+        apply.setSourceB(projectKey.getSource());
+        ProjectKey checked =
+            (ProjectKey)
+                projectKey.copyWithSource(
+                    new OperatorSource(pushDownApply(apply, correlatedVariables)));
+        checked.setGroupColumns(correlatedVariables);
+        root = checked;
+        break;
       case Sort:
         Sort sort = (Sort) operatorB;
         apply.setSourceB(sort.getSource());

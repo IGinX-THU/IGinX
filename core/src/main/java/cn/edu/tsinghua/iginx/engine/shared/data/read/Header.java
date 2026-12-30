@@ -297,10 +297,27 @@ public final class Header {
     return new Pair<>(withFields(targetFields), indexList);
   }
 
-  private Header withFields(List<Field> targetFields) {
-    if (fields.equals(targetFields)) {
-      return this;
+  /** Drop the other fields. The row key and the remaining fields keep their order. */
+  public Header retainFields(Set<Integer> indexes) {
+    List<Field> retained = new ArrayList<>(indexes.size());
+    List<ColumnRole> roles = new ArrayList<>();
+    int index = 0;
+    for (ColumnRole role : columnRoles) {
+      if (role == ColumnRole.ROW_KEY) {
+        roles.add(role);
+      } else if (indexes.contains(index++)) {
+        retained.add(fields.get(index - 1));
+        roles.add(role);
+      }
     }
+    return new Header(key, retained, roles, retainAllNullRows);
+  }
+
+  private Header withFields(List<Field> targetFields) {
+    return fields.equals(targetFields) ? this : withDefaultRoles(targetFields);
+  }
+
+  private Header withDefaultRoles(List<Field> targetFields) {
     // Dropping internal JOIN slots must not drop a matched or NULL-padded result row.
     boolean retain =
         retainAllNullRows || (!hasKey() && columnRoles.contains(ColumnRole.SOURCE_KEY));
@@ -454,13 +471,15 @@ public final class Header {
       List<String> patterns, List<Boolean> isPyUDFList) throws PhysicalException {
     List<Field> targetFields = new ArrayList<>();
     Map<Integer, Integer> reorderMap = new HashMap<>();
+    Set<Integer> reserved = new HashSet<>();
 
-    // 保留关键字列
+    // 保留关键字列，只出现一次
     for (int i = 0; i < fields.size(); i++) {
       Field field = getField(i);
       if (!isJoinKey(field) && RESERVED_COLS.contains(field.getName())) {
         reorderMap.put(targetFields.size(), i);
         targetFields.add(field);
+        reserved.add(i);
       }
     }
 
@@ -472,6 +491,7 @@ public final class Header {
           Field field = getField(i);
           if (!isJoinKey(field)
               && !isInternal(field)
+              && !reserved.contains(i)
               && StringUtils.match(field.getName(), pattern)) {
             matchedFields.add(new Pair<>(field, i));
           }
@@ -480,7 +500,7 @@ public final class Header {
         Set<String> patternSet = new HashSet<>();
         for (int i = 0; i < fields.size(); i++) {
           Field field = getField(i);
-          if (!isJoinKey(field) && pattern.equals(field.getName())) {
+          if (pattern.equals(field.getName()) && !isJoinKey(field) && !reserved.contains(i)) {
             if (patternSet.contains(field.getFullName())) {
               throw new PhysicalException(ambiguousColumnMessage(pattern));
             }
@@ -502,7 +522,11 @@ public final class Header {
       }
     }
 
-    return new ReorderedHeaderWrapped(withFields(targetFields), targetFields, reorderMap);
+    // Only a query that selects KEY shows the row key at another place than before the columns.
+    boolean showsKey =
+        patterns.stream().anyMatch(pattern -> pattern.startsWith(KeyExpression.KEY_PREFIX));
+    Header target = showsKey ? withFields(targetFields) : withDefaultRoles(targetFields);
+    return new ReorderedHeaderWrapped(target, targetFields, reorderMap);
   }
 
   /**

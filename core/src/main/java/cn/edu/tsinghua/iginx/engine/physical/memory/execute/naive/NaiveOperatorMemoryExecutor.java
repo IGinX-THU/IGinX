@@ -48,6 +48,8 @@ import cn.edu.tsinghua.iginx.engine.physical.memory.execute.OperatorMemoryExecut
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.AddKeyColumnLazyStream;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.ProjectKeyLazyStream;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.StoredColumnLazyStream;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.ValueRowLazyStream;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.GroupLimiter;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils;
@@ -83,6 +85,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.OuterJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.PathUnion;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Project;
 import cn.edu.tsinghua.iginx.engine.shared.operator.ProjectKey;
+import cn.edu.tsinghua.iginx.engine.shared.operator.RemoveNullColumn;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Rename;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Reorder;
 import cn.edu.tsinghua.iginx.engine.shared.operator.RowTransform;
@@ -102,6 +105,7 @@ import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Bitmap;
 import cn.edu.tsinghua.iginx.utils.Pair;
+import cn.edu.tsinghua.iginx.utils.StringUtils;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.Arrays;
@@ -159,7 +163,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       case ProjectKey:
         return transformToTable(new ProjectKeyLazyStream((ProjectKey) operator, table));
       case RemoveNullColumn:
-        return executeRemoveNullColumn(table);
+        return executeRemoveNullColumn((RemoveNullColumn) operator, table);
       case Distinct:
         return executeDistinct((Distinct) operator, table);
       case ValueToSelectedPath:
@@ -231,9 +235,16 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     }
   }
 
-  private RowStream executeProjectFromOperator(Project project, Table table) {
-    return RowUtils.project(
-        table.getHeader(), table.getRows(), project.getPatterns(), project.isRemainKey());
+  private RowStream executeProjectFromOperator(Project project, Table table)
+      throws PhysicalException {
+    Table completed = transformToTable(StoredColumnLazyStream.complete(project, table));
+    Table projected =
+        RowUtils.project(
+            completed.getHeader(),
+            completed.getRows(),
+            project.getPatterns(),
+            project.isRemainKey());
+    return transformToTable(ValueRowLazyStream.filter(projected, project.getValueColumns()));
   }
 
   private RowStream executeSelect(Select select, Table table) throws PhysicalException {
@@ -344,7 +355,9 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
   private RowStream executeRowTransform(RowTransform rowTransform, Table table)
       throws PhysicalException {
     List<FunctionCall> functionCallList = rowTransform.getFunctionCallList();
-    return RowUtils.calRowTransform(table, functionCallList);
+    return transformToTable(
+        ValueRowLazyStream.filter(
+            RowUtils.calRowTransform(table, functionCallList), rowTransform.getValueColumns()));
   }
 
   private RowStream executeSetTransform(SetTransform setTransform, Table table)
@@ -513,32 +526,31 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     return new Table(newHeader, targetRows);
   }
 
-  private RowStream executeRemoveNullColumn(Table table) {
+  private RowStream executeRemoveNullColumn(RemoveNullColumn operator, Table table) {
     Header header = table.getHeader();
     int fieldSize = header.getFieldSize();
     List<Row> rows = table.getRows();
+    if (rows.isEmpty()) {
+      return table;
+    }
 
     List<Integer> remainIndexes = new ArrayList<>();
     for (int i = 0; i < fieldSize; i++) {
       int finalI = i;
-      boolean isEmptyColumn = rows.stream().allMatch(row -> row.getValue(finalI) == null);
-      if (!isEmptyColumn) {
+      if (operator.getNamedColumns().contains(header.getField(finalI).getName())
+          || rows.stream().anyMatch(row -> row.getValue(finalI) != null)) {
         remainIndexes.add(finalI);
       }
     }
 
     int remainColumnSize = remainIndexes.size();
     if (remainIndexes.isEmpty()) { // 全是空列，或者没有列
-      return rows.isEmpty() || header.isRetainAllNullRows() ? table : table.getEmptyTable();
+      return header.isRetainAllNullRows() ? table : table.getEmptyTable();
     } else if (remainColumnSize == fieldSize) {
       return table;
     }
 
-    List<Field> newFields = new ArrayList<>(remainColumnSize);
-    for (int index : remainIndexes) {
-      newFields.add(header.getField(index));
-    }
-    Header newHeader = new Header(header.getKey(), newFields, null, header.isRetainAllNullRows());
+    Header newHeader = header.retainFields(new HashSet<>(remainIndexes));
 
     List<Row> newRows = new ArrayList<>();
     for (Row row : rows) {
@@ -2045,8 +2057,8 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
     Header targetHeader = constructNewHead(tableA.getHeader(), markJoin.getMarkColumn());
     Header joinHeader = constructNewHead(tableA.getHeader(), tableB.getHeader(), true);
+    boolean comparable = hasColumns(joinHeader, markJoin.getFilter());
 
-    boolean nullAware = markJoin.isNullAware();
     List<Row> transformedRows = new ArrayList<>();
     tableScan:
     for (Row rowA : tableA.getRows()) {
@@ -2059,7 +2071,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
         if (markJoin.getFilter() != null) {
           Boolean matched = FilterUtils.evaluate(markJoin.getFilter(), joinedRow);
           if (!Boolean.TRUE.equals(matched)) {
-            unknown |= nullAware && matched == null;
+            unknown |= comparable && matched == null;
             continue;
           }
         }
@@ -2113,11 +2125,10 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     // 计算连接之后的header
     Header newHeader = constructNewHead(tableA.getHeader(), markJoin.getMarkColumn());
     Header joinHeader = constructNewHead(tableA.getHeader(), tableB.getHeader(), true);
+    boolean comparable = hasColumns(joinHeader, markJoin.getFilter());
 
-    boolean nullAware = markJoin.isNullAware();
     boolean hasNullB =
-        nullAware
-            && extraJoinPaths.isEmpty()
+        extraJoinPaths.isEmpty()
             && tableB.getRows().stream().anyMatch(row -> row.getAsValue(joinPathB).isNull());
 
     List<Row> transformedRows = new ArrayList<>();
@@ -2125,8 +2136,10 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     for (Row rowA : tableA.getRows()) {
       Value value = rowA.getAsValue(joinPathA);
       if (!compositeKey && value.isNull()) {
-        // 空值不可比较，标记为未知
-        transformedRows.add(RowUtils.constructNewRowWithMark(newHeader, rowA, null));
+        // 空值不可比较，标记为未知；子查询没有行时不需要比较
+        boolean unknown = !extraJoinPaths.isEmpty() || !tableB.isEmpty();
+        transformedRows.add(
+            RowUtils.constructNewRowWithMark(newHeader, rowA, markJoin.getUnmatchedMark(unknown)));
         continue;
       }
       boolean unknown = hasNullB;
@@ -2144,7 +2157,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
           if (markJoin.getFilter() != null) {
             Boolean matched = FilterUtils.evaluate(markJoin.getFilter(), joinedRow);
             if (!Boolean.TRUE.equals(matched)) {
-              unknown |= nullAware && matched == null;
+              unknown |= comparable && matched == null;
               continue;
             }
           }
@@ -2158,6 +2171,12 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       transformedRows.add(unmatchedRow);
     }
     return new Table(newHeader, transformedRows);
+  }
+
+  /** A column that no source has matches nothing. That differs from a null value in a column. */
+  private static boolean hasColumns(Header header, Filter filter) {
+    return FilterUtils.getAllPathsFromFilter(filter).stream()
+        .allMatch(path -> StringUtils.isPattern(path) || header.indexOf(path) >= 0);
   }
 
   private static HashMap<Integer, List<Row>> establishCorrelatedHashMap(

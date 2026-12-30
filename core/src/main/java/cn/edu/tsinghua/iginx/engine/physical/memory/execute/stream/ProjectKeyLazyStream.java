@@ -29,6 +29,7 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.ProjectKey;
 import cn.edu.tsinghua.iginx.thrift.ColumnRole;
+import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -40,7 +41,7 @@ public class ProjectKeyLazyStream extends UnaryLazyStream {
   private final ProjectKey projectKey;
 
   /** The keys so far, so that values that replace the row key cannot identify several rows. */
-  private final Set<Long> keys = new HashSet<>();
+  private final Set<Object> keys = new HashSet<>();
 
   private Header header;
 
@@ -73,6 +74,12 @@ public class ProjectKeyLazyStream extends UnaryLazyStream {
       Field field = input.getField(i);
       if (field.getName().equals(projectKey.getKeyColumn())) {
         keyIndex = i;
+        if (projectKey.getKeyType() == ProjectKey.KeyType.Checked) {
+          roles.add(field.getRole());
+          fields.add(new Field(field.getName(), DataType.LONG, field.getTags()));
+          remaining.add(i);
+          continue;
+        }
         // A leading key also precedes the window columns that a query does not mention.
         roles.add(reserved == roles.size() ? 0 : roles.size(), ColumnRole.ROW_KEY);
         continue;
@@ -89,9 +96,15 @@ public class ProjectKeyLazyStream extends UnaryLazyStream {
     }
     indexes = remaining.stream().mapToInt(Integer::intValue).toArray();
     Field key = null;
-    if (projectKey.getKeyColumn() != null) {
+    if (keyIndex >= 0) {
       key = Field.KEY;
-      if (keyIndex < 0) {
+      if (projectKey.getKeyType() == ProjectKey.KeyType.Checked) {
+        roles.add(0, ColumnRole.ROW_KEY);
+      }
+    } else if (projectKey.getKeyColumn() != null) {
+      // Without the column, which no source has, the rows keep the key that they have.
+      key = input.hasKey() ? input.getKey() : null;
+      if (key != null) {
         roles.add(0, ColumnRole.ROW_KEY);
       }
     } else if (projectKey.getKeyType() == ProjectKey.KeyType.Unchanged && input.hasKey()) {
@@ -119,17 +132,32 @@ public class ProjectKeyLazyStream extends UnaryLazyStream {
     for (int i = 0; i < indexes.length; i++) {
       values[i] = row.getValue(indexes[i]);
     }
-    if (projectKey.getKeyColumn() == null) {
+    if (keyIndex < 0) {
       return header.hasKey() ? new Row(header, row.getKey(), values) : new Row(header, values);
     }
     if (projectKey.getKeyType() == ProjectKey.KeyType.Selected) {
       return new Row(header, (Long) row.getValue(keyIndex), values);
     }
     long key = toKey(row.getValue(keyIndex));
-    if (!keys.add(key)) {
+    if (!keys.add(identify(key, row))) {
       throw new PhysicalTaskExecuteFailureException("duplicated key found: " + key);
     }
+    if (projectKey.getKeyType() == ProjectKey.KeyType.Checked) {
+      for (int i = 0; i < indexes.length; i++) {
+        values[i] = indexes[i] == keyIndex ? (Object) key : values[i];
+      }
+    }
     return new Row(header, key, values);
+  }
+
+  private Object identify(long key, Row row) {
+    if (projectKey.getGroupColumns().isEmpty()) {
+      return key;
+    }
+    List<Object> identity = new ArrayList<>();
+    identity.add(key);
+    projectKey.getGroupColumns().forEach(column -> identity.add(row.getAsValue(column)));
+    return identity;
   }
 
   private static long toKey(Object value) throws PhysicalException {

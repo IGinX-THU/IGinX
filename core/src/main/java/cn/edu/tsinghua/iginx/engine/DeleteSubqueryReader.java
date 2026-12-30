@@ -20,6 +20,7 @@
 package cn.edu.tsinghua.iginx.engine;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.ExprUtils;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import cn.edu.tsinghua.iginx.engine.shared.Result;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
@@ -27,6 +28,7 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.exception.StatementExecutionException;
 import cn.edu.tsinghua.iginx.engine.shared.exception.UncheckedExecutionException;
+import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.sql.IginXSqlVisitor;
 import cn.edu.tsinghua.iginx.sql.SqlParser.PredicateWithSubqueryContext;
@@ -34,10 +36,13 @@ import cn.edu.tsinghua.iginx.sql.SqlParser.SubqueryContext;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.statement.ShowColumnsStatement;
 import cn.edu.tsinghua.iginx.sql.statement.Statement;
+import cn.edu.tsinghua.iginx.sql.statement.select.BinarySelectStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.SelectStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
+import cn.edu.tsinghua.iginx.sql.statement.select.subclause.KeyClause;
 import cn.edu.tsinghua.iginx.utils.DataTypeUtils;
 import cn.edu.tsinghua.iginx.utils.RpcUtils;
+import cn.edu.tsinghua.iginx.utils.StringUtils;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -56,6 +61,9 @@ final class DeleteSubqueryReader {
     T read(RowStream rows) throws PhysicalException;
   }
 
+  private static final String NOT_ONE_COLUMN =
+      "DELETE subquery requires exactly one explicit column.";
+
   private final RequestContext ctx;
 
   private final Executor executor;
@@ -73,14 +81,20 @@ final class DeleteSubqueryReader {
     Map<UnarySelectStatement, Set<String>> storedColumns = new LinkedHashMap<>();
     SelectStatement select = IginXSqlVisitor.parseIndependentSubQuery(subquery, storedColumns);
     select.setRetainAllNullColumns(true);
+    select.retainNullRows();
     boolean exists =
         subquery.getParent() instanceof PredicateWithSubqueryContext
             && ((PredicateWithSubqueryContext) subquery.getParent()).EXISTS() != null;
+    if (exists) {
+      select.setResultUse(KeyClause.ResultUse.Rows);
+    } else {
+      checkOnlyColumn(select);
+    }
     try {
       for (Map.Entry<UnarySelectStatement, Set<String>> entry : storedColumns.entrySet()) {
         checkStoredColumns(entry.getKey().getTagFilter(), entry.getValue());
       }
-      return readCompletely(select, rows -> exists ? readAny(rows) : readColumn(select, rows));
+      return readCompletely(select, rows -> exists ? readAny(rows) : readColumn(rows));
     } catch (StatementExecutionException | PhysicalException e) {
       throw new UncheckedExecutionException(e.getMessage(), e);
     }
@@ -90,25 +104,36 @@ final class DeleteSubqueryReader {
     return rows.hasNext() ? Collections.singletonList(1L) : Collections.emptyList();
   }
 
-  private static List<Object> readColumn(SelectStatement select, RowStream rows)
-      throws PhysicalException {
+  /** The result does not tell: an empty one may lack columns, and a wildcard may match just one. */
+  private static void checkOnlyColumn(SelectStatement select) {
+    if (select instanceof BinarySelectStatement) {
+      checkOnlyColumn(((BinarySelectStatement) select).getLeftQuery());
+      checkOnlyColumn(((BinarySelectStatement) select).getRightQuery());
+      return;
+    }
+    List<Expression> expressions = select.getExpressions();
+    if (expressions.size() != 1
+        || ExprUtils.getPathFromExpr(expressions.get(0)).stream()
+            .anyMatch(StringUtils::isPattern)) {
+      throw new SQLParserException(NOT_ONE_COLUMN);
+    }
+  }
+
+  private static List<Object> readColumn(RowStream rows) throws PhysicalException {
     List<Object> values = new ArrayList<>();
-    // The header of an empty result may lack the column.
-    if (rows.hasNext() || !rows.getHeader().getFields().isEmpty()) {
-      int column = getOnlyColumn(select, rows.getHeader());
-      while (rows.hasNext()) {
-        Row row = rows.next();
-        values.add(column < 0 ? (Object) row.getKey() : row.getValue(column));
-      }
+    int column = getOnlyColumn(rows.getHeader());
+    while (rows.hasNext()) {
+      Row row = rows.next();
+      values.add(column < 0 ? (Object) row.getKey() : row.getValue(column));
     }
     return values;
   }
 
-  /** The index of the only column that the query selects, -1 if it is the row key. */
-  private static int getOnlyColumn(SelectStatement select, Header header) {
-    int columns = select.showsKey() ? header.getColumnRoles().size() : header.getFieldSize();
-    if (columns != 1) {
-      throw new SQLParserException("DELETE subquery requires exactly one explicit column.");
+  /** The index of the only column of the result, -1 if it is the row key. */
+  private static int getOnlyColumn(Header header) {
+    // A function may still return several columns.
+    if (header.getFieldSize() > 1) {
+      throw new SQLParserException(NOT_ONE_COLUMN);
     }
     if (header.getFields().isEmpty()) {
       return -1;

@@ -345,10 +345,11 @@ public class HeaderUtils {
     }
 
     // 检查key列的位置是否相同
-    for (int i = 0; headerA.hasKey() && i < headerA.getColumnRoles().size(); i++) {
-      if ((headerA.getColumnRoles().get(i) == ColumnRole.ROW_KEY)
-          != (i < headerB.getColumnRoles().size()
-              && headerB.getColumnRoles().get(i) == ColumnRole.ROW_KEY)) {
+    List<ColumnRole> rolesA = headerA.getColumnRoles();
+    List<ColumnRole> rolesB = headerB.getColumnRoles();
+    for (int i = 0; i < Math.max(rolesA.size(), rolesB.size()); i++) {
+      if ((i < rolesA.size() && rolesA.get(i) == ColumnRole.ROW_KEY)
+          != (i < rolesB.size() && rolesB.get(i) == ColumnRole.ROW_KEY)) {
         throw new InvalidOperatorParameterException(
             "The set operands disagree on the row key at column " + (i + 1) + ".");
       }

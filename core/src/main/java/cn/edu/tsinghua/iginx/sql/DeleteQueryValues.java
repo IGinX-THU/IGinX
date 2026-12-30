@@ -25,6 +25,7 @@ import static cn.edu.tsinghua.iginx.engine.shared.SqlControl.checkCancelled;
 
 import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
+import cn.edu.tsinghua.iginx.engine.shared.exception.UncheckedExecutionException;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import java.math.BigDecimal;
@@ -46,7 +47,7 @@ final class DeleteQueryValues {
 
   static BigDecimal scalar(List<Object> rows) {
     if (rows.size() > 1) {
-      throw new SQLParserException("Scalar DELETE subquery returned more than one row.");
+      throw new UncheckedExecutionException("the return value of sub-query has more than one rows");
     }
     return rows.isEmpty() ? null : numeric(rows.get(0));
   }

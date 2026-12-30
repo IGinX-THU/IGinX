@@ -581,7 +581,7 @@ public class RowUtils {
     for (String path : pathList) {
       Value valueA = rowA.getAsValue(path);
       Value valueB = rowB.getAsValue(path);
-      if (ValueUtils.compare(valueA, valueB) != 0) {
+      if (valueA.isNull() || valueB.isNull() || ValueUtils.compare(valueA, valueB) != 0) {
         return false;
       }
     }
@@ -597,7 +597,7 @@ public class RowUtils {
     for (String joinColumn : joinColumns) {
       Value valueA = rowA.getAsValue(prefixA + DOT + joinColumn);
       Value valueB = rowB.getAsValue(prefixB + DOT + joinColumn);
-      if (ValueUtils.compare(valueA, valueB) != 0) {
+      if (valueA.isNull() || valueB.isNull() || ValueUtils.compare(valueA, valueB) != 0) {
         return false;
       }
     }
@@ -617,6 +617,9 @@ public class RowUtils {
 
   public static List<Row> cacheGroupByResult(GroupBy groupBy, Table table)
       throws PhysicalException {
+    if (table.isEmpty()) { // 没有行时，分组列可能不存在
+      return Collections.emptyList();
+    }
     List<String> cols = groupBy.getGroupByCols();
     int[] colIndex = new int[cols.size()];
     List<Field> fields = new ArrayList<>();

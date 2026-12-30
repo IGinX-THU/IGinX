@@ -69,6 +69,7 @@ public class RowTransformConstantFoldingRule extends Rule {
     RowTransform rowTransform = (RowTransform) call.getMatchedRoot();
     List<FunctionCall> functionCallList = rowTransform.getFunctionCallList();
     List<Pair<String, String>> aliasList = new ArrayList<>();
+    List<String> valueColumns = new ArrayList<>(rowTransform.getValueColumns());
 
     for (FunctionCall functionCall : functionCallList) {
       if (functionCall.getFunction() instanceof ArithmeticExpr) {
@@ -80,9 +81,12 @@ public class RowTransformConstantFoldingRule extends Rule {
           functionCall.getParams().setExpression(0, foldedExpression);
           String newName = foldedExpression.getColumnName();
           aliasList.add(new Pair<>(newName, oldName));
+          valueColumns.replaceAll(column -> column.equals(oldName) ? newName : column);
         }
       }
     }
+
+    rowTransform.setValueColumns(valueColumns);
 
     // 改完之后要在上面加一层Rename，因为常量折叠改变了表达式输出的列名，但是我们依然要用原列名
     Rename rename = new Rename(new OperatorSource(rowTransform), aliasList);

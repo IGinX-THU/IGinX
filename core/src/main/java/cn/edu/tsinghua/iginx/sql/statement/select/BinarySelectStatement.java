@@ -21,6 +21,7 @@ package cn.edu.tsinghua.iginx.sql.statement.select;
 
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
+import cn.edu.tsinghua.iginx.sql.statement.select.subclause.KeyClause;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -117,6 +118,19 @@ public class BinarySelectStatement extends SelectStatement {
   public void convertKeys(Supplier<String> names) {
     leftQuery.convertKeys(names);
     rightQuery.convertKeys(names);
+  }
+
+  @Override
+  public void setResultUse(KeyClause.ResultUse resultUse) {
+    // The operands are compared with each other even if only the number of rows matters
+    leftQuery.setResultUse(KeyClause.ResultUse.Columns);
+    rightQuery.setResultUse(KeyClause.ResultUse.Columns);
+  }
+
+  @Override
+  public void retainNullRows() {
+    leftQuery.retainNullRows();
+    rightQuery.retainNullRows();
   }
 
   @Override

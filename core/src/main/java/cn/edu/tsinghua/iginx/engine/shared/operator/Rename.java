@@ -20,6 +20,7 @@
 package cn.edu.tsinghua.iginx.engine.shared.operator;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
@@ -31,6 +32,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 public class Rename extends AbstractUnaryOperator {
 
@@ -43,6 +45,9 @@ public class Rename extends AbstractUnaryOperator {
    * are. The value is what to report if there is no such column, null to report nothing.
    */
   private final Map<String, String> references;
+
+  /** Whether no other column of the result may have one of the new names. */
+  private boolean unique;
 
   public Rename(Source source, List<Pair<String, String>> aliasList) {
     this(source, aliasList, new ArrayList<>());
@@ -78,12 +83,24 @@ public class Rename extends AbstractUnaryOperator {
     return references;
   }
 
+  public void setUnique(boolean unique) {
+    this.unique = unique;
+  }
+
   /**
    * @throws PhysicalException if the query refers to a new name that no column or that different
    *     columns have
    */
   public Header rename(Header header) throws PhysicalException {
+    Set<String> newNames =
+        unique ? aliasList.stream().map(Pair::getV).collect(Collectors.toSet()) : new HashSet<>();
     Header renamed = header.renamedHeader(aliasList, ignorePatterns);
+    Set<String> columns = new HashSet<>();
+    for (Field field : renamed.getFields()) {
+      if (newNames.contains(field.getName()) && !columns.add(field.getFullName())) {
+        throw new PhysicalException(repeatedNameMessage(field.getName()));
+      }
+    }
     for (Map.Entry<String, String> reference : references.entrySet()) {
       Set<String> oldNames = new HashSet<>();
       for (int i = 0; i < header.getFieldSize(); i++) {
@@ -101,6 +118,10 @@ public class Rename extends AbstractUnaryOperator {
     return renamed;
   }
 
+  public static String repeatedNameMessage(String name) {
+    return "The select list has more than one column '" + name + "'. Give them different names.";
+  }
+
   public static String ambiguousColumnMessage(String name) {
     return Header.ambiguousColumnMessage(name)
         + " Give the columns of the subquery different names with AS.";
@@ -113,8 +134,10 @@ public class Rename extends AbstractUnaryOperator {
 
   @Override
   public UnaryOperator copyWithSource(Source source) {
-    return new Rename(
-        source, new ArrayList<>(aliasList), new ArrayList<>(ignorePatterns), references);
+    Rename copy =
+        new Rename(source, new ArrayList<>(aliasList), new ArrayList<>(ignorePatterns), references);
+    copy.setUnique(unique);
+    return copy;
   }
 
   @Override

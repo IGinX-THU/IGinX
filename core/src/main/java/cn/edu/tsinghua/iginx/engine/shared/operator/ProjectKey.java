@@ -21,6 +21,8 @@ package cn.edu.tsinghua.iginx.engine.shared.operator;
 
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 
 /** Decides on the row key of a result and on the places where it is shown. */
@@ -34,7 +36,9 @@ public class ProjectKey extends AbstractUnaryOperator {
     /** The key column contains the row key. */
     Selected,
     /** The values of the key column replace the row key. */
-    Replaced
+    Replaced,
+    /** Like Replaced, but the key column with the converted values also remains a column. */
+    Checked
   }
 
   private final KeyType keyType;
@@ -44,6 +48,9 @@ public class ProjectKey extends AbstractUnaryOperator {
   private final String sourceKeyColumn;
 
   private final boolean retainAllNullRows;
+
+  /** The key column only identifies a row among those with the same values in these columns. */
+  private List<String> groupColumns = Collections.emptyList();
 
   /**
    * @param keyColumn the column that is the row key wherever it occurs, null if there is none
@@ -80,6 +87,14 @@ public class ProjectKey extends AbstractUnaryOperator {
     return retainAllNullRows;
   }
 
+  public List<String> getGroupColumns() {
+    return groupColumns;
+  }
+
+  public void setGroupColumns(List<String> groupColumns) {
+    this.groupColumns = groupColumns;
+  }
+
   @Override
   public Operator copy() {
     return copyWithSource(getSource().copy());
@@ -87,7 +102,10 @@ public class ProjectKey extends AbstractUnaryOperator {
 
   @Override
   public UnaryOperator copyWithSource(Source source) {
-    return new ProjectKey(source, keyType, keyColumn, sourceKeyColumn, retainAllNullRows);
+    ProjectKey copy =
+        new ProjectKey(source, keyType, keyColumn, sourceKeyColumn, retainAllNullRows);
+    copy.setGroupColumns(groupColumns);
+    return copy;
   }
 
   @Override
@@ -98,6 +116,9 @@ public class ProjectKey extends AbstractUnaryOperator {
     }
     if (sourceKeyColumn != null) {
       builder.append(", SourceKeyColumn: ").append(sourceKeyColumn);
+    }
+    if (!groupColumns.isEmpty()) {
+      builder.append(", GroupColumns: ").append(String.join(",", groupColumns));
     }
     return builder.append(", RetainAllNullRows: ").append(retainAllNullRows).toString();
   }
@@ -114,6 +135,7 @@ public class ProjectKey extends AbstractUnaryOperator {
     return keyType == that.keyType
         && Objects.equals(keyColumn, that.keyColumn)
         && Objects.equals(sourceKeyColumn, that.sourceKeyColumn)
+        && groupColumns.equals(that.groupColumns)
         && retainAllNullRows == that.retainAllNullRows;
   }
 

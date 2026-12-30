@@ -25,6 +25,7 @@ import static org.junit.Assert.*;
 
 import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
+import cn.edu.tsinghua.iginx.engine.shared.exception.UncheckedExecutionException;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Delete.State;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
@@ -194,7 +195,7 @@ public class DeleteSubqueryTest {
     assertThrows(SQLParserException.class, stmt::requireExecutable);
     assertThrows(SQLParserException.class, () -> DeletePredicate.resolve(stmt, query -> null));
     assertThrows(
-        SQLParserException.class,
+        UncheckedExecutionException.class,
         () -> DeletePredicate.resolve(stmt, query -> Arrays.asList(3, 3)));
     for (Object invalid :
         Arrays.asList(Double.NaN, Float.POSITIVE_INFINITY, "1", true, new byte[] {1})) {

@@ -125,12 +125,19 @@ public class DeleteSubqueryReaderTest {
   @Test
   public void otherColumnsAreRejected() {
     Header text = new Header(Field.KEY, singletonList(new Field("b.p", DataType.BINARY)));
-    Header two = new Header(Field.KEY, Arrays.asList(COLUMN.getField(0), new Field("b.q", LONG)));
-    for (String query : Arrays.asList("KEY IN (SELECT * FROM b)", "KEY NOT IN (SELECT * FROM b)")) {
-      rejected(query, table(two, new Object[] {1L, 2L}), ctx -> {}, "exactly one explicit column");
-      rejected(query, table(two), ctx -> {}, "exactly one explicit column");
+    for (String operator : Arrays.asList("KEY IN ", "KEY NOT IN ")) {
+      String query = operator + "(SELECT p FROM b)";
       rejected(query, table(text, new Object[] {new byte[0]}), ctx -> {}, "a numeric column");
       rejected(query, table(text), ctx -> {}, "a numeric column");
+      for (String items : Arrays.asList("*", "b.*", "KEY, KEY", "KEY, p", "p AS KEY, q")) {
+        // Even if the result happens to have a single column.
+        for (Table rows : Arrays.asList(table(COLUMN), table(COLUMN, new Object[] {1L}))) {
+          for (String set : Arrays.asList("", " UNION ALL SELECT p FROM b")) {
+            query = operator + "(SELECT " + items + " FROM b" + set + ")";
+            rejected(query, rows, ctx -> {}, "exactly one explicit column");
+          }
+        }
+      }
     }
   }
 

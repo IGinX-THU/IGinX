@@ -25,6 +25,7 @@ import static cn.edu.tsinghua.iginx.thrift.ColumnRole.VALUE;
 import static org.junit.Assert.*;
 
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
+import cn.edu.tsinghua.iginx.exception.StatusCode;
 import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.thrift.ExecuteSqlResp;
@@ -320,7 +321,8 @@ public class KeyQueryIT {
     check("SELECT a.v,b.p FROM a CROSS JOIN b WHERE KEY=1", "a.v b.p");
     check("SELECT a.v,b.p FROM a CROSS JOIN b WHERE (KEY)=1", "a.v b.p");
     check("SELECT KEY FROM (SELECT KEY,v AS KEY FROM a WHERE KEY=1) AS s", "K", row(10));
-    keys("SELECT s.KEY FROM (SELECT KEY,v AS KEY FROM a WHERE KEY=1) AS s", 10);
+    // With a prefix it is an ordinary column, which does not exist here.
+    keys("SELECT s.KEY FROM (SELECT KEY,v AS KEY FROM a WHERE KEY=1) AS s");
   }
 
   @Test
@@ -353,7 +355,7 @@ public class KeyQueryIT {
         "K a.key a.key a.KEY a.KeY",
         row(1, 4, 4, 41, 401));
     check("SELECT `key` AS KEY,`KEY` FROM a WHERE KEY=1", "K a.KEY", row(4, 41));
-    check("SELECT KEY AS `key`,`key`,`KEY` FROM a WHERE KEY=1", "a.key a.key a.KEY", row(1, 4, 41));
+    check("SELECT KEY AS `key`,`KEY` FROM a WHERE KEY=1", "a.key a.KEY", row(1, 41));
     check(
         "SELECT `key`,`KEY`,t.key,t.KEY,t.t.key FROM nested AS t",
         "K t.key t.KEY t.t.key t.t.KEY t.t.t.key",
@@ -526,7 +528,7 @@ public class KeyQueryIT {
     }
     // The hidden sort key does not bring back a column that has no values.
     for (String order : Arrays.asList("", " ORDER BY KEY")) {
-      ordered("SELECT x,y FROM sparse WHERE KEY<2" + order, "K sparse.x", row(1, 10));
+      ordered("SELECT * FROM sparse WHERE KEY<2" + order, "K sparse.x", row(1, 10));
     }
   }
 
@@ -643,8 +645,10 @@ public class KeyQueryIT {
     String nullable = "(SELECT CASE WHEN KEY=8 THEN NULL ELSE p END FROM b)";
     keys("SELECT KEY FROM a WHERE KEY IN " + nullable, 1, 7);
     keys("SELECT KEY FROM a WHERE KEY NOT IN " + nullable);
-    keys("SELECT KEY FROM a WHERE v NOT IN " + nullable, 1, 2, 4, 7);
+    keys("SELECT KEY FROM a WHERE v NOT IN " + nullable);
     keys("SELECT KEY FROM a WHERE KEY <> ALL " + nullable);
+    keys("SELECT KEY FROM a WHERE v <> ALL " + nullable);
+    keys("SELECT KEY FROM a WHERE 5 NOT IN " + nullable);
     keys("SELECT KEY FROM a WHERE KEY NOT IN (SELECT p FROM b WHERE KEY<0)", 1, 2, 4, 7);
   }
 
@@ -742,12 +746,12 @@ public class KeyQueryIT {
         row(5, 13));
     rejected("SELECT `key`,v AS `key` FROM a ORDER BY `key`");
     ordered(
-        "SELECT `key`,v AS `key` FROM (SELECT * FROM a) AS a ORDER BY a.`key`",
-        "K a.key a.key",
-        row(4, 1, 20),
-        row(7, 2, 10),
-        row(1, 4, 10),
-        row(2, 7, 10));
+        "SELECT v AS x,`key` FROM (SELECT * FROM a) AS a ORDER BY a.`key`",
+        "K x a.key",
+        row(4, 20, 1),
+        row(7, 10, 2),
+        row(1, 10, 4),
+        row(2, 10, 7));
   }
 
   @Test
@@ -1165,13 +1169,13 @@ public class KeyQueryIT {
     String left = " FROM ja LEFT JOIN jb ON ja.v=jb.v WHERE ";
     String pairs = "SELECT ja.v,jb.v" + left;
     check(pairs + "KEY<100", "ja.v jb.v");
-    check(pairs + "KEY<100 OR ja.v=100", "ja.v", row(100));
+    check(pairs + "KEY<100 OR ja.v=100", "ja.v jb.v", row(100, null));
     check(pairs + "NOT (KEY=100)", "ja.v jb.v", row(200, 200));
     check("SELECT jb.v" + left + "ja.v=100", "jb.v", row((Object) null));
     check(
         "SELECT ja.v,jb.v FROM ja RIGHT JOIN jb ON ja.v=jb.v WHERE KEY>200 OR jb.v=300",
-        "jb.v",
-        row(300));
+        "ja.v jb.v",
+        row(null, 300));
     check(
         "SELECT ja.v,jb.v FROM ja FULL JOIN jb ON ja.v=jb.v WHERE KEY<300",
         "ja.v jb.v",
@@ -1286,6 +1290,9 @@ public class KeyQueryIT {
   public void keyOnlyInputsContributeMultiplicityButCannotFillAnEmptyStar() {
     String product = " FROM (SELECT KEY FROM ja) AS x CROSS JOIN (SELECT KEY FROM jb) AS y";
     check("SELECT 1" + product, "1", row(1), row(1), row(1), row(1));
+    for (String items : Arrays.asList("*", "x.*", "count(*)")) {
+      rejected("SELECT " + items + product, "for example KEY AS id");
+    }
     check("SELECT 1" + product + " WHERE KEY<200", "1", row(1), row(1));
     keys("SELECT * FROM (SELECT KEY FROM ja) AS x JOIN (SELECT KEY FROM jb) AS y USING KEY", 150);
     check(
@@ -1445,6 +1452,19 @@ public class KeyQueryIT {
         "a.v K K",
         row(10, 1, 1),
         row(1, 2, 2));
+    check(
+        "SELECT v,KEY,g,KEY FROM a WHERE KEY=1 UNION ALL SELECT p,KEY,g,KEY FROM b WHERE KEY=4",
+        "a.v K a.g K",
+        row(10, 1, 1, 1),
+        row(7, 4, 9, 4));
+    String keyed = "SELECT KEY FROM a %s SELECT KEY,KEY FROM b";
+    String repeated = "SELECT KEY,KEY FROM a %s SELECT KEY FROM b";
+    String trailing = "SELECT KEY,v FROM a %s SELECT KEY,p,KEY FROM b";
+    for (String operator : Arrays.asList("UNION ALL", "UNION", "EXCEPT", "INTERSECT")) {
+      for (String sql : Arrays.asList(keyed, repeated, trailing)) {
+        rejected(String.format(sql, operator), "disagree on the row key");
+      }
+    }
     rejected("SELECT v,KEY FROM a UNION SELECT KEY,v FROM a", "disagree on the row key");
     rejected("SELECT v FROM a UNION SELECT KEY AS k FROM b", "Select KEY explicitly");
   }
@@ -1485,7 +1505,7 @@ public class KeyQueryIT {
     String renamed = " FROM (SELECT a.key AS ak FROM a JOIN b ON a.key=b.p) AS s";
     check("SELECT s.ak" + renamed, "s.ak", row(1), row(7), row(7));
     keys("WITH c AS (SELECT KEY FROM a) SELECT KEY FROM c", 1, 2, 4, 7);
-    keys("WITH c AS (SELECT KEY FROM a) SELECT c.KEY FROM c", 1, 2, 4, 7);
+    keys("WITH c AS (SELECT KEY FROM a) SELECT c.KEY FROM c");
     check(
         "WITH c(`keY`,`KEY`) AS (SELECT KEY,`keY` FROM ka)"
             + " SELECT `keY` AS x,`KEY` AS y FROM c WHERE `KEY`=1",
@@ -1505,6 +1525,281 @@ public class KeyQueryIT {
     empty("WITH c(k) AS (SELECT KEY FROM a) SELECT c.KEY FROM c");
     rejected("WITH c(k) AS (SELECT KEY FROM a) SELECT KEY FROM c");
     keys("SELECT bad.KEY FROM a");
+  }
+
+  @Test
+  public void notInLeavesAnOrdinaryColumnUnknownToo() {
+    keys("SELECT KEY FROM a WHERE v NOT IN (20,NULL)");
+    keys("SELECT KEY FROM a WHERE NOT (v IN (20,NULL))");
+    keys("SELECT KEY FROM a WHERE v+0 NOT IN (20,NULL)");
+    keys("SELECT KEY FROM a WHERE v IN (20,NULL)", 4);
+    keys("SELECT KEY FROM a WHERE NOT (v NOT IN (20,NULL))", 4);
+    keys("SELECT KEY FROM a WHERE v IN (NULL)");
+    check(
+        "SELECT CASE WHEN v NOT IN (20,NULL) THEN 1 ELSE 0 END AS c FROM a WHERE KEY<=2",
+        "K c",
+        row(1, 0),
+        row(2, 0));
+    empty("SELECT g,count(v) FROM a GROUP BY g HAVING count(v) NOT IN (1,NULL)");
+    // Nothing is compared if the subquery has no rows.
+    keys("SELECT KEY FROM sparse WHERE x NOT IN (SELECT p FROM b WHERE KEY<0)", 1, 2, 3);
+    keys("SELECT KEY FROM sparse WHERE x NOT IN (SELECT v FROM a WHERE v=10)", 2);
+    String correlated = "SELECT KEY FROM a WHERE v NOT IN (SELECT x FROM sparse WHERE sparse.y>a.g";
+    keys(correlated + ")");
+    keys(correlated + " AND sparse.y<35)", 1, 2, 7);
+    // A column that does not exist is not a column without values.
+    keys("SELECT KEY FROM a WHERE v NOT IN (SELECT missing FROM b WHERE b.g>a.g)", 1, 2, 4, 7);
+  }
+
+  @Test
+  public void comparedValuesSelectedAsKeyAreRowKeys() {
+    keys("SELECT KEY FROM plain WHERE KEY IN (SELECT KEY+0.1 AS KEY FROM a WHERE KEY=2)", 2);
+    keys("SELECT KEY FROM plain WHERE KEY=(SELECT KEY+0.1 AS KEY FROM a WHERE KEY=2)", 2);
+    keys("SELECT KEY FROM plain WHERE KEY IN (SELECT p AS KEY FROM b WHERE KEY<5)", 1, 7);
+    keys(
+        "SELECT KEY FROM plain WHERE KEY IN"
+            + " (SELECT p AS KEY FROM b WHERE KEY<5 UNION ALL SELECT KEY FROM a WHERE KEY=4)",
+        1,
+        4,
+        7);
+    check(
+        "SELECT (SELECT p+0.1 AS KEY FROM b WHERE KEY=4) FROM plain WHERE KEY=1",
+        "K key_value",
+        row(1, 7));
+    for (String condition :
+        Arrays.asList("KEY IN ", "KEY NOT IN ", "KEY < ANY ", "KEY <> ALL ", "v IN ")) {
+      rejected(
+          "SELECT KEY FROM plain WHERE " + condition + "(SELECT p AS KEY FROM b)",
+          "duplicated key found: 7");
+    }
+    keys("SELECT KEY FROM plain WHERE EXISTS (SELECT p AS KEY FROM b)", 1, 2, 4, 7);
+    // Each outer row has its own subquery, so that only its values have to differ.
+    String correlated = "SELECT KEY FROM a WHERE KEY IN (SELECT p AS KEY FROM b WHERE b.g";
+    keys(correlated + "=a.g)", 1, 7);
+    keys(correlated + "<=a.g)", 1, 7);
+    rejected(correlated + ">a.g)", "duplicated key found: 7");
+    // Like any other column that does not exist, it is left out.
+    check("SELECT missing AS KEY,v FROM plain WHERE KEY=1", "K plain.v", row(1, 10));
+  }
+
+  @Test
+  public void rowsWithoutASelectedValueAreNoRows() {
+    check("SELECT x FROM sparse WHERE y>0", "K sparse.x", row(2, 20));
+    check("SELECT KEY,x FROM sparse WHERE y>0", "K sparse.x", row(2, 20));
+    keys("SELECT KEY FROM (SELECT x FROM sparse WHERE y>0) AS p", 2);
+    keys("SELECT KEY FROM (SELECT KEY,x FROM sparse WHERE y>0) AS p", 2);
+    check("SELECT count(p.x) FROM (SELECT x FROM sparse) AS p", "count(p.x)", row(2));
+    ordered(
+        "SELECT KEY,x FROM sparse WHERE y>0 ORDER BY KEY DESC LIMIT 1", "K sparse.x", row(2, 20));
+    ordered("SELECT x FROM sparse WHERE y>0 ORDER BY y DESC LIMIT 1", "K sparse.x", row(2, 20));
+    // The row key is a value of these rows.
+    keys("SELECT KEY FROM sparse WHERE y>0", 2, 3);
+    check("SELECT KEY AS id,x FROM sparse WHERE y>0", "id sparse.x", row(2, 20), row(3, null));
+  }
+
+  @Test
+  public void namedColumnsRemainWithoutValues() {
+    for (String items : Arrays.asList("x,y", "KEY,x,y")) {
+      check(
+          "SELECT " + items + " FROM sparse WHERE KEY=3", "K sparse.x sparse.y", row(3, null, 40));
+    }
+    for (String items : Arrays.asList("*", "KEY,*")) {
+      check("SELECT " + items + " FROM sparse WHERE KEY=3", "K sparse.y", row(3, 40));
+    }
+    check(
+        "SELECT v,(SELECT v,g FROM a WHERE v<0) FROM plain WHERE KEY=1",
+        "K plain.v a.v a.g",
+        row(1, 10, null, null));
+    check(
+        "SELECT KEY,(SELECT KEY,v FROM a WHERE KEY<0) FROM plain WHERE KEY=1",
+        "K key_value a.v",
+        row(1, null, null));
+    check("SELECT v,missing FROM plain WHERE KEY=1", "K plain.v", row(1, 10));
+  }
+
+  @Test
+  public void aResultWithoutRowsHasItsColumns() {
+    for (String condition : Arrays.asList(" WHERE KEY<0", " WHERE v<0")) {
+      String from = " FROM a" + condition;
+      check("SELECT v" + from, "K a.v");
+      check("SELECT KEY,g,v" + from, "K a.g a.v");
+      check("SELECT v AS x,v+1 AS y" + from, "K x y");
+      check("SELECT p.v FROM (SELECT v" + from + ") AS p", "K p.v");
+      check("SELECT ja.*,p.v FROM ja JOIN (SELECT v" + from + ") AS p", "ja.KEY ja.key ja.v p.v");
+      check(
+          "SELECT v" + from + " UNION ALL SELECT v FROM jb", "K a.v", row(150, 200), row(250, 300));
+      empty("SELECT v,count(g)" + from + " GROUP BY v");
+    }
+    for (String items : Arrays.asList("missing", "count(missing)", "max(missing)")) {
+      empty("SELECT " + items + " FROM a");
+    }
+  }
+
+  @Test
+  public void aNameAfterAsIsUnique() {
+    for (String items :
+        Arrays.asList(
+            "KEY AS `key`,`key`",
+            "`key`,v AS `key`",
+            "v AS x,g AS x",
+            "v AS `a.g`,g",
+            "KEY AS `key`,*",
+            "* AS x")) {
+      rejected("SELECT " + items + " FROM a", "more than one column");
+      rejected("SELECT * FROM (SELECT " + items + " FROM a) AS p", "more than one column");
+    }
+    check("SELECT v,v FROM a WHERE KEY=1", "K a.v a.v", row(1, 10, 10));
+    check("SELECT KEY AS `key` FROM a WHERE KEY=1", "a.key", row(1));
+    check("SELECT v AS `key` FROM a WHERE KEY=1", "K a.key", row(1, 10));
+  }
+
+  @Test
+  public void aSelectedSubqueryIsOneValuePerColumn() {
+    String from = " FROM plain WHERE KEY=1";
+    check("SELECT (SELECT p FROM b WHERE KEY=4)" + from, "K b.p", row(1, 7));
+    check("SELECT (SELECT p,g FROM b WHERE KEY=4)" + from, "K b.p b.g", row(1, 7, 9));
+    check("SELECT (SELECT KEY,p FROM b WHERE KEY=4)" + from, "K key_value b.p", row(1, 4, 7));
+    check("SELECT (SELECT max(p) FROM b) AS top" + from, "K top", row(1, 9));
+    for (String items : Arrays.asList("KEY,p", "p,g", "KEY,KEY", "max(p),min(p)")) {
+      for (String name : Arrays.asList("x", "KEY")) {
+        rejected(
+            "SELECT v,(SELECT " + items + " FROM b WHERE KEY=4) AS " + name + from,
+            "subquery with 2 columns");
+      }
+    }
+    check("SELECT * FROM (SELECT KEY,p FROM b WHERE KEY=4) AS x", "K x.p", row(4, 7));
+  }
+
+  @Test
+  public void aScalarSubqueryMayReadTheComparedColumn() {
+    keys("SELECT KEY FROM b WHERE p=(SELECT p FROM b WHERE g=9)", 4, 6);
+    keys("SELECT KEY FROM b WHERE KEY=(SELECT g FROM b WHERE KEY=6)", 2);
+    keys("SELECT KEY FROM b WHERE p>(SELECT p FROM b WHERE g=9)", 8);
+  }
+
+  @Test
+  public void sourcesWithoutRowKeysAreCombinedByACrossJoin() {
+    String ids = "(SELECT KEY AS id FROM ja)";
+    check(
+        "SELECT x.id,jb.v FROM " + ids + " AS x,jb",
+        "x.id jb.v",
+        row(50, 200),
+        row(50, 300),
+        row(150, 200),
+        row(150, 300));
+    check(
+        "SELECT * FROM " + ids + " AS x," + ids + " AS y",
+        "x.id y.id",
+        row(50, 50),
+        row(50, 150),
+        row(150, 50),
+        row(150, 150));
+  }
+
+  @Test
+  public void nullsMatchNoOtherValueInUsing() {
+    String sources = "(SELECT x,y FROM sparse) AS l %s JOIN (SELECT x,y FROM sparse) AS h USING ";
+    String keyed = "SELECT * FROM " + sources + "(KEY,x)";
+    String layout = "K l.x l.y h.y";
+    Object[][] matched = {row(1, 10, null, null), row(2, 20, 30, 30)};
+    check(String.format(keyed, ""), layout, matched);
+    check(String.format(keyed, "LEFT"), layout, matched[0], matched[1], row(3, null, 40, null));
+    check(
+        String.format(keyed, "FULL"),
+        layout,
+        matched[0],
+        matched[1],
+        row(3, null, 40, null),
+        row(3, null, null, 40));
+    check(String.format("SELECT * FROM " + sources + "(x,y)", ""), "l.x l.y", row(20, 30));
+    rejected("SELECT * FROM ja JOIN jb USING (v,v)", "'v' is specified more than once in USING");
+  }
+
+  @Test
+  public void windowBoundsAreShownOnce() {
+    String windows = " FROM (SELECT min(v) AS m FROM plain OVER WINDOW (SIZE 4 IN [0,8))) AS p";
+    ordered(
+        "SELECT *" + windows, "K window_start window_end p.m", row(0, 0, 3, 10), row(4, 4, 7, 10));
+    ordered(
+        "SELECT p.m,window_start" + windows, "K window_start p.m", row(0, 0, 10), row(4, 4, 10));
+  }
+
+  @Test
+  public void firstAndLastNameTheKeyAsItIsWritten() {
+    for (String item : Arrays.asList("FIRST(KEY)", "LAST(KEY)")) {
+      List<Object> row =
+          result("SELECT " + item + " FROM plain", "K path:BINARY value:BINARY").get(0);
+      assertEquals("KEY", new String((byte[]) row.get(1), StandardCharsets.UTF_8));
+      assertEquals(row.get(0).toString(), new String((byte[]) row.get(2), StandardCharsets.UTF_8));
+    }
+  }
+
+  @Test
+  public void columnsOfSetOperandsKeepTheirPositions() {
+    check(
+        "SELECT p.g FROM (SELECT v,g FROM a WHERE KEY=4 UNION ALL SELECT p,g FROM b WHERE KEY=4) AS p",
+        "K p.g",
+        row(4, 2),
+        row(4, 9));
+    check(
+        "SELECT KEY,p.g FROM"
+            + " (SELECT v,KEY,g FROM a WHERE KEY=4 UNION ALL SELECT p,KEY,g FROM b WHERE KEY=4) AS p",
+        "K p.g",
+        row(4, 2),
+        row(4, 9));
+    String positioned = " FROM (SELECT v,KEY,g FROM a WHERE KEY=4) AS p";
+    check("SELECT *" + positioned, "K p.g p.v", row(4, 2, 20));
+    check("SELECT v,g" + positioned, "K p.v p.g", row(4, 20, 2));
+  }
+
+  @Test
+  public void otherOptimizerRulesKeepTheRows() {
+    String rules = "SET RULES FilterPushDownRule=%1$s, ConstantFoldingRule=%1$s";
+    query(String.format(rules, "on"));
+    try {
+      // The filter is pushed down to each fragment, before fragments are pruned by it.
+      check("SELECT v FROM a WHERE KEY=1", "K a.v", row(1, 10));
+      check("SELECT v,g FROM a WHERE KEY>=4", "K a.v a.g", row(4, 20, 2), row(7, 10, 2));
+      check("SELECT count(v),sum(v) FROM a WHERE KEY=4", "count(a.v) sum(a.v)", row(1, 20));
+      // Folding changes the name of the column in which a row needs a value.
+      check("SELECT x*2*3+1 AS c FROM sparse", "K c", row(1, 61), row(2, 121));
+      check("SELECT KEY,x*2*3+1 AS c FROM sparse WHERE y>0", "K c", row(2, 121));
+    } finally {
+      query(String.format(rules, "off"));
+    }
+  }
+
+  @Test
+  public void aDeleteSubquerySelectsExactlyOneColumn() {
+    table("one", "v keep", row(1, 11, 101), row(2, 12, 102));
+    for (String subquery :
+        Arrays.asList(
+            "SELECT KEY,KEY FROM b WHERE KEY<0",
+            "SELECT KEY,p FROM b WHERE KEY<0",
+            "SELECT KEY AS id,p AS KEY FROM b WHERE KEY=2",
+            "SELECT * FROM plain WHERE KEY<0",
+            "SELECT * FROM plain WHERE KEY=1",
+            "SELECT KEY FROM b UNION ALL SELECT * FROM plain")) {
+      for (String operator : Arrays.asList(" IN ", " NOT IN ")) {
+        rejected(
+            "DELETE FROM one.v WHERE KEY" + operator + "(" + subquery + ")",
+            "exactly one explicit column");
+      }
+    }
+    rejected(
+        "DELETE FROM one.v WHERE KEY NOT IN (SELECT p AS KEY FROM b)", "duplicated key found: 7");
+    for (String sql :
+        Arrays.asList(
+            "DELETE FROM one.v WHERE KEY=(SELECT p FROM b)",
+            "SELECT v FROM one WHERE KEY=(SELECT p FROM b)")) {
+      assertEquals(
+          sql,
+          StatusCode.STATEMENT_EXECUTION_ERROR.getStatusCode(),
+          IGINX.execute(sql + ";").getStatus().code);
+    }
+    check("SELECT v FROM one", "K one.v", row(1, 11), row(2, 12));
+    query("DELETE FROM one.v WHERE KEY IN (SELECT p AS KEY FROM b WHERE KEY=2)");
+    check("SELECT v FROM one", "K one.v", row(2, 12));
   }
 
   @Test

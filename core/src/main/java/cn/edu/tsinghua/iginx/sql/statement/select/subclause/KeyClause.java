@@ -45,7 +45,17 @@ public class KeyClause {
 
   private String replacementColumn;
 
-  private boolean unneeded;
+  private ResultUse resultUse = ResultUse.RowKey;
+
+  /** What the query around a subquery reads of its result. */
+  public enum ResultUse {
+    /** The row key and the columns. */
+    RowKey,
+    /** Only the columns, as in a comparison. Values selected AS KEY are a column. */
+    Columns,
+    /** Only whether there are rows, as in EXISTS. */
+    Rows
+  }
 
   /** The column with the row key of the rows that the query reads, null if nothing needs it. */
   public String getInputColumn() {
@@ -88,13 +98,12 @@ public class KeyClause {
     this.replacementColumn = replacementColumn;
   }
 
-  /** Whether only the columns of the result matter, as in the subquery of a condition. */
-  public boolean isUnneeded() {
-    return unneeded;
+  public ResultUse getResultUse() {
+    return resultUse;
   }
 
-  public void setUnneeded(boolean unneeded) {
-    this.unneeded = unneeded;
+  public void setResultUse(ResultUse resultUse) {
+    this.resultUse = resultUse;
   }
 
   public boolean isUsed() {

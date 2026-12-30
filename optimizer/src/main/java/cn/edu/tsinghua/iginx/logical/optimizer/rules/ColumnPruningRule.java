@@ -46,6 +46,7 @@ import cn.edu.tsinghua.iginx.engine.shared.source.FragmentSource;
 import cn.edu.tsinghua.iginx.engine.shared.source.OperatorSource;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import cn.edu.tsinghua.iginx.logical.optimizer.core.RuleCall;
+import cn.edu.tsinghua.iginx.sql.statement.select.subclause.KeyClause;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.utils.StringUtils;
 import cn.edu.tsinghua.iginx.utils.ValueUtils;
@@ -122,6 +123,8 @@ public class ColumnPruningRule extends Rule {
           || (hasWildCard(columns) && PathUtils.checkCoverage(columns, reorder.getPatterns()))) {
         columns.clear();
         columns.addAll(reorder.getPatterns());
+      } else if (reorder.getPatterns().stream().anyMatch(KeyClause::isInternal)) {
+        reorder.setPatterns(pruneInOrder(reorder.getPatterns(), columns));
       } else {
         ArrayList<String> patterns = new ArrayList<>();
         for (String column : columns) {
@@ -145,6 +148,8 @@ public class ColumnPruningRule extends Rule {
         columns.addAll(project.getPatterns());
         tagFilter = project.getTagFilter();
       } else {
+        // 裁剪掉的列也决定了有哪些行
+        columns.addAll(project.getValueColumns());
         ArrayList<String> patterns = new ArrayList<>();
         for (String column : columns) {
           for (String pattern : project.getPatterns()) {
@@ -236,6 +241,7 @@ public class ColumnPruningRule extends Rule {
         if (projectKey.getSourceKeyColumn() != null) {
           columns.add(projectKey.getSourceKeyColumn());
         }
+        columns.addAll(projectKey.getGroupColumns());
       }
     }
 
@@ -275,6 +281,25 @@ public class ColumnPruningRule extends Rule {
       return;
     }
     collectColumns(((OperatorSource) source).getOperator(), columns, tagFilter, visitedOperators);
+  }
+
+  /** 行键显示在哪一列取决于它在Reorder中的位置，因此裁剪时要保持原有的顺序和次数 */
+  private static List<String> pruneInOrder(List<String> patterns, Set<String> columns) {
+    List<String> pruned = new ArrayList<>();
+    for (String pattern : patterns) {
+      if (columns.contains(pattern)
+          || columns.stream()
+              .anyMatch(
+                  column -> StringUtils.isPattern(column) && StringUtils.match(pattern, column))) {
+        pruned.add(pattern);
+      } else if (StringUtils.isPattern(pattern)) {
+        columns.stream()
+            .filter(column -> StringUtils.match(column, pattern) && !patterns.contains(column))
+            .sorted()
+            .forEach(pruned::add);
+      }
+    }
+    return pruned;
   }
 
   /** 处理BinaryOperator的情况，其中只有Join操作符需要处理 */
@@ -401,14 +426,29 @@ public class ColumnPruningRule extends Rule {
       Pair<List<String>, List<String>> orderPair = getSetOperatorOrder(operator);
       List<String> leftOrder = orderPair.getK(), rightOrder = orderPair.getV();
       // 如果左侧将要替换的columns和右侧order有*的话，我们无法确定具体*对应的列数，因此不裁剪，继续往下递归
+      // 左侧有*时同样无法确定行键在右侧对应的位置
+      boolean isFixed =
+          !hasWildCard(leftOrder) || leftOrder.stream().noneMatch(KeyClause::isInternal);
       if (hasPatternOperator(visitedOperators)
+          && isFixed
           && !(columns.isEmpty() || hasWildCard(columns) || hasWildCard(rightOrder))) {
         // SetOperator要求左右两侧的列数相同，我们只对左侧进行列裁剪，然后右侧相应减少对应的列（有顺序要求）
-        List<String> newLeftOrder = getOrderListFromColumns(columns, leftOrder);
+        List<String> newLeftOrder = new ArrayList<>();
         List<String> newRightOrder = new ArrayList<>();
-        // 去除右侧，索引超出左侧的列
-        for (int i = 0; i < newLeftOrder.size(); i++) {
-          newRightOrder.add(rightOrder.get(i));
+        if (hasWildCard(leftOrder)) {
+          newLeftOrder = getOrderListFromColumns(columns, leftOrder);
+          // 去除右侧，索引超出左侧的列
+          for (int i = 0; i < newLeftOrder.size(); i++) {
+            newRightOrder.add(rightOrder.get(i));
+          }
+        } else {
+          // 去除右侧相同位置的列，两侧的行键必须都保留
+          for (int i = 0; i < leftOrder.size(); i++) {
+            if (columns.contains(leftOrder.get(i)) || KeyClause.isInternal(leftOrder.get(i))) {
+              newLeftOrder.add(leftOrder.get(i));
+              newRightOrder.add(rightOrder.get(i));
+            }
+          }
         }
         setSetOperatorOrder(operator, newLeftOrder, newRightOrder);
         leftColumns.addAll(newLeftOrder);

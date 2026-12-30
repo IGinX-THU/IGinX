@@ -64,6 +64,7 @@ public class UnarySelectStatement extends SelectStatement {
   private final HavingClause havingClause;
   private final KeyClause keyClause;
   private boolean implicitDownsampleInterval;
+  private boolean retainsNullRows;
 
   public UnarySelectStatement() {
     this(false);
@@ -199,6 +200,20 @@ public class UnarySelectStatement extends SelectStatement {
         .filter(expression -> keyClause.isKeyColumn(expression.getColumnName()))
         .filter(expression -> !expression.hasAlias())
         .forEach(expression -> expression.setAlias(names.get()));
+  }
+
+  @Override
+  public void setResultUse(KeyClause.ResultUse resultUse) {
+    keyClause.setResultUse(resultUse);
+  }
+
+  @Override
+  public void retainNullRows() {
+    retainsNullRows = true;
+  }
+
+  public boolean isRetainNullRows() {
+    return retainsNullRows;
   }
 
   /** Whether the rows that the query reads have a row key. */
@@ -769,7 +784,12 @@ public class UnarySelectStatement extends SelectStatement {
 
     boolean isAllExprNeedNoPath =
         getExpressions().stream().allMatch(UnarySelectStatement::isNeedNoPath);
-    if (isAllExprNeedNoPath || (keyClause.getInputColumn() != null && retainsAllNullRows())) {
+    // columns of subqueries do not tell which rows there are
+    boolean isAllFromSubQueries =
+        !getSelectSubQueryParts().isEmpty() && selectClause.getPathSet().isEmpty();
+    if (isAllExprNeedNoPath
+        || isAllFromSubQueries
+        || (keyClause.getInputColumn() != null && retainsAllNullRows())) {
       fromClause
           .getFromParts()
           .forEach(

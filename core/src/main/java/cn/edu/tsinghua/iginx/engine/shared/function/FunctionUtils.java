@@ -38,6 +38,7 @@ import cn.edu.tsinghua.iginx.engine.shared.function.udf.python.PyUDSF;
 import cn.edu.tsinghua.iginx.engine.shared.function.udf.python.PyUDTF;
 import cn.edu.tsinghua.iginx.engine.shared.operator.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
+import cn.edu.tsinghua.iginx.sql.statement.select.subclause.KeyClause;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.utils.StringUtils;
@@ -291,10 +292,7 @@ public class FunctionUtils {
               header,
               entry.getValue().k,
               new Object[] {
-                table
-                    .getHeader()
-                    .getField(entry.getKey())
-                    .getFullName()
+                KeyClause.getLabel(table.getHeader().getField(entry.getKey()).getFullName())
                     .getBytes(StandardCharsets.UTF_8),
                 ValueUtils.toString(
                         entry.getValue().v, table.getHeader().getField(entry.getKey()).getType())

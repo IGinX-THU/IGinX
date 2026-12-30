@@ -49,6 +49,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.OuterJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.PathUnion;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Project;
 import cn.edu.tsinghua.iginx.engine.shared.operator.ProjectKey;
+import cn.edu.tsinghua.iginx.engine.shared.operator.RemoveNullColumn;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Rename;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Reorder;
 import cn.edu.tsinghua.iginx.engine.shared.operator.RowTransform;
@@ -62,6 +63,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.ValueToSelectedPath;
 import cn.edu.tsinghua.iginx.engine.shared.source.ConstantSource;
 import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
+import java.util.Set;
 
 public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
@@ -121,9 +123,16 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
       case ValueToSelectedPath:
         result = executeValueToSelectedPath((ValueToSelectedPath) operator, stream);
         break;
+      case RemoveNullColumn:
+        Set<String> namedColumns = ((RemoveNullColumn) operator).getNamedColumns();
+        if (stream.getHeader().getFieldSize() > 0
+            && stream.getHeader().getFields().stream()
+                .allMatch(field -> namedColumns.contains(field.getName()))) {
+          result = stream;
+          break;
+        }
       case SetTransform:
       case MappingTransform:
-      case RemoveNullColumn:
         // The output depends on every row. Use the same blocking operator as Naive.
         result =
             NaiveOperatorMemoryExecutor.getInstance()
@@ -197,7 +206,9 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
     switch (source.getType()) {
       case Operator:
       case Empty:
-        return new ProjectLazyStream(project, stream);
+        return ValueRowLazyStream.filter(
+            new ProjectLazyStream(project, StoredColumnLazyStream.complete(project, stream)),
+            project.getValueColumns());
       case Constant:
         ConstantSource constantSource = (ConstantSource) source;
         return new Table(RowUtils.buildConstRow(constantSource.getExpressionList()));
@@ -228,8 +239,10 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
     return new DownsampleLazyStream(downsample, stream);
   }
 
-  private RowStream executeRowTransform(RowTransform rowTransform, RowStream stream) {
-    return new RowTransformLazyStream(rowTransform, stream);
+  private RowStream executeRowTransform(RowTransform rowTransform, RowStream stream)
+      throws PhysicalException {
+    return ValueRowLazyStream.filter(
+        new RowTransformLazyStream(rowTransform, stream), rowTransform.getValueColumns());
   }
 
   private RowStream executeRename(Rename rename, RowStream stream) {

@@ -24,6 +24,7 @@ import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.logical.optimizer.LogicalOptimizerManager;
 import cn.edu.tsinghua.iginx.engine.logical.utils.MetaUtils;
 import cn.edu.tsinghua.iginx.engine.logical.utils.OperatorUtils;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.ExprUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
 import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
@@ -77,6 +78,7 @@ import cn.edu.tsinghua.iginx.utils.StringUtils;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -125,14 +127,32 @@ public class QueryGenerator extends AbstractGenerator {
     // 计算语句的操作符树
     Operator root = generateRoot(selectStatement);
 
-    if (root == null
-        || selectStatement.showsKey()
-        || selectStatement.isRetainAllNullColumns()
-        || (selectStatement instanceof UnarySelectStatement
-            && ((UnarySelectStatement) selectStatement).getKeyClause().isUsed())) {
+    if (root == null || selectStatement.isRetainAllNullColumns()) {
       return root;
     }
-    return new RemoveNullColumn(new OperatorSource(root));
+    UnarySelectStatement select = selectStatement.getFirstUnarySelectStatement();
+    // The select list names a column unless a wildcard is involved.
+    List<Expression> named =
+        select.getFromParts().isEmpty()
+            ? Collections.emptyList()
+            : select.getExpressions().stream()
+                .filter(
+                    expression ->
+                        ExprUtils.getPathFromExpr(expression).stream()
+                            .noneMatch(StringUtils::isPattern))
+                .collect(Collectors.toList());
+    boolean usesKey =
+        selectStatement.showsKey() || (selectStatement == select && select.getKeyClause().isUsed());
+    if (usesKey && named.size() == select.getExpressions().size()) {
+      return root;
+    }
+    Set<String> namedColumns =
+        named.stream()
+            .map(
+                expression ->
+                    expression.hasAlias() ? expression.getAlias() : expression.getColumnName())
+            .collect(Collectors.toSet());
+    return new RemoveNullColumn(new OperatorSource(root), namedColumns);
   }
 
   private Operator generateRoot(SelectStatement selectStatement) {
@@ -678,11 +698,101 @@ public class QueryGenerator extends AbstractGenerator {
           .forEach(selectedPath::add);
     }
 
-    return new Project(
-        new OperatorSource(root),
-        new ArrayList<>(selectedPath),
-        selectStatement.getTagFilter(),
-        selectStatement.hasValueToSelectedPath());
+    Project project =
+        new Project(
+            new OperatorSource(root),
+            new ArrayList<>(selectedPath),
+            selectStatement.getTagFilter(),
+            selectStatement.hasValueToSelectedPath());
+    if (!selectStatement.hasValueToSelectedPath()) {
+      project.setStoredColumns(getStoredColumns(selectStatement, selectedPath));
+      List<String> valueColumns = getValueColumns(selectStatement);
+      if (!selectStatement.needRowTransform() && readsOtherColumns(selectStatement, valueColumns)) {
+        project.setValueColumns(valueColumns);
+      }
+    }
+    return project;
+  }
+
+  /** The names in the storage engines of the columns, or patterns, that a query reads directly. */
+  private static Map<String, String> getStoredColumns(
+      UnarySelectStatement selectStatement, Set<String> columns) {
+    Map<String, String> storedColumns = new HashMap<>();
+    // USING merges the columns that it names, so that one of them is missing on purpose
+    Set<String> merged = new HashSet<>();
+    for (FromPart fromPart : selectStatement.getFromParts()) {
+      JoinCondition joinCondition = fromPart.getJoinCondition();
+      if (joinCondition != null) {
+        if (JoinType.isNaturalJoin(joinCondition.getJoinType())) {
+          return storedColumns;
+        }
+        merged.addAll(joinCondition.getJoinColumns());
+      }
+    }
+    for (FromPart fromPart : selectStatement.getFromParts()) {
+      if (!(fromPart instanceof PathFromPart)) {
+        continue;
+      }
+      String prefix = fromPart.getPrefix();
+      for (String column : columns) {
+        if (KeyClause.isInternal(column)
+            || (!merged.isEmpty() && StringUtils.isPattern(column))
+            || (column.startsWith(prefix + ".")
+                && merged.contains(column.substring(prefix.length() + 1)))) {
+          continue;
+        }
+        if (column.equals(Constants.ALL_PATH)) {
+          storedColumns.put(
+              prefix + Constants.ALL_PATH_SUFFIX,
+              fromPart.getOriginPrefix() + Constants.ALL_PATH_SUFFIX);
+        } else if (column.startsWith(prefix + ".")) {
+          storedColumns.put(column, fromPart.getOriginPrefix() + column.substring(prefix.length()));
+        }
+      }
+    }
+    return storedColumns;
+  }
+
+  /** The columns in which a row needs a value, empty if all rows belong to the result. */
+  private static List<String> getValueColumns(UnarySelectStatement selectStatement) {
+    if (selectStatement.getQueryType() != QueryType.SimpleQuery
+        || selectStatement.hasValueToSelectedPath()
+        || selectStatement.isRetainNullRows()
+        || selectStatement.retainsAllNullRows()) {
+      return Collections.emptyList();
+    }
+    return selectStatement.getExpressions().stream()
+        .filter(
+            expression ->
+                expression.hasAlias()
+                    || !selectStatement.getKeyClause().isKeyColumn(expression.getColumnName()))
+        .map(Expression::getColumnName)
+        .collect(Collectors.toList());
+  }
+
+  /** Whether a row can be there only because of columns that are not selected. */
+  private static boolean readsOtherColumns(
+      UnarySelectStatement selectStatement, List<String> selected) {
+    List<String> columns =
+        new ArrayList<>(FilterUtils.getAllPathsFromFilter(selectStatement.getFilter()));
+    columns.addAll(ExprUtils.getPathFromExprList(selectStatement.getOrderByExpressions()));
+    selectStatement
+        .getWhereSubQueryParts()
+        .forEach(part -> columns.addAll(part.getFreeVariables()));
+    selectStatement.getFromParts().stream()
+        .filter(part -> !(part instanceof PathFromPart))
+        .forEach(part -> columns.addAll(part.getPatterns()));
+    Set<String> names = new HashSet<>(selected);
+    return columns.stream()
+        .filter(column -> !KeyClause.isInternal(column) && !column.startsWith(MarkJoin.MARK_PREFIX))
+        .anyMatch(
+            column ->
+                !names.contains(column)
+                    && selected.stream()
+                        .noneMatch(
+                            pattern ->
+                                StringUtils.isPattern(pattern)
+                                    && StringUtils.match(column, pattern)));
   }
 
   /**
@@ -845,7 +955,12 @@ public class QueryGenerator extends AbstractGenerator {
   private static Operator buildRename(UnarySelectStatement selectStatement, Operator root) {
     List<Pair<String, String>> aliasList = selectStatement.getSelectAliasList();
     if (!aliasList.isEmpty()) {
-      root = new Rename(new OperatorSource(root), aliasList);
+      Rename rename = new Rename(new OperatorSource(root), aliasList);
+      // the names behind a wildcard are only known now
+      rename.setUnique(
+          selectStatement.getExpressions().stream()
+              .anyMatch(expression -> StringUtils.isPattern(expression.getColumnName())));
+      root = rename;
     }
     return root;
   }
@@ -910,7 +1025,16 @@ public class QueryGenerator extends AbstractGenerator {
   /** Decide on the row key of the result if the query uses the row key. */
   private static Operator buildProjectKey(UnarySelectStatement selectStatement, Operator root) {
     KeyClause keyClause = selectStatement.getKeyClause();
-    if (!keyClause.isUsed() || keyClause.isUnneeded()) {
+    if (keyClause.getResultUse() == KeyClause.ResultUse.Columns
+        && keyClause.getReplacementColumn() != null) {
+      return new ProjectKey(
+          new OperatorSource(root),
+          ProjectKey.KeyType.Checked,
+          keyClause.getReplacementColumn(),
+          null,
+          true);
+    }
+    if (!keyClause.isUsed() || keyClause.getResultUse() != KeyClause.ResultUse.RowKey) {
       return root;
     }
     String selected =
@@ -1018,9 +1142,10 @@ public class QueryGenerator extends AbstractGenerator {
       }
     }
     List<FunctionCall> functionCallList = FunctionUtils.getFunctionCalls(expressions);
-    root = new RowTransform(new OperatorSource(root), functionCallList);
+    RowTransform rowTransform = new RowTransform(new OperatorSource(root), functionCallList);
+    rowTransform.setValueColumns(getValueColumns(selectStatement));
 
-    return root;
+    return rowTransform;
   }
 
   /**

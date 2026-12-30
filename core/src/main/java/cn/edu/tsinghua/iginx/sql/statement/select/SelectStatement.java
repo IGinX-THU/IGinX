@@ -22,6 +22,7 @@ package cn.edu.tsinghua.iginx.sql.statement.select;
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.sql.statement.DataStatement;
 import cn.edu.tsinghua.iginx.sql.statement.StatementType;
+import cn.edu.tsinghua.iginx.sql.statement.select.subclause.KeyClause;
 import cn.edu.tsinghua.iginx.sql.statement.select.subclause.LimitClause;
 import cn.edu.tsinghua.iginx.sql.statement.select.subclause.OrderByClause;
 import java.util.ArrayList;
@@ -199,6 +200,12 @@ public abstract class SelectStatement extends DataStatement {
    * @param names provides the names of these columns
    */
   public abstract void convertKeys(Supplier<String> names);
+
+  /** Say what the query around this subquery reads of its result. */
+  public abstract void setResultUse(KeyClause.ResultUse resultUse);
+
+  /** Let rows without any selected value be a part of the result, because it is compared. */
+  public abstract void retainNullRows();
 
   public static class OuterClauses {
 
