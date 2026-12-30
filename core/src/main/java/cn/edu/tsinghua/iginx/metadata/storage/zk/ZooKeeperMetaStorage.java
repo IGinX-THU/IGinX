@@ -805,15 +805,24 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
 
   @Override
   public void ackStorageUnitRepair(String storageUnitId, long iginxId) throws MetaStorageException {
+    String path = STORAGE_UNIT_REPAIR_NODE_PREFIX + "/" + storageUnitId;
     try {
-      this.client
-          .create()
-          .creatingParentsIfNeeded()
-          .withMode(CreateMode.EPHEMERAL)
-          .forPath(
-              STORAGE_UNIT_REPAIR_NODE_PREFIX + "/" + storageUnitId + "." + iginxId, new byte[0]);
-    } catch (KeeperException.NodeExistsException acknowledged) {
-      // twice is as good as once
+      Stat record = this.client.checkExists().forPath(path);
+      if (record == null) {
+        return; // the repair is over
+      }
+      // It names the record it answers: the next repair of the unit gets no acknowledgement
+      // that was given to this one.
+      byte[] attempt = Long.toString(record.getCzxid()).getBytes(StandardCharsets.UTF_8);
+      try {
+        this.client
+            .create()
+            .creatingParentsIfNeeded()
+            .withMode(CreateMode.EPHEMERAL)
+            .forPath(path + "." + iginxId, attempt);
+      } catch (KeeperException.NodeExistsException earlier) {
+        this.client.setData().forPath(path + "." + iginxId, attempt);
+      }
     } catch (Exception e) {
       throw new MetaStorageException("get error when acknowledge repair of storage unit", e);
     }
@@ -823,15 +832,28 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
   public Pair<Long, Set<Long>> getStorageUnitRepair(String storageUnitId)
       throws MetaStorageException {
     try {
+      Stat record = new Stat();
       long initiator =
           JsonUtils.fromJson(
-              this.client.getData().forPath(STORAGE_UNIT_REPAIR_NODE_PREFIX + "/" + storageUnitId),
+              this.client
+                  .getData()
+                  .storingStatIn(record)
+                  .forPath(STORAGE_UNIT_REPAIR_NODE_PREFIX + "/" + storageUnitId),
               Long.class);
+      String attempt = Long.toString(record.getCzxid());
       Set<Long> acknowledged = new HashSet<>();
       String prefix = storageUnitId + ".";
       for (String child : this.client.getChildren().forPath(STORAGE_UNIT_REPAIR_NODE_PREFIX)) {
         if (child.startsWith(prefix)) {
-          acknowledged.add(Long.parseLong(child.substring(prefix.length())));
+          try {
+            byte[] answered =
+                this.client.getData().forPath(STORAGE_UNIT_REPAIR_NODE_PREFIX + "/" + child);
+            if (attempt.equals(new String(answered, StandardCharsets.UTF_8))) {
+              acknowledged.add(Long.parseLong(child.substring(prefix.length())));
+            }
+          } catch (KeeperException.NoNodeException gone) {
+            // its iginx left meanwhile
+          }
         }
       }
       return new Pair<>(initiator, acknowledged);

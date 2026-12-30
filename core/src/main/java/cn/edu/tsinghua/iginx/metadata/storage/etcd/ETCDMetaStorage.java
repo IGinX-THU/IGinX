@@ -766,21 +766,68 @@ public class ETCDMetaStorage implements IMetaStorage {
     }
   }
 
-  // The record of a repair is /unit_repair/<unit>, an acknowledgement /unit_repair/<unit>.<iginx>.
-  // Unlike with ZooKeeper they do not go with the iginx that wrote them: a repair whose iginx
-  // died is given up by the others once that iginx has left the member list.
-  private static final String STORAGE_UNIT_REPAIR_NODE_PREFIX = "/unit_repair/";
+  // The record of a repair is /repair/unit/<unit>, an acknowledgement /repair/unit/<unit>.<iginx>.
+  // Not under /unit: the storage units are loaded and watched by that prefix, and a key that
+  // only begins like it would be taken for one of them.
+  // Both are bound to a lease that the iginx running the repair keeps alive, so they go when it
+  // does, as the ephemeral nodes of ZooKeeper do. The member list is no help here: with etcd an
+  // iginx never leaves it.
+  private static final String STORAGE_UNIT_REPAIR_NODE_PREFIX = "/repair/unit/";
+
+  private static final String STORAGE_UNIT_REPAIR_LOCK_NODE = "/lock/unit-repair";
+
+  private static final long STORAGE_UNIT_REPAIR_LEASE_SECONDS = 20;
+
+  private long repairLease = -1L;
+
+  private io.etcd.jetcd.support.CloseableClient repairLeaseKeeper;
+
+  /** The lease of the repairs this node runs; a new one if the last one ran out. */
+  private synchronized long repairLease() throws ExecutionException, InterruptedException {
+    Lease leases = client.getLeaseClient();
+    if (repairLease != -1L
+        && leases.timeToLive(repairLease, io.etcd.jetcd.options.LeaseOption.DEFAULT).get().getTTl()
+            > 0) {
+      return repairLease;
+    }
+    if (repairLeaseKeeper != null) {
+      repairLeaseKeeper.close();
+    }
+    repairLease = leases.grant(STORAGE_UNIT_REPAIR_LEASE_SECONDS).get().getID();
+    repairLeaseKeeper =
+        leases.keepAlive(
+            repairLease,
+            new StreamObserver<LeaseKeepAliveResponse>() {
+              @Override
+              public void onNext(LeaseKeepAliveResponse response) {}
+
+              @Override
+              public void onError(Throwable throwable) {
+                LOGGER.warn("cannot keep the lease of the replica repairs alive: ", throwable);
+              }
+
+              @Override
+              public void onCompleted() {}
+            });
+    return repairLease;
+  }
 
   @Override
   public boolean beginStorageUnitRepair(String storageUnitId, long iginxId)
       throws MetaStorageException {
-    try (StorageMutex units = new StorageMutex(STORAGE_UNIT_REPAIR_NODE_PREFIX + "lock")) {
+    try (StorageMutex units = new StorageMutex(STORAGE_UNIT_REPAIR_LOCK_NODE)) {
       ByteSequence key =
           ByteSequence.from((STORAGE_UNIT_REPAIR_NODE_PREFIX + storageUnitId).getBytes());
       if (!client.getKVClient().get(key).get().getKvs().isEmpty()) {
         return false;
       }
-      client.getKVClient().put(key, ByteSequence.from(JsonUtils.toJson(iginxId))).get();
+      client
+          .getKVClient()
+          .put(
+              key,
+              ByteSequence.from(JsonUtils.toJson(iginxId)),
+              PutOption.newBuilder().withLeaseId(repairLease()).build())
+          .get();
       return true;
     } catch (ExecutionException | InterruptedException e) {
       throw new MetaStorageException(e);
@@ -790,12 +837,20 @@ public class ETCDMetaStorage implements IMetaStorage {
   @Override
   public void ackStorageUnitRepair(String storageUnitId, long iginxId) throws MetaStorageException {
     try {
+      String record = STORAGE_UNIT_REPAIR_NODE_PREFIX + storageUnitId;
+      List<KeyValue> kvs =
+          client.getKVClient().get(ByteSequence.from(record.getBytes())).get().getKvs();
+      if (kvs.isEmpty()) {
+        return; // the repair is over
+      }
+      // It names the record it answers and goes with it: the next repair of the unit gets no
+      // acknowledgement that was given to this one.
       client
           .getKVClient()
           .put(
-              ByteSequence.from(
-                  (STORAGE_UNIT_REPAIR_NODE_PREFIX + storageUnitId + "." + iginxId).getBytes()),
-              ByteSequence.from(new byte[] {'1'}))
+              ByteSequence.from((record + "." + iginxId).getBytes()),
+              ByteSequence.from(Long.toString(kvs.get(0).getCreateRevision()).getBytes()),
+              PutOption.newBuilder().withLeaseId(kvs.get(0).getLease()).build())
           .get();
     } catch (ExecutionException | InterruptedException e) {
       throw new MetaStorageException(e);
@@ -809,7 +864,8 @@ public class ETCDMetaStorage implements IMetaStorage {
       String record = STORAGE_UNIT_REPAIR_NODE_PREFIX + storageUnitId;
       ByteSequence prefix = ByteSequence.from(record.getBytes());
       Long initiator = null;
-      Set<Long> acknowledged = new HashSet<>();
+      String attempt = null;
+      Map<Long, String> answers = new HashMap<>();
       for (KeyValue kv :
           client
               .getKVClient()
@@ -819,11 +875,23 @@ public class ETCDMetaStorage implements IMetaStorage {
         String key = kv.getKey().toString(StandardCharsets.UTF_8);
         if (key.equals(record)) {
           initiator = JsonUtils.fromJson(kv.getValue().getBytes(), Long.class);
+          attempt = Long.toString(kv.getCreateRevision());
         } else if (key.startsWith(record + ".")) {
-          acknowledged.add(Long.parseLong(key.substring(record.length() + 1)));
+          answers.put(
+              Long.parseLong(key.substring(record.length() + 1)),
+              kv.getValue().toString(StandardCharsets.UTF_8));
         }
       }
-      return initiator == null ? null : new Pair<>(initiator, acknowledged);
+      if (initiator == null) {
+        return null;
+      }
+      Set<Long> acknowledged = new HashSet<>();
+      for (Map.Entry<Long, String> answer : answers.entrySet()) {
+        if (answer.getValue().equals(attempt)) {
+          acknowledged.add(answer.getKey());
+        }
+      }
+      return new Pair<>(initiator, acknowledged);
     } catch (ExecutionException | InterruptedException e) {
       throw new MetaStorageException(e);
     }
@@ -844,7 +912,7 @@ public class ETCDMetaStorage implements IMetaStorage {
             kv.getKey()
                 .toString(StandardCharsets.UTF_8)
                 .substring(STORAGE_UNIT_REPAIR_NODE_PREFIX.length());
-        if (name.indexOf('.') < 0 && !name.equals("lock")) {
+        if (name.indexOf('.') < 0) {
           units.add(name);
         }
       }

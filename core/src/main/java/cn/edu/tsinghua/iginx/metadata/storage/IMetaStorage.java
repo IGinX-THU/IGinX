@@ -78,10 +78,13 @@ public interface IMetaStorage {
    */
   boolean beginStorageUnitRepair(String storageUnitId, long iginxId) throws MetaStorageException;
 
-  /** The given iginx lets no write of its own reach the storage unit until the repair ends. */
+  /**
+   * The given iginx lets no write of its own reach the storage unit until the repair ends. It
+   * answers the record that is open now: a later repair of the unit does not see it.
+   */
   void ackStorageUnitRepair(String storageUnitId, long iginxId) throws MetaStorageException;
 
-  /** Who repairs the storage unit, and who acknowledged so far; null if nobody repairs it. */
+  /** Who repairs the storage unit, and who acknowledged that repair; null if nobody repairs it. */
   Pair<Long, Set<Long>> getStorageUnitRepair(String storageUnitId) throws MetaStorageException;
 
   void endStorageUnitRepair(String storageUnitId) throws MetaStorageException;

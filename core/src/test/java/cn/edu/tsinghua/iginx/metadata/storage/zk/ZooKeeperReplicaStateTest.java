@@ -232,6 +232,39 @@ public class ZooKeeperReplicaStateTest {
     assertTrue(storage.beginStorageUnitRepair(replica, 2)); // the next repair may begin
   }
 
+  /**
+   * The node that ran a repair died, and what the others had said to it is still there: it must not
+   * count for the repair that another node begins next.
+   */
+  @Test(timeout = 30000)
+  public void anAcknowledgementAnswersOneRepairOnly() throws Exception {
+    String replica = addReplica();
+    CuratorFramework other =
+        CuratorFrameworkFactory.newClient(
+            "127.0.0.1:" + factory.getLocalPort(), new ExponentialBackoffRetry(20, 2));
+    other.start();
+    assertTrue(other.blockUntilConnected(5, TimeUnit.SECONDS));
+    assertTrue(new ZooKeeperMetaStorage(other).beginStorageUnitRepair(replica, 7));
+    storage.ackStorageUnitRepair(replica, 3);
+    assertEquals(Collections.singleton(3L), storage.getStorageUnitRepair(replica).v);
+    other.close();
+    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (storage.getStorageUnitRepair(replica) != null) {
+      assertTrue("the record outlived its node", System.nanoTime() < end);
+      Thread.sleep(20);
+    }
+    storage.ackStorageUnitRepair(replica, 4); // nothing to answer any more
+    assertEquals(
+        Collections.singletonList(replica + ".3"), client.getChildren().forPath("/unit_repair"));
+
+    assertTrue(storage.beginStorageUnitRepair(replica, 8));
+    assertTrue(storage.getStorageUnitRepair(replica).v.isEmpty());
+    storage.ackStorageUnitRepair(replica, 3);
+    assertEquals(Collections.singleton(3L), storage.getStorageUnitRepair(replica).v);
+    storage.endStorageUnitRepair(replica);
+    assertTrue(client.getChildren().forPath("/unit_repair").isEmpty());
+  }
+
   /** The record of a repair goes with the node that ran it. */
   @Test(timeout = 30000)
   public void recordOfARepairEndsWithTheSessionOfItsNode() throws Exception {
