@@ -54,6 +54,14 @@ def get_values_by_data_type(bytes, types):
     return values
 
 
+def binary_to_bytes(value):
+    if isinstance(value, str):
+        return bytes(value, "utf-8")
+    if isinstance(value, bytes):
+        return value
+    raise RuntimeError(f"Can't resolve value:{value} to binary")
+
+
 def row_values_to_bytes(values, types):
     format_str_list = [">"]
     values_to_be_packed = []
@@ -76,12 +84,7 @@ def row_values_to_bytes(values, types):
             format_str_list.append("d")
             values_to_be_packed.append(value)
         elif type == DataType.BINARY:
-            if isinstance(value, str):
-                value_bytes = bytes(value, "utf-8")
-            elif isinstance(value, bytes):
-                value_bytes = value
-            else:
-                raise RuntimeError(f"Can't resolve value:{value} to binary")
+            value_bytes = binary_to_bytes(value)
             format_str_list.append("i")
             format_str_list.append(str(len(value_bytes)))
             format_str_list.append("s")
@@ -115,7 +118,7 @@ def column_values_to_bytes(values, type):
             format_str_list.append("d")
             values_to_be_packed.append(value)
         elif type == DataType.BINARY:
-            value_bytes = bytes(value, "utf-8")
+            value_bytes = binary_to_bytes(value)
             format_str_list.append("i")
             format_str_list.append(str(len(value_bytes)))
             format_str_list.append("s")

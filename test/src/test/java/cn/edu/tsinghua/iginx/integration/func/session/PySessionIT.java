@@ -605,6 +605,59 @@ public class PySessionIT {
     assertEquals(expected, result);
   }
 
+  @Test
+  public void testInsertUnorderedColumns() throws IOException, InterruptedException {
+    String expected =
+        "pycolumn.a: {1000: b'a1', 3000: b'a3'}\n"
+            + "pycolumn.b: {1000: 1.5, 2000: 2.5, 3000: 3.5}\n"
+            + "pycolumn.c: {1000: 10, 2000: 20, 3000: 30}\n";
+    assertEquals(expected, runPythonScript("insertUnorderedColumns"));
+  }
+
+  @Test
+  public void testQueryWithTags() throws IOException, InterruptedException {
+    String expected =
+        "pytag.a{k=v1}: {1: 1, 2: 2}\n"
+            + "pytag.a{k=v3}: {1: 5, 2: 6}\n"
+            + "[('count(pytag.a{k=v1})', 2), ('count(pytag.a{k=v3})', 2)]\n"
+            + "['count(pytag.a{k=v1})', 'count(pytag.a{k=v3})']\n"
+            + "[[b'pytag.a{k=v1}', b'2'], [b'pytag.a{k=v3}', b'6']]\n";
+    assertEquals(expected, runPythonScript("queryWithTags"));
+  }
+
+  @Test
+  public void testDeleteWithTags() throws IOException, InterruptedException {
+    if (!isAbleToDelete) {
+      return;
+    }
+    String expected =
+        "pytag.a{k=v1}: {2: 2}\n"
+            + "pytag.a{k=v2}: {1: 3, 2: 4}\n"
+            + "pytag.a{k=v3}: {1: 5, 2: 6}\n"
+            + "pytag.a{k=v3}: {1: 5, 2: 6}\n";
+    assertEquals(expected, runPythonScript("deleteWithTags"));
+  }
+
+  @Test
+  public void testCurveMatch() throws IOException, InterruptedException {
+    assertEquals(
+        "CurveMatchResult(matched_timestamp=2, matched_path='pycurve.b')\n",
+        runPythonScript("curveMatch"));
+  }
+
+  @Test
+  public void testRegisterTask() throws IOException, InterruptedException {
+    assertEquals(
+        "['py_session_local']['py_session_remote']['py_session_sql'][]\n",
+        runPythonScript("registerTask"));
+  }
+
+  @Test
+  public void testTransformJob() throws IOException, InterruptedException {
+    assertEquals(
+        "JOB_FINISHED\nJOB_CLOSED\nJOB_CLOSED\nJOB_CLOSED\n", runPythonScript("transformJob"));
+  }
+
   @After
   public void clearData() {
     if (!isAbleToDelete) {

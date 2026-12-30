@@ -255,6 +255,22 @@ class AggregateQueryDataSet(object):
             return [pd.DataFrame(data=[values], columns=columns)]
 
 
+class CurveMatchResult(object):
+
+    def __init__(self, matched_timestamp, matched_path):
+        self.__matched_timestamp = matched_timestamp
+        self.__matched_path = matched_path
+
+    def get_matched_timestamp(self):
+        return self.__matched_timestamp
+
+    def get_matched_path(self):
+        return self.__matched_path
+
+    def __str__(self):
+        return f"CurveMatchResult(matched_timestamp={self.__matched_timestamp}, matched_path='{self.__matched_path}')"
+
+
 class StatementExecuteDataSet(object):
     class State(Enum):
         HAS_MORE = 1,
@@ -262,7 +278,7 @@ class StatementExecuteDataSet(object):
         UNKNOWN = 3
 
     def __init__(self, session, query_id, columns, types, fetch_size, values_list, bitmap_list, exportStreamDir=None,
-                 exportCSV=None):
+                 exportCSV=None, warningMsg=None):
         self.__session = session
         self.__query_id = query_id
         self.__columns = columns
@@ -273,6 +289,7 @@ class StatementExecuteDataSet(object):
         self.__state = StatementExecuteDataSet.State.UNKNOWN
         self.__exportStreamDir = exportStreamDir
         self.__exportCSV = exportCSV
+        self.__warningMsg = warningMsg
         self.__index = 0
 
     def fetch(self):
@@ -353,3 +370,6 @@ class StatementExecuteDataSet(object):
 
     def get_export_csv(self):
         return self.__exportCSV
+
+    def get_warning_msg(self):
+        return self.__warningMsg

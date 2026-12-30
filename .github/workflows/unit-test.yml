@@ -42,6 +42,9 @@ jobs:
             - name: Test CI helper scripts
               run: python -m unittest discover -s .github/scripts/test -p "test_*.py" -v
 
+            - name: Test Python session
+              run: python -m unittest discover -s session_py/tests -p "test_*.py" -v
+
             - name: Test with Maven
               run: |
                   python .github/scripts/test/run_bounded.py --timeout 1200 --label core-unit --retry-downloads 2 -- mvn clean package -DutTestEnv=true -pl dependency,core -am -P-format -q

@@ -21,6 +21,7 @@
 import csv
 import logging
 import os.path
+import threading
 import time
 from datetime import datetime
 
@@ -30,7 +31,13 @@ from thrift.transport import TSocket, TTransport
 from pathlib import Path
 
 from .cluster_info import ClusterInfo
-from .dataset import column_dataset_from_df, QueryDataSet, AggregateQueryDataSet, StatementExecuteDataSet
+from .dataset import (
+    column_dataset_from_df,
+    AggregateQueryDataSet,
+    CurveMatchResult,
+    QueryDataSet,
+    StatementExecuteDataSet,
+)
 from .thrift.rpc.IService import Client
 from .thrift.rpc.ttypes import (
     OpenSessionReq,
@@ -58,12 +65,23 @@ from .thrift.rpc.ttypes import (
     CloseStatementReq,
     DebugInfoReq,
     LoadCSVReq,
+    LoadUDFReq,
+    LoadUDFResp,
+    CommitTransformJobReq,
+    QueryTransformJobStatusReq,
+    ShowEligibleJobReq,
+    CancelTransformJobReq,
+    CurveMatchReq,
+    RemoveStorageEngineReq,
+    RemovedStorageEngineInfo,
 
-    StorageEngine, DataType, FileChunk, UploadFileReq,
+    StorageEngine, DataType, FileChunk, SqlType, UploadFileReq,
 )
 from .time_series import TimeSeries
 from .utils.bitmap import Bitmap
 from .utils.byte_utils import timestamps_to_bytes, row_values_to_bytes, column_values_to_bytes, bitmap_to_bytes
+from .utils.transform_yaml import load_transform_job
+from .utils.udf_utils import is_local_host, replace_module_path, zip_module
 
 logger = logging.getLogger("IginX")
 
@@ -72,23 +90,11 @@ MAX_KEY = 9223372036854775807
 MIN_KEY = -9223372036854775807
 
 
-def isPyReg(statement:str):
-    statement = statement.strip().lower()
-    return statement.startswith("create") and ("function" in statement)
-
-
-def process_py_reg(statement:str):
-    assert len(statement.split("\"")) >= 7
-    path = statement.split("\"")[-1]
-    if os.path.isabs(path):
-        return statement
-    else:
-        abs_path = os.path.abspath(path)
-        return statement.replace(path, abs_path)
-
-
 class Session(object):
     SUCCESS_CODE = 200
+    PARTIAL_SUCCESS_CODE = 204
+    REDIRECT_CODE = 300
+    MAX_REDIRECT_TIMES = 3
     DEFAULT_USER = "root"
     DEFAULT_PASSWORD = "root"
 
@@ -102,53 +108,107 @@ class Session(object):
         self.__transport = None
         self.__client = None
         self.__session_id = None
+        # a thrift client can only process one request at a time
+        self.__lock = threading.RLock()
+
+    def get_host(self):
+        return self.__host
+
+    def get_port(self):
+        return self.__port
+
+    def get_username(self):
+        return self.__user
+
+    def get_password(self):
+        return self.__password
+
+    def get_session_id(self):
+        return self.__session_id
+
+    def is_closed(self):
+        return self.__is_close
 
     def open(self):
-        if not self.__is_close:
-            return
+        with self.__lock:
+            if not self.__is_close:
+                return
 
-        self.__transport = TSocket.TSocket(self.__host, self.__port)
-
-        if not self.__transport.isOpen():
             try:
-                self.__transport.open()
-            except TTransport.TTransportException as e:
-                logger.exception("TTransportException!", exc_info=e)
-
-        self.__client = Client(TBinaryProtocol.TBinaryProtocol(self.__transport))
-
-        req = OpenSessionReq(self.__user, self.__password)
-
-        try:
-            resp = self.__client.openSession(req)
-            Session.verify_status(resp.status)
-            self.__session_id = resp.sessionId
-            self.__is_close = False
-        except Exception as e:
-            self.__transport.close()
-            logger.exception("session closed because: ", exc_info=e)
+                self.__connect()
+            except Exception as e:
+                logger.exception("session closed because: ", exc_info=e)
 
     def close(self):
-        if self.__is_close:
-            return
+        with self.__lock:
+            if self.__is_close:
+                return
 
-        req = CloseSessionReq(self.__session_id)
-        try:
-            self.__client.closeSession(req)
-        except TTransport.TException as e:
-            logger.exception(
-                "Error occurs when closing session. Error message: ",
-                exc_info=e,
-            )
-        finally:
             self.__is_close = True
-            if self.__transport is not None:
+            try:
+                self.__client.closeSession(CloseSessionReq(self.__session_id))
+            except TTransport.TException as e:
+                logger.exception(
+                    "Error occurs when closing session. Error message: ",
+                    exc_info=e,
+                )
+            finally:
                 self.__transport.close()
+
+    def __connect(self):
+        """Open a session, on another IGinX if the current one redirects to it."""
+        for _ in range(Session.MAX_REDIRECT_TIMES + 1):
+            self.__transport = TSocket.TSocket(self.__host, self.__port)
+            try:
+                self.__transport.open()
+                self.__client = Client(TBinaryProtocol.TBinaryProtocol(self.__transport))
+                resp = self.__client.openSession(OpenSessionReq(self.__user, self.__password))
+                if resp.status.code != Session.REDIRECT_CODE:
+                    Session.verify_status(resp.status)
+                    self.__session_id = resp.sessionId
+                    self.__is_close = False
+                    return
+            except Exception:
+                self.__transport.close()
+                raise
+            self.__transport.close()
+            self.__set_redirect_address(resp.status)
+        raise RuntimeError("Error occurs: too many redirects")
+
+    def __set_redirect_address(self, status):
+        host, _, port = (status.message or "").rpartition(":")
+        if not host or not port.isdigit():
+            raise RuntimeError(f"Error occurs: unexpected redirect address {status.message}")
+        logger.info("redirected to %s", status.message)
+        self.__host, self.__port = host, int(port)
+
+    def __execute(self, rpc, req):
+        """
+        Send a request, again to another IGinX if the current one redirects to it, and raise an error if it fails.
+        A query that succeeds partially still has a result, so it only logs a warning.
+        """
+        with self.__lock:
+            for _ in range(Session.MAX_REDIRECT_TIMES + 1):
+                resp = getattr(self.__client, rpc)(req)
+                status = getattr(resp, "status", resp)
+                if status.code != Session.REDIRECT_CODE:
+                    break
+                self.close()
+                self.__set_redirect_address(status)
+                self.__connect()
+                req.sessionId = self.__session_id
+            else:
+                raise RuntimeError("Error occurs: too many redirects")
+
+        if resp is not status and status.code == Session.PARTIAL_SUCCESS_CODE:
+            logger.warning("%s succeeded partially: %s", rpc, status.message)
+        else:
+            Session.verify_status(status)
+        return resp
 
     def list_time_series(self):
         req = ShowColumnsReq(sessionId=self.__session_id)
-        resp = self.__client.showColumns(req)
-        Session.verify_status(resp.status)
+        resp = self.__execute("showColumns", req)
 
         time_series_list = []
         for i in range(len(resp.paths)):
@@ -161,21 +221,38 @@ class Session(object):
 
     def batch_add_storage_engine(self, storage_engines):
         req = AddStorageEnginesReq(sessionId=self.__session_id, storageEngines=storage_engines)
-        status = self.__client.addStorageEngines(req)
-        Session.verify_status(status)
+        self.__execute("addStorageEngines", req)
+
+    def remove_storage_engine(self, ip, port, schema_prefix="", data_prefix="", for_all_iginx=False):
+        self.batch_remove_storage_engine([RemovedStorageEngineInfo(ip, port, schema_prefix, data_prefix)],
+                                         for_all_iginx)
+
+    def batch_remove_storage_engine(self, removed_storage_engines, for_all_iginx=False):
+        """
+        :param removed_storage_engines: list of RemovedStorageEngineInfo, which must be read-only storage engines
+        :param for_all_iginx: whether to remove them from the whole cluster or only from the connected IGinX
+        """
+        req = RemoveStorageEngineReq(sessionId=self.__session_id, removedStorageEngineInfoList=removed_storage_engines,
+                                     forAllIginx=for_all_iginx)
+        self.__execute("removeStorageEngine", req)
 
     def delete_time_series(self, path):
         self.batch_delete_time_series([path])
 
-    def batch_delete_time_series(self, paths):
+    def batch_delete_time_series(self, paths, tags_list=None, tag_filter_type=None):
+        """
+        :param tags_list: (optional) only delete time series with these tags, a list of {tag key: [tag values]}
+        :param tag_filter_type: (optional) TagFilterType that tells how tags_list is matched, Or by default
+        """
         req = DeleteColumnsReq(sessionId=self.__session_id, paths=paths)
-        status = self.__client.deleteColumns(req)
-        Session.verify_status(status)
+        if tags_list:
+            req.tagsList = tags_list
+            req.filterType = tag_filter_type
+        self.__execute("deleteColumns", req)
 
     def get_replica_num(self):
         req = GetReplicaNumReq(sessionId=self.__session_id)
-        resp = self.__client.getReplicaNum(req)
-        Session.verify_status(resp.status)
+        resp = self.__execute("getReplicaNum", req)
         return resp.replicaNum
 
     def insert_row_records(self, paths, timestamps, values_list, data_type_list, tags_list=None, timePrecision=None):
@@ -187,8 +264,6 @@ class Session(object):
             raise RuntimeError("the sizes of timestamps and values_list should be equal")
         if tags_list is not None and len(tags_list) != len(paths):
             raise RuntimeError("the sizes of paths, values_list, tags_list and data_type_list should be equal")
-        if timePrecision is not None and len(timePrecision) == 0:
-            raise RuntimeError("invalid timePrecision")
 
         # 保证时间戳递增
         index = [x for x in range(len(timestamps))]
@@ -234,8 +309,7 @@ class Session(object):
                                   valuesList=values_buffer_list,
                                   bitmapList=bitmap_buffer_list, dataTypeList=sorted_data_type_list,
                                   tagsList=sorted_tags_list, timePrecision=timePrecision)
-        status = self.__client.insertRowRecords(req)
-        Session.verify_status(status)
+        self.__execute("insertRowRecords", req)
 
     def insert_non_aligned_row_records(self, paths, timestamps, values_list, data_type_list, tags_list=None,
                                        timePrecision=None):
@@ -247,8 +321,6 @@ class Session(object):
             raise RuntimeError("the sizes of timestamps and values_list should be equal")
         if tags_list is not None and len(tags_list) != len(paths):
             raise RuntimeError("the sizes of paths, values_list, tags_list and data_type_list should be equal")
-        if timePrecision is not None and len(timePrecision) == 0:
-            raise RuntimeError("invalid timePrecision")
 
         # 保证时间戳递增
         index = [x for x in range(len(timestamps))]
@@ -294,8 +366,7 @@ class Session(object):
                                             keys=timestamps_to_bytes(timestamps), valuesList=values_buffer_list,
                                             bitmapList=bitmap_buffer_list, dataTypeList=sorted_data_type_list,
                                             tagsList=sorted_tags_list, timePrecision=timePrecision)
-        status = self.__client.insertNonAlignedRowRecords(req)
-        Session.verify_status(status)
+        self.__execute("insertNonAlignedRowRecords", req)
 
     def insert_column_records(self, paths, timestamps, values_list, data_type_list, tags_list=None, timePrecision=None):
         if len(paths) == 0 or len(timestamps) == 0 or len(values_list) == 0 or len(data_type_list) == 0:
@@ -306,18 +377,12 @@ class Session(object):
             raise RuntimeError("the sizes of paths and values_list should be equal")
         if tags_list is not None and len(paths) != len(tags_list):
             raise RuntimeError("the sizes of paths, valuesList, dataTypeList and tagsList should be equal")
-        if timePrecision is not None and len(timePrecision) == 0:
-            raise RuntimeError("invalid timePrecision")
 
         # 保证时间戳递增
         index = [x for x in range(len(timestamps))]
         index = sorted(index, key=lambda x: timestamps[x])
         timestamps = sorted(timestamps)
-        for i in range(len(values_list)):
-            values = []
-            for j in range(len(timestamps)):
-                values.append(values_list[i][index[j]])
-            values_list[i] = values
+        values_list = [[values[i] for i in index] for values in values_list]
 
         # 保证序列递增
         index = [x for x in range(len(paths))]
@@ -328,8 +393,8 @@ class Session(object):
         sorted_data_type_list = []
         sorted_tags_list = []
         for i in index:
-            sorted_values_list.append(values_list[index[i]])
-            sorted_data_type_list.append(data_type_list[index[i]])
+            sorted_values_list.append(values_list[i])
+            sorted_data_type_list.append(data_type_list[i])
         if tags_list is not None:
             for i in index:
                 sorted_tags_list.append(tags_list[i])
@@ -350,8 +415,7 @@ class Session(object):
                                      valuesList=values_buffer_list,
                                      bitmapList=bitmap_buffer_list, dataTypeList=sorted_data_type_list,
                                      tagsList=sorted_tags_list, timePrecision=timePrecision)
-        status = self.__client.insertColumnRecords(req)
-        Session.verify_status(status)
+        self.__execute("insertColumnRecords", req)
 
     def insert_non_aligned_column_records(self, paths, timestamps, values_list, data_type_list, tags_list=None,
                                           timePrecision=None):
@@ -363,18 +427,12 @@ class Session(object):
             raise RuntimeError("the sizes of paths and values_list should be equal")
         if tags_list is not None and len(paths) != len(tags_list):
             raise RuntimeError("the sizes of paths, valuesList, dataTypeList and tagsList should be equal")
-        if timePrecision is not None and len(timePrecision) == 0:
-            raise RuntimeError("invalid timePrecision")
 
         # 保证时间戳递增
         index = [x for x in range(len(timestamps))]
         index = sorted(index, key=lambda x: timestamps[x])
         timestamps = sorted(timestamps)
-        for i in range(len(values_list)):
-            values = []
-            for j in range(len(timestamps)):
-                values.append(values_list[i][index[j]])
-            values_list[i] = values
+        values_list = [[values[i] for i in index] for values in values_list]
 
         # 保证序列递增
         index = [x for x in range(len(paths))]
@@ -385,8 +443,8 @@ class Session(object):
         sorted_data_type_list = []
         sorted_tags_list = []
         for i in index:
-            sorted_values_list.append(values_list[index[i]])
-            sorted_data_type_list.append(data_type_list[index[i]])
+            sorted_values_list.append(values_list[i])
+            sorted_data_type_list.append(data_type_list[i])
         if tags_list is not None:
             for i in index:
                 sorted_tags_list.append(tags_list[i])
@@ -407,8 +465,7 @@ class Session(object):
                                                valuesList=values_buffer_list,
                                                bitmapList=bitmap_buffer_list, dataTypeList=sorted_data_type_list,
                                                tagsList=sorted_tags_list, timePrecision=timePrecision)
-        status = self.__client.insertNonAlignedColumnRecords(req)
-        Session.verify_status(status)
+        self.__execute("insertNonAlignedColumnRecords", req)
 
     def insert_df(self, df: pd.DataFrame, prefix: str = ""):
         """
@@ -421,71 +478,77 @@ class Session(object):
         paths, keys, value_list, type_list = dataset.get_insert_args()
         self.insert_column_records(paths, keys, value_list, type_list)
 
-    def query(self, paths, start_time, end_time, timePrecision=None):
+    def query(self, paths, start_time, end_time, timePrecision=None, tags_list=None):
+        """
+        :param tags_list: (optional) only query time series with these tags, a list of {tag key: [tag values]}.
+               The other query methods accept it as well
+        """
         req = QueryDataReq(sessionId=self.__session_id, paths=Session.merge_and_sort_paths(paths),
-                           startKey=start_time, endKey=end_time, timePrecision=timePrecision)
-        resp = self.__client.queryData(req)
-        Session.verify_status(resp.status)
+                           startKey=start_time, endKey=end_time, tagsList=tags_list or None,
+                           timePrecision=timePrecision)
+        resp = self.__execute("queryData", req)
         paths = resp.paths
         data_types = resp.dataTypeList
         raw_data_set = resp.queryDataSet
         return QueryDataSet(paths, data_types, raw_data_set.keys, raw_data_set.valuesList, raw_data_set.bitmapList)
 
-    def last_query(self, paths, start_time=0, timePrecision=None):
+    def last_query(self, paths, start_time=0, timePrecision=None, tags_list=None):
         if len(paths) == 0:
             logger.warning("paths shouldn't be empty")
             return None
         req = LastQueryReq(sessionId=self.__session_id, paths=Session.merge_and_sort_paths(paths), startKey=start_time,
-                           timePrecision=timePrecision)
-        resp = self.__client.lastQuery(req)
-        Session.verify_status(resp.status)
+                           tagsList=tags_list or None, timePrecision=timePrecision)
+        resp = self.__execute("lastQuery", req)
         paths = resp.paths
         data_types = resp.dataTypeList
         raw_data_set = resp.queryDataSet
         return QueryDataSet(paths, data_types, raw_data_set.keys, raw_data_set.valuesList,
                             raw_data_set.bitmapList)
 
-    def downsample_query_no_interval(self, paths, type, precision, timePrecision=None):
-        return self.downsample_query(paths, MIN_KEY, MAX_KEY, type, precision, timePrecision)
+    def downsample_query_no_interval(self, paths, type, precision, timePrecision=None, tags_list=None):
+        return self.downsample_query(paths, MIN_KEY, MAX_KEY, type, precision, timePrecision, tags_list)
 
 
-    def downsample_query(self, paths, start_time, end_time, type, precision, timePrecision=None):
+    def downsample_query(self, paths, start_time, end_time, type, precision, timePrecision=None, tags_list=None):
         req = DownsampleQueryReq(sessionId=self.__session_id, paths=paths, startKey=start_time, endKey=end_time,
                                  aggregateType=type,
-                                 precision=precision, timePrecision=timePrecision)
-        resp = self.__client.downsampleQuery(req)
-        Session.verify_status(resp.status)
+                                 precision=precision, tagsList=tags_list or None, timePrecision=timePrecision)
+        resp = self.__execute("downsampleQuery", req)
         paths = resp.paths
         data_types = resp.dataTypeList
         raw_data_set = resp.queryDataSet
         return QueryDataSet(paths, data_types, raw_data_set.keys, raw_data_set.valuesList,
                             raw_data_set.bitmapList)
 
-    def aggregate_query(self, paths, start_time, end_time, type, timePrecision=None):
+    def aggregate_query(self, paths, start_time, end_time, type, timePrecision=None, tags_list=None):
         req = AggregateQueryReq(sessionId=self.__session_id, paths=paths, startKey=start_time, endKey=end_time,
-                                aggregateType=type, timePrecision=timePrecision)
-        resp = self.__client.aggregateQuery(req)
-        Session.verify_status(resp.status)
+                                aggregateType=type, tagsList=tags_list or None, timePrecision=timePrecision)
+        resp = self.__execute("aggregateQuery", req)
         return AggregateQueryDataSet(resp=resp, type=type)
 
     def delete_data(self, path, start_time, end_time, timePrecision=None):
         self.batch_delete_data([path], start_time, end_time, timePrecision)
 
-    def batch_delete_data(self, paths, start_time, end_time, timePrecision=None):
+    def batch_delete_data(self, paths, start_time, end_time, timePrecision=None, tags_list=None,
+                          tag_filter_type=None):
+        """
+        :param tags_list: (optional) only delete data with these tags, a list of {tag key: [tag values]}
+        :param tag_filter_type: (optional) TagFilterType that tells how tags_list is matched, Or by default
+        """
         req = DeleteDataInColumnsReq(sessionId=self.__session_id, paths=paths, startKey=start_time, endKey=end_time,
                                      timePrecision=timePrecision)
-        status = self.__client.deleteDataInColumns(req)
-        Session.verify_status(status)
+        if tags_list:
+            req.tagsList = tags_list
+            req.filterType = tag_filter_type
+        self.__execute("deleteDataInColumns", req)
 
     def add_user(self, username, password, auths):
         req = AddUserReq(sessionId=self.__session_id, username=username, password=password, auths=auths)
-        status = self.__client.addUser(req)
-        Session.verify_status(status)
+        self.__execute("addUser", req)
 
     def delete_user(self, username):
         req = DeleteUserReq(sessionId=self.__session_id, username=username)
-        status = self.__client.deleteUser(req)
-        Session.verify_status(status)
+        self.__execute("deleteUser", req)
 
     def update_user(self, username, password=None, auths=None):
         req = UpdateUserReq(sessionId=self.__session_id, username=username)
@@ -493,35 +556,32 @@ class Session(object):
             req.password = password
         if auths:
             req.auths = auths
-        status = self.__client.updateUser(req)
-        Session.verify_status(status)
+        self.__execute("updateUser", req)
 
     def get_cluster_info(self):
         req = GetClusterInfoReq(sessionId=self.__session_id)
-        resp = self.__client.getClusterInfo(req)
-        Session.verify_status(resp.status)
+        resp = self.__execute("getClusterInfo", req)
         return ClusterInfo(resp)
 
     def execute_sql(self, statement):
-        if isPyReg(statement):
-            statement = process_py_reg(statement)
         req = ExecuteSqlReq(sessionId=self.__session_id, statement=statement)
-        resp = self.__client.executeSql(req)
-        Session.verify_status(resp.status)
+        resp = self.__execute("executeSql", req)
+        if resp.type == SqlType.RegisterTask and not os.path.isabs(resp.UDFModulePath):
+            # IGinX leaves a relative path to the client, since they may have different working directories
+            req.statement = replace_module_path(statement, resp.UDFModulePath)
+            resp = self.__execute("executeSql", req)
         return resp
 
     def execute_statement(self, statement, fetch_size=2147483647):
         req = ExecuteStatementReq(sessionId=self.__session_id, statement=statement, fetchSize=fetch_size)
-        resp = self.__client.executeStatement(req)
-        Session.verify_status(resp.status)
+        resp = self.__execute("executeStatement", req)
         return StatementExecuteDataSet(self, resp.queryId, resp.columns, resp.dataTypeList, fetch_size,
                                        resp.queryDataSet.valuesList, resp.queryDataSet.bitmapList, resp.exportStreamDir,
-                                       resp.exportCSV)
+                                       resp.exportCSV, resp.warningMsg)
 
     def load_csv(self, statement):
         req = ExecuteSqlReq(sessionId=self.__session_id, statement=statement)
-        resp = self.__client.executeSql(req)
-        Session.verify_status(resp.status)
+        resp = self.__execute("executeSql", req)
 
         path = resp.loadCsvPath
         file = Path(path)
@@ -541,15 +601,111 @@ class Session(object):
                     data=chunk,
                     chunkSize=len(chunk)
                 )
-                req = UploadFileReq(sessionId=self.__session_id, fileChunk=chunk_data)
-                status = self.__client.uploadFileChunk(req)
-                Session.verify_status(status)
+                self.upload_file_chunk(chunk_data)
                 offset += len(chunk)
 
-        req = LoadCSVReq(sessionId=self.__session_id, statement=statement, csvFileName=filename)
-        resp = self.__client.loadCSV(req)
-        Session.verify_status(resp.status)
-        return resp
+        return self.execute_load_csv(statement, filename)
+
+    def upload_file_chunk(self, chunk):
+        """
+        Upload a FileChunk, to be loaded by execute_load_csv. Use load_csv to upload and load a whole file at once
+        """
+        req = UploadFileReq(sessionId=self.__session_id, fileChunk=chunk)
+        self.__execute("uploadFileChunk", req)
+
+    def execute_load_csv(self, statement, file_name):
+        """
+        Execute a LOAD DATA statement on a file that was uploaded as file_name by upload_file_chunk
+        """
+        req = LoadCSVReq(sessionId=self.__session_id, statement=statement, csvFileName=file_name)
+        return self.__execute("loadCSV", req)
+
+    def execute_register_task(self, statement, is_remote=None):
+        """
+        Register UDFs or transformers with a CREATE FUNCTION statement
+        :param statement: its path is a python file or module directory on the client
+        :param is_remote: whether to upload the module instead of letting IGinX read the path itself.
+               By default, it is uploaded unless IGinX runs on this machine. Set it if IGinX runs in a container
+        """
+        if is_remote is None:
+            is_remote = not is_local_host(self.__host)
+        req = ExecuteSqlReq(sessionId=self.__session_id, statement=statement, remoteSession=is_remote)
+        resp = self.__execute("executeSql", req)
+        if resp.type != SqlType.RegisterTask:
+            raise ValueError(f"not a CREATE FUNCTION statement: {statement}")
+        path = resp.UDFModulePath
+        if os.path.isabs(path) and not is_remote:
+            # already registered
+            return LoadUDFResp(status=resp.status, UDFModulePath=path)
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"{path} does not exist!")
+
+        req = LoadUDFReq(sessionId=self.__session_id, statement=replace_module_path(statement, path),
+                         udfFile=zip_module(path) if is_remote else b"", isRemote=is_remote)
+        return self.__execute("loadUDF", req)
+
+    def commit_transform_job(self, task_info_list, export_type, file_name=None, schedule=None, stop_on_failure=True):
+        """
+        :param task_info_list: list of TaskInfo
+        :param export_type: ExportType
+        :param file_name: (optional) output file of IGinX, for ExportType.FILE
+        :param schedule: (optional) when to run the job, immediately and once by default
+        :param stop_on_failure: (optional) whether to stop a scheduled job once it fails
+        :return: job id
+        """
+        req = CommitTransformJobReq(sessionId=self.__session_id, taskList=task_info_list, exportType=export_type,
+                                    fileName=file_name, schedule=schedule, stopOnFailure=stop_on_failure)
+        return self.__execute("commitTransformJob", req).jobId
+
+    def commit_transform_job_by_yaml(self, file_path):
+        """
+        :param file_path: path of a YAML file on the client that describes the job
+        :return: job id
+        """
+        req = load_transform_job(file_path)
+        req.sessionId = self.__session_id
+        return self.__execute("commitTransformJob", req).jobId
+
+    def commit_transform_job_by_statement(self, statement):
+        """
+        :param statement: COMMIT TRANSFORM JOB statement, its path is a YAML file on the client.
+               execute_sql only parses such a statement but does not commit the job
+        :return: job id
+        """
+        resp = self.execute_sql(statement)
+        if resp.type != SqlType.CommitTransformJob:
+            raise ValueError(f"not a COMMIT TRANSFORM JOB statement: {statement}")
+        return self.commit_transform_job_by_yaml(resp.jobYamlPath)
+
+    def query_transform_job_status(self, job_id):
+        """
+        :return: JobState
+        """
+        req = QueryTransformJobStatusReq(sessionId=self.__session_id, jobId=job_id)
+        return self.__execute("queryTransformJobStatus", req).jobState
+
+    def show_eligible_job(self, job_state=None):
+        """
+        :param job_state: (optional) JobState of the jobs, all jobs by default
+        :return: {JobState: [job ids]}
+        """
+        req = ShowEligibleJobReq(sessionId=self.__session_id, jobState=job_state)
+        return self.__execute("showEligibleJob", req).jobStateMap
+
+    def cancel_transform_job(self, job_id):
+        req = CancelTransformJobReq(sessionId=self.__session_id, jobId=job_id)
+        self.__execute("cancelTransformJob", req)
+
+    def curve_match(self, paths, start_time, end_time, curve_query, curve_unit):
+        """
+        Find where the data is most similar to a curve
+        :param curve_query: list of values that describe the curve
+        :param curve_unit: interval between the keys of two adjacent values of the curve
+        """
+        req = CurveMatchReq(sessionId=self.__session_id, paths=paths, startKey=start_time, endKey=end_time,
+                            curveQuery=curve_query, curveUnit=curve_unit)
+        resp = self.__execute("curveMatch", req)
+        return CurveMatchResult(resp.matchedKey, resp.matchedPath)
 
     # load all files in a directory into IGinX database
     def load_directory(self, dir_path, chunk_size=1024 * 10):
@@ -742,25 +898,22 @@ class Session(object):
 
     def get_debug_info(self, payload, typ):
         req = DebugInfoReq(payload=payload, payloadType=typ)
-        resp = self.__client.debugInfo(req)
-        Session.verify_status(resp.status)
+        resp = self.__execute("debugInfo", req)
         return resp.payload
 
     def _fetch(self, query_id, fetch_size):
         req = FetchResultsReq(sessionId=self.__session_id, queryId=query_id, fetchSize=fetch_size)
-        resp = self.__client.fetchResults(req)
-        Session.verify_status(resp.status)
+        resp = self.__execute("fetchResults", req)
         return (resp.hasMoreResults, resp.queryDataSet)
 
     def _close_statement(self, query_id):
         req = CloseStatementReq(sessionId=self.__session_id, queryId=query_id)
-        status = self.__client.closeStatement(req)
-        Session.verify_status(status)
+        self.__execute("closeStatement", req)
 
     @staticmethod
     def verify_status(status):
         if status.code != Session.SUCCESS_CODE:
-            raise RuntimeError("Error occurs: " + status.message)
+            raise RuntimeError(f"Error occurs: {status.message}")
 
     @staticmethod
     def merge_and_sort_paths(paths):
