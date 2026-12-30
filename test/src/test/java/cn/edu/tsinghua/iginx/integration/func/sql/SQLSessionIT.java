@@ -7708,7 +7708,9 @@ public class SQLSessionIT {
                 "username",
                 "initialReconnectInterval",
                 "maxReconnectInterval",
-                "reconnectBackoffMultiplier"));
+                "reconnectBackoffMultiplier",
+                "rejectWriteOnReplicaUnreachable",
+                "allowReadStaleReplica"));
 
     assertEquals(expectedConfigNames, configs.keySet());
   }
