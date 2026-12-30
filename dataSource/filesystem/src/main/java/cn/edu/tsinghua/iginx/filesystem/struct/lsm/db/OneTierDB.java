@@ -77,6 +77,10 @@ public final class OneTierDB implements Closeable {
   private volatile boolean closed;
   private IOException failure;
 
+  // Synchronous inserts waiting for a commit, oldest first. Never held during disk I/O.
+  private final Deque<Insert> arrivals = new ArrayDeque<>();
+  private boolean committing;
+
   public OneTierDB(Path path, FileLsmConfig config, ManifestStore.Faults faults)
       throws IOException {
     this.config = config;
@@ -135,20 +139,139 @@ public final class OneTierDB implements Closeable {
     if (failure != null) flush();
   }
 
-  public synchronized void insert(DataView data) throws IOException {
+  public void insert(DataView data) throws IOException {
+    if (config == null || config.timeoutMillis > 0) insertBuffered(data);
+    else new Insert(data).commit();
+  }
+
+  private synchronized void insertBuffered(DataView data) throws IOException {
     writable();
-    // Backpressure only at a sustained backlog. wait() releases the writer monitor.
+    awaitBacklog();
+    apply(data);
+    if (memory.bytes() >= config.capacity) flush();
+  }
+
+  // Backpressure only at a sustained backlog. wait() releases the writer monitor.
+  private void awaitBacklog() throws IOException {
     while (compacting && committed.segments.size() >= BACKLOG) {
       awaitMerge();
       writable();
     }
+  }
+
+  private void apply(DataView data) throws IOException {
     MemTable.Batch batch = MemTable.prepare(data, schema(committed, memory));
     synchronized (snapshots) {
-      memory = memory.insert(batch);
-      if (memory.empty()) return;
+      MemTable next = memory.insert(batch);
+      if (next == memory) return;
+      memory = next;
       version++;
     }
-    if (config.timeoutMillis == 0 || memory.bytes() >= config.capacity) flush();
+  }
+
+  /**
+   * One synchronous insert. Inserts that arrive while a commit is running share the next one: the
+   * first of them to wake up applies all of them and commits once. Nobody waits for company, so a
+   * single client commits exactly as before.
+   *
+   * <p>A caller only fails for its own reasons or because the shared commit failed. A rejected
+   * batch, or a cancelled committing thread, never fails the others.
+   */
+  private final class Insert {
+    private final DataView data;
+    // Written by the committing thread, then published under the arrivals lock.
+    private boolean applied, done;
+    private long sequence;
+    private Throwable error;
+
+    private Insert(DataView data) {
+      this.data = data;
+    }
+
+    private void commit() throws IOException {
+      boolean interrupted = false;
+      List<Insert> group;
+      synchronized (arrivals) {
+        arrivals.addLast(this);
+      }
+      try {
+        while (true) {
+          synchronized (arrivals) {
+            while (!done && committing) {
+              try {
+                arrivals.wait();
+              } catch (InterruptedException e) {
+                interrupted = true;
+                // Not picked up yet, so it can still be withdrawn. Otherwise report the outcome.
+                if (arrivals.remove(this))
+                  throw new InterruptedIOException("Interrupted waiting for a FileLsm commit");
+              }
+            }
+            if (done) break;
+            committing = true;
+            group = new ArrayList<>(arrivals);
+            arrivals.clear();
+          }
+          commitGroup(group, this);
+        }
+      } finally {
+        if (interrupted) Thread.currentThread().interrupt();
+      }
+      if (error instanceof IOException) throw (IOException) error;
+      if (error instanceof RuntimeException) throw (RuntimeException) error;
+      if (error instanceof Error) throw (Error) error;
+    }
+  }
+
+  private void commitGroup(List<Insert> group, Insert self) {
+    Throwable problem = null;
+    try {
+      synchronized (this) {
+        try {
+          writable();
+          awaitBacklog();
+          for (Insert insert : group) {
+            if (insert.applied) continue;
+            // The rest waits for the next commit instead of growing this one without bound.
+            if (memory.bytes() >= config.capacity) break;
+            try {
+              apply(insert.data);
+              insert.applied = true;
+              insert.sequence = version;
+            } catch (IOException | RuntimeException rejected) {
+              insert.error = rejected;
+              insert.done = true;
+            }
+          }
+          flush();
+        } finally {
+          for (Insert insert : group)
+            if (insert.applied && failure == null && committed.sequence >= insert.sequence)
+              insert.done = true;
+        }
+      }
+    } catch (Throwable e) {
+      problem = e;
+    }
+    // Cancelling the committing thread aborts its commit. Its rows and those of the others
+    // stay in memory, and the next caller in line commits them.
+    boolean cancelled = problem != null && Thread.currentThread().isInterrupted();
+    synchronized (arrivals) {
+      for (int i = group.size() - 1; i >= 0; i--) {
+        Insert insert = group.get(i);
+        if (insert.done) continue;
+        if (insert == self && problem != null) insert.error = problem;
+        else if (problem != null && !cancelled)
+          insert.error = new IOException("Shared FileLsm commit failed", problem);
+        else {
+          arrivals.addFirst(insert);
+          continue;
+        }
+        insert.done = true;
+      }
+      committing = false;
+      arrivals.notifyAll();
+    }
   }
 
   private interface Transaction {
