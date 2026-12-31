@@ -19,8 +19,9 @@
  */
 package cn.edu.tsinghua.iginx.metadata;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
@@ -46,10 +47,11 @@ import java.util.concurrent.TimeUnit;
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.zookeeper.server.ServerCnxnFactory;
 import org.apache.zookeeper.server.ZooKeeperServer;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Rule;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /**
  * The membership of two nodes over a real ZooKeeper and real ports: each node has its own meta
@@ -57,7 +59,7 @@ import org.junit.Test;
  */
 public class IginxMembershipZooKeeperTest {
 
-  @Rule public ServerFolder temp = new ServerFolder();
+  @RegisterExtension public ServerFolder temp = new ServerFolder();
 
   private final Config config = ConfigDescriptor.getInstance().getConfig();
 
@@ -156,9 +158,9 @@ public class IginxMembershipZooKeeperTest {
     return node;
   }
 
-  @Before
+  @BeforeEach
   public void start() throws Exception {
-    Path directory = temp.getRoot().toPath();
+    Path directory = temp.getRoot();
     server =
         new ZooKeeperServer(
             directory.resolve("snap").toFile(), directory.resolve("log").toFile(), 2000);
@@ -168,7 +170,7 @@ public class IginxMembershipZooKeeperTest {
     config.setZookeeperConnectionString("127.0.0.1:" + factory.getLocalPort());
   }
 
-  @After
+  @AfterEach
   public void stop() throws Exception {
     config.setZookeeperConnectionString(configuredConnection);
     for (Node node : nodes) {
@@ -185,7 +187,7 @@ public class IginxMembershipZooKeeperTest {
   private static void await(String message, Callable<Boolean> condition) throws Exception {
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
     while (!condition.call()) {
-      assertTrue(message, System.nanoTime() < end);
+      assertTrue(System.nanoTime() < end, message);
       Thread.sleep(50);
     }
   }
@@ -200,7 +202,8 @@ public class IginxMembershipZooKeeperTest {
    * The case of the report. A node is in the member list before it serves: whoever asks it then
    * gets no answer. That one answer used to stand for ever.
    */
-  @Test(timeout = 90000)
+  @Test
+  @Timeout(value = 90, threadMode = SEPARATE_THREAD)
   public void peerThatJoinedBeforeItServedIsFoundOnceItServes() throws Exception {
     Node first = node();
     first.join();
@@ -223,7 +226,8 @@ public class IginxMembershipZooKeeperTest {
   /**
    * What no event announces is found by the rounds: a peer that stops answering, and comes back.
    */
-  @Test(timeout = 90000)
+  @Test
+  @Timeout(value = 90, threadMode = SEPARATE_THREAD)
   public void connectivityFollowsAPeerThatStopsAndResumes() throws Exception {
     Node first = node();
     first.join();
@@ -240,7 +244,8 @@ public class IginxMembershipZooKeeperTest {
   }
 
   /** A node that starts while a peer is down starts all the same, and finds the peer later. */
-  @Test(timeout = 90000)
+  @Test
+  @Timeout(value = 90, threadMode = SEPARATE_THREAD)
   public void nodeStartsWhileAPeerDoesNotAnswer() throws Exception {
     Node first = node();
     first.join(); // a member that does not serve yet
@@ -256,7 +261,8 @@ public class IginxMembershipZooKeeperTest {
   }
 
   /** The reachable peers of a node are bound to its session too: they come back with it. */
-  @Test(timeout = 90000)
+  @Test
+  @Timeout(value = 90, threadMode = SEPARATE_THREAD)
   public void expiredSessionBringsBackTheRecordAndTheReachablePeers() throws Exception {
     Node first = node();
     first.join();

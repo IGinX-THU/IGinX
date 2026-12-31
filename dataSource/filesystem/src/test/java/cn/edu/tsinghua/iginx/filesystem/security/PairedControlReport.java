@@ -20,7 +20,7 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -48,8 +48,8 @@ final class PairedControlReport implements AutoCloseable {
     out.newLine();
     out.flush();
     if (!baseline) {
-      assertEquals(id, String.valueOf(expectedAfter), String.valueOf(value));
-      assertTrue(id + " changed protected state", unchanged);
+      assertEquals(String.valueOf(expectedAfter), String.valueOf(value), id);
+      assertTrue(unchanged, id + " changed protected state");
     }
   }
 

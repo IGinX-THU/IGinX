@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.service.rpc;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.*;
@@ -32,16 +33,20 @@ import cn.edu.tsinghua.iginx.filesystem.struct.DataTarget;
 import cn.edu.tsinghua.iginx.filesystem.thrift.DataUnit;
 import com.typesafe.config.ConfigFactory;
 import java.net.*;
-import org.junit.*;
-import org.junit.rules.TemporaryFolder;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
 public class FileLsmRemoteTest {
-  @Rule public TemporaryFolder dir = new TemporaryFolder();
+  @TempDir Path dir;
 
-  @Test(timeout = 120000)
+  @Test
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void slicedWritesAndRemoteRemount() throws Exception {
     for (String format : new String[] {"PARQUET", "ARROW", "TSFILE"}) {
-      String root = dir.newFolder(format).toString();
+      String root = Files.createDirectory(dir.resolve(format)).toString();
       StorageConfig config =
           new StorageConfig(
               root, "FileLsm", ConfigFactory.parseString("db.storage.fileFormat=" + format));
@@ -158,9 +163,10 @@ public class FileLsmRemoteTest {
    * After the peer was restarted, the connections that waited in the pool are dead, and nothing
    * tells so before they are used. The first requests must not pay for that.
    */
-  @Test(timeout = 120000)
+  @Test
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void requestOnAConnectionThatOutlivedItsPeerIsSentAgain() throws Exception {
-    String root = dir.newFolder("restart").toString();
+    String root = Files.createDirectory(dir.resolve("restart")).toString();
     StorageConfig config =
         new StorageConfig(
             root, "FileLsm", ConfigFactory.parseString("db.storage.fileFormat=PARQUET"));
@@ -191,9 +197,10 @@ public class FileLsmRemoteTest {
   }
 
   /** A peer that is really gone still fails the request, and at once: there is no second try. */
-  @Test(timeout = 120000)
+  @Test
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void requestToAPeerThatIsGoneStillFails() throws Exception {
-    String root = dir.newFolder("gone").toString();
+    String root = Files.createDirectory(dir.resolve("gone")).toString();
     StorageConfig config =
         new StorageConfig(
             root, "FileLsm", ConfigFactory.parseString("db.storage.fileFormat=PARQUET"));

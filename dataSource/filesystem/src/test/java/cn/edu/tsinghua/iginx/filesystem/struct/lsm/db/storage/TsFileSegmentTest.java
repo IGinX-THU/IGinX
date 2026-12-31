@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
 import cn.edu.tsinghua.iginx.thrift.DataType;
@@ -31,11 +31,11 @@ import java.util.*;
 import org.apache.tsfile.read.TsFileCheckStatus;
 import org.apache.tsfile.read.TsFileSequenceReader;
 import org.apache.tsfile.write.schema.Schema;
-import org.junit.*;
-import org.junit.rules.TemporaryFolder;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class TsFileSegmentTest {
-  @Rule public TemporaryFolder dir = new TemporaryFolder();
+  @TempDir Path dir;
   private static final RangeSet<Long> ALL = ImmutableRangeSet.of(Range.all());
 
   private static List<Field> fields(DataType... types) {
@@ -45,7 +45,7 @@ public class TsFileSegmentTest {
   }
 
   private Path write(List<Field> fields, long[] keys, Object[][] values) throws IOException {
-    Path file = dir.newFile().toPath();
+    Path file = Files.createTempFile(dir, null, null);
     try (OutputStream output = new BufferedOutputStream(Files.newOutputStream(file))) {
       TsFileSegment.Writer writer = new TsFileSegment.Writer(output, fields);
       Header header = new Header(Field.KEY, fields);
@@ -78,7 +78,7 @@ public class TsFileSegmentTest {
     assertEquals(keys.length, rows.size());
     for (int i = 0; i < keys.length; i++) {
       assertEquals(keys[i], rows.get(i).getKey());
-      assertArrayEquals("row " + i, values[i], rows.get(i).getValues());
+      assertArrayEquals(values[i], rows.get(i).getValues(), "row " + i);
     }
   }
 
@@ -133,7 +133,7 @@ public class TsFileSegmentTest {
     }
     Path file = write(fields, keys, values);
     TsFileSegment.Index index = new TsFileSegment.Index(file);
-    assertTrue("several chunks of at most 13 columns", index.chunks() > 13);
+    assertTrue(index.chunks() > 13, "several chunks of at most 13 columns");
     assertRows(keys, values, read(file, fields, ALL, false));
 
     int[] order = {11, 2, 10, 5};
@@ -243,9 +243,9 @@ public class TsFileSegmentTest {
     Path file = write(fields(DataType.LONG), new long[] {1, 2}, new Object[][] {{5L}, {6L}});
     byte[] contents = Files.readAllBytes(file);
     for (int length : new int[] {0, 5, contents.length / 2, contents.length - 1}) {
-      Path damaged = dir.newFile().toPath();
+      Path damaged = Files.createTempFile(dir, null, null);
       Files.write(damaged, Arrays.copyOf(contents, length));
-      assertThrows("length " + length, IOException.class, () -> new TsFileSegment.Index(damaged));
+      assertThrows(IOException.class, () -> new TsFileSegment.Index(damaged), "length " + length);
     }
   }
 }

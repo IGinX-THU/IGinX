@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.engine;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.write.ColumnDataView;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RawDataType;
@@ -47,7 +47,7 @@ import org.antlr.v4.runtime.misc.ParseCancellationException;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVParser;
 import org.apache.commons.csv.CSVRecord;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class InsertKeyMappingTest {
   private static Statement parse(String sql) {
@@ -159,9 +159,9 @@ public class InsertKeyMappingTest {
             "9223372036854775807",
             "9223372036854775808")) {
       assertThrows(
-          key,
           SQLParserException.class,
-          () -> parse("INSERT INTO dst(KEY,v) VALUES (" + key + ",1);"));
+          () -> parse("INSERT INTO dst(KEY,v) VALUES (" + key + ",1);"),
+          key);
     }
   }
 
@@ -186,14 +186,14 @@ public class InsertKeyMappingTest {
         assertThrows(
             StatementExecutionException.class,
             () -> reader.loadBatch(csv("2,4\n-9223372036854775807,5"), 3, -1));
-    assertTrue(error.getMessage(), error.getMessage().contains("line: 2"));
+    assertTrue(error.getMessage().contains("line: 2"), error.getMessage());
     assertEquals(Arrays.asList(-2L, -1L, 0L), target.getKeys());
     List<CSVRecord> records = csv("1,30\n-1,20\n0,10\n2,4\n-9223372036854775807,5");
     String failure =
         CsvInsertReader.batchFailure(records.subList(3, 5), 3, "InfluxDB cannot store key");
-    assertTrue(failure, failure.contains("CSV batch lines 4-5"));
-    assertTrue(failure, failure.contains("InfluxDB cannot store key"));
-    assertTrue(failure, failure.contains("Previously committed rows: 3"));
+    assertTrue(failure.contains("CSV batch lines 4-5"), failure);
+    assertTrue(failure.contains("InfluxDB cannot store key"), failure);
+    assertTrue(failure.contains("Previously committed rows: 3"), failure);
   }
 
   @Test

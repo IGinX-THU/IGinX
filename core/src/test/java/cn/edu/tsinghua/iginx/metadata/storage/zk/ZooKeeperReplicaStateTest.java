@@ -19,10 +19,11 @@
  */
 package cn.edu.tsinghua.iginx.metadata.storage.zk;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageUnitMeta;
@@ -43,23 +44,24 @@ import org.apache.curator.retry.ExponentialBackoffRetry;
 import org.apache.zookeeper.data.Stat;
 import org.apache.zookeeper.server.ServerCnxnFactory;
 import org.apache.zookeeper.server.ZooKeeperServer;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Rule;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /** The state of a replica and the storage connections of a node, as ZooKeeper holds them. */
 public class ZooKeeperReplicaStateTest {
-  @Rule public ServerFolder temp = new ServerFolder();
+  @RegisterExtension public ServerFolder temp = new ServerFolder();
 
   private ZooKeeperServer server;
   private ServerCnxnFactory factory;
   private CuratorFramework client;
   private ZooKeeperMetaStorage storage;
 
-  @Before
+  @BeforeEach
   public void start() throws Exception {
-    Path directory = temp.getRoot().toPath();
+    Path directory = temp.getRoot();
     server =
         new ZooKeeperServer(
             directory.resolve("snap").toFile(), directory.resolve("log").toFile(), 2000);
@@ -73,7 +75,7 @@ public class ZooKeeperReplicaStateTest {
     storage = new ZooKeeperMetaStorage(client);
   }
 
-  @After
+  @AfterEach
   public void stop() throws Exception {
     client.close();
     factory.shutdown();
@@ -112,7 +114,8 @@ public class ZooKeeperReplicaStateTest {
     return new String(client.getData().forPath("/unit/" + unit), "UTF-8");
   }
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void missedWritesAreRecordedOnceAndCostSixteenBytes() throws Exception {
     String replica = addReplica();
     Stat before = stat(replica);
@@ -133,7 +136,8 @@ public class ZooKeeperReplicaStateTest {
     assertEquals(stale.getDataLength(), stat(replica).getDataLength());
   }
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void repairedReplicaIsStoredAsIfItHadNeverMissedAWrite() throws Exception {
     String replica = addReplica();
     String clean = stored(replica);
@@ -145,7 +149,8 @@ public class ZooKeeperReplicaStateTest {
   }
 
   /** The check is made on what is stored: a repair must not hide a write missed meanwhile. */
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void repairThatWasOvertakenByAMissedWriteDoesNotComplete() throws Exception {
     String replica = addReplica();
     assertTrue(change(replica, EnumSet.of(StorageUnitState.SYNCED), StorageUnitState.STALE));
@@ -160,7 +165,8 @@ public class ZooKeeperReplicaStateTest {
     assertTrue(stored(replica).contains("\"state\":\"STALE\""));
   }
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void unknownUnitChangesNothing() throws Exception {
     addReplica();
     try {
@@ -172,7 +178,8 @@ public class ZooKeeperReplicaStateTest {
     assertNull(stat("unit9999999999"));
   }
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void lostStorageConnectionLeavesTheRecordOfTheNode() throws Exception {
     long node = 0;
     long first = storage.addStorageEngine(node, engine(6001));
@@ -202,7 +209,8 @@ public class ZooKeeperReplicaStateTest {
         0, "127.0.0.1", port, new HashMap<>(), StorageEngineType.filesystem, 0);
   }
   /** One node repairs a unit at a time, and the record leaves nothing behind. */
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void repairIsRunByOneNodeAndItsRecordLeavesNothingBehind() throws Exception {
     String replica = addReplica();
     assertNull(storage.getStorageUnitRepair(replica));
@@ -236,7 +244,8 @@ public class ZooKeeperReplicaStateTest {
    * The node that ran a repair died, and what the others had said to it is still there: it must not
    * count for the repair that another node begins next.
    */
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void anAcknowledgementAnswersOneRepairOnly() throws Exception {
     String replica = addReplica();
     CuratorFramework other =
@@ -250,7 +259,7 @@ public class ZooKeeperReplicaStateTest {
     other.close();
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
     while (storage.getStorageUnitRepair(replica) != null) {
-      assertTrue("the record outlived its node", System.nanoTime() < end);
+      assertTrue(System.nanoTime() < end, "the record outlived its node");
       Thread.sleep(20);
     }
     storage.ackStorageUnitRepair(replica, 4); // nothing to answer any more
@@ -266,7 +275,8 @@ public class ZooKeeperReplicaStateTest {
   }
 
   /** The record of a repair goes with the node that ran it. */
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void recordOfARepairEndsWithTheSessionOfItsNode() throws Exception {
     String replica = addReplica();
     CuratorFramework other =
@@ -279,7 +289,7 @@ public class ZooKeeperReplicaStateTest {
     other.close();
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
     while (storage.getStorageUnitRepair(replica) != null) {
-      assertTrue("the record outlived its node", System.nanoTime() < end);
+      assertTrue(System.nanoTime() < end, "the record outlived its node");
       Thread.sleep(20);
     }
   }

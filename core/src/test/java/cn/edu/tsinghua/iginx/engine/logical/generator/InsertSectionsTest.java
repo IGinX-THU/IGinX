@@ -21,8 +21,8 @@ package cn.edu.tsinghua.iginx.engine.logical.generator;
 
 import static cn.edu.tsinghua.iginx.engine.logical.generator.WritePreflightTest.CHECK;
 import static cn.edu.tsinghua.iginx.engine.logical.generator.WritePreflightTest.fragment;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.BitmapView;
@@ -40,7 +40,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 /**
  * Slicing an insert by fragments: a fragment that overlaps the span of the insert but holds none of

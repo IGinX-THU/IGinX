@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.format.parquet;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
@@ -32,11 +32,11 @@ import com.google.common.collect.Range;
 import com.google.common.collect.RangeSet;
 import com.google.common.collect.TreeRangeSet;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
-import org.junit.Rule;
-import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import shaded.iginx.org.apache.parquet.column.Encoding;
 import shaded.iginx.org.apache.parquet.column.ParquetProperties.WriterVersion;
 import shaded.iginx.org.apache.parquet.hadoop.metadata.BlockMetaData;
@@ -46,7 +46,7 @@ import shaded.iginx.org.apache.parquet.schema.MessageType;
 
 /** The Parquet file of a FileLsm segment: what the writer writes and what the reader reads. */
 public class ParquetSegmentFileTest {
-  @Rule public TemporaryFolder temp = new TemporaryFolder();
+  @TempDir Path temp;
 
   // Columns are named as in a segment. Each is there for an encoding or a corner of one.
   private static final List<Field> FIELDS =
@@ -109,23 +109,23 @@ public class ParquetSegmentFileTest {
       throws Exception {
     try (RowStream stream = actual) {
       for (int r = 0; r < expected.size(); r++) {
-        assertTrue(what + ": missing row " + r, stream.hasNext());
+        assertTrue(stream.hasNext(), what + ": missing row " + r);
         Row row = stream.next();
-        assertEquals(what + ": key of row " + r, expected.get(r).getKey(), row.getKey());
+        assertEquals(expected.get(r).getKey(), row.getKey(), what + ": key of row " + r);
         Object[] a = expected.get(r).getValues(), b = row.getValues();
-        assertEquals(what, a.length, b.length);
+        assertEquals(a.length, b.length, what);
         for (int i = 0; i < a.length; i++) {
           if (a[i] instanceof byte[])
-            assertArrayEquals(what + ": row " + r + " cell " + i, (byte[]) a[i], (byte[]) b[i]);
-          else assertEquals(what + ": row " + r + " cell " + i, a[i], b[i]);
+            assertArrayEquals((byte[]) a[i], (byte[]) b[i], what + ": row " + r + " cell " + i);
+          else assertEquals(a[i], b[i], what + ": row " + r + " cell " + i);
         }
       }
-      assertFalse(what + ": more rows than expected", stream.hasNext());
+      assertFalse(stream.hasNext(), what + ": more rows than expected");
     }
   }
 
   private Path writeRows(List<Row> rows) throws Exception {
-    Path file = temp.newFile().toPath();
+    Path file = Files.createTempFile(temp, null, null);
     try (PagedParquetWriter writer = IParquetWriter.builder(file, SCHEMA).buildForPages(FIELDS)) {
       for (Row row : rows) writer.write(row);
     }
@@ -188,7 +188,7 @@ public class ParquetSegmentFileTest {
       }
     }
     for (int r = 0; r < count; r++) keys[r] = rows.get(r).getKey();
-    Path file = temp.newFile().toPath();
+    Path file = Files.createTempFile(temp, null, null);
     try (PagedParquetWriter writer = IParquetWriter.builder(file, SCHEMA).buildForPages(FIELDS)) {
       // Half as columns, then rows, then columns again: a writer must cope with both in one file.
       int half = count / 2, rest = Math.min(count, half + 10);
@@ -218,7 +218,7 @@ public class ParquetSegmentFileTest {
 
   /** A file as the writer of the library writes it, which is what older segments are. */
   private Path writeRecords(List<Row> rows, WriterVersion version, String codec) throws Exception {
-    Path file = temp.newFile().toPath();
+    Path file = Files.createTempFile(temp, null, null);
     try (IParquetWriter writer =
         IParquetWriter.builder(file, SCHEMA)
             .withWriterVersion(version)
@@ -333,7 +333,7 @@ public class ParquetSegmentFileTest {
   public void theEncodingFollowsTheValues() throws Exception {
     List<Row> rows = rows(20000, 1);
     ParquetMetadata footer = IParquetReader.builder(writeRows(rows)).footer();
-    assertEquals("row groups of 8192 rows", 3, footer.getBlocks().size());
+    assertEquals(3, footer.getBlocks().size(), "row groups of 8192 rows");
     BlockMetaData group = footer.getBlocks().get(0);
     assertEquals(8192, group.getRowCount());
     Map<String, ColumnChunkMetaData> chunks = new HashMap<>();
@@ -394,7 +394,8 @@ public class ParquetSegmentFileTest {
       c2[r] = r;
       rows.add(new Row(header, keys[r], new Object[] {c0[r], c1[r], c2[r]}));
     }
-    Path asRows = temp.newFile().toPath(), asColumns = temp.newFile().toPath();
+    Path asRows = Files.createTempFile(temp, null, null),
+        asColumns = Files.createTempFile(temp, null, null);
     try (PagedParquetWriter writer = IParquetWriter.builder(asRows, schema).buildForPages(fields)) {
       for (Row row : rows) writer.write(row);
     }
@@ -409,9 +410,9 @@ public class ParquetSegmentFileTest {
       List<Long> groups = new ArrayList<>();
       for (BlockMetaData group : footer.getBlocks()) {
         groups.add(group.getRowCount());
-        assertTrue(file + ": " + group.getTotalByteSize(), group.getTotalByteSize() < (9L << 20));
+        assertTrue(group.getTotalByteSize() < (9L << 20), file + ": " + group.getTotalByteSize());
       }
-      assertTrue(groups.toString(), groups.size() >= 3);
+      assertTrue(groups.size() >= 3, groups.toString());
       if (expected.isEmpty()) expected.addAll(groups);
       assertEquals(expected, groups);
       assertRows(
@@ -425,7 +426,7 @@ public class ParquetSegmentFileTest {
   public void aFileWithoutAKeyIsRefusedAndNotLeftOpen() throws Exception {
     List<Field> fields = Collections.singletonList(new Field("c0", DataType.LONG));
     Header keyless = new Header(fields);
-    Path file = temp.newFile().toPath();
+    Path file = Files.createTempFile(temp, null, null);
     try (IParquetWriter writer =
         IParquetWriter.builder(file, ProjectUtils.toMessageType(keyless)).build()) {
       writer.write(ProjectUtils.toRecord(new Row(keyless, new Object[] {1L})));

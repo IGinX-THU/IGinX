@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.storage.execute;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import cn.edu.tsinghua.iginx.metadata.entity.IginxMeta;
 import java.util.Arrays;
@@ -28,7 +28,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 /** Which nodes the repair of a replica waits for, given a member list that may hold dead nodes. */
 public class ReplicaRepairRequiredTest {

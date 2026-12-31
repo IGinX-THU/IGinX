@@ -19,10 +19,11 @@
  */
 package cn.edu.tsinghua.iginx.metadata;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.metadata.cache.DefaultMetaCache;
 import cn.edu.tsinghua.iginx.metadata.cache.IMetaCache;
@@ -44,8 +45,9 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /** What a node knows of its peers, and the cluster of it, stays true after startup. */
 public class IginxMembershipTest {
@@ -78,7 +80,7 @@ public class IginxMembershipTest {
 
   private IginxMembership membership;
 
-  @Before
+  @BeforeEach
   public void setUp() throws Exception {
     Constructor<DefaultMetaCache> constructor = DefaultMetaCache.class.getDeclaredConstructor();
     constructor.setAccessible(true);
@@ -194,7 +196,8 @@ public class IginxMembershipTest {
   }
 
   /** Session expiry removes the record of this very node; the node itself is still there. */
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void nodeStaysInItsOwnMemberListAndRegistersAgain() throws Exception {
     cache.addIginx(member(2));
     alive.add(2L);
@@ -239,7 +242,8 @@ public class IginxMembershipTest {
     assertTrue(registeredAgain.isEmpty());
   }
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void recoveryIsRetriedUntilTheMetadataServiceAnswers() throws Exception {
     membership.start();
     recordLost = true;
@@ -263,7 +267,8 @@ public class IginxMembershipTest {
   }
 
   /** A peer that hangs must not hold up the others, nor registering again. */
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void peerThatNeverAnswersDoesNotHoldTheRestUp() throws Exception {
     cache.addIginx(member(2));
     cache.addIginx(member(3));
@@ -294,7 +299,7 @@ public class IginxMembershipTest {
   private static void await(java.util.function.BooleanSupplier condition) throws Exception {
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
     while (!condition.getAsBoolean()) {
-      assertTrue("timed out", System.nanoTime() < end);
+      assertTrue(System.nanoTime() < end, "timed out");
       Thread.sleep(20);
     }
   }

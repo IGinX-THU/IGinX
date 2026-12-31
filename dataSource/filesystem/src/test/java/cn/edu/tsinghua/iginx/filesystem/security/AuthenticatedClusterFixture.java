@@ -21,7 +21,7 @@ package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.EtcdClusterAuthIT.*;
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.metadata.entity.StorageUnitMeta;
 import cn.edu.tsinghua.iginx.metadata.storage.etcd.EtcdAuthMigration;
@@ -45,7 +45,7 @@ final class AuthenticatedClusterFixture {
   AuthenticatedClusterFixture(SecurityTestEnvironment env) throws Exception {
     this.env = env;
     assertTrue(
-        "Unsupported backend " + backend, Arrays.asList("zookeeper", "etcd").contains(backend));
+        Arrays.asList("zookeeper", "etcd").contains(backend), "Unsupported backend " + backend);
     if (backend.equals("etcd")) {
       etcd = new EtcdTestServer(env.directory);
       security = secure("creator", "required") + "etcd.user=iginx\netcd.password=" + SECRET + "\n";

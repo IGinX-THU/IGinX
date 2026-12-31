@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.struct.lsm;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
@@ -32,22 +33,20 @@ import cn.edu.tsinghua.iginx.thrift.*;
 import com.typesafe.config.ConfigFactory;
 import java.io.*;
 import java.nio.file.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
-import org.junit.*;
-import org.junit.rules.TemporaryFolder;
-import org.junit.runner.RunWith;
-import org.junit.runners.Parameterized;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.TestTemplate;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 
-@RunWith(Parameterized.class)
+@ExtendWith(EachFormat.class)
 public class FileLsmReliabilityTest {
-  @Parameterized.Parameters(name = "{0}")
-  public static Object[] formats() {
-    return FileLsmConfig.Format.values();
-  }
-
-  @Rule public TemporaryFolder dir = new TemporaryFolder();
+  @TempDir Path dir;
   private final FileLsmConfig config;
   private Path unit;
   private static final DataTarget ALL = new DataTarget(null, null, null);
@@ -56,9 +55,9 @@ public class FileLsmReliabilityTest {
     config = new FileLsmConfig(ConfigFactory.parseString("db.storage.fileFormat=" + format));
   }
 
-  @Before
+  @BeforeEach
   public void setup() {
-    unit = dir.getRoot().toPath().resolve("iginx_a");
+    unit = dir.resolve("iginx_a");
   }
 
   private OneTierDB open() throws IOException {
@@ -90,7 +89,7 @@ public class FileLsmReliabilityTest {
     return result;
   }
 
-  @Test
+  @TestTemplate
   public void interruptedFlushCanResumeWithoutDuplicatingRows() throws Exception {
     try (OneTierDB db = new OneTierDB(unit, buffered(), s -> {})) {
       db.insert(data(10L, 20L));
@@ -114,7 +113,7 @@ public class FileLsmReliabilityTest {
             "db.storage.fileFormat=" + config.format + "\ndb.memtable.timeout=1h"));
   }
 
-  @Test
+  @TestTemplate
   public void hiddenPhysicalPositionsRemainHiddenWhenTheColumnReturns() throws Exception {
     try (OneTierDB db = new OneTierDB(unit, buffered(), s -> {})) {
       db.insert(data(10L, 20L, 30L, 40L));
@@ -134,7 +133,7 @@ public class FileLsmReliabilityTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void sparseDeletesRemainBoundedAndPreserveSnapshots() throws Exception {
     Long[] input = new Long[5000];
     for (int i = 0; i < input.length; i++) input[i] = (long) i;
@@ -159,7 +158,7 @@ public class FileLsmReliabilityTest {
         for (Path path : (Iterable<Path>) files::iterator)
           if (path.toString().endsWith(".tombstone")) total += Files.size(path);
         // Includes the prior manifest and all deltas. Reject quadratic tombstone growth.
-        assertTrue("tombstone bytes=" + total, total > 0 && total < 256 * 1024);
+        assertTrue(total > 0 && total < 256 * 1024, "tombstone bytes=" + total);
       }
     }
     try (OneTierDB db = open()) {
@@ -169,7 +168,7 @@ public class FileLsmReliabilityTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void corruptDeltaAfterEvictionCannotReviveDeletedRows() throws Exception {
     try (OneTierDB db = open()) {
       db.insert(data(10L, 20L, 30L, 40L));
@@ -190,7 +189,8 @@ public class FileLsmReliabilityTest {
     }
   }
 
-  @Test(timeout = 90000)
+  @TestTemplate
+  @Timeout(value = 90, threadMode = SEPARATE_THREAD)
   public void concurrentReadersDuringSealAndDeletes() throws Exception {
     CountDownLatch reached = new CountDownLatch(1), resume = new CountDownLatch(1);
     AtomicBoolean once = new AtomicBoolean();
@@ -245,7 +245,7 @@ public class FileLsmReliabilityTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void projectedPointLookupUsesSnapshotSpecificDeletes() throws Exception {
     DataTarget target =
         new DataTarget(new KeyFilter(Op.E, 20L), Collections.singletonList("a.x"), null);
@@ -265,7 +265,8 @@ public class FileLsmReliabilityTest {
     }
   }
 
-  @Test(timeout = 60000)
+  @TestTemplate
+  @Timeout(value = 60, threadMode = SEPARATE_THREAD)
   public void failedMergePublicationOnlyDiscardsTheUncommittedOutput() throws Exception {
     AtomicBoolean failed = new AtomicBoolean();
     try (OneTierDB db =
@@ -293,7 +294,8 @@ public class FileLsmReliabilityTest {
     }
   }
 
-  @Test(timeout = 120000)
+  @TestTemplate
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void backgroundMergeDoesNotBlockFlushAndRejectsStaleDeletes() throws Exception {
     CountDownLatch writing = new CountDownLatch(1), resume = new CountDownLatch(1);
     ExecutorService foreground = Executors.newSingleThreadExecutor();
@@ -344,8 +346,8 @@ public class FileLsmReliabilityTest {
     }
     cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.Manifest m =
         new ManifestStore(unit, stage -> {}).open(null);
-    assertTrue("did not drain: " + m.segments.size(), m.segments.size() < 16);
-    assertTrue("compaction rewrote the whole unit", m.segments.size() > 1);
+    assertTrue(m.segments.size() < 16, "did not drain: " + m.segments.size());
+    assertTrue(m.segments.size() > 1, "compaction rewrote the whole unit");
   }
   /** Counts manifest publications; the data files of a commit are synced before each of them. */
   private static final class Publications implements ManifestStore.Faults {
@@ -360,7 +362,7 @@ public class FileLsmReliabilityTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void deleteThatHidesNothingWritesNothing() throws Exception {
     Publications disk = new Publications();
     DataTarget otherColumn = new DataTarget(null, Collections.singletonList("b.*"), null);
@@ -390,7 +392,7 @@ public class FileLsmReliabilityTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void emptyDeleteLeavesBufferedRowsToTheNextFlush() throws Exception {
     Publications disk = new Publications();
     try (OneTierDB db = new OneTierDB(unit, buffered(), disk)) {
@@ -410,7 +412,7 @@ public class FileLsmReliabilityTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void emptyDeleteStillFailsOnAClosedUnit() throws Exception {
     OneTierDB db = open();
     db.insert(data(10L));
@@ -437,7 +439,8 @@ public class FileLsmReliabilityTest {
   }
 
   /** A wide batch and a one-row batch written in turn: every neighbour differs by far over 8x. */
-  @Test(timeout = 300000)
+  @TestTemplate
+  @Timeout(value = 300, threadMode = SEPARATE_THREAD)
   public void segmentsOfVeryDifferentSizesStillMerge() throws Exception {
     int rounds = 100, rows = 4000;
     Random random = new Random(7);
@@ -451,14 +454,15 @@ public class FileLsmReliabilityTest {
     cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.Manifest m =
         new ManifestStore(unit, stage -> {}).open(null);
     assertTrue(
-        "segments did not merge: " + m.segments.size() + " left of " + 2 * rounds,
-        m.segments.size() < 64);
+        m.segments.size() < 64,
+        "segments did not merge: " + m.segments.size() + " left of " + 2 * rounds);
     try (OneTierDB db = open()) {
       assertEquals(rounds * (rows + 1), keys(db.query(ALL, null)).size());
     }
   }
   /** A request past its deadline leaves the line for a shared commit instead of being served. */
-  @Test(timeout = 60000)
+  @TestTemplate
+  @Timeout(value = 60, threadMode = SEPARATE_THREAD)
   public void insertPastItsDeadlineIsWithdrawnFromTheCommitQueue() throws Exception {
     CountDownLatch reached = new CountDownLatch(1), resume = new CountDownLatch(1);
     AtomicBoolean once = new AtomicBoolean();
@@ -529,7 +533,8 @@ public class FileLsmReliabilityTest {
    * An insert that a commit already took is not cut short by its deadline: its rows are written, it
    * returns as usual, and nobody is interrupted.
    */
-  @Test(timeout = 60000)
+  @TestTemplate
+  @Timeout(value = 60, threadMode = SEPARATE_THREAD)
   public void insertThatACommitAlreadyTookRunsToItsEnd() throws Exception {
     CountDownLatch reached = new CountDownLatch(1), resume = new CountDownLatch(1);
     AtomicBoolean once = new AtomicBoolean();
@@ -586,7 +591,8 @@ public class FileLsmReliabilityTest {
   }
 
   /** An insert whose request was over before it began writes nothing either. */
-  @Test(timeout = 60000)
+  @TestTemplate
+  @Timeout(value = 60, threadMode = SEPARATE_THREAD)
   public void insertOfARequestThatIsAlreadyOverWritesNothing() throws Exception {
     FileLsmManager manager = new FileLsmManager(unit, config);
     try {
@@ -606,7 +612,7 @@ public class FileLsmReliabilityTest {
   }
 
   /** Without a deadline nothing is registered and nothing can interrupt the insert. */
-  @Test
+  @TestTemplate
   public void insertWithoutADeadlineIsUntouched() throws Exception {
     FileLsmManager manager = new FileLsmManager(unit, config);
     try {

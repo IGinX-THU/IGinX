@@ -19,9 +19,9 @@
  */
 package cn.edu.tsinghua.iginx.metadata;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.edu.tsinghua.iginx.metadata.entity.IginxMeta;
 import cn.edu.tsinghua.iginx.thrift.GetReplicaNumResp;
@@ -50,8 +50,8 @@ import org.apache.thrift.server.TThreadPoolServer;
 import org.apache.thrift.transport.TServerSocket;
 import org.apache.thrift.transport.TSocket;
 import org.apache.thrift.transport.TTransportException;
-import org.junit.After;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
 
 /**
  * Asking a peer round after round over one connection. The rounds used to open a session each: a
@@ -283,7 +283,7 @@ public class PeerProbeTest {
     return node;
   }
 
-  @After
+  @AfterEach
   public void stop() throws Exception {
     for (Node node : nodes) node.stop();
     for (ServerSocket socket : sockets) socket.close();
@@ -357,7 +357,7 @@ public class PeerProbeTest {
     long start = System.nanoTime();
     assertFalse(probe.test(peer(1, silent.getLocalPort())));
     long millis = (System.nanoTime() - start) / 1_000_000;
-    assertTrue("gave up after " + millis + " ms", millis >= 250 && millis < 3000);
+    assertTrue(millis >= 250 && millis < 3000, "gave up after " + millis + " ms");
     assertEquals(0, probe.open());
   }
 
@@ -375,7 +375,7 @@ public class PeerProbeTest {
     // neither the request nor the session opened in its place is replied to
     assertFalse(probe.test(peer(1, node.port)));
     long millis = (System.nanoTime() - start) / 1_000_000;
-    assertTrue("gave up after " + millis + " ms", millis >= 500 && millis < 5000);
+    assertTrue(millis >= 500 && millis < 5000, "gave up after " + millis + " ms");
     assertEquals(0, probe.open());
 
     node.frozen = null;

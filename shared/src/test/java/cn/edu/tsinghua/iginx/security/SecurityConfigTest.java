@@ -19,21 +19,22 @@
  */
 package cn.edu.tsinghua.iginx.security;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.*;
-import org.junit.Rule;
-import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class SecurityConfigTest {
-  @Rule public TemporaryFolder temp = TemporaryFolder.builder().assureDeletion().build();
+  @TempDir Path temp;
 
   private Path file(String content) throws Exception {
-    Path file = temp.newFile().toPath();
+    Path file = Files.createTempFile(temp, null, null);
     if (Files.getFileStore(file).supportsFileAttributeView("posix"))
       Files.setPosixFilePermissions(
           file, EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
@@ -43,8 +44,7 @@ public class SecurityConfigTest {
 
   @Test
   public void absentFileMeansDisabled() throws Exception {
-    assertFalse(
-        SecurityConfig.load(temp.getRoot().toPath().resolve("security.properties")).isEnabled());
+    assertFalse(SecurityConfig.load(temp.resolve("security.properties")).isEnabled());
     SecurityConfig empty = SecurityConfig.load(file(""));
     assertTrue(empty.isEnabled());
     assertNull(empty.get("internal.auth"));

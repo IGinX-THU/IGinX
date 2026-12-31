@@ -20,15 +20,18 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.thrift.*;
 import java.nio.file.*;
 import java.util.*;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class SecurityConfigAcceptanceIT {
-  @Test(timeout = 90000)
+  @Test
+  @Timeout(value = 90, threadMode = SEPARATE_THREAD)
   public void igt01_absentEmptyAndZookeeperOnlyModes() throws Exception {
     for (String security :
         Arrays.asList(
@@ -75,13 +78,13 @@ public class SecurityConfigAcceptanceIT {
       for (java.lang.reflect.Field field :
           cn.edu.tsinghua.iginx.conf.Config.class.getDeclaredFields())
         assertFalse(
-            field.getName(),
             field.getName().equals("internal.secret")
                 || field.getName().equals("zookeeper.password")
-                || field.getName().equals("etcd.password"));
+                || field.getName().equals("etcd.password"),
+            field.getName());
       assertFalse(node.admin.execute("SHOW CONFIG;").toString().contains(SECRET));
       assertFalse(node.logs().contains(SECRET));
-      if (windows()) assertTrue(node.logs(), node.logs().contains("Set OS access controls"));
+      if (windows()) assertTrue(node.logs().contains("Set OS access controls"), node.logs());
     }
   }
 }

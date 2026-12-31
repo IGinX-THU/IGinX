@@ -21,7 +21,7 @@ package cn.edu.tsinghua.iginx.integration.tool;
 
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.*;
 import static cn.edu.tsinghua.iginx.integration.controller.Controller.*;
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.pool.SessionPool;

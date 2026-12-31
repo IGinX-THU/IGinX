@@ -23,7 +23,7 @@ import static cn.edu.tsinghua.iginx.engine.shared.source.EmptySource.EMPTY_SOURC
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.*;
 import static cn.edu.tsinghua.iginx.thrift.DataType.LONG;
 import static java.util.Collections.singletonList;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.naive.NaiveOperatorMemoryExecutor;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.StreamOperatorMemoryExecutor;
@@ -50,7 +50,7 @@ import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class StorageKeyProjectionTest {
   private final List<OperatorMemoryExecutor> executors =

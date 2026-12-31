@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.format.parquet;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 import static shaded.iginx.org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
@@ -36,9 +36,8 @@ import java.nio.file.Paths;
 import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import org.junit.Rule;
-import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import shaded.iginx.org.apache.parquet.ParquetWriteOptions;
 import shaded.iginx.org.apache.parquet.bytes.HeapByteBufferAllocator;
 import shaded.iginx.org.apache.parquet.column.ParquetProperties.WriterVersion;
@@ -60,7 +59,7 @@ import shaded.iginx.org.apache.parquet.schema.Types;
  * exactly what the reader that assembles a record per row returns.
  */
 public class ParquetBatchRowsTest {
-  @Rule public TemporaryFolder temp = new TemporaryFolder();
+  @TempDir Path temp;
 
   // Every physical type, and the logical types that are converted on the way in.
   private static final MessageType SCHEMA =
@@ -234,7 +233,7 @@ public class ParquetBatchRowsTest {
         .withMaxPaddingSize(0)
         .withCompressor(new CodecFactory().getCompressor(CompressionCodecName.valueOf(codec)));
     ParquetWriteOptions built = options.build();
-    Path file = temp.getRoot().toPath().resolve(name + ".parquet");
+    Path file = temp.resolve(name + ".parquet");
     ParquetFileWriter out =
         new ParquetFileWriter(
             new LocalOutputFile(file, new HeapByteBufferAllocator(), 1 << 16), built);
@@ -284,15 +283,15 @@ public class ParquetBatchRowsTest {
       List<String> expectedHeader = new ArrayList<>(), header = new ArrayList<>();
       List<Object[]> expected = read(file, fields, false, expectedHeader);
       List<Object[]> actual = read(file, fields, true, header);
-      assertEquals(what, expectedHeader, header);
-      assertEquals(what, expected.size(), actual.size());
+      assertEquals(expectedHeader, header, what);
+      assertEquals(expected.size(), actual.size(), what);
       for (int r = 0; r < expected.size(); r++) {
         Object[] a = expected.get(r), b = actual.get(r);
         for (int i = 0; i < a.length; i++) {
           cells++;
           if (a[i] instanceof byte[])
-            assertArrayEquals(what + " row " + r + " cell " + i, (byte[]) a[i], (byte[]) b[i]);
-          else assertEquals(what + " row " + r + " cell " + i, a[i], b[i]);
+            assertArrayEquals((byte[]) a[i], (byte[]) b[i], what + " row " + r + " cell " + i);
+          else assertEquals(a[i], b[i], what + " row " + r + " cell " + i);
         }
       }
     }
@@ -381,7 +380,7 @@ public class ParquetBatchRowsTest {
               .collect(Collectors.toList());
     }
     assertTrue(files.size() >= 9);
-    for (Path file : files) assertTrue(file.toString(), assertSameAsRecords(file) > 0);
+    for (Path file : files) assertTrue(assertSameAsRecords(file) > 0, file.toString());
   }
 
   @Test

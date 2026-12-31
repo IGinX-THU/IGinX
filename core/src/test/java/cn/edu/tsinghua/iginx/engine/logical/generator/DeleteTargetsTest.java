@@ -19,14 +19,14 @@
  */
 package cn.edu.tsinghua.iginx.engine.logical.generator;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 /**
  * Which paths of a delete a fragment is handed. The fragments are looked up by the span of the

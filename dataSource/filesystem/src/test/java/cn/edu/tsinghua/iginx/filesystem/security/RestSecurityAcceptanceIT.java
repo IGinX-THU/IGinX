@@ -20,7 +20,8 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.rest.MetricsResource;
 import cn.edu.tsinghua.iginx.thrift.*;
@@ -30,7 +31,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.*;
 import java.util.concurrent.*;
-import org.junit.*;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class RestSecurityAcceptanceIT {
   static SecurityTestEnvironment env;
@@ -191,7 +195,7 @@ public class RestSecurityAcceptanceIT {
         new Route("DELETE", "/api/v1/metric/business.a", null, 200, AuthType.Write));
   }
 
-  @BeforeClass
+  @BeforeAll
   public static void start() throws Exception {
     env = new SecurityTestEnvironment();
     node = env.node(0, secure("creator", "required"));
@@ -208,7 +212,7 @@ public class RestSecurityAcceptanceIT {
     service = node.connect("indagent_data_rest", "password");
   }
 
-  @AfterClass
+  @AfterAll
   public static void stop() throws Exception {
     if (env != null) env.close();
   }
@@ -223,7 +227,7 @@ public class RestSecurityAcceptanceIT {
             "/api/v1/datapoints/annotations",
             auth("rw", "password"),
             annotation("longType/insert.json"));
-    assertEquals(r.body, 200, r.code);
+    assertEquals(200, r.code, r.body);
   }
 
   @Test
@@ -258,7 +262,7 @@ public class RestSecurityAcceptanceIT {
                   + Base64.getEncoder()
                       .encodeToString("missing-colon".getBytes(StandardCharsets.UTF_8)))) {
         Response r = http(node, route.verb, route.path, header, route.body);
-        assertEquals(route.path + " " + r.body, 401, r.code);
+        assertEquals(401, r.code, route.path + " " + r.body);
         if (denial == null) denial = r.body;
         else assertEquals(denial, r.body);
       }
@@ -309,9 +313,9 @@ public class RestSecurityAcceptanceIT {
             http(node, route.verb, route.path, auth(user.getKey(), "password"), route.body);
         boolean permitted = user.getValue().containsAll(route.permissions);
         assertEquals(
-            user.getKey() + " " + route.path + " " + response.body,
             permitted ? route.success : 403,
-            response.code);
+            response.code,
+            user.getKey() + " " + route.path + " " + response.body);
         if (!permitted) assertEquals(before, SqlSecurityAcceptanceIT.snapshot(node.admin));
         if (permitted && route.body != null && route.body.contains("typed_")) {
           String type = route.body.contains("typed_doubleType") ? "doubleType" : "binaryType";
@@ -323,9 +327,9 @@ public class RestSecurityAcceptanceIT {
                   auth("rw", "password"),
                   annotation("common/queryAnno.json")
                       .replace("archive_file_tracked", "typed_" + type));
-          assertEquals(roundTrip.body, 200, roundTrip.code);
-          assertTrue(roundTrip.body, roundTrip.body.contains("title1"));
-          assertTrue(roundTrip.body, roundTrip.body.contains("dsp1"));
+          assertEquals(200, roundTrip.code, roundTrip.body);
+          assertTrue(roundTrip.body.contains("title1"), roundTrip.body);
+          assertTrue(roundTrip.body.contains("dsp1"), roundTrip.body);
         }
         try (Connection c = node.connect(user.getKey(), "password")) {
           if (route.permissions.contains(AuthType.Read)) {
@@ -346,7 +350,8 @@ public class RestSecurityAcceptanceIT {
       }
   }
 
-  @Test(timeout = 180000)
+  @Test
+  @Timeout(value = 180, threadMode = SEPARATE_THREAD)
   public void igt26_reservedPathsAndHundredRevocations() throws Exception {
     seed();
     service.execute("INSERT INTO indagent.t (key,a) VALUES (1,777);");
@@ -367,7 +372,7 @@ public class RestSecurityAcceptanceIT {
                   QUERY.replace("business.a", "indagent.t.a"),
                   200))) {
         Response r = http(node, route.verb, route.path, auth(user, "password"), route.body);
-        assertEquals(r.body, user.equals("rw") ? 403 : 200, r.code);
+        assertEquals(user.equals("rw") ? 403 : 200, r.code, r.body);
         if (user.equals("rw"))
           assertEquals(before, service.execute("SELECT * FROM indagent.t;").toString());
       }
@@ -379,7 +384,7 @@ public class RestSecurityAcceptanceIT {
             "/api/v1/datapoints/query",
             auth("rw", "password"),
             QUERY.replace("business.a", "*"));
-    assertEquals(wildcard.body, 200, wildcard.code);
+    assertEquals(200, wildcard.code, wildcard.body);
     assertFalse(wildcard.body.contains("indagent"));
     node.user("revoked_rest", AuthType.Read);
     ok(
@@ -435,7 +440,7 @@ public class RestSecurityAcceptanceIT {
         long begin;
         try {
           awaitMarker(barrier.resolve("entered"));
-          assertFalse("Query completed before revocation", query.isDone());
+          assertFalse(query.isDone(), "Query completed before revocation");
           begin = System.nanoTime();
           ok(node.admin.client.deleteUser(new DeleteUserReq(node.admin.id, "revoked_rest")));
         } finally {
@@ -443,13 +448,12 @@ public class RestSecurityAcceptanceIT {
         }
         Response completed = query.get(5, TimeUnit.SECONDS);
         assertTrue(
-            "Queued revoked query unexpectedly succeeded: " + completed.code,
-            Arrays.asList(400, 401, 403).contains(completed.code));
+            Arrays.asList(400, 401, 403).contains(completed.code),
+            "Queued revoked query unexpectedly succeeded: " + completed.code);
         assertTrue(System.nanoTime() - begin < TimeUnit.SECONDS.toNanos(5));
         // The deleting node applies its revision synchronously. Keep the original
         // immediate HTTP 401 assertion; late watch events must not resurrect it.
         assertEquals(
-            "Fresh credentials still work after deletion",
             401,
             http(
                     node,
@@ -457,14 +461,14 @@ public class RestSecurityAcceptanceIT {
                     "/api/v1/datapoints/query",
                     auth("revoked_rest", "password"),
                     longQuery)
-                .code);
+                .code,
+            "Fresh credentials still work after deletion");
         assertTrue(
-            "Revocation exceeded five seconds",
-            System.nanoTime() - begin < TimeUnit.SECONDS.toNanos(5));
+            System.nanoTime() - begin < TimeUnit.SECONDS.toNanos(5),
+            "Revocation exceeded five seconds");
         awaitMarker(barrier.resolve("finished"));
         for (int check = 0; check < 3; check++)
           assertEquals(
-              "Revoked account was restored by a delayed event",
               401,
               http(
                       node,
@@ -472,7 +476,8 @@ public class RestSecurityAcceptanceIT {
                       "/api/v1/datapoints/query",
                       auth("revoked_rest", "password"),
                       longQuery)
-                  .code);
+                  .code,
+              "Revoked account was restored by a delayed event");
       }
     } finally {
       executor.shutdownNow();
@@ -484,6 +489,6 @@ public class RestSecurityAcceptanceIT {
             .client
             .showSessionID(new ShowSessionIDReq(node.admin.id))
             .getSessionIDListSize());
-    assertTrue("REST worker leak", node.workerThreads() <= threads);
+    assertTrue(node.workerThreads() <= threads, "REST worker leak");
   }
 }

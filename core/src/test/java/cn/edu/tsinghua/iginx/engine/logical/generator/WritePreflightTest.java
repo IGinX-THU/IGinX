@@ -20,7 +20,7 @@
 package cn.edu.tsinghua.iginx.engine.logical.generator;
 
 import static java.util.Collections.singletonList;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.UnconnectedStorageException;
@@ -42,7 +42,7 @@ import java.lang.reflect.Proxy;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class WritePreflightTest {
   private static final long L = Long.MIN_VALUE + 1;
