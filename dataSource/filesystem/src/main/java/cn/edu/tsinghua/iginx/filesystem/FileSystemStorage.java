@@ -285,7 +285,7 @@ public class FileSystemStorage implements IStorage {
 
     // just push down in full column fragment
     KeyInterval keyInterval = dataArea.getKeyInterval();
-    if (keyInterval.getStartKey() > 0 || keyInterval.getEndKey() < Long.MAX_VALUE) {
+    if (!keyInterval.equals(KeyInterval.getDefaultKeyInterval())) {
       return false;
     }
 
@@ -319,7 +319,7 @@ public class FileSystemStorage implements IStorage {
   @Override
   public TaskExecuteResult executeDelete(Delete delete, DataArea dataArea) {
     Filter filter;
-    if (delete.getKeyRanges() == null || delete.getKeyRanges().isEmpty()) {
+    if (delete.isDropColumns()) {
       filter = null;
     } else {
       filter = Filters.toFilter(delete.getKeyRanges());

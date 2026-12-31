@@ -29,9 +29,16 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
 import java.util.Collections;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
+import org.junit.BeforeClass;
 import org.junit.Test;
 
 public class PhysicalTaskCancellationTest {
+  /** Starting log4j takes seconds on a busy Windows machine and is not part of any time limit. */
+  @BeforeClass
+  public static void startLogging() {
+    task();
+  }
+
   static AbstractPhysicalTask task() {
     cn.edu.tsinghua.iginx.utils.SnowFlakeUtils.init(0);
     return new AbstractPhysicalTask(

@@ -405,6 +405,15 @@ public class StoragePhysicalTaskExecutor {
     }
   }
 
+  /** Returns the storage to be written, or null if it is not connected and cannot be now. */
+  public IStorage getStorageForWrite(long id) {
+    Pair<IStorage, ThreadPoolExecutor> storage = storageManager.getStorage(id);
+    if (storage == null) {
+      storage = reconnectStorage(id);
+    }
+    return storage == null ? null : storage.k;
+  }
+
   private Pair<IStorage, ThreadPoolExecutor> reconnectStorage(long id) {
     Pair<IStorage, ThreadPoolExecutor> local = storageManager.getStorage(id);
     if (local != null && metaManager.isStorageEngineInConnection(id)) {

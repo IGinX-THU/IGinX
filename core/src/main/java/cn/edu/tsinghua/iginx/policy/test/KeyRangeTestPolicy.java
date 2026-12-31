@@ -48,6 +48,21 @@ public class KeyRangeTestPolicy extends NaivePolicy {
     List<FragmentMeta> newFMList = new ArrayList<>();
     for (int i = 0; i < fragmentMetaList.size(); i++) {
       StorageUnitMeta su = storageUnitMetaList.get(i);
+      FragmentMeta fm = fragmentMetaList.get(i);
+      KeyInterval fmKeyInterval = fm.getKeyInterval();
+      long start = fmKeyInterval.getStartKey();
+      long end = fmKeyInterval.getEndKey();
+      // Keep the original split of [0, MAX) when extending its first shard to negative keys.
+      // For other intervals use the signed floor average without overflowing the sum or span.
+      long midKey =
+          start == Long.MIN_VALUE + 1 && end == Long.MAX_VALUE
+              ? Long.MAX_VALUE / 2
+              : (start & end) + ((start ^ end) >> 1);
+      if (midKey == start) {
+        newSuList.add(su);
+        newFMList.add(fm);
+        continue;
+      }
       String masterId1 = RandomStringUtils.randomAlphanumeric(16);
       String masterId2 = RandomStringUtils.randomAlphanumeric(16);
       StorageUnitMeta newSu1 =
@@ -57,9 +72,6 @@ public class KeyRangeTestPolicy extends NaivePolicy {
       newSuList.add(newSu1);
       newSuList.add(newSu2);
 
-      FragmentMeta fm = fragmentMetaList.get(i);
-      KeyInterval fmKeyInterval = fm.getKeyInterval();
-      long midKey = (fmKeyInterval.getEndKey() - fmKeyInterval.getStartKey()) / 2;
       FragmentMeta newFm1 =
           new FragmentMeta(
               fm.getColumnsInterval(),
@@ -68,7 +80,7 @@ public class KeyRangeTestPolicy extends NaivePolicy {
       FragmentMeta newFm2 =
           new FragmentMeta(
               fm.getColumnsInterval(),
-              new KeyInterval(midKey + 1, fmKeyInterval.getEndKey()),
+              new KeyInterval(midKey, fmKeyInterval.getEndKey()),
               masterId2);
       newFMList.add(newFm1);
       newFMList.add(newFm2);

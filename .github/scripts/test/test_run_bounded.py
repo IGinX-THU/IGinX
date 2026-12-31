@@ -149,6 +149,22 @@ class DeadlineTests(unittest.TestCase):
         self.assertFalse(runner.download_failure(network + "\nTests run: 3, Failures: 1"))
         self.assertFalse(runner.download_failure("[ERROR] There are test failures"))
 
+    def test_downloads_of_the_build_are_retried(self):
+        driver = ("[ERROR] Failed to execute goal org.apache.maven.plugins:maven-antrun-plugin:3.0.0:run "
+                  "(download-dameng-jdbc) on project iginx-dependency: An Ant BuildException has occured: "
+                  "Can't get https://raw.githubusercontent.com/IGinX-THU/IGinX-resources/main/resources/"
+                  "dameng-jdbc-1.8-SNAPSHOT.jar to /iginx/dependency/src/main/resources/dameng-jdbc-1.8-SNAPSHOT.jar")
+        compiler = ("[ERROR] Failed to execute goal com.googlecode.maven-download-plugin:download-maven-plugin:"
+                    "1.9.0:wget (get-thrift-executable-fallback) on project iginx-thrift: General error: : "
+                    "Could not get content after 3 failed attempts. -> [Help 1]")
+        for error in (driver, compiler):
+            with self.subTest(error=error):
+                self.assertTrue(runner.download_failure(error))
+                self.assertFalse(runner.download_failure(error.replace("[ERROR]", "[INFO]")))
+                self.assertFalse(runner.download_failure(error + "\nTests run: 1, Failures: 1"))
+        self.assertFalse(runner.download_failure(driver.replace("Can't get https://", "Can't copy ")))
+        self.assertFalse(runner.download_failure(compiler.replace("Could not get content after", "Checksum mismatch")))
+
     def test_central_rate_limit_uses_mirror_but_assertions_do_not_retry(self):
         with tempfile.TemporaryDirectory() as root:
             executable = Path(root) / ("mvn.cmd" if os.name == "nt" else "mvn")

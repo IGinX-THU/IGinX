@@ -20,13 +20,9 @@
 package cn.edu.tsinghua.iginx.engine.logical.generator;
 
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
-import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
-import cn.edu.tsinghua.iginx.engine.shared.data.write.RawData;
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.shared.operator.CombineNonQuery;
-import cn.edu.tsinghua.iginx.engine.shared.operator.Insert;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
-import cn.edu.tsinghua.iginx.engine.shared.source.FragmentSource;
-import cn.edu.tsinghua.iginx.engine.shared.source.OperatorSource;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import cn.edu.tsinghua.iginx.metadata.DefaultMetaManager;
 import cn.edu.tsinghua.iginx.metadata.IMetaManager;
@@ -60,17 +56,37 @@ public class InsertGenerator extends AbstractGenerator {
   }
 
   @Override
-  protected Operator generateRoot(Statement statement) {
+  protected Operator generateRoot(Statement statement) throws PhysicalException {
     InsertStatement insertStatement = (InsertStatement) statement;
 
-    policy.notify(insertStatement);
-
+    // Routing and InsertSections both rely on the first and last keys bounding the entire batch.
+    List<Long> keys = insertStatement.getKeys();
+    if (keys == null || keys.isEmpty()) {
+      throw new PhysicalException("Missing insert keys.");
+    }
+    long previous = Long.MIN_VALUE;
+    for (Long key : keys) {
+      if (key == null || !InsertStatement.isWritableKey(key) || key < previous) {
+        throw new PhysicalException("Invalid or unordered insert key: " + key);
+      }
+      previous = key;
+    }
     List<String> pathList = new ArrayList<>(insertStatement.getPaths());
+    if (pathList.isEmpty()) {
+      throw new PhysicalException("Missing insert paths.");
+    }
+    for (int i = 1; i < pathList.size(); i++) {
+      if (pathList.get(i - 1).compareTo(pathList.get(i)) > 0) {
+        throw new PhysicalException("Unordered insert paths.");
+      }
+    }
+    policy.notify(insertStatement);
 
     ColumnsInterval columnsInterval =
         new ColumnsInterval(pathList.get(0), pathList.get(pathList.size() - 1));
     KeyInterval keyInterval =
-        new KeyInterval(insertStatement.getStartKey(), insertStatement.getEndKey() + 1);
+        new KeyInterval(
+            insertStatement.getStartKey(), Math.incrementExact(insertStatement.getEndKey()));
 
     Map<ColumnsInterval, List<FragmentMeta>> fragments =
         metaManager.getFragmentMapByColumnsIntervalAndKeyInterval(columnsInterval, keyInterval);
@@ -83,30 +99,29 @@ public class InsertGenerator extends AbstractGenerator {
         metaManager.createInitialFragmentsAndStorageUnits(
             fragmentsAndStorageUnits.v, fragmentsAndStorageUnits.k);
       }
-      fragments = metaManager.getFragmentMapByColumnsInterval(columnsInterval);
+      fragments =
+          metaManager.getFragmentMapByColumnsIntervalAndKeyInterval(columnsInterval, keyInterval);
     } else if (policy.isNeedReAllocate()) {
       // on scale-out or any events requiring reallocation
       LOGGER.debug("Trig ReAllocate!");
       Pair<List<FragmentMeta>, List<StorageUnitMeta>> fragmentsAndStorageUnits =
           policy.generateFragmentsAndStorageUnits(insertStatement);
-      metaManager.createFragmentsAndStorageUnits(
-          fragmentsAndStorageUnits.v, fragmentsAndStorageUnits.k);
+      if (fragmentsAndStorageUnits.k.isEmpty()) {
+        LOGGER.warn(
+            "No split point above the data for new fragments yet. Try again on a later write.");
+        policy.setNeedReAllocate(true);
+      } else {
+        metaManager.createFragmentsAndStorageUnits(
+            fragmentsAndStorageUnits.v, fragmentsAndStorageUnits.k);
+      }
+      fragments =
+          metaManager.getFragmentMapByColumnsIntervalAndKeyInterval(columnsInterval, keyInterval);
     }
 
-    RawData rawData = insertStatement.getRawData();
-    List<Insert> insertList = new ArrayList<>();
-    fragments.forEach(
-        (k, v) ->
-            v.forEach(
-                fragmentMeta -> {
-                  DataView section = InsertSections.of(fragmentMeta, rawData);
-                  if (section != null) {
-                    insertList.add(new Insert(new FragmentSource(fragmentMeta), section));
-                  }
-                }));
-
-    List<Source> sources = new ArrayList<>();
-    insertList.forEach(operator -> sources.add(new OperatorSource(operator)));
-    return new CombineNonQuery(sources);
+    List<Source> sources =
+        InsertSections.plan(
+            insertStatement, fragments.values(), WritePreflight.create(metaManager));
+    // A fully NULL batch has no cells to dispatch. Any uncovered real cell failed above.
+    return sources.isEmpty() ? null : new CombineNonQuery(sources);
   }
 }

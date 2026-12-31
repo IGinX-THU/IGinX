@@ -690,13 +690,13 @@ public class TransformIT {
 
   @Test
   public void emptyAggregateResultTest() {
-    // an aggregation over no data has no column at all and is passed on as an empty key-only table
+    // an aggregation over no data returns one row, whose only column has no value
     List<String> lines =
         runEmptyResultTransform(
             "aggregate",
             sqlTransformTask("SELECT avg(s1) FROM us.d1 WHERE key >= 100000000;"),
             pythonTransformTask("CountTransformer", DataFlowType.STREAM));
-    assertEquals(countLines(GlobalConstant.KEY_NAME, 1), lines);
+    assertEquals(Arrays.asList("count,columns", "1,avg(us.d1.s1)"), lines);
   }
 
   @Test
@@ -2037,7 +2037,11 @@ public class TransformIT {
       IService.Client client =
           new IService.Client(new org.apache.thrift.protocol.TBinaryProtocol(socket));
       OpenSessionResp opened =
-          client.openSession(new OpenSessionReq().setUsername("root").setPassword("root"));
+          client.openSession(
+              new OpenSessionReq()
+                  .setProtocolVersion(rpcConstants.PROTOCOL_VERSION)
+                  .setUsername("root")
+                  .setPassword("root"));
       assertEquals(RpcUtils.SUCCESS.code, opened.getStatus().code);
       try {
         ExecuteStatementReq request =

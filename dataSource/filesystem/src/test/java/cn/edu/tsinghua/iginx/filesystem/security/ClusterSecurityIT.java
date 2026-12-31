@@ -272,7 +272,12 @@ public class ClusterSecurityIT {
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
       OpenSessionResp response;
       do {
-        response = client.openSession(new OpenSessionReq().setUsername(name).setPassword(password));
+        response =
+            client.openSession(
+                new OpenSessionReq()
+                    .setProtocolVersion(rpcConstants.PROTOCOL_VERSION)
+                    .setUsername(name)
+                    .setPassword(password));
         if (response.getSessionId() != 0) {
           ok(response.getStatus());
           return response.getSessionId();

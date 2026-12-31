@@ -19,6 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.engine.shared.function.system;
 
+import cn.edu.tsinghua.iginx.engine.physical.exception.IntegerOverflowException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
@@ -88,10 +89,10 @@ public class Sum implements SetMappingFunction {
         }
         switch (fields.get(index).getType()) {
           case INTEGER:
-            targetValues[i] = ((long) targetValues[i]) + (int) value;
+            targetValues[i] = add((long) targetValues[i], (int) value, params);
             break;
           case LONG:
-            targetValues[i] = ((long) targetValues[i]) + (long) value;
+            targetValues[i] = add((long) targetValues[i], (long) value, params);
             break;
           case FLOAT:
             targetValues[i] = ((double) targetValues[i]) + (float) value;
@@ -112,5 +113,13 @@ public class Sum implements SetMappingFunction {
       }
     }
     return new Row(new Header(targetFields), targetValues);
+  }
+
+  private static long add(long sum, long value, FunctionParams params) {
+    long result = sum + value;
+    if (params.isExact() && ((sum ^ result) & (value ^ result)) < 0) {
+      throw new IntegerOverflowException(sum + " + " + value);
+    }
+    return result;
   }
 }

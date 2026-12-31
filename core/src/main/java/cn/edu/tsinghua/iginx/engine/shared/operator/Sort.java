@@ -56,10 +56,6 @@ public class Sort extends AbstractUnaryOperator {
     return sortByExpressions;
   }
 
-  public List<String> getSortByCols() {
-    return sortByCols;
-  }
-
   public List<SortType> getSortTypes() {
     return sortTypes;
   }

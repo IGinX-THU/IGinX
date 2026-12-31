@@ -43,7 +43,11 @@ public class LegacyBehaviorIT {
       IService.Client client = new IService.Client(new TBinaryProtocol(socket));
       long root =
           client
-              .openSession(new OpenSessionReq().setUsername("root").setPassword("root"))
+              .openSession(
+                  new OpenSessionReq()
+                      .setProtocolVersion(rpcConstants.PROTOCOL_VERSION)
+                      .setUsername("root")
+                      .setPassword("root"))
               .getSessionId();
       long read = 0;
       try {
@@ -58,6 +62,7 @@ public class LegacyBehaviorIT {
             client
                 .openSession(
                     new OpenSessionReq()
+                        .setProtocolVersion(rpcConstants.PROTOCOL_VERSION)
                         .setUsername("legacy_security_test")
                         .setPassword("password"))
                 .getSessionId();

@@ -39,7 +39,8 @@ public class ColumnCalDO implements Comparable<ColumnCalDO> {
   public Double getValue() {
     double ret = 0.0;
     if (count > 1 && lastKey > firstKey) {
-      ret = 1.0 * totalByte / count * (count - 1) / (lastKey - firstKey);
+      double span = firstKey < 0 && lastKey >= 0 ? (double) lastKey - firstKey : lastKey - firstKey;
+      ret = 1.0 * totalByte / count * (count - 1) / span;
     }
     return ret;
   }

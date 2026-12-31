@@ -24,6 +24,7 @@ public class UnaryExpression implements Expression {
   private final Operator operator;
   private Expression expression;
   private String alias;
+  private boolean exact;
 
   public UnaryExpression(Operator operator, Expression expression) {
     this(operator, expression, "");
@@ -45,6 +46,15 @@ public class UnaryExpression implements Expression {
 
   public void setExpression(Expression expression) {
     this.expression = expression;
+  }
+
+  /** Whether an integer overflow is an error instead of wrapping around. */
+  public boolean isExact() {
+    return exact;
+  }
+
+  public void setExact(boolean exact) {
+    this.exact = exact;
   }
 
   @Override

@@ -19,13 +19,11 @@
  */
 package cn.edu.tsinghua.iginx.sql.statement.select;
 
-import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
-import cn.edu.tsinghua.iginx.sql.SQLConstant;
 import cn.edu.tsinghua.iginx.utils.Pair;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 public class CommonTableExpression {
 
@@ -34,6 +32,8 @@ public class CommonTableExpression {
   private final List<String> columns;
 
   private final SelectStatement statement;
+
+  private final SubQueryAlias columnNames;
 
   private Operator root;
 
@@ -45,6 +45,7 @@ public class CommonTableExpression {
     this.name = name;
     this.columns = columns;
     this.statement = statement;
+    this.columnNames = new SubQueryAlias(name, statement, columns);
   }
 
   public String getName() {
@@ -68,17 +69,15 @@ public class CommonTableExpression {
   }
 
   public List<Pair<String, String>> getAliasList() {
-    if (columns.isEmpty()) {
-      return statement.getSubQueryAliasList(name);
-    } else {
-      List<Pair<String, String>> aliasList = new ArrayList<>(columns.size());
-      for (int i = 0; i < columns.size(); i++) {
-        Expression expression = statement.getExpressions().get(i);
-        String originName =
-            expression.hasAlias() ? expression.getAlias() : expression.getColumnName();
-        aliasList.add(new Pair<>(originName, name + SQLConstant.DOT + columns.get(i)));
-      }
-      return aliasList;
-    }
+    return columnNames.getAliasList();
+  }
+
+  /** @see SubQueryAlias#check */
+  public void checkColumn(String prefix, String path) {
+    columnNames.check(prefix, path);
+  }
+
+  public Map<String, String> getReferences() {
+    return columnNames.getReferences();
   }
 }

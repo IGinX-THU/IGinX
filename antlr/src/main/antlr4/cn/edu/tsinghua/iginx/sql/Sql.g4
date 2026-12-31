@@ -25,7 +25,7 @@ sqlStatement
 
 statement
    : INSERT INTO insertFullPathSpec VALUES insertValuesSpec # insertStatement
-   | LOAD DATA importFileClause INTO (path tagList? (SET KEY keyName = stringLiteral)? | insertFullPathSpec) (AT keyBase = INT)? # insertFromFileStatement
+   | LOAD DATA importFileClause INTO (path tagList? (SET KEY keyName = stringLiteral)? | insertFullPathSpec) (AT keyBase = signedInteger)? # insertFromFileStatement
    | DELETE FROM path (COMMA path)* whereClause? withClause? # deleteStatement
    | EXPLAIN? (LOGICAL | PHYSICAL)? cteClause? queryClause orderByClause? limitClause? exportFileClause? # selectStatement
    | COUNT POINTS # countPointsStatement
@@ -74,7 +74,7 @@ cteClause
    ;
 
 commonTableExpr
-   : cteName (LR_BRACKET columnsList RR_BRACKET)? AS LR_BRACKET queryClause (orderByClause limitClause)? RR_BRACKET
+   : cteName (LR_BRACKET columnsList RR_BRACKET)? AS LR_BRACKET queryClause orderByClause? limitClause? RR_BRACKET
    ;
 
 ruleAssignment
@@ -186,14 +186,10 @@ andExpression
    ;
 
 predicate
-   : (KEY | path) comparisonOperator constant
-   | constant comparisonOperator (KEY | path)
-   | (path | functionName LR_BRACKET path RR_BRACKET) inOperator array
-   | path comparisonOperator path
-   | path (NOT | EXCLAMATION)? stringLikeOperator regex = stringLiteral
-   | (NOT | EXCLAMATION)? LR_BRACKET orExpression RR_BRACKET
+   : (NOT | EXCLAMATION)? LR_BRACKET orExpression RR_BRACKET
    | predicateWithSubquery
-   | expression comparisonOperator expression
+   | expression (comparisonOperator expression | inOperator array | (NOT | EXCLAMATION)? stringLikeOperator regex = stringLiteral)
+   | NOT predicate
    ;
 
 predicateWithSubquery
@@ -279,7 +275,7 @@ fromClause
 joinPart
    : COMMA tableReference
    | CROSS JOIN tableReference
-   | join tableReference (ON orExpression | USING (KEY | colList))?
+   | join tableReference (ON orExpression | USING (colList | LR_BRACKET colList RR_BRACKET | KEY))?
    ;
 
 tableReference
@@ -312,8 +308,7 @@ groupByClause
    ;
 
 groupByItem
-   : path
-   | expression
+   : expression
    ;
 
 havingClause
@@ -325,7 +320,7 @@ orderByClause
    ;
 
 orderItem
-   : (path | expression) (DESC | ASC)?
+   : expression (DESC | ASC)?
    ;
 
 downsampleClause
@@ -441,7 +436,7 @@ insertPath
 
 insertValuesSpec
    : (COMMA? insertMultiValue)*
-   | LR_BRACKET cteClause? queryClause RR_BRACKET (TIME_OFFSET OPERATOR_EQ INT)?
+   | LR_BRACKET cteClause? queryClause orderByClause? limitClause? RR_BRACKET (TIME_OFFSET OPERATOR_EQ signedInteger)?
    ;
 
 insertMultiValue
@@ -464,10 +459,14 @@ storageEngineOptionKey
    : (ID | keyWords) (DOT (ID | keyWords))*
    ;
 
+signedInteger
+   : MINUS? INT
+   ;
+
 timeValue
    : dateFormat
    | dateExpression
-   | INT
+   | MINUS? INT
    | MINUS? INF
    ;
 

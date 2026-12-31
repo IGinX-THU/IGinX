@@ -92,8 +92,6 @@ public class StoragePhysicalTask extends AbstractPhysicalTask {
             if (!Constants.KEY.equals(((Join) operator).getJoinBy())) return null;
             break;
           case Rename:
-            if (!((Rename) operator).preservesKey()) return null;
-            break;
           case Project:
           case PathUnion:
           case AddSchemaPrefix:

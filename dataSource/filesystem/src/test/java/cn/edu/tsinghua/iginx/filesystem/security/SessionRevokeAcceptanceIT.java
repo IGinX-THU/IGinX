@@ -35,7 +35,12 @@ public class SessionRevokeAcceptanceIT {
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
     OpenSessionResp r;
     do {
-      r = c.client.openSession(new OpenSessionReq().setUsername(user).setPassword(password));
+      r =
+          c.client.openSession(
+              new OpenSessionReq()
+                  .setProtocolVersion(rpcConstants.PROTOCOL_VERSION)
+                  .setUsername(user)
+                  .setPassword(password));
       if (r.status.code == 200) {
         c.id = r.sessionId;
         return;

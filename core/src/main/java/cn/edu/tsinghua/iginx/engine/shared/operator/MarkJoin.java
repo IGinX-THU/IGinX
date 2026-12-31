@@ -90,6 +90,11 @@ public class MarkJoin extends AbstractJoin {
     return isAntiJoin;
   }
 
+  /** The mark of a row for which no condition held, null if one of them compared a null value. */
+  public Boolean getUnmatchedMark(boolean unknown) {
+    return unknown ? null : isAntiJoin;
+  }
+
   public void setFilter(Filter filter) {
     this.filter = filter;
   }

@@ -442,6 +442,11 @@ public class MetaManagerWrapper implements IMetaManager {
   }
 
   @Override
+  public long getMaxActiveKey() {
+    return metaManager.getMaxActiveKey();
+  }
+
+  @Override
   public long getMaxActiveEndKey() {
     return metaManager.getMaxActiveEndKey();
   }

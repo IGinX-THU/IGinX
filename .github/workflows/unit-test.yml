@@ -42,6 +42,13 @@ jobs:
             - name: Test CI helper scripts
               run: python -m unittest discover -s .github/scripts/test -p "test_*.py" -v
 
+            - name: Test the Python client
+              shell: bash
+              working-directory: session_py
+              env:
+                  PYTHONPATH: iginx
+              run: python -m unittest discover -s tests -v
+
             - name: Test with Maven
               run: |
                   python .github/scripts/test/run_bounded.py --timeout 1200 --label core-unit --retry-downloads 2 -- mvn clean package -DutTestEnv=true -pl dependency,core -am -P-format -q
@@ -80,5 +87,17 @@ jobs:
                   python -c "from pathlib import Path; [Path(p).unlink(missing_ok=True) for p in ['test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.tool.JUnitDiscoveryTest.xml', 'test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.func.udf.TransformScheduleTest.xml', 'test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.expansion.neo4j.Neo4jHistoryDataGeneratorTest.xml', 'dataSource/relational/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.relational.JdbcMetadataReaderTest.xml', 'dataSource/influxdb/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.influxdb.InfluxDBPointWriterTest.xml', 'dataSource/vectordb/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.vectordb.MilvusStorageTest.xml', 'dataSource/vectordb/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.vectordb.tools.MilvusClientUtilsTest.xml']]"
                   python .github/scripts/test/run_bounded.py --timeout 900 --label junit-discovery --retry-downloads 2 -- mvn -B test -DutTestEnv=true -pl test -am -Dtest=JUnitDiscoveryTest,TransformScheduleTest,TestEnvironmentControllerTest,Neo4jHistoryDataGeneratorTest,JdbcMetadataReaderTest,InfluxDBPointWriterTest,MilvusStorageTest,MilvusClientUtilsTest -DfailIfNoTests=false -P-format -q
                   python .github/scripts/test/assert_test_reports.py "test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.tool.JUnitDiscoveryTest.xml:7" "test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.func.udf.TransformScheduleTest.xml:3" "test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.expansion.neo4j.Neo4jHistoryDataGeneratorTest.xml:1" "dataSource/relational/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.relational.JdbcMetadataReaderTest.xml:6" "dataSource/influxdb/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.influxdb.InfluxDBPointWriterTest.xml:4" "dataSource/vectordb/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.vectordb.MilvusStorageTest.xml:1" "dataSource/vectordb/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.vectordb.tools.MilvusClientUtilsTest.xml:3"
+            # KeyProjectionIT and KeyQueryIT start an embedded IGinX and need a JVM of their own.
+            - name: Verify row keys in the clients and storage engines
+              timeout-minutes: 25
+              shell: bash
+              run: |
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label row-keys --retry-downloads 2 -- mvn -B test -pl jdbc,test -am -DforkMode=always -Dtest=KeyProjectionIT,KeyQueryIT,SignedFileKeysTest,SignedTimestampTest,InfluxDBDeletePatternTest,IoTDBScanFiltersTest,Neo4jDeletePathTest,RedisDeletePathTest,SignedRedisKeysTest,QueryBatchFailureTest,RelationalKeyLayoutTest,MilvusDeleteTest,OrderedSqlResultSetTest -DfailIfNoTests=false -P-format -q
+                  report=target/surefire-reports/TEST-cn.edu.tsinghua.iginx
+                  fs=dataSource/filesystem/$report.filesystem
+                  python .github/scripts/test/assert_test_reports.py "$fs.KeyProjectionIT.xml:26" "$fs.KeyQueryIT.xml:59" "$fs.common.SignedFileKeysTest.xml:3" "dataSource/influxdb/$report.influxdb.SignedTimestampTest.xml:2" "dataSource/influxdb/$report.influxdb.InfluxDBDeletePatternTest.xml:4" "dataSource/iotdb12/$report.iotdb.IoTDBScanFiltersTest.xml:3" "dataSource/neo4j/$report.neo4j.tools.Neo4jDeletePathTest.xml:3" "dataSource/redis/$report.redis.RedisDeletePathTest.xml:2" "dataSource/redis/$report.redis.SignedRedisKeysTest.xml:2" "dataSource/relational/$report.relational.QueryBatchFailureTest.xml:3" "dataSource/relational/$report.relational.RelationalKeyLayoutTest.xml:6" "dataSource/vectordb/$report.vectordb.MilvusDeleteTest.xml:4" "jdbc/target/surefire-reports/TEST-OrderedSqlResultSetTest.xml:6"
+                  rm "$fs.KeyProjectionIT.xml" "$fs.KeyQueryIT.xml"
+                  python .github/scripts/test/run_bounded.py --timeout 480 --label row-keys-streaming --retry-downloads 2 -- mvn -B test -pl dataSource/filesystem -am -DforkMode=always -DuseStreamExecutor=true -Dtest=KeyProjectionIT,KeyQueryIT -DfailIfNoTests=false -P-format -q
+                  python .github/scripts/test/assert_test_reports.py "$fs.KeyProjectionIT.xml:26" "$fs.KeyQueryIT.xml:59"
             - uses: ./.github/actions/testDiagnostics
               if: failure() || cancelled()
