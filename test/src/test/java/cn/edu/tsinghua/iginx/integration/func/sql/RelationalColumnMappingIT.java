@@ -127,10 +127,18 @@ public class RelationalColumnMappingIT {
         row(30, 300, null),
         row(null, 400, 4000),
         row(null, 500, null));
-    check(columns + "d2.v IN (200,500);", new long[] {1, 4}, row(20, 200), row(null, 500));
-    check(columns + "d3.v>0 AND KEY>3;", new long[] {5}, row(5000L));
-    check(columns + "KEY=4 OR d1.v=10;", new long[] {0, 4}, row(10, null), row(null, 500));
-    check(columns + "d3.v>d2.v;", new long[] {3}, row(400, 4000));
+    check(
+        columns + "d2.v IN (200,500);",
+        new long[] {1, 4},
+        row(20, 200, null),
+        row(null, 500, null));
+    check(columns + "d3.v>0 AND KEY>3;", new long[] {5}, row(null, null, 5000));
+    check(
+        columns + "KEY=4 OR d1.v=10;",
+        new long[] {0, 4},
+        row(10, null, null),
+        row(null, 500, null));
+    check(columns + "d3.v>d2.v;", new long[] {3}, row(null, 400, 4000));
     assertEquals(
         asList(asList(2L, 4L, 4000L)),
         sql("SELECT COUNT(d1.v),COUNT(d2.v),SUM(d3.v) FROM %s WHERE d2.v>0;").getValues());
