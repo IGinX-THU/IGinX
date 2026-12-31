@@ -31,7 +31,6 @@ import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.conf.Constants;
 import cn.edu.tsinghua.iginx.engine.physical.storage.StorageManager;
-import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.metadata.cache.DefaultMetaCache;
 import cn.edu.tsinghua.iginx.metadata.cache.IMetaCache;
 import cn.edu.tsinghua.iginx.metadata.entity.*;
@@ -45,7 +44,6 @@ import cn.edu.tsinghua.iginx.metadata.utils.ReshardStatus;
 import cn.edu.tsinghua.iginx.monitor.HotSpotMonitor;
 import cn.edu.tsinghua.iginx.monitor.RequestsMonitor;
 import cn.edu.tsinghua.iginx.policy.simple.ColumnCalDO;
-import cn.edu.tsinghua.iginx.session.Session;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
 import cn.edu.tsinghua.iginx.thrift.AuthType;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
@@ -74,6 +72,8 @@ public class DefaultMetaManager implements IMetaManager {
   private final List<StorageUnitHook> storageUnitHooks;
   private final RemoteMetaChanges remoteChanges;
   private IginxMembership membership;
+
+  private PeerProbe peers;
   private volatile long id;
 
   // Exclusive upper bound of notified writes. Migration padding is applied only when requested.
@@ -226,15 +226,22 @@ public class DefaultMetaManager implements IMetaManager {
   }
 
   private void initIginx() throws MetaStorageException {
+    peers = new PeerProbe((int) IginxMembership.ANSWER_MILLIS);
     membership =
         new IginxMembership(
             cache,
             storage,
             () -> id,
-            DefaultMetaManager::reaches,
+            peers,
             this::publishStorageConnections,
             config.getRetryCount());
-    storage.registerIginxChangeHook(membership::onChange);
+    storage.registerIginxChangeHook(
+        (changed, iginx) -> {
+          if (iginx == null) {
+            peers.forget(changed);
+          }
+          membership.onChange(changed, iginx);
+        });
     storage.registerSessionRecoveryHook(membership::sessionRestored);
     for (IginxMeta iginx : storage.loadIginx().values()) {
       cache.addIginx(iginx);
@@ -251,24 +258,6 @@ public class DefaultMetaManager implements IMetaManager {
     membership.probeAtStart();
     cache.refreshIginxConnectivity(storage.refreshClusterIginxConnectivity());
     membership.start();
-  }
-
-  /** Whether a session with the given iginx can be opened from this one. */
-  private static boolean reaches(IginxMeta iginx) {
-    Session session = new Session(iginx.iginxMetaInfo());
-    try {
-      session.openSession();
-      session.closeSession();
-      return true;
-    } catch (SessionException e) {
-      LOGGER.info(
-          "open session of iginx(id = {} ,ip = {} , port = {}) failed, because: ",
-          iginx.getId(),
-          iginx.getIp(),
-          iginx.getPort(),
-          e);
-      return false;
-    }
   }
 
   private void initStorageEngine() throws MetaStorageException {
