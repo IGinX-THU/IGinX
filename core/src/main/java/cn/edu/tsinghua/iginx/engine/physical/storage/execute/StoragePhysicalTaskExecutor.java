@@ -435,6 +435,7 @@ public class StoragePhysicalTaskExecutor {
       List<Operator> operators,
       Pair<IStorage, ThreadPoolExecutor> pair) {
     TaskExecuteResult result = null;
+    boolean handed = false; // whether the storage was handed a write
     long taskId = System.nanoTime();
     long startTime = System.currentTimeMillis();
     try (SqlControl.Scope ignored = SqlControl.enter(task.getContext())) {
@@ -472,13 +473,16 @@ public class StoragePhysicalTaskExecutor {
                   project, operators, dataArea, pair.k, isDummyStorageUnit, task.getContext());
           break;
         case Insert:
+          handed = true;
           result = pair.k.executeInsert((Insert) op, dataArea);
           break;
         case Delete:
-          result =
-              ((Delete) op).getPatterns().isEmpty()
-                  ? new TaskExecuteResult(new EmptyRowStream())
-                  : pair.k.executeDelete((Delete) op, dataArea);
+          if (((Delete) op).getPatterns().isEmpty()) {
+            result = new TaskExecuteResult(new EmptyRowStream());
+          } else {
+            handed = true;
+            result = pair.k.executeDelete((Delete) op, dataArea);
+          }
           break;
         default:
           result = new TaskExecuteResult(new UnsupportedPhysicalTaskException());
@@ -540,6 +544,15 @@ public class StoragePhysicalTaskExecutor {
               && task.getContext().getSqlControl().getCancellation() != null;
       PhysicalException exception = result.getException();
       if (exception != null) {
+        // A storage that reports a failure does not thereby say that nothing of the write
+        // stayed: a commit can fail after the rows went in, a connection can break after the
+        // request left. No replica is sent this write, so each may differ from here on. The
+        // repair compares, and writes nothing where the storage in fact kept nothing.
+        if (handed) {
+          for (StorageUnitMeta unit : others(task.getTargetFragment(), task.getStorageUnit())) {
+            metaManager.markReplicaStale(unit.getId());
+          }
+        }
         if (!cancelled) {
           LOGGER.error(
               "task {} will not broadcasting to replicas for the sake of exception",
@@ -548,14 +561,8 @@ public class StoragePhysicalTaskExecutor {
           task.setResult(new TaskExecuteResult(exception));
         }
       } else {
-        StorageUnitMeta masterStorageUnit = task.getTargetFragment().getMasterStorageUnit();
-        List<StorageUnitMeta> units = new ArrayList<>(masterStorageUnit.getReplicas());
-        units.add(masterStorageUnit);
-        for (StorageUnitMeta unit : units) {
+        for (StorageUnitMeta unit : others(task.getTargetFragment(), task.getStorageUnit())) {
           String replicaId = unit.getId();
-          if (replicaId.equals(task.getStorageUnit())) {
-            continue;
-          }
           // The write is in this unit and will not reach that one: a request that was
           // cancelled does no more work, and an engine known to be away is not waited for.
           if (cancelled || !metaManager.isStorageEngineInConnection(unit.getStorageEngineId())) {
@@ -577,6 +584,15 @@ public class StoragePhysicalTaskExecutor {
         }
       }
     }
+  }
+
+  /** The storage units of a fragment, without the one that a write went to. */
+  private static List<StorageUnitMeta> others(FragmentMeta fragment, String written) {
+    StorageUnitMeta master = fragment.getMasterStorageUnit();
+    List<StorageUnitMeta> units = new ArrayList<>(master.getReplicas());
+    units.add(master);
+    units.removeIf(unit -> unit.getId().equals(written));
+    return units;
   }
 
   /** The gate of a replica storage unit; a master storage unit is never repaired and has none. */
