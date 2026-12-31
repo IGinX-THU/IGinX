@@ -19,10 +19,11 @@
  */
 package cn.edu.tsinghua.iginx.optimizer;
 
+import cn.edu.tsinghua.iginx.logical.optimizer.rules.Rule;
 import cn.edu.tsinghua.iginx.logical.optimizer.rules.RuleCollection;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 
 public class RBOTestUtils {
 
@@ -35,11 +36,11 @@ public class RBOTestUtils {
    * @return 被禁止的规则名列表
    */
   public static List<String> banRuleExceptGivenRule(List<String> ruleNames) {
-    Map<String, Boolean> ruleMap = ruleCollection.getRulesInfo();
     List<String> bannedRules = new ArrayList<>();
-    for (String rule : ruleMap.keySet()) {
-      if (!ruleNames.contains(rule)) {
-        bannedRules.add(rule);
+    // 遍历得到的是当前启用的规则。getRulesInfo返回的是规则组名，不能用于banRulesByName
+    for (Rule rule : ruleCollection) {
+      if (!ruleNames.contains(rule.getRuleName())) {
+        bannedRules.add(rule.getRuleName());
       }
     }
     ruleCollection.banRulesByName(bannedRules);
@@ -53,14 +54,6 @@ public class RBOTestUtils {
    * @return 被禁止的规则名列表
    */
   public static List<String> banRuleExceptGivenRule(String ruleName) {
-    Map<String, Boolean> ruleMap = ruleCollection.getRulesInfo();
-    List<String> bannedRules = new ArrayList<>();
-    for (String rule : ruleMap.keySet()) {
-      if (!ruleName.equals(rule)) {
-        bannedRules.add(rule);
-      }
-    }
-    ruleCollection.banRulesByName(bannedRules);
-    return bannedRules;
+    return banRuleExceptGivenRule(Collections.singletonList(ruleName));
   }
 }
