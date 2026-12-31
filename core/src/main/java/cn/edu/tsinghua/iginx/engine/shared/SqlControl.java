@@ -20,6 +20,7 @@
 package cn.edu.tsinghua.iginx.engine.shared;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.shared.exception.UncheckedExecutionException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Set;
@@ -87,6 +88,13 @@ public final class SqlControl {
 
   public static SqlControl current() {
     return CURRENT.get();
+  }
+
+  /** Stop evaluating a statement whose request was cancelled or timed out. */
+  public static void checkCancelled() {
+    SqlControl control = CURRENT.get();
+    String reason = control == null ? null : control.getCancellation();
+    if (reason != null) throw new UncheckedExecutionException(reason);
   }
 
   public String getCancellation() {

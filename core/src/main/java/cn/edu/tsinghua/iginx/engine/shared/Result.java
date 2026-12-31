@@ -42,6 +42,7 @@ import org.slf4j.LoggerFactory;
 public class Result {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(Result.class);
+  private static final int DEFAULT_FETCH_SIZE = 1000;
 
   private Status status;
   private List<String> paths;
@@ -66,6 +67,8 @@ public class Result {
   private long queryId;
   private JobState jobState;
   private RowStream resultStream;
+  private Header queryHeader;
+  private SqlLayout streamLayout;
 
   private long jobId;
   private Map<JobState, List<Long>> jobStateMap;
@@ -95,6 +98,65 @@ public class Result {
     this.status = status;
     this.pointsNum = 0L;
     this.replicaNum = 0;
+  }
+
+  /** An omitted Thrift i32 reads as zero, but an explicit zero is not a valid page size. */
+  public static int resolveFetchSize(boolean specified, int requested) {
+    return specified ? requested : DEFAULT_FETCH_SIZE;
+  }
+
+  public static Status invalidFetchSize() {
+    return RpcUtils.status(StatusCode.STATEMENT_EXECUTION_ERROR, "fetchSize must be positive.");
+  }
+
+  /** Keep physical names for path APIs. Only SQL responses use display names. */
+  public void setQueryHeader(Header header) {
+    queryHeader = header;
+    paths = new ArrayList<>();
+    tagsList = new ArrayList<>();
+    dataTypes = new ArrayList<>();
+    for (Field field : header.getFields()) {
+      paths.add(field.getFullName());
+      tagsList.add(field.getTags());
+      dataTypes.add(field.getType());
+    }
+  }
+
+  private static class SqlLayout {
+    final List<ColumnRole> roles;
+    final List<String> columns = new ArrayList<>();
+    final List<DataType> types = new ArrayList<>();
+    final List<Map<String, String>> tags = new ArrayList<>();
+    final boolean hasRowKey;
+    final boolean retainAllNullRows;
+
+    SqlLayout(Header header, boolean inlineKeys) {
+      roles = header.getColumnRoles();
+      hasRowKey = header.hasKey();
+      retainAllNullRows = header.isRetainAllNullRows();
+      int fieldIndex = 0;
+      for (ColumnRole role : roles) {
+        if (role == ColumnRole.ROW_KEY && !inlineKeys) {
+          continue;
+        }
+        Field field = role == ColumnRole.ROW_KEY ? Field.KEY : header.getField(fieldIndex++);
+        columns.add(field.getFullName());
+        types.add(field.getType());
+        tags.add(field.getTags());
+      }
+    }
+
+    Object[] inline(Row row) {
+      if (!hasRowKey) {
+        return row.getValues();
+      }
+      Object[] values = new Object[roles.size()];
+      int fieldIndex = 0;
+      for (int i = 0; i < roles.size(); i++) {
+        values[i] = roles.get(i) == ColumnRole.ROW_KEY ? row.getKey() : row.getValue(fieldIndex++);
+      }
+      return values;
+    }
   }
 
   public QueryDataResp getQueryDataResp() {
@@ -176,6 +238,16 @@ public class Result {
     resp.setTagsList(tagsList);
     resp.setDataTypeList(dataTypes);
 
+    if (queryHeader != null) {
+      SqlLayout layout = new SqlLayout(queryHeader, false);
+      resp.setPaths(layout.columns);
+      resp.setDataTypeList(layout.types);
+      resp.setTagsList(layout.tags);
+      resp.setHasRowKey(layout.hasRowKey);
+      resp.setColumnRoles(layout.roles);
+      resp.setRetainAllNullRows(layout.retainAllNullRows);
+    }
+
     if (valuesList != null) {
       if (keys != null) {
         ByteBuffer keyBuffer = ByteUtils.getByteBufferFromLongArray(keys);
@@ -215,38 +287,29 @@ public class Result {
     if (status != RpcUtils.SUCCESS && status.code != StatusCode.PARTIAL_SUCCESS.getStatusCode()) {
       return resp;
     }
+    if (fetchSize <= 0) {
+      Status error = invalidFetchSize();
+      return resp.setStatus(error).setWarningMsg(error.getMessage());
+    }
     resp.setQueryId(queryId);
     // Successful commands such as INSERT have no row stream, but still own a query id.
     if (resultStream == null) return resp;
     try {
-      List<String> paths = new ArrayList<>();
-      List<Map<String, String>> tagsList = new ArrayList<>();
-      List<DataType> types = new ArrayList<>();
-
       Header header = resultStream.getHeader();
-
-      if (header.hasKey()) {
-        paths.add(Field.KEY.getFullName());
-        types.add(Field.KEY.getType());
-        tagsList.add(new HashMap<>());
+      streamLayout = new SqlLayout(header, true);
+      if (exportByteStreamDir != null && header.getFieldSize() == 0) {
+        status =
+            RpcUtils.status(
+                StatusCode.STATEMENT_EXECUTION_ERROR, "AS STREAM requires a non-row-key column.");
+        resultStream.close();
+        return resp.setStatus(status).setWarningMsg(status.getMessage());
       }
 
-      resultStream
-          .getHeader()
-          .getFields()
-          .forEach(
-              field -> {
-                paths.add(field.getFullName());
-                types.add(field.getType());
-                if (field.getTags() == null) {
-                  tagsList.add(new HashMap<>());
-                } else {
-                  tagsList.add(field.getTags());
-                }
-              });
-
       // 先估算元信息大小
-      int metadataSize = SizeLimiter.estimateMetadataSize(paths, tagsList, types);
+      int metadataSize =
+          SizeLimiter.estimateMetadataSize(
+                  streamLayout.columns, streamLayout.tags, streamLayout.types)
+              + Integer.BYTES * streamLayout.roles.size();
       LOGGER.info("metadataSize: {}", metadataSize);
       if (metadataSize > SizeLimiter.DEFAULT_MAX_BYTES) {
         LOGGER.warn(
@@ -255,14 +318,16 @@ public class Result {
 
       // 收集行，直到达到 fetchSize 或超过默认最大字节数（100MB）
       SizeLimiter.LimitedResult limitedResult =
-          SizeLimiter.collectRowsUntilLimit(
-              resultStream, types, header.hasKey(), fetchSize, metadataSize);
+          SizeLimiter.collectRowsUntilLimit(resultStream, streamLayout, fetchSize, metadataSize);
       LOGGER.debug(
           "fetch {} rows, total size: {} bytes", limitedResult.rowCount, limitedResult.totalSize);
 
-      resp.setColumns(paths);
-      resp.setTagsList(tagsList);
-      resp.setDataTypeList(types);
+      resp.setColumns(streamLayout.columns);
+      resp.setTagsList(streamLayout.tags);
+      resp.setDataTypeList(streamLayout.types);
+      resp.setHasRowKey(streamLayout.hasRowKey);
+      resp.setColumnRoles(streamLayout.roles);
+      resp.setRetainAllNullRows(streamLayout.retainAllNullRows);
       resp.setQueryDataSet(new QueryDataSetV2(limitedResult.valuesList, limitedResult.bitmapList));
 
       // OUTFILE AS STREAM
@@ -285,8 +350,8 @@ public class Result {
       LOGGER.error("unexpected error when load row stream: ", e);
       if (resultStream instanceof cn.edu.tsinghua.iginx.engine.shared.data.read.DeadlineRowStream) {
         resultStream.getContext().getSqlControl().cancel("SQL result read failed.");
-        resp.setStatus(RpcUtils.status(StatusCode.STATEMENT_EXECUTION_ERROR, e.getMessage()));
-      } else resp.setStatus(RpcUtils.FAILURE);
+      }
+      resp.setStatus(RpcUtils.status(StatusCode.STATEMENT_EXECUTION_ERROR, e.getMessage()));
     }
     return resp;
   }
@@ -315,25 +380,21 @@ public class Result {
 
   public FetchResultsResp fetch(int fetchSize) {
     FetchResultsResp resp = new FetchResultsResp(status, false);
-    if (resultStream == null) return resp;
-
     if (status != RpcUtils.SUCCESS && status.code != StatusCode.PARTIAL_SUCCESS.getStatusCode()) {
       return resp;
     }
+    if (fetchSize <= 0) {
+      return resp.setStatus(invalidFetchSize());
+    }
+    if (resultStream == null) return resp;
     try {
-      List<DataType> types = new ArrayList<>();
-
-      Header header = resultStream.getHeader();
-
-      if (header.hasKey()) {
-        types.add(Field.KEY.getType());
+      if (streamLayout == null) {
+        streamLayout = new SqlLayout(resultStream.getHeader(), true);
       }
-
-      resultStream.getHeader().getFields().forEach(field -> types.add(field.getType()));
 
       // 收集行，直到达到 fetchSize 或超过默认最大字节数（100MB）
       SizeLimiter.LimitedResult limitedResult =
-          SizeLimiter.collectRowsUntilLimit(resultStream, types, header.hasKey(), fetchSize, 0);
+          SizeLimiter.collectRowsUntilLimit(resultStream, streamLayout, fetchSize, 0);
       LOGGER.debug(
           "fetch {} rows, total size: {} bytes", limitedResult.rowCount, limitedResult.totalSize);
 
@@ -343,8 +404,8 @@ public class Result {
       LOGGER.error("unexpected error when load row stream: ", e);
       if (resultStream instanceof cn.edu.tsinghua.iginx.engine.shared.data.read.DeadlineRowStream) {
         resultStream.getContext().getSqlControl().cancel("SQL result read failed.");
-        resp.setStatus(RpcUtils.status(StatusCode.STATEMENT_EXECUTION_ERROR, e.getMessage()));
-      } else resp.setStatus(RpcUtils.FAILURE);
+      }
+      resp.setStatus(RpcUtils.status(StatusCode.STATEMENT_EXECUTION_ERROR, e.getMessage()));
     }
     return resp;
   }
@@ -385,27 +446,16 @@ public class Result {
     }
 
     public static LimitedResult collectRowsUntilLimit(
-        RowStream resultStream,
-        List<DataType> types,
-        boolean hasKey,
-        int fetchSize,
-        int initialSize)
+        RowStream resultStream, SqlLayout layout, int fetchSize, int initialSize)
         throws PhysicalException {
       List<ByteBuffer> valuesList = new ArrayList<>();
       List<ByteBuffer> bitmapList = new ArrayList<>();
 
       int totalSize = initialSize;
       int rowCount = 0;
-      while (resultStream.hasNext() && rowCount < fetchSize) {
-        Row row = resultStream.next();
-        Object[] rawValues = row.getValues();
-        Object[] rowValues = rawValues;
-        if (hasKey) {
-          rowValues = new Object[rawValues.length + 1];
-          rowValues[0] = row.getKey();
-          System.arraycopy(rawValues, 0, rowValues, 1, rawValues.length);
-        }
-        ByteBuffer valueBuf = ByteUtils.getRowByteBuffer(rowValues, types);
+      while (rowCount < fetchSize && resultStream.hasNext()) {
+        Object[] rowValues = layout.inline(resultStream.next());
+        ByteBuffer valueBuf = ByteUtils.getRowByteBuffer(rowValues, layout.types);
         Bitmap bitmap = new Bitmap(rowValues.length);
         for (int i = 0; i < rowValues.length; i++) {
           if (rowValues[i] != null) {

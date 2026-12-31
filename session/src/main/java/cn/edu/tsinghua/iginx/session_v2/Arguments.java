@@ -86,6 +86,12 @@ public final class Arguments {
     Objects.requireNonNull(obj, () -> "Expecting a not null reference for " + name);
   }
 
+  public static void checkRowKey(long key) {
+    if (key == Long.MIN_VALUE || key == Long.MAX_VALUE) {
+      throw new IllegalArgumentException("Reserved row key: " + key);
+    }
+  }
+
   public static void checkDataType(final Object value, final DataType dataType, final String name)
       throws IllegalStateException {
     switch (dataType) {

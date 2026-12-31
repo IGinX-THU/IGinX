@@ -331,7 +331,10 @@ final class SecurityTestEnvironment implements AutoCloseable {
       Connection connection = new Connection(rpc);
       OpenSessionResp response =
           connection.client.openSession(
-              new OpenSessionReq().setUsername(user).setPassword(password));
+              new OpenSessionReq()
+                  .setProtocolVersion(rpcConstants.PROTOCOL_VERSION)
+                  .setUsername(user)
+                  .setPassword(password));
       if (response.status.code != RpcUtils.SUCCESS.code) {
         connection.close();
         throw new IOException(response.status.toString());

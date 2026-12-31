@@ -33,7 +33,11 @@ public class RootPasswordIT {
   private static void rejected(SecurityTestEnvironment.Node node) throws Exception {
     try (Connection raw = node.raw()) {
       OpenSessionResp login =
-          raw.client.openSession(new OpenSessionReq().setUsername("root").setPassword("root"));
+          raw.client.openSession(
+              new OpenSessionReq()
+                  .setProtocolVersion(rpcConstants.PROTOCOL_VERSION)
+                  .setUsername("root")
+                  .setPassword("root"));
       assertNotEquals(200, login.status.code);
       assertEquals(0, login.sessionId);
       denied(raw.client.executeSql(new ExecuteSqlReq(login.sessionId, "SELECT * FROM *;")).status);

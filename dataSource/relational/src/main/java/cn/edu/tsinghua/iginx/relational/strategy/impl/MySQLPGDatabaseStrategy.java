@@ -47,6 +47,13 @@ public class MySQLPGDatabaseStrategy extends AbstractDatabaseStrategy {
   }
 
   @Override
+  public boolean foldsColumnCase(Connection connection) throws SQLException {
+    // MySQL and OceanBase always compare columns case-insensitively, even on Linux.
+    return relationalMeta.getQuote() == '`'
+        || !connection.getMetaData().supportsMixedCaseQuotedIdentifiers();
+  }
+
+  @Override
   public void configureDataSource(
       com.zaxxer.hikari.HikariConfig config, String databaseName, StorageEngineMeta meta) {
     if ("com.oceanbase.jdbc.Driver".equals(relationalMeta.getDriverClass())) {
@@ -269,7 +276,6 @@ public class MySQLPGDatabaseStrategy extends AbstractDatabaseStrategy {
       // 处理冲突
       statement.append(relationalMeta.getUpsertStatement());
       for (String part : parts) {
-        if (part.equals(KEY_NAME)) continue;
         statement.append(
             String.format(
                 relationalMeta.getUpsertConflictStatement(), getQuotName(part), getQuotName(part)));

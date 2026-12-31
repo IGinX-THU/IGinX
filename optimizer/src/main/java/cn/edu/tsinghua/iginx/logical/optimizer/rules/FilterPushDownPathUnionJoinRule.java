@@ -103,7 +103,17 @@ public class FilterPushDownPathUnionJoinRule extends Rule {
         rightPushdownFilters = new ArrayList<>(),
         remainFilters = new ArrayList<>();
 
+    boolean joinByKey =
+        operator.getType() == OperatorType.OuterJoin && ((OuterJoin) operator).isJoinByKey();
+
     for (Filter filter : splitFilterList) {
+      // Both sides of a join by key share the key, so a condition on it never excludes the
+      // unmatched rows of one side as a condition on the columns of that side does.
+      if (joinByKey && LogicalFilterUtils.containsMatch(filter, KeyFilter.class::isInstance)) {
+        remainFilters.add(filter);
+        continue;
+      }
+
       // 先根据左右的列范围，对filter进行处理，将不再列范围中的部分设置为true,不影响正确性。
       Filter leftFilter, rightFilter;
       if (operator.getType() == OperatorType.OuterJoin) {
@@ -179,7 +189,7 @@ public class FilterPushDownPathUnionJoinRule extends Rule {
           new Select(operator.getSourceA(), new AndFilter(leftFilters), select.getTagFilter());
       operator.setSourceA(new OperatorSource(leftSelect));
 
-      if (operator.getType() == OperatorType.OuterJoin && !((OuterJoin) operator).isJoinByKey()) {
+      if (operator.getType() == OperatorType.OuterJoin) {
         OuterJoin outerJoin = (OuterJoin) operator;
         if (outerJoin.getOuterJoinType() == OuterJoinType.RIGHT) {
           operator =
@@ -205,7 +215,7 @@ public class FilterPushDownPathUnionJoinRule extends Rule {
           new Select(operator.getSourceB(), new AndFilter(rightFilters), select.getTagFilter());
       operator.setSourceB(new OperatorSource(rightSelect));
 
-      if (operator.getType() == OperatorType.OuterJoin && !((OuterJoin) operator).isJoinByKey()) {
+      if (operator.getType() == OperatorType.OuterJoin) {
         OuterJoin outerJoin = (OuterJoin) operator;
         if (outerJoin.getOuterJoinType() == OuterJoinType.LEFT) {
           operator =

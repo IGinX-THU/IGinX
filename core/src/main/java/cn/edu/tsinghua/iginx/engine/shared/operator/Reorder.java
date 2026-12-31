@@ -19,11 +19,16 @@
  */
 package cn.edu.tsinghua.iginx.engine.shared.operator;
 
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
+import cn.edu.tsinghua.iginx.utils.StringUtils;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 
 public class Reorder extends AbstractUnaryOperator {
 
@@ -32,6 +37,12 @@ public class Reorder extends AbstractUnaryOperator {
   private final List<Boolean> isPyUDF;
 
   private boolean needSelectedPath;
+
+  /** Columns that belong to no wildcard, for example "n.v + 1", which "n.*" does not stand for. */
+  private Set<String> excluded = Collections.emptySet();
+
+  /** Whether the columns of the result must have different names. */
+  private boolean unique;
 
   public Reorder(Source source, List<String> patterns) {
     this(source, patterns, new ArrayList<>(patterns.size()), false);
@@ -51,14 +62,26 @@ public class Reorder extends AbstractUnaryOperator {
 
   @Override
   public Operator copy() {
-    return new Reorder(
-        getSource().copy(), new ArrayList<>(patterns), new ArrayList<>(isPyUDF), needSelectedPath);
+    return copyWithSource(getSource().copy());
   }
 
   @Override
   public UnaryOperator copyWithSource(Source source) {
-    return new Reorder(
-        source, new ArrayList<>(patterns), new ArrayList<>(isPyUDF), needSelectedPath);
+    Reorder copy =
+        new Reorder(source, new ArrayList<>(patterns), new ArrayList<>(isPyUDF), needSelectedPath);
+    copy.setExcluded(excluded);
+    copy.setUnique(unique);
+    return copy;
+  }
+
+  /** @throws PhysicalException if columns have the same name although they must not */
+  public Header.ReorderedHeaderWrapped reorder(Header header) throws PhysicalException {
+    Header.ReorderedHeaderWrapped reordered =
+        header.reorderedHeaderWrapped(patterns, isPyUDF, excluded);
+    if (unique) {
+      Rename.checkColumnNames(reordered.getHeader());
+    }
+    return reordered;
   }
 
   public List<String> getPatterns() {
@@ -82,6 +105,20 @@ public class Reorder extends AbstractUnaryOperator {
 
   public void setNeedSelectedPath(boolean needSelectedPath) {
     this.needSelectedPath = needSelectedPath;
+  }
+
+  /** Whether the column belongs to the pattern, which is one of the patterns of this operator. */
+  public boolean matches(String column, String pattern) {
+    return pattern.equals(column)
+        || (!excluded.contains(column) && StringUtils.match(column, pattern));
+  }
+
+  public void setExcluded(Set<String> excluded) {
+    this.excluded = excluded;
+  }
+
+  public void setUnique(boolean unique) {
+    this.unique = unique;
   }
 
   @Override

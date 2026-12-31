@@ -26,7 +26,9 @@ import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import cn.edu.tsinghua.iginx.engine.shared.source.SourceType;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 public class Project extends AbstractUnaryOperator {
@@ -38,6 +40,12 @@ public class Project extends AbstractUnaryOperator {
   private final boolean remainKey; // 是否保留以key结尾的field
 
   private boolean needSelectedPath;
+
+  /** The names in the storage engines of the columns, or patterns, that the query reads. */
+  private Map<String, String> storedColumns = Collections.emptyMap();
+
+  /** A row that has no value in any of these columns is not part of the result, unless empty. */
+  private List<String> valueColumns = Collections.emptyList();
 
   public Project(Source source, List<String> patterns, TagFilter tagFilter) {
     this(source, patterns, tagFilter, false, false);
@@ -89,24 +97,39 @@ public class Project extends AbstractUnaryOperator {
     this.needSelectedPath = needSelectedPath;
   }
 
+  public Map<String, String> getStoredColumns() {
+    return storedColumns;
+  }
+
+  public void setStoredColumns(Map<String, String> storedColumns) {
+    this.storedColumns = storedColumns;
+  }
+
+  public List<String> getValueColumns() {
+    return valueColumns;
+  }
+
+  public void setValueColumns(List<String> valueColumns) {
+    this.valueColumns = valueColumns;
+  }
+
   @Override
   public Operator copy() {
-    return new Project(
-        getSource().copy(),
-        new ArrayList<>(patterns),
-        tagFilter == null ? null : tagFilter.copy(),
-        needSelectedPath,
-        remainKey);
+    return copyWithSource(getSource().copy());
   }
 
   @Override
   public UnaryOperator copyWithSource(Source source) {
-    return new Project(
-        source,
-        new ArrayList<>(patterns),
-        tagFilter == null ? null : tagFilter.copy(),
-        needSelectedPath,
-        remainKey);
+    Project project =
+        new Project(
+            source,
+            new ArrayList<>(patterns),
+            tagFilter == null ? null : tagFilter.copy(),
+            needSelectedPath,
+            remainKey);
+    project.setStoredColumns(storedColumns);
+    project.setValueColumns(valueColumns);
+    return project;
   }
 
   @Override
@@ -141,6 +164,8 @@ public class Project extends AbstractUnaryOperator {
     return patterns.equals(that.patterns)
         && (Objects.equals(tagFilter, that.tagFilter))
         && remainKey == that.remainKey
-        && needSelectedPath == that.needSelectedPath;
+        && needSelectedPath == that.needSelectedPath
+        && storedColumns.equals(that.storedColumns)
+        && valueColumns.equals(that.valueColumns);
   }
 }

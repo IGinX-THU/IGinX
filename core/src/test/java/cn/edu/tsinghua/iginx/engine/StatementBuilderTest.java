@@ -21,6 +21,7 @@ package cn.edu.tsinghua.iginx.engine;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 import cn.edu.tsinghua.iginx.sql.SQLParseError;
 import cn.edu.tsinghua.iginx.sql.SqlLexer;
@@ -30,6 +31,7 @@ import java.util.List;
 import org.antlr.v4.runtime.BailErrorStrategy;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.atn.DecisionInfo;
 import org.antlr.v4.runtime.atn.PredictionMode;
 import org.antlr.v4.runtime.misc.ParseCancellationException;
 import org.antlr.v4.runtime.tree.ParseTree;
@@ -94,6 +96,20 @@ public class StatementBuilderTest {
           throw new AssertionError("SLL prediction can not parse: " + sql, e);
         }
       }
+    }
+  }
+
+  /** The parser has to look far ahead to find out that two alternatives accept the same input. */
+  @Test
+  public void conditionsAndColumnListsAreNotAmbiguous() {
+    String sql =
+        "SELECT a FROM t WHERE key > 1 AND 5 < a AND a = b AND a IN (1, 2) AND a NOT LIKE 'x'"
+            + " AND a + 1 LIKE 'y' GROUP BY a, b + 1 ORDER BY a DESC, b + 1;";
+    SqlParser parser = newParser(sql);
+    parser.setProfile(true);
+    parser.sqlStatement();
+    for (DecisionInfo decision : parser.getParseInfo().getDecisionInfo()) {
+      assertTrue(decision.toString(), decision.ambiguities.isEmpty());
     }
   }
 

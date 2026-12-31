@@ -19,23 +19,37 @@
  */
 package cn.edu.tsinghua.iginx.jdbc;
 
+import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.util.Collections;
 import java.util.List;
 
 public class IginXResultMetadata implements ResultSetMetaData {
 
   private final List<String> columnNames;
   private final List<DataType> columnTypes;
-  private final boolean hasTime;
+  private final List<ColumnRole> columnRoles;
 
   public IginXResultMetadata(
       List<String> columnNames, List<DataType> columnTypes, boolean hasTime) {
+    this(columnNames, columnTypes, hasTime ? Collections.singletonList(ColumnRole.ROW_KEY) : null);
+  }
+
+  public IginXResultMetadata(
+      List<String> columnNames, List<DataType> columnTypes, List<ColumnRole> columnRoles) {
     this.columnNames = columnNames;
     this.columnTypes = columnTypes;
-    this.hasTime = hasTime;
+    this.columnRoles = columnRoles;
+  }
+
+  private boolean isRowKey(int column) {
+    return columnRoles != null
+        && column > 0
+        && column <= columnRoles.size()
+        && columnRoles.get(column - 1) == ColumnRole.ROW_KEY;
   }
 
   @Override
@@ -57,10 +71,11 @@ public class IginXResultMetadata implements ResultSetMetaData {
   @Override
   public int getColumnType(int column) throws SQLException {
     checkColumnIndex(column);
-    if (column == 1 && hasTime) {
+    if (isRowKey(column)) {
       return Types.TIMESTAMP;
     }
     DataType columnType = columnTypes.get(column - 1);
+    if (columnType == null) return Types.NULL;
     switch (columnType) {
       case BOOLEAN:
         return Types.BOOLEAN;
@@ -82,10 +97,11 @@ public class IginXResultMetadata implements ResultSetMetaData {
   @Override
   public String getColumnTypeName(int column) throws SQLException {
     checkColumnIndex(column);
-    if (column == 1 && hasTime) {
+    if (isRowKey(column)) {
       return "TIMESTAMP";
     }
     DataType columnType = columnTypes.get(column - 1);
+    if (columnType == null) return "NULL";
     switch (columnType) {
       case BOOLEAN:
         return "BOOLEAN";
@@ -133,15 +149,16 @@ public class IginXResultMetadata implements ResultSetMetaData {
 
   @Override
   public int isNullable(int column) {
-    if (column == 1 && hasTime) return ResultSetMetaData.columnNoNulls;
+    if (isRowKey(column)) return ResultSetMetaData.columnNoNulls;
     return ResultSetMetaData.columnNullable;
   }
 
   @Override
   public boolean isSigned(int column) throws SQLException {
     checkColumnIndex(column);
-    if (column == 1 && hasTime) return false;
+    if (isRowKey(column)) return false;
     DataType columnType = columnTypes.get(column - 1);
+    if (columnType == null) return false;
     switch (columnType) {
       case INTEGER:
       case LONG:
@@ -167,6 +184,7 @@ public class IginXResultMetadata implements ResultSetMetaData {
   public int getPrecision(int column) throws SQLException {
     checkColumnIndex(column);
     DataType columnType = columnTypes.get(column - 1);
+    if (columnType == null) return 0;
     switch (columnType) {
       case FLOAT:
         return 5;
@@ -211,6 +229,7 @@ public class IginXResultMetadata implements ResultSetMetaData {
   public String getColumnClassName(int column) throws SQLException {
     checkColumnIndex(column);
     DataType columnType = columnTypes.get(column - 1);
+    if (columnType == null) return "";
     switch (columnType) {
       case BOOLEAN:
         return Boolean.class.getName();

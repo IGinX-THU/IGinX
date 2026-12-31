@@ -37,6 +37,7 @@ import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
 import cn.edu.tsinghua.iginx.thrift.StorageEngine;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -239,7 +240,7 @@ public class ParseTest {
     String selectWithSubQuery = "SELECT res.max_a FROM (SELECT max(a) AS max_a FROM root AS res);";
     UnarySelectStatement statement =
         (UnarySelectStatement) TestUtils.buildStatement(selectWithSubQuery);
-    assertEquals(new HashSet<>(Collections.singletonList("res.max_a")), statement.getPathSet());
+    assertEquals(new HashSet<>(Collections.singletonList("max_a")), statement.getPathSet());
 
     assertEquals(FromPartType.SubQuery, statement.getFromParts().get(0).getType());
     SubQueryFromPart subQueryFromPart = (SubQueryFromPart) statement.getFromParts().get(0);
@@ -417,6 +418,33 @@ public class ParseTest {
     assertEquals(10L, selectStatement.getPrecision());
   }
 
+  private static void assertStar(String from, String... columns) {
+    UnarySelectStatement statement =
+        (UnarySelectStatement) TestUtils.buildStatement("SELECT * FROM " + from + ";");
+    List<String> actual = new ArrayList<>();
+    statement.getExpressions().forEach(expression -> actual.add(expression.getColumnName()));
+    assertEquals(from, Arrays.asList(columns), actual);
+  }
+
+  @Test
+  public void testStarOverSourcesAlignedByKey() {
+    assertStar("n, m", "n.*", "m.*");
+    assertStar("n AS a, m", "a.*", "m.*");
+    // columns of a named subquery are only visible under its name
+    assertStar("(SELECT v AS a FROM n) AS t1, (SELECT v AS b FROM m) AS t2", "t1.*", "t2.*");
+    assertStar("n, (SELECT v + 1 AS a FROM m) AS t, k", "n.*", "t.*", "k.*");
+    assertStar("(SELECT * FROM (SELECT v AS a FROM n) AS q) AS t, m", "t.*", "m.*");
+    assertStar("(SELECT * FROM (SELECT v AS a FROM n) AS q), m", "q.*", "m.*");
+    assertStar("(SELECT v AS a, w FROM n), m", "a", "n.w", "m.*");
+    // the window columns of a downsample query are known only when it is executed
+    String window = "(SELECT max(v) FROM n OVER WINDOW (SIZE 2 IN [1, 4]))";
+    assertStar(window + " AS t, m", "*");
+    assertStar("m, (SELECT * FROM " + window + " AS q) AS t", "*");
+    // other joins and overlapping sources list all columns by name
+    assertStar("(SELECT v AS a FROM n) AS t1 CROSS JOIN m", "*");
+    assertStar("(SELECT v FROM n), n", "*");
+  }
+
   @Test
   public void testJoin() {
     String joinStr = "SELECT * FROM cpu1, cpu2;";
@@ -426,8 +454,9 @@ public class ParseTest {
     assertEquals("cpu1", selectStatement.getFromParts().get(0).getPrefix());
     assertEquals("cpu2", selectStatement.getFromParts().get(1).getPrefix());
 
+    // a comma lists its sources by key
     JoinCondition joinCondition =
-        new JoinCondition(JoinType.CrossJoin, null, Collections.emptyList());
+        new JoinCondition(JoinType.FullOuterJoin, null, Collections.emptyList(), true);
     assertEquals(joinCondition, selectStatement.getFromParts().get(1).getJoinCondition());
 
     joinStr = "SELECT * FROM cpu1, cpu2, cpu3;";
@@ -438,11 +467,18 @@ public class ParseTest {
     assertEquals("cpu2", selectStatement.getFromParts().get(1).getPrefix());
     assertEquals("cpu3", selectStatement.getFromParts().get(2).getPrefix());
 
-    joinCondition = new JoinCondition(JoinType.CrossJoin, null, Collections.emptyList());
     assertEquals(joinCondition, selectStatement.getFromParts().get(1).getJoinCondition());
+    assertEquals(joinCondition, selectStatement.getFromParts().get(2).getJoinCondition());
 
     joinCondition = new JoinCondition(JoinType.CrossJoin, null, Collections.emptyList());
-    assertEquals(joinCondition, selectStatement.getFromParts().get(2).getJoinCondition());
+    for (String sql :
+        new String[] {
+          "SELECT * FROM cpu1 CROSS JOIN cpu2;",
+          "SELECT * FROM cpu1, cpu2 WHERE cpu1.usage = cpu2.usage;"
+        }) {
+      selectStatement = (UnarySelectStatement) TestUtils.buildStatement(sql);
+      assertEquals(joinCondition, selectStatement.getFromParts().get(1).getJoinCondition());
+    }
 
     joinStr = "SELECT * FROM cpu1 LEFT JOIN cpu2 ON cpu1.usage = cpu2.usage;";
     selectStatement = (UnarySelectStatement) TestUtils.buildStatement(joinStr);

@@ -938,8 +938,9 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
           List<String> keyIntervalNames =
               this.client.getChildren().forPath(FRAGMENT_NODE_PREFIX + "/" + columnsIntervalName);
           for (String keyIntervalName : keyIntervalNames) {
-            if (Long.parseLong(keyIntervalName) >= keyInterval.getEndKey()) {
-              break;
+            // ZooKeeper children are unordered; a later child may have a negative start.
+            if (Long.parseLong(keyIntervalName) > keyInterval.getEndKey()) {
+              continue;
             }
             FragmentMeta fragmentMeta =
                 JsonUtils.fromJson(
@@ -952,18 +953,21 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
                                 + "/"
                                 + keyIntervalName),
                     FragmentMeta.class);
-            if (fragmentMeta.getKeyInterval().getEndKey() > keyInterval.getStartKey()) {
+            if (fragmentMeta.getKeyInterval().isIntersect(keyInterval)) {
               fragments.add(fragmentMeta);
             }
           }
-          fragmentMap.put(fragmentColumnsInterval, fragments);
+          if (!fragments.isEmpty()) {
+            fragments.sort(Comparator.comparingLong(f -> f.getKeyInterval().getStartKey()));
+            fragmentMap.put(fragmentColumnsInterval, fragments);
+          }
         }
       }
       return fragmentMap;
     } catch (Exception e) {
-      LOGGER.error("get error when query fragment by columnsInterval and keyInterval");
+      if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+      throw new IllegalStateException("Cannot restore evicted fragment metadata from ZooKeeper", e);
     }
-    return new HashMap<>();
   }
 
   @Override
@@ -2700,6 +2704,11 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
 
   @Override
   public long getMaxActiveEndKeyStatistics() throws MetaStorageException {
+    return getMaxActiveEndKeyStatisticsOrDefault(-1L);
+  }
+
+  @Override
+  public long getMaxActiveEndKeyStatisticsOrDefault(long absent) throws MetaStorageException {
     try {
       if (this.client.checkExists().forPath(MAX_ACTIVE_END_TIME_STATISTICS_NODE) != null) {
         return JsonUtils.fromJson(
@@ -2709,7 +2718,7 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
       throw new MetaStorageException(
           "encounter error when adding or updating max active end time statistics: ", e);
     }
-    return -1;
+    return absent;
   }
 
   @Override

@@ -152,11 +152,7 @@ public class RestartIT {
 
       // filesystem6669未启动，数据写入失败
       insert = "insert into a(key, m) values (3, 1000);";
-      testInsert(
-          session6888,
-          insert,
-          false,
-          "some sub-task execute failure, details: Insert task failed for unconnected storage: 2");
+      testInsert(session6888, insert, false, "Insert task failed for unconnected storage: 2");
 
       expected =
           "ResultSets:\n"
@@ -223,11 +219,7 @@ public class RestartIT {
 
       // filesystem6668未启动，数据写入失败
       insert = "insert into z(key, g) values (4, 40);";
-      testInsert(
-          session6889,
-          insert,
-          false,
-          "some sub-task execute failure, details: Insert task failed for unconnected storage: 0");
+      testInsert(session6889, insert, false, "Insert task failed for unconnected storage: 0");
 
       expected =
           "ResultSets:\n"

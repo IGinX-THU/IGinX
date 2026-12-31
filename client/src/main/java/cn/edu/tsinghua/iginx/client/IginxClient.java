@@ -28,14 +28,15 @@ import static cn.edu.tsinghua.iginx.utils.FileUtils.exportByteStream;
 import cn.edu.tsinghua.iginx.client.state.InputState;
 import cn.edu.tsinghua.iginx.client.state.NormalState;
 import cn.edu.tsinghua.iginx.client.utils.SqlEscapeUtils;
-import cn.edu.tsinghua.iginx.constant.GlobalConstant;
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.session.QueryDataSet;
 import cn.edu.tsinghua.iginx.session.Session;
 import cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult;
+import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.ExportCSV;
 import cn.edu.tsinghua.iginx.thrift.FileChunk;
 import cn.edu.tsinghua.iginx.thrift.LoadUDFResp;
+import cn.edu.tsinghua.iginx.utils.CSVUtils;
 import cn.edu.tsinghua.iginx.utils.FormatUtils;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.io.*;
@@ -71,7 +72,7 @@ public class IginxClient {
   private static int MAX_GETDATA_NUM = 100;
   private static String timestampPrecision = "";
   private static final Set<String> legalTimeUnitSet =
-      new HashSet<>(Arrays.asList("week", "day", "hour", "min", "s", "ns", "us", "ns"));
+      new HashSet<>(Arrays.asList("week", "day", "hour", "min", "s", "ms", "us", "ns"));
 
   private static CommandLine commandLine;
   private static Session session;
@@ -328,7 +329,7 @@ public class IginxClient {
     String[] args = sql.split(" ");
     if (args.length != 5 || !legalTimeUnitSet.contains(args[4])) {
       System.out.println(
-          "Legal clause: set time unit in xx, " + "xx can be week, day, hour, min, s, ns, us, ns");
+          "Legal clause: set time unit in xx, " + "xx can be week, day, hour, min, s, ms, us, ns");
       return;
     }
     timestampPrecision = args[4];
@@ -395,9 +396,7 @@ public class IginxClient {
   }
 
   private static void processSqlWithStream(String sql) {
-    try {
-      QueryDataSet res = session.executeQuery(sql, fetchSize);
-
+    try (QueryDataSet res = session.executeQuery(sql, fetchSize)) {
       if (res.getExportStreamDir() != null) {
         processExportByteStream(res);
         return;
@@ -449,7 +448,6 @@ public class IginxClient {
       if (!isCancelled) {
         System.out.print(FormatUtils.formatCount(total));
       }
-      res.close();
     } catch (SessionException | IOException e) {
       System.out.println(e.getMessage());
     } catch (Exception e) {
@@ -460,42 +458,38 @@ public class IginxClient {
   }
 
   private static List<List<String>> cacheResult(QueryDataSet queryDataSet) throws SessionException {
-    return cacheResult(queryDataSet, false);
-  }
-
-  private static List<List<String>> cacheResult(QueryDataSet queryDataSet, boolean skipHeader)
-      throws SessionException {
     List<String> columns = queryDataSet.getColumnList();
-    boolean hasKey = !columns.isEmpty() && columns.get(0).equals(GlobalConstant.KEY_NAME);
+    List<ColumnRole> roles = queryDataSet.getColumnRoles();
     List<List<String>> cache = new ArrayList<>();
-    if (!skipHeader) {
-      cache.add(new ArrayList<>(columns));
-    }
+    cache.add(new ArrayList<>(columns));
 
-    int rowIndex = 0;
-    while (queryDataSet.hasMore() && rowIndex < queryDataSet.getActualSize()) {
-      List<String> strRow = new ArrayList<>();
+    int pageSize = queryDataSet.hasMore() ? queryDataSet.getActualSize() : 0;
+    for (int rowIndex = 0; rowIndex < pageSize; rowIndex++) {
       Object[] nextRow = queryDataSet.nextRow();
       if (nextRow != null) {
-        if (hasKey && isSetTimeUnit()) {
-          strRow.add(
-              FormatUtils.formatTime(
-                  (Long) nextRow[0], FormatUtils.DEFAULT_TIME_FORMAT, timestampPrecision));
-          for (int i = 1; i < nextRow.length; i++) {
-            strRow.add(FormatUtils.valueToString(nextRow[i]));
-          }
-        } else {
-          Arrays.stream(nextRow).forEach(val -> strRow.add(FormatUtils.valueToString(val)));
-        }
-        cache.add(strRow);
-        rowIndex++;
+        cache.add(formatRow(nextRow, roles));
       }
     }
     return cache;
   }
 
+  private static List<String> formatRow(Object[] row, List<ColumnRole> roles) {
+    List<String> strRow = new ArrayList<>();
+    for (int i = 0; i < row.length; i++) {
+      strRow.add(
+          roles.get(i) == ColumnRole.ROW_KEY && isSetTimeUnit()
+              ? SessionExecuteSqlResult.formatRowKey(
+                  (Long) row[i], FormatUtils.DEFAULT_TIME_FORMAT, timestampPrecision)
+              : FormatUtils.valueToString(row[i]));
+    }
+    return strRow;
+  }
+
   private static void processExportByteStream(QueryDataSet res)
       throws SessionException, IOException {
+    if (res.getColumnRoles().stream().allMatch(role -> role == ColumnRole.ROW_KEY)) {
+      throw new IOException("AS STREAM requires a non-row-key column.");
+    }
     String dir = res.getExportStreamDir();
 
     File dirFile = new File(dir);
@@ -512,7 +506,7 @@ public class IginxClient {
     Map<String, Integer> countMap = new HashMap<>();
     for (int i = 0; i < columnsSize; i++) {
       String originColumn = res.getColumnList().get(i);
-      if (originColumn.equals(GlobalConstant.KEY_NAME)) {
+      if (res.getColumnRoles().get(i) == ColumnRole.ROW_KEY) {
         columns[i] = "";
         finalCnt--;
         continue;
@@ -535,8 +529,6 @@ public class IginxClient {
       List<List<byte[]>> cache = cacheResultByteArray(res);
       exportByteStream(cache, columns);
     }
-    res.close();
-
     System.out.println(
         "Successfully write "
             + finalCnt
@@ -578,26 +570,25 @@ public class IginxClient {
       return;
     }
 
-    try {
-      CSVPrinter printer = getCSVBuilder(exportCSV).build().print(new PrintWriter(file));
-
+    try (CSVPrinter printer =
+        getCSVBuilder(exportCSV).build().print(Files.newBufferedWriter(file.toPath()))) {
       if (exportCSV.isExportHeader) {
-        printer.printRecord(res.getColumnList());
+        for (int i = 0; i < res.getColumnList().size(); i++) {
+          printer.print(
+              CSVUtils.encodeHeader(
+                  res.getColumnList().get(i), res.getColumnRoles().get(i) == ColumnRole.ROW_KEY));
+        }
+        printer.println();
       }
 
       while (res.hasMore()) {
-        List<List<String>> cache = cacheResult(res, true);
-        printer.printRecords(cache);
+        printer.printRecord(formatRow(res.nextRow(), res.getColumnRoles()));
       }
-
-      printer.flush();
-      printer.close();
     } catch (IOException e) {
       System.out.println(
           "Encounter an error when writing csv file " + path + ", because " + e.getMessage());
       return;
     }
-    res.close();
     System.out.println("Successfully write csv file: \"" + file.getAbsolutePath() + "\".");
   }
 

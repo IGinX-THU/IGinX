@@ -76,6 +76,17 @@ public interface IStorage {
   /** 对叠加分片带Agg的查询 */
   TaskExecuteResult executeProjectDummyWithAgg(Project project, Operator agg, DataArea dataArea);
 
+  /**
+   * Check whether this storage can keep every key from firstKey to lastKey, both inclusive.
+   *
+   * <p>Called before any task of a statement is submitted, so that a storage does not refuse its
+   * part after others have been modified. Only look at the request, never access the data.
+   */
+  default void checkInsert(long firstKey, long lastKey) throws PhysicalException {}
+
+  /** Check whether this storage can execute the deletion, see {@link #checkInsert}. */
+  default void checkDelete(Delete delete) throws PhysicalException {}
+
   /** 对非叠加分片删除数据 */
   TaskExecuteResult executeDelete(Delete delete, DataArea dataArea);
 

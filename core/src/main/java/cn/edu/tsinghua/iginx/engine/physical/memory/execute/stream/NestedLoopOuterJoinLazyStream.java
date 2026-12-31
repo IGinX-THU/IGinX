@@ -33,11 +33,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-public class NestedLoopOuterJoinLazyStream extends BinaryLazyStream {
+public class NestedLoopOuterJoinLazyStream extends NestedLoopLazyStream {
 
   private final OuterJoin outerJoin;
-
-  private final List<Row> streamBCache;
 
   private final List<Row> unmatchedStreamARows; // 未被匹配过的StreamA的行
 
@@ -51,13 +49,9 @@ public class NestedLoopOuterJoinLazyStream extends BinaryLazyStream {
 
   private boolean cutRight;
 
-  private int[] indexOfJoinColumnsInTable;
-
   private Header header;
 
   private boolean curNextAHasMatched = false; // 当前streamA的Row是否已被匹配过
-
-  private int curStreamBIndex = 0;
 
   private boolean hasInitialized = false;
 
@@ -65,16 +59,11 @@ public class NestedLoopOuterJoinLazyStream extends BinaryLazyStream {
 
   private int lastPartIndex = 0;
 
-  private Row nextA;
-
-  private Row nextB;
-
   private Row nextRow;
 
   public NestedLoopOuterJoinLazyStream(OuterJoin outerJoin, RowStream streamA, RowStream streamB) {
     super(streamA, streamB);
     this.outerJoin = outerJoin;
-    this.streamBCache = new ArrayList<>();
     this.unmatchedStreamARows = new ArrayList<>();
     this.matchedStreamBRowIndexSet = new HashSet<>();
     this.lastPart = new ArrayList<>();
@@ -150,11 +139,11 @@ public class NestedLoopOuterJoinLazyStream extends BinaryLazyStream {
       if (outerJoin.getFilter() == null) {
         anotherRowSize -= joinColumns.size();
       }
-      for (int i = 0; i < streamBCache.size(); i++) {
+      for (int i = 0; i < rowsB.size(); i++) {
         if (!matchedStreamBRowIndexSet.contains(i)) {
           Row unmatchedRow =
               RowUtils.constructUnmatchedRow(
-                  header, streamBCache.get(i), outerJoin.getPrefixB(), anotherRowSize, false);
+                  header, rowsB.get(i), outerJoin.getPrefixB(), anotherRowSize, false);
           lastPart.add(unmatchedRow);
         }
       }
@@ -175,7 +164,10 @@ public class NestedLoopOuterJoinLazyStream extends BinaryLazyStream {
     if (nextRow != null) {
       return true;
     }
-    while (nextRow == null && hasMoreRows()) {
+    if (!hasInitialized) {
+      initialize();
+    }
+    while (nextRow == null && advance()) {
       nextRow = tryMatch();
     }
     if (nextRow == null) {
@@ -188,57 +180,19 @@ public class NestedLoopOuterJoinLazyStream extends BinaryLazyStream {
     return nextRow != null;
   }
 
-  private boolean hasMoreRows() throws PhysicalException {
-    if (!hasInitialized) {
-      initialize();
+  @Override
+  protected void finishA() {
+    if (!curNextAHasMatched) {
+      unmatchedStreamARows.add(nextA);
     }
-    if (streamA.hasNext()) {
-      return true;
-    } else {
-      if (curStreamBIndex < streamBCache.size()) {
-        return true;
-      } else {
-        if (nextA != null && !curNextAHasMatched) {
-          unmatchedStreamARows.add(nextA);
-          nextA = null;
-        }
-        return false;
-      }
-    }
+    curNextAHasMatched = false;
   }
 
   private Row tryMatch() throws PhysicalException {
-    if (!hasMoreRows()) {
-      return null;
-    }
-
-    if (nextA == null && streamA.hasNext()) {
-      nextA = streamA.next();
-    }
-    if (nextB == null) {
-      if (streamB.hasNext()) {
-        nextB = streamB.next();
-        streamBCache.add(nextB);
-      } else if (curStreamBIndex < streamBCache.size()) {
-        nextB = streamBCache.get(curStreamBIndex);
-      } else { // streamB和streamA中的一行全部匹配过了一遍
-        if (!curNextAHasMatched) {
-          unmatchedStreamARows.add(nextA);
-        }
-        nextA = streamA.next();
-        curNextAHasMatched = false;
-        curStreamBIndex = 0;
-        nextB = streamBCache.get(curStreamBIndex);
-      }
-      curStreamBIndex++;
-    }
-
     if (!RowUtils.equalOnSpecificPaths(nextA, nextB, extraJoinPaths)) {
-      nextB = null;
       return null;
     } else if (!RowUtils.equalOnSpecificPaths(
         nextA, nextB, outerJoin.getPrefixA(), outerJoin.getPrefixB(), joinColumns)) {
-      nextB = null;
       return null;
     }
     Row joinedRow =
@@ -253,13 +207,11 @@ public class NestedLoopOuterJoinLazyStream extends BinaryLazyStream {
             extraJoinPaths);
     if (outerJoin.getFilter() != null) {
       if (!FilterUtils.validate(outerJoin.getFilter(), joinedRow)) {
-        nextB = null;
         return null;
       }
     }
-    nextB = null;
     this.curNextAHasMatched = true;
-    this.matchedStreamBRowIndexSet.add(curStreamBIndex - 1);
+    this.matchedStreamBRowIndexSet.add(indexB);
     return joinedRow;
   }
 

@@ -181,7 +181,8 @@ public class SecurityIntegrationIT {
 
   private static long login(String name, String password) {
     OpenSessionResp resp =
-        worker.openSession(new OpenSessionReq().setUsername(name).setPassword(password));
+        SessionManager.getInstance()
+            .openSession(new OpenSessionReq().setUsername(name).setPassword(password));
     assertOk(resp.getStatus());
     assertNotEquals(0, resp.getSessionId());
     return resp.getSessionId();
@@ -212,7 +213,11 @@ public class SecurityIntegrationIT {
       Object request = method.getParameterTypes()[0].newInstance();
       if (method.getName().equals("openSession")) {
         OpenSessionResp response =
-            worker.openSession(new OpenSessionReq().setUsername("").setPassword(""));
+            worker.openSession(
+                new OpenSessionReq()
+                    .setProtocolVersion(rpcConstants.PROTOCOL_VERSION)
+                    .setUsername("")
+                    .setPassword(""));
         assertEquals(0, response.getSessionId());
         assertNotEquals(RpcUtils.SUCCESS.code, response.getStatus().code);
       } else {

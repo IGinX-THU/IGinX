@@ -53,6 +53,7 @@ import java.util.ListIterator;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -163,11 +164,18 @@ public class RedisStorage implements IStorage {
   @Override
   public TaskExecuteResult executeProjectWithSelect(
       Project project, Select select, DataArea dataArea) {
+    return executeProjectWithFilter(project, select.getFilter(), dataArea);
+  }
+
+  private TaskExecuteResult executeProjectWithFilter(
+      Project project, Filter filter, DataArea dataArea) {
     String storageUnit = dataArea.getStorageUnit();
     List<String> queryPaths =
         determinePathList(storageUnit, project.getPatterns(), project.getTagFilter());
 
-    Filter filter = select.getFilter();
+    if (!dataArea.getKeyInterval().equals(KeyInterval.getDefaultKeyInterval())) {
+      filter = dataArea.restrict(filter);
+    }
     List<Pair<Long, Long>> keyRanges = FilterUtils.keyRangesFrom(filter);
 
     List<cn.edu.tsinghua.iginx.redis.entity.Column> columns = new ArrayList<>();
@@ -298,30 +306,7 @@ public class RedisStorage implements IStorage {
 
   @Override
   public TaskExecuteResult executeProject(Project project, DataArea dataArea) {
-    String storageUnit = dataArea.getStorageUnit();
-    List<String> queryPaths =
-        determinePathList(storageUnit, project.getPatterns(), project.getTagFilter());
-
-    List<cn.edu.tsinghua.iginx.redis.entity.Column> columns = new ArrayList<>();
-    try (Jedis jedis = getDataConnection()) {
-      for (String queryPath : queryPaths) {
-        DataType type = DataTransformer.fromStringDataType(jedis.hget(KEY_DATA_TYPE, queryPath));
-        if (type != null) {
-          byte[] hashKey =
-              DataCoder.encode(String.format(KEY_FORMAT_HASH_VALUES, storageUnit, queryPath));
-          Map<byte[], byte[]> allData = jedis.hgetAll(hashKey);
-          Map<Long, byte[]> colData =
-              allData.entrySet().stream()
-                  .collect(
-                      Collectors.toMap(
-                          e -> DataCoder.decodeToLong(e.getKey()), Map.Entry::getValue));
-          cn.edu.tsinghua.iginx.redis.entity.Column column =
-              new cn.edu.tsinghua.iginx.redis.entity.Column(queryPath, type, colData);
-          columns.add(column);
-        }
-      }
-    }
-    return new TaskExecuteResult(new RedisQueryRowStream(columns), null);
+    return executeProjectWithFilter(project, null, dataArea);
   }
 
   @Override
@@ -382,7 +367,7 @@ public class RedisStorage implements IStorage {
     List<KeyRange> deletedKeyRanges = delete.getKeyRanges();
     boolean deleteAllColumn =
         delete.getPatterns().stream().anyMatch(STAR::equals) && delete.getTagFilter() == null;
-    boolean deleteAllRange = delete.getKeyRanges() == null || deletedKeyRanges.isEmpty();
+    boolean deleteAllRange = delete.isDropColumns();
 
     if (deleteAllColumn && deleteAllRange) {
       try (Jedis jedis = getDataConnection()) {
@@ -390,7 +375,7 @@ public class RedisStorage implements IStorage {
       }
     } else {
       List<String> deletedPaths =
-          determinePathList(storageUnit, delete.getPatterns(), delete.getTagFilter());
+          determinePathList(storageUnit, delete.getPatterns(), delete.getTagFilter(), true);
       if (!deletedPaths.isEmpty()) {
         if (deleteAllRange) {
           deleteColumns(deletedPaths, storageUnit);
@@ -444,10 +429,27 @@ public class RedisStorage implements IStorage {
 
   private List<String> determinePathList(
       String storageUnit, List<String> patterns, TagFilter tagFilter) {
+    return determinePathList(storageUnit, patterns, tagFilter, false);
+  }
+
+  // The trailing '*' used to discover tagged columns also returns siblings and descendants.
+  static Predicate<String> deletePathMatcher(String pattern, TagFilter tagFilter) {
+    Predicate<String> matches = StringUtils.toColumnMatcher(pattern);
+    return physicalPath -> {
+      Pair<String, Map<String, String>> column = TagKVUtils.splitFullName(physicalPath);
+      return matches.test(column.getK())
+          && (tagFilter == null || TagKVUtils.match(column.getV(), tagFilter));
+    };
+  }
+
+  private List<String> determinePathList(
+      String storageUnit, List<String> patterns, TagFilter tagFilter, boolean forDelete) {
     boolean hasTagFilter = tagFilter != null;
     List<String> paths = new ArrayList<>();
     try (Jedis jedis = getDataConnection()) {
       for (String pattern : patterns) {
+        Predicate<String> matches =
+            forDelete ? deletePathMatcher(pattern, tagFilter) : path -> true;
         String escapedPattern = TagKVUtils.getPattern(pattern);
         String queryPattern = String.format(KEY_FORMAT_STRING_PATH, storageUnit, escapedPattern);
         queryPattern += TAG_SUFFIX;
@@ -460,9 +462,14 @@ public class RedisStorage implements IStorage {
                 return;
               }
               String path = key.substring(secondColonIndex + 1);
-              paths.add(path);
+              if (matches.test(path)) {
+                paths.add(path);
+              }
             });
       }
+    }
+    if (forDelete) {
+      return paths.stream().distinct().collect(Collectors.toList());
     }
     if (!hasTagFilter) {
       return paths;

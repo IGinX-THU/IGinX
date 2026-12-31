@@ -38,9 +38,12 @@ import cn.edu.tsinghua.iginx.engine.ContextBuilder;
 import cn.edu.tsinghua.iginx.engine.StatementExecutor;
 import cn.edu.tsinghua.iginx.engine.logical.optimizer.IRuleCollection;
 import cn.edu.tsinghua.iginx.engine.physical.PhysicalEngineImpl;
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.storage.IStorage;
 import cn.edu.tsinghua.iginx.engine.physical.storage.StorageManager;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
+import cn.edu.tsinghua.iginx.engine.shared.Result;
+import cn.edu.tsinghua.iginx.engine.shared.exception.UncheckedExecutionException;
 import cn.edu.tsinghua.iginx.engine.shared.function.manager.FunctionManager;
 import cn.edu.tsinghua.iginx.exception.StatusCode;
 import cn.edu.tsinghua.iginx.metadata.DefaultMetaManager;
@@ -60,7 +63,9 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import org.apache.thrift.TApplicationException;
 import org.apache.thrift.TException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -157,23 +162,9 @@ public class IginxWorker implements IService.Iface {
   }
 
   @Override
-  public OpenSessionResp openSession(OpenSessionReq req) {
-    String username = req.getUsername();
-    String password = req.getPassword();
-    if (!userManager.checkUser(username, password)) {
-      OpenSessionResp resp = new OpenSessionResp(RpcUtils.WRONG_USERNAME_OR_PASSWORD);
-      resp.setSessionId(0L);
-      return resp;
-    }
-    long sessionId =
-        SecurityConfig.getInstance().isEnabled()
-            ? sessionManager.openSession(username, password)
-            : sessionManager.openSession(username);
-    if (sessionId == 0)
-      return new OpenSessionResp(RpcUtils.WRONG_USERNAME_OR_PASSWORD).setSessionId(0);
-    OpenSessionResp resp = new OpenSessionResp(RpcUtils.SUCCESS);
-    resp.setSessionId(sessionId);
-    return resp;
+  public OpenSessionResp openSession(OpenSessionReq req) throws TApplicationException {
+    SessionManager.checkProtocolVersion(req);
+    return sessionManager.openSession(req);
   }
 
   @Override
@@ -207,9 +198,7 @@ public class IginxWorker implements IService.Iface {
       LOGGER.error("Insert paths must have more than one sub paths.");
       return RpcUtils.FAILURE;
     }
-    RequestContext ctx = contextBuilder.build(req);
-    executor.execute(ctx);
-    return ctx.getResult().getStatus();
+    return executeInsert(() -> contextBuilder.build(req));
   }
 
   @Override
@@ -222,9 +211,7 @@ public class IginxWorker implements IService.Iface {
       LOGGER.error("Insert paths must have more than one sub paths.");
       return RpcUtils.FAILURE;
     }
-    RequestContext ctx = contextBuilder.build(req);
-    executor.execute(ctx);
-    return ctx.getResult().getStatus();
+    return executeInsert(() -> contextBuilder.build(req));
   }
 
   @Override
@@ -237,9 +224,7 @@ public class IginxWorker implements IService.Iface {
       LOGGER.error("Insert paths must have more than one sub paths.");
       return RpcUtils.FAILURE;
     }
-    RequestContext ctx = contextBuilder.build(req);
-    executor.execute(ctx);
-    return ctx.getResult().getStatus();
+    return executeInsert(() -> contextBuilder.build(req));
   }
 
   @Override
@@ -252,7 +237,16 @@ public class IginxWorker implements IService.Iface {
       LOGGER.error("Insert paths must have more than one sub paths.");
       return RpcUtils.FAILURE;
     }
-    RequestContext ctx = contextBuilder.build(req);
+    return executeInsert(() -> contextBuilder.build(req));
+  }
+
+  private Status executeInsert(Supplier<RequestContext> request) {
+    RequestContext ctx;
+    try {
+      ctx = request.get();
+    } catch (UncheckedExecutionException e) {
+      return RpcUtils.ErrorStatus(e.getMessage());
+    }
     executor.execute(ctx);
     return ctx.getResult().getStatus();
   }
@@ -760,7 +754,12 @@ public class IginxWorker implements IService.Iface {
         req.getSessionId(), "downsampleQuery")) {
       return new DownsampleQueryResp(RpcUtils.ACCESS_DENY);
     }
-    RequestContext ctx = contextBuilder.build(req);
+    RequestContext ctx;
+    try {
+      ctx = contextBuilder.build(req);
+    } catch (UncheckedExecutionException e) {
+      return new DownsampleQueryResp(RpcUtils.ErrorStatus(e.getMessage()));
+    }
     executor.execute(ctx);
     return ctx.getResult().getDownSampleQueryResp();
   }
@@ -800,6 +799,10 @@ public class IginxWorker implements IService.Iface {
     }
     executor.execute(ctx);
     return ctx.getResult().getExecuteSqlResp();
+  }
+
+  private static boolean sqlSucceeded(Status status) {
+    return status.code == RpcUtils.SUCCESS.code || status.code == RpcUtils.PARTIAL_SUCCESS.code;
   }
 
   @Override
@@ -990,31 +993,51 @@ public class IginxWorker implements IService.Iface {
 
   @Override
   public ExecuteStatementResp executeStatement(ExecuteStatementReq req) {
-    if (SecurityConfig.getInstance().isEnabled()
-        && !sessionManager.isValidSession(req.getSessionId())) {
+    boolean sessionBound = sessionManager.isValidSession(req.getSessionId());
+    if (SecurityConfig.getInstance().isEnabled() && !sessionBound) {
       return new ExecuteStatementResp(RpcUtils.ACCESS_DENY, SqlType.Unknown);
     }
-    StatementExecutor executor = StatementExecutor.getInstance();
+    // Validate before execution: executeStatement may also have write side effects.
+    int fetchSize = Result.resolveFetchSize(req.isSetFetchSize(), req.getFetchSize());
+    if (fetchSize <= 0) {
+      return new ExecuteStatementResp(Result.invalidFetchSize(), SqlType.Unknown);
+    }
     RequestContext ctx = contextBuilder.build(req);
-    executor.execute(ctx);
-    if (SecurityConfig.getInstance().isEnabled()
-        && !sessionManager.isValidSession(req.getSessionId())) {
+    boolean closeStream = true;
+    try {
+      executor.execute(ctx);
+      if (sessionBound && !sessionManager.isValidSession(req.getSessionId())) {
+        return new ExecuteStatementResp(RpcUtils.ACCESS_DENY, SqlType.Unknown);
+      }
+      // Do not publish a cursor until its layout is accepted and the first page is ready.
+      Result result = ctx.getResult();
+      ExecuteStatementResp resp = result.getExecuteStatementResp(fetchSize);
+      if (!resp.isSetQueryId()) {
+        return resp;
+      }
+      if (!sqlSucceeded(resp.getStatus())) {
+        // Layout rejection closes the stream and fails the Result. A read error fails only resp.
+        closeStream = sqlSucceeded(result.getStatus());
+        resp.unsetQueryId();
+        return resp;
+      }
       queryManager.registerQuery(ctx.getId(), ctx);
-      queryManager.releaseQuery(ctx.getId());
-      return new ExecuteStatementResp(RpcUtils.ACCESS_DENY, SqlType.Unknown);
-    }
-    if (!SecurityConfig.getInstance().isEnabled()
-        || (ctx.getResult().getStatus().getCode() == RpcUtils.SUCCESS.getCode()
-            && sessionManager.isValidSession(req.getSessionId()))) {
-      queryManager.registerQuery(ctx.getId(), ctx);
-      // A concurrent revoke may have run between the validity check and registration.
-      if (SecurityConfig.getInstance().isEnabled()
-          && !sessionManager.isValidSession(req.getSessionId())) {
+      closeStream = false;
+      // Session close or revocation may have raced with first-page preparation.
+      if (sessionBound && !sessionManager.isValidSession(req.getSessionId())) {
         queryManager.releaseQuery(ctx.getId());
         return new ExecuteStatementResp(RpcUtils.ACCESS_DENY, SqlType.Unknown);
       }
+      return resp;
+    } finally {
+      if (closeStream && ctx.getResult() != null && ctx.getResult().getResultStream() != null) {
+        try {
+          ctx.getResult().getResultStream().close();
+        } catch (PhysicalException e) {
+          LOGGER.warn("Could not close query result", e);
+        }
+      }
     }
-    return ctx.getResult().getExecuteStatementResp(req.getFetchSize());
   }
 
   @Override
@@ -1024,11 +1047,24 @@ public class IginxWorker implements IService.Iface {
             || !queryManager.ownsQuery(req.getSessionId(), req.getQueryId()))) {
       return new FetchResultsResp(RpcUtils.ACCESS_DENY, false);
     }
+    int fetchSize = Result.resolveFetchSize(req.isSetFetchSize(), req.getFetchSize());
+    if (fetchSize <= 0) {
+      // A malformed request must not advance or discard the caller's cursor.
+      return new FetchResultsResp(Result.invalidFetchSize(), false);
+    }
     RequestContext context = queryManager.getQuery(req.queryId);
     if (context == null) {
       return new FetchResultsResp(RpcUtils.SUCCESS, false);
     }
-    return context.getResult().fetch(req.getFetchSize());
+    FetchResultsResp resp = null;
+    try {
+      resp = context.getResult().fetch(fetchSize);
+      return resp;
+    } finally {
+      if (resp == null || !sqlSucceeded(resp.getStatus())) {
+        queryManager.releaseQuery(req.queryId);
+      }
+    }
   }
 
   @Override

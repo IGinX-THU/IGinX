@@ -63,6 +63,11 @@ public class PathFromPart implements FromPart {
   }
 
   @Override
+  public boolean hasRowKey() {
+    return true;
+  }
+
+  @Override
   public boolean hasSinglePrefix() {
     return true;
   }

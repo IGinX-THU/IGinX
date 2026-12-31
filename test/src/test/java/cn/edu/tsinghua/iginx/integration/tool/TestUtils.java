@@ -20,7 +20,6 @@
 package cn.edu.tsinghua.iginx.integration.tool;
 
 import java.io.*;
-import java.net.URL;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
 import java.nio.channels.ReadableByteChannel;
@@ -101,8 +100,8 @@ public class TestUtils {
         throw new IOException("Cannot create dir：" + parentDir);
       }
     }
-    URL url = new URL(fileUrl);
-    try (ReadableByteChannel readableByteChannel = Channels.newChannel(url.openStream());
+    try (ReadableByteChannel readableByteChannel =
+            Channels.newChannel(FileUtils.openDownload(fileUrl));
         FileOutputStream out = new FileOutputStream(destinationFile);
         FileChannel fileChannel = out.getChannel()) {
       fileChannel.transferFrom(readableByteChannel, 0, Long.MAX_VALUE);

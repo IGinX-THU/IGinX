@@ -32,8 +32,6 @@ public class SortLazyStream extends UnaryLazyStream {
 
   private final Sort sort;
 
-  private final List<Boolean> ascendingList;
-
   private final List<Row> rows;
 
   private boolean hasSorted = false;
@@ -43,7 +41,6 @@ public class SortLazyStream extends UnaryLazyStream {
   public SortLazyStream(Sort sort, RowStream stream) {
     super(stream);
     this.sort = sort;
-    this.ascendingList = sort.getAscendingList();
     this.rows = new ArrayList<>();
   }
 
@@ -58,7 +55,7 @@ public class SortLazyStream extends UnaryLazyStream {
       while (stream.hasNext()) {
         rows.add(stream.next());
       }
-      RowUtils.sortRows(rows, ascendingList, sort.getSortByCols());
+      RowUtils.sortRows(rows, sort);
       hasSorted = true;
     }
     return cur < rows.size();

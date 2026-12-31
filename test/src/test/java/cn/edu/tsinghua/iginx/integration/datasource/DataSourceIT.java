@@ -113,6 +113,7 @@ public class DataSourceIT {
   private static void checkRowCount(RowStream rowStream, int expectedCount)
       throws PhysicalException {
     int count = 0;
+    BitSet keys = new BitSet();
     while (rowStream.hasNext()) {
       Row row = rowStream.next();
       Assert.assertNotNull(row);
@@ -120,10 +121,22 @@ public class DataSourceIT {
       for (Object value : row.getValues()) {
         Assert.assertNotNull(value);
       }
+      keys.set((int) row.getKey());
       count++;
     }
     rowStream.close();
-    Assert.assertEquals(expectedCount, count);
+    Assert.assertEquals("Keys read: " + toRanges(keys), expectedCount, count);
+  }
+
+  /** Tells which batches are missing if a storage returns fewer rows than were written. */
+  private static String toRanges(BitSet keys) {
+    StringJoiner ranges = new StringJoiner(", ");
+    for (int start = keys.nextSetBit(0); start >= 0; ) {
+      int end = keys.nextClearBit(start);
+      ranges.add("[" + start + ", " + end + ")");
+      start = keys.nextSetBit(end);
+    }
+    return ranges.toString();
   }
 
   private void clear() {

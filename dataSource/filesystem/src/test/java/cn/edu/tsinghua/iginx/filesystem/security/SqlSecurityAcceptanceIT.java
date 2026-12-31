@@ -155,7 +155,11 @@ public class SqlSecurityAcceptanceIT {
     assertEquals(40, methods);
     assertEquals(before, snapshot(root));
     OpenSessionResp bad =
-        root.client.openSession(new OpenSessionReq().setUsername("missing").setPassword("wrong"));
+        root.client.openSession(
+            new OpenSessionReq()
+                .setProtocolVersion(rpcConstants.PROTOCOL_VERSION)
+                .setUsername("missing")
+                .setPassword("wrong"));
     assertEquals(0, bad.sessionId);
     assertEquals(
         cn.edu.tsinghua.iginx.utils.RpcUtils.WRONG_USERNAME_OR_PASSWORD.code, bad.status.code);
