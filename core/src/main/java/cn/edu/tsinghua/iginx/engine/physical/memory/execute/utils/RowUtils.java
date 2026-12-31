@@ -1373,6 +1373,14 @@ public class RowUtils {
   }
 
   /** The columns that a row transform has without any rows, null if they cannot be told. */
+  /** The columns of a row that a wildcard stands for. */
+  public static Row project(Row row, String pattern) {
+    Header header = row.getHeader();
+    List<Integer> indexes = header.patternIndexOf(pattern);
+    List<Field> fields = indexes.stream().map(header::getField).collect(Collectors.toList());
+    return project(row, new Header(header.getKey(), fields), indexes);
+  }
+
   public static Header getEmptyResultHeader(Header input, List<FunctionCall> functionCallList) {
     List<Field> fields = new ArrayList<>();
     for (FunctionCall functionCall : functionCallList) {
@@ -1380,6 +1388,12 @@ public class RowUtils {
         return null;
       }
       Expression expression = functionCall.getParams().getExpression(0);
+      if (ExpressionUtils.isWildcard(expression)) {
+        input.patternIndexOf(expression.getColumnName()).stream()
+            .map(input::getField)
+            .forEach(fields::add);
+        continue;
+      }
       DataType type = ExprUtils.getDataType(input, expression);
       if (type == null) {
         return null;

@@ -13,7 +13,7 @@ taskList:
     timeout: 10000000
     outputPrefix: "redundantParam"
     sqlList:
-      - "SELECT s1, s1, s2 FROM addOne.us.d1;"
+      - "SELECT s1, s1 AS s1_copy, s2 FROM addOne.us.d1;"
   - taskType: "python"
     dataFlowType: "batch"
     timeout: 10000000

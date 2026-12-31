@@ -4812,21 +4812,24 @@ public class SQLSessionIT {
             + "Total line number = 3\n";
     executor.executeAndCompare(statement, expected);
 
-    // columns with the same name are only a problem for a query that refers to one of them
+    // columns with the same name are only a problem for a query that selects or refers to them
     statement =
-        "select * from (select test.n.v, test.m.v from test.n join test.m on test.n.v = test.m.v) as p;";
+        "select p.w from (select test.n.v, test.n.w, test.m.v from test.n join test.m on test.n.v = test.m.v) as p;";
     expected =
         "ResultSets:\n"
-            + "+---+---+\n"
-            + "|p.v|p.v|\n"
-            + "+---+---+\n"
-            + "|  1|  1|\n"
-            + "|  2|  2|\n"
-            + "|  3|  3|\n"
-            + "+---+---+\n"
+            + "+---+\n"
+            + "|p.w|\n"
+            + "+---+\n"
+            + "|  9|\n"
+            + "|  3|\n"
+            + "|  5|\n"
+            + "+---+\n"
             + "Total line number = 3\n";
     executor.executeAndCompare(statement, expected);
 
+    executor.executeAndCompareErrMsg(
+        "select * from (select test.n.v, test.m.v from test.n join test.m on test.n.v = test.m.v) as p;",
+        "The select list has more than one column 'p.v'. Give them different names with AS.");
     executor.executeAndCompareErrMsg(
         "select p.v from (select test.n.v, test.m.v from test.n join test.m on test.n.v = test.m.v) as p;",
         "Column 'p.v' is ambiguous. Give the columns of the subquery different names with AS.");

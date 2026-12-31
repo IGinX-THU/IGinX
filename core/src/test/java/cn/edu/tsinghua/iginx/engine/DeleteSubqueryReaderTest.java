@@ -129,7 +129,7 @@ public class DeleteSubqueryReaderTest {
       String query = operator + "(SELECT p FROM b)";
       rejected(query, table(text, new Object[] {new byte[0]}), ctx -> {}, "a numeric column");
       rejected(query, table(text), ctx -> {}, "a numeric column");
-      for (String items : Arrays.asList("*", "b.*", "KEY, KEY", "KEY, p", "p AS KEY, q")) {
+      for (String items : Arrays.asList("*", "b.*", "KEY, KEY AS id", "KEY, p", "p AS KEY, q")) {
         // Even if the result happens to have a single column.
         for (Table rows : Arrays.asList(table(COLUMN), table(COLUMN, new Object[] {1L}))) {
           for (String set : Arrays.asList("", " UNION ALL SELECT p FROM b")) {

@@ -19,10 +19,12 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream;
 
+import cn.edu.tsinghua.iginx.auth.PathAuthorizer;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.storage.domain.Column;
 import cn.edu.tsinghua.iginx.engine.physical.storage.execute.StoragePhysicalTaskExecutor;
 import cn.edu.tsinghua.iginx.engine.shared.Constants;
+import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
@@ -63,7 +65,8 @@ public class StoredColumnLazyStream extends UnaryLazyStream {
   }
 
   /** Columns that do not exist at all are still missing in the result. */
-  public static RowStream complete(Project project, RowStream stream) throws PhysicalException {
+  public static RowStream complete(Project project, RowStream stream, RequestContext context)
+      throws PhysicalException {
     if (project.getStoredColumns().isEmpty()) {
       return stream;
     }
@@ -92,7 +95,7 @@ public class StoredColumnLazyStream extends UnaryLazyStream {
     }
     List<Field> fields;
     try {
-      fields = readFields(missing, project);
+      fields = readFields(missing, project, context);
     } catch (PhysicalException e) {
       LOGGER.warn("failed to look up the columns {}", missing.values(), e);
       return stream;
@@ -100,15 +103,20 @@ public class StoredColumnLazyStream extends UnaryLazyStream {
     return fields.isEmpty() ? stream : new StoredColumnLazyStream(stream, fields);
   }
 
-  private static List<Field> readFields(Map<String, String> missing, Project project)
+  private static List<Field> readFields(
+      Map<String, String> missing, Project project, RequestContext context)
       throws PhysicalException {
+    // Users must not see the names of the columns that they may not read.
     ShowColumns showColumns =
-        new ShowColumns(
-            new GlobalSource(),
-            new HashSet<>(missing.values()),
-            project.getTagFilter(),
-            Integer.MAX_VALUE,
-            0);
+        (ShowColumns)
+            new PathAuthorizer(context)
+                .rewrite(
+                    new ShowColumns(
+                        new GlobalSource(),
+                        new HashSet<>(missing.values()),
+                        project.getTagFilter(),
+                        Integer.MAX_VALUE,
+                        0));
     List<Field> fields = new ArrayList<>();
     Iterator<Column> columns =
         StoragePhysicalTaskExecutor.getInstance().iterateColumns(showColumns);

@@ -283,9 +283,9 @@ public class KeyProjectionIT {
     }
     assertKeys("SELECT key FROM sparse;", 1, 2, 3);
     assertQuery(
-        "SELECT x,KeY,x,KEY FROM sparse;",
-        asList("sparse.x", "sparse.x"),
-        asList(VALUE, ROW_KEY, VALUE, ROW_KEY),
+        "SELECT x,KeY,x AS x2 FROM sparse;",
+        asList("sparse.x", "x2"),
+        asList(VALUE, ROW_KEY, VALUE),
         new long[] {1, 2},
         row(10L, 10L),
         row(20L, 20L));
@@ -309,8 +309,8 @@ public class KeyProjectionIT {
         new long[] {42},
         row(402L));
     assertQuery(
-        "SELECT t.keY,t.`keY`,t.KEY,t.`KEY` FROM (SELECT * FROM a) AS t WHERE KEY=2;",
-        asList("t.keY", "t.keY", "t.KEY", "t.KEY"),
+        "SELECT t.keY,t.`keY` AS x,t.KEY,t.`KEY` AS y FROM (SELECT * FROM a) AS t WHERE KEY=2;",
+        asList("t.keY", "x", "t.KEY", "y"),
         asList(ROW_KEY, VALUE, VALUE, VALUE, VALUE),
         new long[] {2},
         row(402L, 402L, 42L, 42L));
@@ -363,7 +363,7 @@ public class KeyProjectionIT {
     sql("INSERT INTO shallow(KEY,`key`,v) VALUES (1,4,10);");
     assertKeys("SELECT shallow.key FROM shallow;");
     assertQuery(
-        "SELECT shallow.key,`key`,KEY,shallow.`key`,v FROM shallow WHERE KEY=1;",
+        "SELECT shallow.key,`key`,KEY,v FROM shallow WHERE KEY=1;",
         asList("shallow.key", "shallow.v"),
         asList(VALUE, ROW_KEY, VALUE),
         new long[] {1},
@@ -470,9 +470,9 @@ public class KeyProjectionIT {
     assertKeys("SELECT KEY FROM a JOIN b USING (KeY) ORDER BY KEY;", 2, 4);
     assertKeys("SELECT KEY FROM a WHERE KEY IN (SELECT KEY FROM b ORDER BY KEY LIMIT 1);", 2);
     assertQuery(
-        "SELECT `KEY`, KEY, `KEY`, kEy FROM a WHERE KEY=2;",
-        asList("a.KEY", "a.KEY"),
-        asList(VALUE, ROW_KEY, VALUE, ROW_KEY),
+        "SELECT `KEY`, KEY, `KEY` AS x FROM a WHERE KEY=2;",
+        asList("a.KEY", "x"),
+        asList(VALUE, ROW_KEY, VALUE),
         new long[] {2},
         row(42L, 42L));
     assertValues("SELECT a.v,b.p FROM a CROSS JOIN b WHERE KEY=1;", asList("a.v", "b.p"));
@@ -548,9 +548,9 @@ public class KeyProjectionIT {
         row(150L));
 
     String select =
-        "SELECT x.id,x.id,jb.v FROM (SELECT KEY,KEY AS id FROM ja) AS x"
+        "SELECT x.id,x.id AS y,jb.v FROM (SELECT KEY,KEY AS id FROM ja) AS x"
             + " JOIN jb WHERE KEY<200 ORDER BY x.id";
-    List<String> paths = asList("x.id", "x.id", "jb.v");
+    List<String> paths = asList("x.id", "y", "jb.v");
     assertValues(select + ";", paths, row(50L, 50L, 200L), row(150L, 150L, 200L));
     ExecuteStatementResp first =
         worker.executeStatement(new ExecuteStatementReq(session, select + ";").setFetchSize(1));
@@ -588,8 +588,8 @@ public class KeyProjectionIT {
     rejected("DELETE FROM kw.part.key WHERE kw.part.KEY=3;");
     rejected("INSERT INTO kw(KEY,key) VALUES (4,12);");
     assertQuery(
-        "SELECT KEY,part.key,part.`key`,part.KEY FROM kw ORDER BY KEY;",
-        asList("kw.part.key", "kw.part.key", "kw.part.KEY"),
+        "SELECT KEY,part.key,part.`key` AS x,part.KEY FROM kw ORDER BY KEY;",
+        asList("kw.part.key", "x", "kw.part.KEY"),
         asList(ROW_KEY, VALUE, VALUE, VALUE),
         new long[] {3},
         row(9L, 9L, 11L));
@@ -599,9 +599,9 @@ public class KeyProjectionIT {
   public void missingPhysicalPathRetainsOnlyTheRowKeyHeader() {
     assertKeys("SELECT key, area, category_id FROM missing.annotations;");
     assertQuery(
-        "SELECT KEY,`key`,KeY FROM missing.annotations ORDER BY KEY;",
+        "SELECT KEY,`key` FROM missing.annotations ORDER BY KEY;",
         Collections.emptyList(),
-        asList(ROW_KEY, ROW_KEY),
+        asList(ROW_KEY),
         new long[0]);
   }
 
@@ -800,20 +800,20 @@ public class KeyProjectionIT {
   }
 
   @Test
-  public void repeatedSlotsKeepTheirPositionsAcrossPages() {
-    String statement = "SELECT v,KEY,`keY`,v,kEy FROM a ORDER BY KEY;";
-    List<ColumnRole> roles = asList(VALUE, ROW_KEY, VALUE, VALUE, ROW_KEY);
+  public void selectedColumnsKeepTheirPositionsAcrossPages() {
+    String statement = "SELECT v,KEY,`keY`,v AS v2,kEy AS k FROM a ORDER BY KEY;";
+    List<ColumnRole> roles = asList(VALUE, ROW_KEY, VALUE, VALUE, VALUE);
     assertQuery(
         statement,
-        asList("a.v", "a.keY", "a.v"),
+        asList("a.v", "a.keY", "v2", "k"),
         roles,
         new long[] {1, 2, 4, 7},
-        row(10L, 401L, 10L),
-        row(20L, 402L, 20L),
-        row(40L, 404L, 40L),
-        row(70L, 407L, 70L));
+        row(10L, 401L, 10L, 1L),
+        row(20L, 402L, 20L, 2L),
+        row(40L, 404L, 40L, 4L),
+        row(70L, 407L, 70L, 7L));
 
-    // executeStatement and fetchResults inline each occurrence of the row key.
+    // executeStatement and fetchResults inline the row key.
     ExecuteStatementResp first =
         worker.executeStatement(new ExecuteStatementReq(session, statement).setFetchSize(1));
     assertOk(first.getStatus());
@@ -821,7 +821,7 @@ public class KeyProjectionIT {
     long id = first.getQueryId();
     try {
       assertTrue(first.isHasRowKey());
-      assertEquals(asList("a.v", "key", "a.keY", "a.v", "key"), first.getColumns());
+      assertEquals(asList("a.v", "key", "a.keY", "v2", "k"), first.getColumns());
       assertEquals(roles, first.getColumnRoles());
       assertEquals(nCopies(5, DataType.LONG), first.getDataTypeList());
       assertEquals(5, first.getTagsListSize());
@@ -850,7 +850,7 @@ public class KeyProjectionIT {
   public void insertSelectUsesOneOffsetKeyAndReordersValuesWithTheirRows() {
     sql(
         "INSERT INTO dst(KEY,z,`key`,x) VALUES "
-            + "(SELECT v,KEY,`KEY`,keY,`keY` FROM a ORDER BY KEY DESC) TIME_OFFSET = 100;");
+            + "(SELECT v,KEY,`KEY`,`keY` FROM a ORDER BY KEY DESC) TIME_OFFSET = 100;");
     assertQuery(
         "SELECT x,`key`,z FROM dst ORDER BY KEY;",
         asList("dst.x", "dst.key", "dst.z"),

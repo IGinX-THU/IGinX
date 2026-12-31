@@ -79,7 +79,7 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
     RowStream result = null;
     switch (operator.getType()) {
       case Project:
-        result = executeProject((Project) operator, stream);
+        result = executeProject((Project) operator, stream, context);
         break;
       case Select:
         result = executeSelect((Select) operator, stream);
@@ -109,7 +109,7 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
         result = executeGroupBy((GroupBy) operator, stream);
         break;
       case Distinct:
-        result = executeDistinct((Distinct) operator, stream);
+        result = executeDistinct((Distinct) operator, stream, context);
         break;
       case AddSequence:
         result = executeAddSequence((AddSequence) operator, stream);
@@ -201,13 +201,15 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
     return result;
   }
 
-  private RowStream executeProject(Project project, RowStream stream) throws PhysicalException {
+  private RowStream executeProject(Project project, RowStream stream, RequestContext context)
+      throws PhysicalException {
     Source source = project.getSource();
     switch (source.getType()) {
       case Operator:
       case Empty:
         return ValueRowLazyStream.filter(
-            new ProjectLazyStream(project, StoredColumnLazyStream.complete(project, stream)),
+            new ProjectLazyStream(
+                project, StoredColumnLazyStream.complete(project, stream, context)),
             project.getValueColumns());
       case Constant:
         ConstantSource constantSource = (ConstantSource) source;
@@ -241,8 +243,8 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
   private RowStream executeRowTransform(RowTransform rowTransform, RowStream stream)
       throws PhysicalException {
-    return ValueRowLazyStream.filter(
-        new RowTransformLazyStream(rowTransform, stream), rowTransform.getValueColumns());
+    return ValueRowLazyStream.filterOthers(
+        new RowTransformLazyStream(rowTransform, stream), rowTransform.getAuxiliaryColumns());
   }
 
   private RowStream executeRename(Rename rename, RowStream stream) {
@@ -266,9 +268,10 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
     return new GroupByLazyStream(groupBy, stream);
   }
 
-  private RowStream executeDistinct(Distinct distinct, RowStream stream) throws PhysicalException {
+  private RowStream executeDistinct(Distinct distinct, RowStream stream, RequestContext context)
+      throws PhysicalException {
     Project project = new Project(EmptySource.EMPTY_SOURCE, distinct.getPatterns(), null);
-    stream = executeProject(project, stream);
+    stream = executeProject(project, stream, context);
     return new DistinctLazyStream(stream);
   }
 

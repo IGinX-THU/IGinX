@@ -133,7 +133,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     table.setContext(context);
     switch (operator.getType()) {
       case Project:
-        return executeProject((Project) operator, table);
+        return executeProject((Project) operator, table, context);
       case Select:
         return executeSelect((Select) operator, table);
       case Sort:
@@ -220,12 +220,13 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     return new Table(header, rows);
   }
 
-  private RowStream executeProject(Project project, Table table) throws PhysicalException {
+  private RowStream executeProject(Project project, Table table, RequestContext context)
+      throws PhysicalException {
     Source source = project.getSource();
     switch (source.getType()) {
       case Operator:
       case Empty:
-        return executeProjectFromOperator(project, table);
+        return executeProjectFromOperator(project, table, context);
       case Constant:
         ConstantSource constantSource = (ConstantSource) source;
         return new Table(RowUtils.buildConstRow(constantSource.getExpressionList()));
@@ -235,9 +236,9 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     }
   }
 
-  private RowStream executeProjectFromOperator(Project project, Table table)
+  private RowStream executeProjectFromOperator(Project project, Table table, RequestContext context)
       throws PhysicalException {
-    Table completed = transformToTable(StoredColumnLazyStream.complete(project, table));
+    Table completed = transformToTable(StoredColumnLazyStream.complete(project, table, context));
     Table projected =
         RowUtils.project(
             completed.getHeader(),
@@ -356,8 +357,8 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       throws PhysicalException {
     List<FunctionCall> functionCallList = rowTransform.getFunctionCallList();
     return transformToTable(
-        ValueRowLazyStream.filter(
-            RowUtils.calRowTransform(table, functionCallList), rowTransform.getValueColumns()));
+        ValueRowLazyStream.filterOthers(
+            RowUtils.calRowTransform(table, functionCallList), rowTransform.getAuxiliaryColumns()));
   }
 
   private RowStream executeSetTransform(SetTransform setTransform, Table table)
@@ -484,8 +485,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
   private RowStream executeReorder(Reorder reorder, Table table) throws PhysicalException {
     Header header = table.getHeader();
 
-    Header.ReorderedHeaderWrapped res =
-        header.reorderedHeaderWrapped(reorder.getPatterns(), reorder.getIsPyUDF());
+    Header.ReorderedHeaderWrapped res = reorder.reorder(header);
     Header newHeader = res.getHeader();
     List<Field> targetFields = res.getTargetFields();
     Map<Integer, Integer> reorderMap = res.getReorderMap();
@@ -514,7 +514,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
   private RowStream executeDistinct(Distinct distinct, Table table) throws PhysicalException {
     Project project = new Project(EmptySource.EMPTY_SOURCE, distinct.getPatterns(), null);
-    table = transformToTable(executeProject(project, table));
+    table = transformToTable(executeProject(project, table, table.getContext()));
 
     if (table.getHeader().getFields().isEmpty()) {
       return table;

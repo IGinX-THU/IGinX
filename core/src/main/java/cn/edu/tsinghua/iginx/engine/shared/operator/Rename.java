@@ -20,7 +20,6 @@
 package cn.edu.tsinghua.iginx.engine.shared.operator;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
-import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
@@ -32,7 +31,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
 
 public class Rename extends AbstractUnaryOperator {
 
@@ -46,7 +44,7 @@ public class Rename extends AbstractUnaryOperator {
    */
   private final Map<String, String> references;
 
-  /** Whether no other column of the result may have one of the new names. */
+  /** Whether the columns of the result must have different names. */
   private boolean unique;
 
   public Rename(Source source, List<Pair<String, String>> aliasList) {
@@ -89,17 +87,12 @@ public class Rename extends AbstractUnaryOperator {
 
   /**
    * @throws PhysicalException if the query refers to a new name that no column or that different
-   *     columns have
+   *     columns have, or if columns have the same name although they must not
    */
   public Header rename(Header header) throws PhysicalException {
-    Set<String> newNames =
-        unique ? aliasList.stream().map(Pair::getV).collect(Collectors.toSet()) : new HashSet<>();
     Header renamed = header.renamedHeader(aliasList, ignorePatterns);
-    Set<String> columns = new HashSet<>();
-    for (Field field : renamed.getFields()) {
-      if (newNames.contains(field.getName()) && !columns.add(field.getFullName())) {
-        throw new PhysicalException(repeatedNameMessage(field.getName()));
-      }
+    if (unique) {
+      checkColumnNames(renamed);
     }
     for (Map.Entry<String, String> reference : references.entrySet()) {
       Set<String> oldNames = new HashSet<>();
@@ -118,8 +111,16 @@ public class Rename extends AbstractUnaryOperator {
     return renamed;
   }
 
+  static void checkColumnNames(Header header) throws PhysicalException {
+    String name = header.getRepeatedColumn();
+    if (name != null) {
+      throw new PhysicalException(repeatedNameMessage(name));
+    }
+  }
+
   public static String repeatedNameMessage(String name) {
-    return "The select list has more than one column '" + name + "'. Give them different names.";
+    return String.format(
+        "The select list has more than one column '%s'. Give them different names with AS.", name);
   }
 
   public static String ambiguousColumnMessage(String name) {

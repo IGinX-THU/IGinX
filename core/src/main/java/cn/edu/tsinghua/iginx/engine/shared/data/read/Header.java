@@ -291,6 +291,7 @@ public final class Header {
             || patterns.get(j).equals(field.getFullName())) {
           targetFields.add(field);
           indexList.add(i);
+          break;
         }
       }
     }
@@ -336,75 +337,58 @@ public final class Header {
   }
 
   /**
-   * 根据Rename算子的aliasList和ignorePatterns计算重命名后的header和要升级成key列的普通列的下标
+   * 根据Rename算子的aliasList和ignorePatterns计算重命名后的header
    *
-   * @param aliasList Rename算子参数
-   * @param ignorePatterns Rename算子参数
-   * @return pair.k表示重命名后的header;pair.v表示要升级成key列的普通列的下标,为-1时表示没有列需要升级成key列
+   * @param aliasList 旧列名和新列名，都可以含通配符；同一列出现多次时，依次使用它的下一个新列名
+   * @param ignorePatterns 不重命名的列名或列名模式
+   * @return 重命名后的header
    */
   public Header renamedHeader(List<Pair<String, String>> aliasList, List<String> ignorePatterns)
       throws PhysicalException {
-    List<Field> newFields = new ArrayList<>();
-    int size = getFieldSize();
-    for (int i = 0; i < size; i++) {
-      Field field = fields.get(i);
-      // 如果列名在ignorePatterns中，对该列不执行rename
-      boolean ignore = false;
-      for (String ignorePattern : ignorePatterns) {
-        if (StringUtils.match(field.getName(), ignorePattern)) {
-          newFields.add(field);
-          ignore = true;
-          break;
-        }
+    Map<String, List<Integer>> exactAliases = new HashMap<>();
+    List<Integer> wildcardAliases = new ArrayList<>();
+    String prefixForOthers = "";
+    for (int i = 0; i < aliasList.size(); i++) {
+      Pair<String, String> pair = aliasList.get(i);
+      if (pair.k.equals("*") && pair.v.endsWith(".*")) {
+        prefixForOthers = pair.v.substring(0, pair.v.length() - 1);
+      } else if (StringUtils.isPattern(pair.k)) {
+        wildcardAliases.add(i);
+      } else {
+        exactAliases.computeIfAbsent(pair.k, ignored -> new ArrayList<>()).add(i);
       }
-      if (ignore) {
+    }
+    Map<String, Integer> counts = new HashMap<>();
+    fields.forEach(field -> counts.merge(field.getFullName(), 1, Integer::sum));
+
+    Map<String, Integer> positions = new HashMap<>();
+    List<Field> newFields = new ArrayList<>();
+    for (Field field : fields) {
+      String name = field.getName();
+      // 如果列名在ignorePatterns中，对该列不执行rename
+      if (ignorePatterns.stream().anyMatch(pattern -> StringUtils.match(name, pattern))) {
+        newFields.add(field);
         continue;
       }
-      String alias = "";
-      for (Pair<String, String> pair : aliasList) {
-        String oldPattern = pair.k;
-        String newPattern = pair.v;
-        if (isInternal(field) && StringUtils.isPattern(oldPattern)) {
-          continue;
-        }
-        if (oldPattern.equals("*") && newPattern.endsWith(".*")) {
-          String newPrefix = newPattern.substring(0, newPattern.length() - 1);
-          alias = newPrefix + field.getName();
-        } else if (oldPattern.endsWith(".*") && newPattern.endsWith(".*")) {
-          String oldPrefix = oldPattern.substring(0, oldPattern.length() - 1);
-          String newPrefix = newPattern.substring(0, newPattern.length() - 1);
-          if (field.getName().startsWith(oldPrefix)) {
-            alias = newPrefix + field.getName().substring(oldPrefix.length());
-            break;
-          }
-        } else if (oldPattern.equals(field.getName())) {
-          alias = newPattern;
-          Set<Map<String, String>> tagSet = new HashSet<>();
-          Field nextField = i < size - 1 ? fields.get(i + 1) : null;
-          tagSet.add(field.getTags());
-          // 处理同一列但不同tag的情况
-          while (nextField != null
-              && oldPattern.equals(nextField.getName())
-              && !tagSet.contains(nextField.getTags())) {
-            newFields.add(field.renamed(alias));
-            field = nextField;
-            i++;
-            nextField = i < size - 1 ? fields.get(i + 1) : null;
-            tagSet.add(field.getTags());
-          }
-          aliasList.remove(pair);
-          break;
-        } else {
-          if (StringUtils.match(field.getName(), oldPattern)) {
-            alias = renameByPattern(field.getName(), oldPattern, newPattern);
-            break;
+      List<Integer> aliases =
+          new ArrayList<>(exactAliases.getOrDefault(name, Collections.emptyList()));
+      // SELECT *, v AS x: the first v is one of the columns behind the wildcard
+      if (!isInternal(field) && aliases.size() < counts.get(field.getFullName())) {
+        for (int i : wildcardAliases) {
+          if (StringUtils.match(name, aliasList.get(i).k)) {
+            aliases.add(i);
           }
         }
+        Collections.sort(aliases);
       }
-      if (alias.isEmpty()) {
-        newFields.add(field);
+      int position = positions.merge(field.getFullName(), 1, Integer::sum) - 1;
+      if (position < aliases.size()) {
+        Pair<String, String> pair = aliasList.get(aliases.get(position));
+        newFields.add(field.renamed(renameByPattern(name, pair.k, pair.v)));
+      } else if (!prefixForOthers.isEmpty() && !isInternal(field)) {
+        newFields.add(field.renamed(prefixForOthers + name));
       } else {
-        newFields.add(field.renamed(alias));
+        newFields.add(field);
       }
     }
 
@@ -414,6 +398,9 @@ public final class Header {
 
   /** Every wildcard of the new pattern stands for the text that the same wildcard matched. */
   private static String renameByPattern(String name, String oldPattern, String newPattern) {
+    if (!StringUtils.isPattern(oldPattern) || oldPattern.equals(newPattern)) {
+      return StringUtils.isPattern(oldPattern) ? name : newPattern;
+    }
     String[] oldParts = oldPattern.split("[*]", -1);
     String[] newParts = newPattern.split("[*]", -1);
     if (oldParts.length != newParts.length) {
@@ -465,10 +452,12 @@ public final class Header {
    *
    * @param patterns 需要保留的列名或列名模式
    * @param isPyUDFList 指示每列是否是udf返回的，是则不排序
+   * @param excluded 不属于任何列名模式的列，例如表达式"n.v + 1"不属于"n.*"
    * @return 排序后的ReorderedHeaderWrapped类，包含header（排序后）、targetFields（保留的列的列表）、reorderMap（保留列新索引：旧索引）
    */
   public ReorderedHeaderWrapped reorderedHeaderWrapped(
-      List<String> patterns, List<Boolean> isPyUDFList) throws PhysicalException {
+      List<String> patterns, List<Boolean> isPyUDFList, Set<String> excluded)
+      throws PhysicalException {
     List<Field> targetFields = new ArrayList<>();
     Map<Integer, Integer> reorderMap = new HashMap<>();
     Set<Integer> reserved = new HashSet<>();
@@ -492,6 +481,7 @@ public final class Header {
           if (!isJoinKey(field)
               && !isInternal(field)
               && !reserved.contains(i)
+              && !excluded.contains(field.getName())
               && StringUtils.match(field.getName(), pattern)) {
             matchedFields.add(new Pair<>(field, i));
           }
@@ -538,7 +528,21 @@ public final class Header {
    */
   public Header reorderedHeader(List<String> patterns, List<Boolean> isPyUDFList)
       throws PhysicalException {
-    return reorderedHeaderWrapped(patterns, isPyUDFList).getHeader();
+    return reorderedHeaderWrapped(patterns, isPyUDFList, Collections.emptySet()).getHeader();
+  }
+
+  /** A column that the result of a query has more than once, null if there is none. */
+  public String getRepeatedColumn() {
+    if (duplicateIndexes.isEmpty()) {
+      return null;
+    }
+    Set<String> names = new HashSet<>();
+    for (Field field : fields) {
+      if (!isJoinKey(field) && !names.add(field.getFullName())) {
+        return field.getName();
+      }
+    }
+    return null;
   }
 
   @Override

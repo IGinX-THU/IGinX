@@ -464,8 +464,13 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
   }
 
   private void parseCteClause(CteClauseContext ctx, List<CommonTableExpression> cteList) {
+    Set<String> names = new HashSet<>();
     for (CommonTableExprContext cteCtx : ctx.commonTableExpr()) {
       String name = parseIdentifier(cteCtx.cteName().identifier());
+      if (!names.add(name)) {
+        throw new SQLParserException(
+            String.format("WITH has more than one query '%s'. Give them different names.", name));
+      }
       SelectStatement statement = parseQueryClause(cteCtx.queryClause(), cteList, false);
       if (cteCtx.orderByClause() != null) {
         parseOrderByClause(cteCtx.orderByClause(), statement);
@@ -476,7 +481,14 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       if (cteCtx.columnsList() != null) {
         List<String> columns = new ArrayList<>();
         for (CteColumnContext columnCtx : cteCtx.columnsList().cteColumn()) {
-          columns.add(parseIdentifier(columnCtx.identifier()));
+          String column = parseIdentifier(columnCtx.identifier());
+          if (columns.contains(column)) {
+            throw new SQLParserException(
+                String.format(
+                    "CTE %s has more than one column '%s'. Give them different names.",
+                    name, column));
+          }
+          columns.add(column);
         }
         if (columns.size() != statement.getExpressions().size()) {
           throw new SQLParserException(
@@ -882,6 +894,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       }
     }
     checkShowColumnsRename(fromParts);
+    checkSourceNames(fromParts);
 
     List<String> paths = new ArrayList<>();
     for (FromPart fromPart : fromParts) {
@@ -933,6 +946,24 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       return ctx.asClause() != null
           ? new ShowColumnsFromPart(statement, parseIdentifier(ctx.asClause().identifier()))
           : new ShowColumnsFromPart(statement);
+    }
+  }
+
+  /** Sources with the same name have columns with the same names. */
+  private static void checkSourceNames(List<FromPart> fromParts) {
+    Set<String> names = new HashSet<>();
+    for (FromPart fromPart : fromParts) {
+      // Without a name, a subquery keeps the names of its columns.
+      boolean named =
+          fromPart.hasAlias()
+              || fromPart.getType() == FromPartType.Path
+              || fromPart.getType() == FromPartType.Cte;
+      if (named && !names.add(fromPart.getPrefix())) {
+        throw new SQLParserException(
+            String.format(
+                "FROM has more than one source '%s'. Give them different names with AS.",
+                fromPart.getPrefix()));
+      }
     }
   }
 
@@ -1149,7 +1180,6 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     }
 
     checkKeyReplacement(ctx);
-    Set<String> aliases = new HashSet<>();
     for (SelectSublistContext select : ctx.selectSublist()) {
       List<Expression> ret;
       if (select.expression() != null) {
@@ -1173,9 +1203,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       }
       if (ret.size() == 1) {
         if (select.asClause() != null) {
-          String alias = parseAlias(select.asClause(), ret.get(0), selectStatement);
-          ret.get(0).setAlias(alias);
-          aliases.add(alias);
+          ret.get(0).setAlias(parseAlias(select.asClause(), ret.get(0), selectStatement));
         } else if (select.asKeyClause() != null) {
           String replacement = newKeyColumn();
           ret.get(0).setAlias(replacement);
@@ -1185,17 +1213,51 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       ret.forEach(IginXSqlVisitor::hideKeyColumn);
       ret.forEach(selectStatement::addSelectClauseExpression);
     }
-    checkAliases(aliases, selectStatement);
+    if (!returnsPaths(selectStatement)) {
+      checkColumnNames(selectStatement);
+    }
     checkJoinedColumns(selectStatement);
   }
 
-  /** Other columns may repeat, but nobody could tell which one a name given with AS means. */
-  private static void checkAliases(Set<String> aliases, UnarySelectStatement selectStatement) {
+  /** FIRST and LAST always return the columns path and value. */
+  private static boolean returnsPaths(UnarySelectStatement selectStatement) {
+    return selectStatement.getExpressions().stream()
+        .allMatch(
+            expression ->
+                expression.getType() == Expression.ExpressionType.Function
+                    && ((FuncExpression) expression).isLastFirst());
+  }
+
+  /**
+   * The columns of a query must have different names. Which columns are behind a wildcard is only
+   * known once the data is, so that the same check follows for the result.
+   */
+  private static void checkColumnNames(UnarySelectStatement selectStatement) {
+    selectStatement.setHasUniqueColumns(true);
+    List<Expression> expressions = selectStatement.getExpressions();
     Set<String> names = new HashSet<>();
-    for (Expression expression : selectStatement.getExpressions()) {
+    if (selectStatement.hasDownsample()) {
+      names.addAll(Constants.RESERVED_COLS);
+    }
+    for (Expression expression : expressions) {
       String name = expression.hasAlias() ? expression.getAlias() : expression.getColumnName();
-      if (!names.add(name) && aliases.contains(name)) {
+      if (KeyClause.isInternal(name)) {
+        name = Constants.KEY;
+      }
+      if (!names.add(name)) {
         throw new SQLParserException(Rename.repeatedNameMessage(name));
+      }
+    }
+    for (Expression wildcard : expressions) {
+      if (!StringUtils.isPattern(wildcard.getColumnName())) {
+        continue;
+      }
+      for (Expression expression : expressions) {
+        if (expression != wildcard
+            && !expression.hasAlias()
+            && ExpressionUtils.covers(wildcard, expression)) {
+          throw new SQLParserException(Rename.repeatedNameMessage(expression.getColumnName()));
+        }
       }
     }
   }
@@ -1346,6 +1408,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     List<String> patterns =
         fromParts.stream()
             .flatMap(part -> getOutputPatterns(part).stream())
+            .filter(pattern -> !KeyClause.isInternal(pattern))
             .distinct()
             .collect(Collectors.toList());
     for (String pattern : patterns) {
@@ -1513,6 +1576,14 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
                 renameIfUsed(expression, selectStatement);
                 String selectedPath =
                     expression.hasAlias() ? expression.getAlias() : expression.getColumnName();
+                if (selectStatement.hasJoinParts()
+                    && selectedPath.equals(name)
+                    && !StringUtils.isPattern(name)
+                    && !KeyClause.isInternal(name)) {
+                  // "*" stands for the columns of the sources only
+                  rename(expression);
+                  selectedPath = expression.getAlias();
+                }
                 BaseExpression baseExpression = new BaseExpression(selectedPath);
                 if (KeyClause.isInternal(selectedPath)) {
                   baseExpression.setAlias(KEY_VALUE);
@@ -1778,7 +1849,10 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     selectStatement.setHasGroupBy(true);
     for (GroupByItemContext groupByItemContext : ctx.groupByItem()) {
       Expression groupByExpr = parseGroupByItem(groupByItemContext, selectStatement);
-      selectStatement.setGroupByExpr(groupByExpr);
+      if (selectStatement.getGroupByExpressions().stream()
+          .noneMatch(groupByExpr::equalExceptAlias)) {
+        selectStatement.setGroupByExpr(groupByExpr);
+      }
     }
 
     // 检查SELECT子句中未被聚合的列是否在GROUP BY子句中出现
@@ -1991,6 +2065,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
       // 同一列可能被选择多次
       Map<String, Expression> orderByExprs = new HashMap<>();
+      boolean isBehindWildcard = false;
       if (path.contains("*")) {
         throw new SQLParserException(
             String.format("ORDER BY column '%s' has '*', which is not supported.", path));
@@ -1999,7 +2074,11 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       String fullPath = getFullPath(path, statement, Pos.OrderByClause);
 
       for (Expression selectExpr : selectStatement.getExpressions()) {
-        if (StringUtils.match(fullPath, selectExpr.getColumnName())) { // 直接匹配select表达式
+        if (ExpressionUtils.isWildcard(selectExpr)) {
+          isBehindWildcard |= StringUtils.match(fullPath, selectExpr.getColumnName());
+          continue;
+        }
+        if (fullPath.equals(selectExpr.getColumnName())) { // 直接匹配select表达式
           orderByExprs.put(fullPath, new BaseExpression(fullPath));
           continue;
         }
@@ -2011,6 +2090,11 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       // 匹配到了多个select表达式
       if (orderByExprs.size() > 1) {
         throw new SQLParserException(String.format("ORDER BY column '%s' is ambiguous.", path));
+      }
+
+      // SELECT v AS x, *: ORDER BY x means v, even if there is a column n.x
+      if (orderByExprs.isEmpty() && isBehindWildcard) {
+        orderByExprs.put(fullPath, new BaseExpression(fullPath));
       }
 
       // ORDER BY的表达式没有出现在SELECT子句中
@@ -2646,8 +2730,12 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
         && (!statement.isFreeVariable(column)
             || statement.getTargetTypeFuncExprList(MappingType.SetMapping).stream()
                 .anyMatch(function -> column.equals(function.getColumnName())))) {
-      expression.setAlias(MarkJoin.RENAMED_PREFIX + renamedColumnCount++);
+      rename(expression);
     }
+  }
+
+  private void rename(Expression expression) {
+    expression.setAlias(MarkJoin.RENAMED_PREFIX + renamedColumnCount++);
   }
 
   private String parseParamWithEscaped(String text) {

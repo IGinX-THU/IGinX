@@ -124,6 +124,12 @@ public class QueryGenerator extends AbstractGenerator {
               cte.setRoot(root);
             });
 
+    // The result leaves out the columns behind a wildcard that have no value.
+    if (selectStatement instanceof UnarySelectStatement
+        && !selectStatement.isRetainAllNullColumns()) {
+      ((UnarySelectStatement) selectStatement).setCompleteWildcards(false);
+    }
+
     // 计算语句的操作符树
     Operator root = generateRoot(selectStatement);
 
@@ -736,7 +742,8 @@ public class QueryGenerator extends AbstractGenerator {
       String prefix = fromPart.getPrefix();
       for (String column : columns) {
         if (KeyClause.isInternal(column)
-            || (!merged.isEmpty() && StringUtils.isPattern(column))
+            || (StringUtils.isPattern(column)
+                && (!merged.isEmpty() || !selectStatement.isCompleteWildcards()))
             || (column.startsWith(prefix + ".")
                 && merged.contains(column.substring(prefix.length() + 1)))) {
           continue;
@@ -895,6 +902,39 @@ public class QueryGenerator extends AbstractGenerator {
     return root;
   }
 
+  /** The names of the columns that such a function returns do not tell which call they are from. */
+  private static boolean hasUDFWithArgs(UnarySelectStatement selectStatement) {
+    return selectStatement.getExpressions().stream()
+        .anyMatch(
+            expression -> {
+              if (!(expression instanceof FuncExpression)) {
+                return false;
+              }
+              FuncExpression funcExpression = ((FuncExpression) expression);
+              return funcExpression.isPyUDF()
+                  && (!funcExpression.getArgs().isEmpty() || !funcExpression.getKvargs().isEmpty());
+            });
+  }
+
+  /** Names like "n.v + 1" look like columns of "n.*", but they are not. */
+  private static Set<String> getColumnsWithoutWildcard(List<Expression> expressions) {
+    List<Expression> wildcards =
+        expressions.stream()
+            .filter(expression -> StringUtils.isPattern(expression.getColumnName()))
+            .collect(Collectors.toList());
+    if (wildcards.isEmpty()) {
+      return Collections.emptySet();
+    }
+    return expressions.stream()
+        .filter(
+            expression ->
+                !wildcards.contains(expression)
+                    && wildcards.stream()
+                        .noneMatch(wildcard -> ExpressionUtils.covers(wildcard, expression)))
+        .map(Expression::getColumnName)
+        .collect(Collectors.toSet());
+  }
+
   /**
    * 根据SelectStatement构建查询树的Reorder操作符
    *
@@ -903,22 +943,9 @@ public class QueryGenerator extends AbstractGenerator {
    * @return 添加了Reorder操作符的根节点
    */
   private static Operator buildReorder(UnarySelectStatement selectStatement, Operator root) {
-    boolean hasUDFWithArgs =
-        selectStatement.getExpressions().stream()
-            .anyMatch(
-                expression -> {
-                  if (!(expression instanceof FuncExpression)) {
-                    return false;
-                  }
-                  FuncExpression funcExpression = ((FuncExpression) expression);
-                  return funcExpression.isPyUDF()
-                      && (!funcExpression.getArgs().isEmpty()
-                          || !funcExpression.getKvargs().isEmpty());
-                });
-
     if (selectStatement.isLastFirst()) {
       root = new Reorder(new OperatorSource(root), Arrays.asList("path", "value"));
-    } else if (hasUDFWithArgs) {
+    } else if (hasUDFWithArgs(selectStatement)) {
       root = new Reorder(new OperatorSource(root), new ArrayList<>(Collections.singletonList("*")));
     } else {
       List<String> order = new ArrayList<>();
@@ -938,9 +965,14 @@ public class QueryGenerator extends AbstractGenerator {
                 String colName = expression.getColumnName();
                 order.add(colName);
               });
-      root =
+      Reorder reorder =
           new Reorder(
               new OperatorSource(root), order, isPyUDF, selectStatement.hasValueToSelectedPath());
+      reorder.setExcluded(getColumnsWithoutWildcard(selectStatement.getExpressions()));
+      // AS may still give the columns different names
+      reorder.setUnique(
+          selectStatement.hasUniqueColumns() && selectStatement.getSelectAliasList().isEmpty());
+      root = reorder;
     }
     return root;
   }
@@ -956,10 +988,7 @@ public class QueryGenerator extends AbstractGenerator {
     List<Pair<String, String>> aliasList = selectStatement.getSelectAliasList();
     if (!aliasList.isEmpty()) {
       Rename rename = new Rename(new OperatorSource(root), aliasList);
-      // the names behind a wildcard are only known now
-      rename.setUnique(
-          selectStatement.getExpressions().stream()
-              .anyMatch(expression -> StringUtils.isPattern(expression.getColumnName())));
+      rename.setUnique(selectStatement.hasUniqueColumns() && !hasUDFWithArgs(selectStatement));
       root = rename;
     }
     return root;
@@ -1031,7 +1060,6 @@ public class QueryGenerator extends AbstractGenerator {
           new OperatorSource(root),
           ProjectKey.KeyType.Checked,
           keyClause.getReplacementColumn(),
-          null,
           true);
     }
     if (!keyClause.isUsed() || keyClause.getResultUse() != KeyClause.ResultUse.RowKey) {
@@ -1043,11 +1071,9 @@ public class QueryGenerator extends AbstractGenerator {
             : keyClause.getInputColumn();
     ProjectKey.KeyType type;
     String keyColumn = null;
-    String sourceKeyColumn = null;
     if (keyClause.getReplacementColumn() != null) {
       type = ProjectKey.KeyType.Replaced;
       keyColumn = keyClause.getReplacementColumn();
-      sourceKeyColumn = selected;
     } else if (selectStatement.showsKey()) {
       type = ProjectKey.KeyType.Selected;
       keyColumn = selected;
@@ -1055,11 +1081,7 @@ public class QueryGenerator extends AbstractGenerator {
       type = selectStatement.selectsKey() ? ProjectKey.KeyType.None : ProjectKey.KeyType.Unchanged;
     }
     return new ProjectKey(
-        new OperatorSource(root),
-        type,
-        keyColumn,
-        sourceKeyColumn,
-        selectStatement.retainsAllNullRows());
+        new OperatorSource(root), type, keyColumn, selectStatement.retainsAllNullRows());
   }
 
   /**
@@ -1137,13 +1159,21 @@ public class QueryGenerator extends AbstractGenerator {
           continue;
         }
         ExpressionUtils.getBaseExpressionList(Collections.singletonList(orderBy), false).stream()
+            .filter(
+                column -> expressions.stream().noneMatch(e -> ExpressionUtils.covers(e, column)))
             .filter(column -> selected.add(column.getColumnName()))
             .forEach(expressions::add);
       }
     }
     List<FunctionCall> functionCallList = FunctionUtils.getFunctionCalls(expressions);
     RowTransform rowTransform = new RowTransform(new OperatorSource(root), functionCallList);
-    rowTransform.setValueColumns(getValueColumns(selectStatement));
+    List<String> valueColumns = getValueColumns(selectStatement);
+    if (!valueColumns.isEmpty()) {
+      Set<String> auxiliaryColumns =
+          expressions.stream().map(Expression::getColumnName).collect(Collectors.toSet());
+      valueColumns.forEach(auxiliaryColumns::remove);
+      rowTransform.setAuxiliaryColumns(auxiliaryColumns);
+    }
 
     return rowTransform;
   }

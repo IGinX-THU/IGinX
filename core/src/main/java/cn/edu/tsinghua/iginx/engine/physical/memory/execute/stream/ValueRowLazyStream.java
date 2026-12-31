@@ -25,42 +25,54 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.sql.statement.select.subclause.KeyClause;
 import cn.edu.tsinghua.iginx.utils.StringUtils;
+import java.util.BitSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
-/** Drops the rows that have no value in any of the given columns. */
+/** Drops the rows that have no value in any of the columns that a query selects. */
 public class ValueRowLazyStream extends UnaryLazyStream {
 
-  private final int[] indexes;
+  private final BitSet indexes;
 
   private Row nextRow;
 
-  private ValueRowLazyStream(RowStream stream, List<String> columns) throws PhysicalException {
+  private ValueRowLazyStream(RowStream stream, Predicate<String> isSelected)
+      throws PhysicalException {
     super(stream);
     Header header = stream.getHeader();
-    Set<String> names = new HashSet<>(columns);
-    List<String> patterns =
-        columns.stream().filter(StringUtils::isPattern).collect(Collectors.toList());
     indexes =
         IntStream.range(0, header.getFieldSize())
-            .filter(
-                i -> {
-                  String name = header.getField(i).getName();
-                  // a wildcard does not stand for the column with the row key
-                  return names.contains(name)
-                      || (!KeyClause.isInternal(name)
-                          && patterns.stream()
-                              .anyMatch(pattern -> StringUtils.match(name, pattern)));
-                })
-            .toArray();
+            .filter(i -> isSelected.test(header.getField(i).getName()))
+            .collect(BitSet::new, BitSet::set, BitSet::or);
   }
 
   /** If there are no columns, all rows remain. */
   public static RowStream filter(RowStream stream, List<String> columns) throws PhysicalException {
-    return columns.isEmpty() ? stream : new ValueRowLazyStream(stream, columns);
+    if (columns.isEmpty()) {
+      return stream;
+    }
+    Set<String> names = new HashSet<>(columns);
+    List<String> patterns =
+        columns.stream().filter(StringUtils::isPattern).collect(Collectors.toList());
+    return new ValueRowLazyStream(
+        stream,
+        name ->
+            // a wildcard does not stand for the column with the row key
+            names.contains(name)
+                || (!KeyClause.isInternal(name)
+                    && patterns.stream().anyMatch(pattern -> StringUtils.match(name, pattern))));
+  }
+
+  /** The query selects all columns but the given ones. If they are null, all rows remain. */
+  public static RowStream filterOthers(RowStream stream, Set<String> columns)
+      throws PhysicalException {
+    return columns == null
+        ? stream
+        : new ValueRowLazyStream(stream, name -> !columns.contains(name));
   }
 
   @Override
@@ -72,8 +84,11 @@ public class ValueRowLazyStream extends UnaryLazyStream {
   public boolean hasNext() throws PhysicalException {
     while (nextRow == null && stream.hasNext()) {
       Row row = stream.next();
-      for (int index : indexes) {
-        if (row.getValue(index) != null) {
+      Object[] values = row.getValues();
+      for (int i = indexes.nextSetBit(0);
+          i >= 0 && i < values.length;
+          i = indexes.nextSetBit(i + 1)) {
+        if (values[i] != null) {
           nextRow = row;
           break;
         }

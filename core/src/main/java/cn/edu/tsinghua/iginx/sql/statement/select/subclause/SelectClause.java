@@ -29,6 +29,7 @@ import cn.edu.tsinghua.iginx.engine.shared.expr.UnaryExpression;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
 import cn.edu.tsinghua.iginx.engine.shared.function.MappingType;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.SubQueryFromPart;
+import cn.edu.tsinghua.iginx.sql.utils.ExpressionUtils;
 import java.util.*;
 
 public class SelectClause {
@@ -80,16 +81,8 @@ public class SelectClause {
   }
 
   public boolean isLastFirst() {
-    List<FuncExpression> funcList = getTargetTypeFuncExprList(MappingType.Mapping);
-    boolean isLastFirst = true;
-    for (FuncExpression func : funcList) {
-      if (!func.getFuncName().equalsIgnoreCase("first")
-          && !func.getFuncName().equalsIgnoreCase("last")) {
-        isLastFirst = false;
-        break;
-      }
-    }
-    return isLastFirst;
+    return getTargetTypeFuncExprList(MappingType.Mapping).stream()
+        .allMatch(FuncExpression::isLastFirst);
   }
 
   public List<FuncExpression> getTargetTypeFuncExprList(MappingType mappingType) {
@@ -100,10 +93,11 @@ public class SelectClause {
     for (FuncExpression function : hiddenFunctions) {
       ret.addAll(getTargetTypeFuncExprList(mappingType, function));
     }
-    // Several expressions may use the same function.
+    // Several expressions may use the same function, and MAX(*) returns the column of MAX(v) too.
     List<FuncExpression> functions = new ArrayList<>();
     for (FuncExpression function : ret) {
-      if (functions.stream().noneMatch(function::equalExceptAlias)) {
+      if (functions.stream().noneMatch(function::equalExceptAlias)
+          && ret.stream().noneMatch(other -> ExpressionUtils.covers(other, function))) {
         functions.add(function);
       }
     }

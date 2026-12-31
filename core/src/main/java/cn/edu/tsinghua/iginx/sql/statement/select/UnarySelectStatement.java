@@ -65,6 +65,8 @@ public class UnarySelectStatement extends SelectStatement {
   private final KeyClause keyClause;
   private boolean implicitDownsampleInterval;
   private boolean retainsNullRows;
+  private boolean completesWildcards = true;
+  private boolean hasUniqueColumns;
 
   public UnarySelectStatement() {
     this(false);
@@ -214,6 +216,27 @@ public class UnarySelectStatement extends SelectStatement {
 
   public boolean isRetainNullRows() {
     return retainsNullRows;
+  }
+
+  /**
+   * Whether the columns behind a wildcard are there even if they have no value, because another
+   * query may name them.
+   */
+  public boolean isCompleteWildcards() {
+    return completesWildcards;
+  }
+
+  public void setCompleteWildcards(boolean completeWildcards) {
+    this.completesWildcards = completeWildcards;
+  }
+
+  /** Whether the columns of the result must have different names. */
+  public boolean hasUniqueColumns() {
+    return hasUniqueColumns;
+  }
+
+  public void setHasUniqueColumns(boolean hasUniqueColumns) {
+    this.hasUniqueColumns = hasUniqueColumns;
   }
 
   /** Whether the rows that the query reads have a row key. */

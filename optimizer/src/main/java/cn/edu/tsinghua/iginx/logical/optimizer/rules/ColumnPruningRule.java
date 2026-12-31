@@ -124,16 +124,14 @@ public class ColumnPruningRule extends Rule {
         columns.clear();
         columns.addAll(reorder.getPatterns());
       } else if (reorder.getPatterns().stream().anyMatch(KeyClause::isInternal)) {
-        reorder.setPatterns(pruneInOrder(reorder.getPatterns(), columns));
+        reorder.setPatterns(pruneInOrder(reorder, columns));
       } else {
         ArrayList<String> patterns = new ArrayList<>();
         for (String column : columns) {
           for (String pattern : reorder.getPatterns()) {
-            if (StringUtils.match(column, pattern)) {
+            if (reorder.matches(column, pattern)) {
               // 同一列被选中多次时，上方的Rename会给每一次不同的名字
-              int times = Math.max(1, Collections.frequency(reorder.getPatterns(), column));
-              patterns.addAll(Collections.nCopies(times, column));
-              break;
+              patterns.add(column);
             }
           }
         }
@@ -238,9 +236,6 @@ public class ColumnPruningRule extends Rule {
         if (projectKey.getKeyColumn() != null) {
           columns.add(projectKey.getKeyColumn());
         }
-        if (projectKey.getSourceKeyColumn() != null) {
-          columns.add(projectKey.getSourceKeyColumn());
-        }
         columns.addAll(projectKey.getGroupColumns());
       }
     }
@@ -284,9 +279,9 @@ public class ColumnPruningRule extends Rule {
   }
 
   /** 行键显示在哪一列取决于它在Reorder中的位置，因此裁剪时要保持原有的顺序和次数 */
-  private static List<String> pruneInOrder(List<String> patterns, Set<String> columns) {
+  private static List<String> pruneInOrder(Reorder reorder, Set<String> columns) {
     List<String> pruned = new ArrayList<>();
-    for (String pattern : patterns) {
+    for (String pattern : reorder.getPatterns()) {
       if (columns.contains(pattern)
           || columns.stream()
               .anyMatch(
@@ -294,7 +289,7 @@ public class ColumnPruningRule extends Rule {
         pruned.add(pattern);
       } else if (StringUtils.isPattern(pattern)) {
         columns.stream()
-            .filter(column -> StringUtils.match(column, pattern) && !patterns.contains(column))
+            .filter(column -> reorder.matches(column, pattern))
             .sorted()
             .forEach(pruned::add);
       }

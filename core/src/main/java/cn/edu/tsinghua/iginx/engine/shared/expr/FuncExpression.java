@@ -156,17 +156,8 @@ public class FuncExpression implements Expression {
     }
     FuncExpression that = (FuncExpression) expr;
 
-    if (this.isPyUDF != that.isPyUDF) {
+    if (!hasSameFunction(that)) {
       return false;
-    }
-    if (this.isPyUDF) {
-      if (!this.funcName.equals(that.funcName)) {
-        return false;
-      }
-    } else {
-      if (!this.funcName.equalsIgnoreCase(that.funcName)) {
-        return false;
-      }
     }
 
     if (this.getExpressions().size() != that.getExpressions().size()) {
@@ -178,7 +169,20 @@ public class FuncExpression implements Expression {
       }
     }
 
-    return this.args.equals(that.args)
+    return true;
+  }
+
+  public boolean isLastFirst() {
+    return funcName.equalsIgnoreCase("first") || funcName.equalsIgnoreCase("last");
+  }
+
+  /** Whether both call the same function in the same way, except for the expressions. */
+  public boolean hasSameFunction(FuncExpression that) {
+    return this.isPyUDF == that.isPyUDF
+        && (this.isPyUDF
+            ? this.funcName.equals(that.funcName)
+            : this.funcName.equalsIgnoreCase(that.funcName))
+        && this.args.equals(that.args)
         && this.kvargs.equals(that.kvargs)
         && this.isDistinct == that.isDistinct;
   }

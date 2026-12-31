@@ -84,13 +84,8 @@ public class ProjectKeyLazyStream extends UnaryLazyStream {
         roles.add(reserved == roles.size() ? 0 : roles.size(), ColumnRole.ROW_KEY);
         continue;
       }
-      if (field.getName().equals(projectKey.getSourceKeyColumn())) {
-        field = field.renamed(Field.KEY.getName());
-        roles.add(ColumnRole.SOURCE_KEY);
-      } else {
-        reserved += RESERVED_COLS.contains(field.getName()) ? 1 : 0;
-        roles.add(field.getRole());
-      }
+      reserved += RESERVED_COLS.contains(field.getName()) ? 1 : 0;
+      roles.add(field.getRole());
       fields.add(field);
       remaining.add(i);
     }

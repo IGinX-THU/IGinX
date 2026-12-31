@@ -20,7 +20,6 @@
 package cn.edu.tsinghua.iginx.filesystem;
 
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.ROW_KEY;
-import static cn.edu.tsinghua.iginx.thrift.ColumnRole.SOURCE_KEY;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.VALUE;
 import static org.junit.Assert.*;
 
@@ -170,7 +169,7 @@ public class KeyQueryIT {
     return IGINX.query(sql + ";");
   }
 
-  // K: independent key. S:name: old key explicitly kept during rekeying. Other labels: values.
+  // K: independent key. Other labels: values.
   private static List<List<Object>> result(String sql, String layout) {
     ExecuteSqlResp result = query(sql);
     List<ColumnRole> roles = new ArrayList<>();
@@ -180,9 +179,8 @@ public class KeyQueryIT {
       if (label.equals("K")) {
         roles.add(ROW_KEY);
       } else {
-        boolean source = label.startsWith("S:");
-        roles.add(source ? SOURCE_KEY : VALUE);
-        String[] parts = (source ? label.substring(2) : label).split(":");
+        roles.add(VALUE);
+        String[] parts = label.split(":");
         names.add(parts[0]);
         types.add(parts.length == 1 ? DataType.LONG : DataType.valueOf(parts[1]));
       }
@@ -320,9 +318,10 @@ public class KeyQueryIT {
         row(7, 2));
     check("SELECT a.v,b.p FROM a CROSS JOIN b WHERE KEY=1", "a.v b.p");
     check("SELECT a.v,b.p FROM a CROSS JOIN b WHERE (KEY)=1", "a.v b.p");
-    check("SELECT KEY FROM (SELECT KEY,v AS KEY FROM a WHERE KEY=1) AS s", "K", row(10));
+    String replaced = " FROM (SELECT KEY AS id,v AS KEY FROM a WHERE KEY=1) AS s";
+    check("SELECT KEY,id" + replaced, "K s.id", row(10, 1));
     // With a prefix it is an ordinary column, which does not exist here.
-    keys("SELECT s.KEY FROM (SELECT KEY,v AS KEY FROM a WHERE KEY=1) AS s");
+    keys("SELECT s.KEY" + replaced);
   }
 
   @Test
@@ -341,18 +340,18 @@ public class KeyQueryIT {
       keys("SELECT KEY FROM ka WHERE " + first + "=1", 1);
       for (String second : SPELLINGS) {
         check(
-            "SELECT `key`, " + first + ", `key`, " + second + " FROM a WHERE KEY=1",
-            "a.key K a.key K",
+            "SELECT `key`, " + first + ", `key` AS x, " + second + " AS y FROM a WHERE KEY=1",
+            "a.key K x y",
             row(4, 1, 4, 1));
       }
     }
     check("SELECT v FROM a WHERE KEY=1", "K a.v", row(1, 10));
     check("SELECT key,v FROM a WHERE KEY=1", "K a.v", row(1, 10));
-    check("SELECT v,v,(KeY) FROM a WHERE KEY=1", "a.v a.v K", row(10, 10, 1));
+    check("SELECT v,v AS x,(KeY) FROM a WHERE KEY=1", "a.v x K", row(10, 10, 1));
     check("SELECT `key`,`KEY`,`KeY` FROM a WHERE KEY=1", "K a.key a.KEY a.KeY", row(1, 4, 41, 401));
     check(
-        "SELECT a.key,a.`key`,a.KEY,a.KeY FROM (SELECT * FROM a) AS a WHERE KEY=1",
-        "K a.key a.key a.KEY a.KeY",
+        "SELECT a.key,a.`key` AS x,a.KEY,a.KeY FROM (SELECT * FROM a) AS a WHERE KEY=1",
+        "K a.key x a.KEY a.KeY",
         row(1, 4, 4, 41, 401));
     check("SELECT `key` AS KEY,`KEY` FROM a WHERE KEY=1", "K a.KEY", row(4, 41));
     check("SELECT KEY AS `key`,`KEY` FROM a WHERE KEY=1", "a.key a.KEY", row(1, 41));
@@ -360,19 +359,19 @@ public class KeyQueryIT {
         "SELECT `key`,`KEY`,t.key,t.KEY,t.t.key FROM nested AS t",
         "K t.key t.KEY t.t.key t.t.KEY t.t.t.key",
         row(1, 4, 41, 99, 98, 97));
-    empty("SELECT `key`,key,`key`,KEY FROM a WHERE KEY<0");
+    empty("SELECT `key`,key FROM a WHERE KEY<0");
     check(
-        "SELECT key,KEY,keY,`key`,`keY`,`KEY`,`KeY` FROM ka WHERE KeY=1",
-        "K K K ka.key ka.keY ka.KEY ka.KeY",
-        row(1, 1, 1, 2, 3, 8, 12));
+        "SELECT key,`key`,`keY`,`KEY`,`KeY` FROM ka WHERE KeY=1",
+        "K ka.key ka.keY ka.KEY ka.KeY",
+        row(1, 2, 3, 8, 12));
   }
 
   @Test
   public void singlePathAlwaysTreatsTheWholeOrdinaryNameAsASuffix() {
     check("SELECT r.key FROM r", "K r.r.key", row(1, 9), row(2, 3));
     check(
-        "SELECT `key`,r.key,r.`key`,r.KEY,r.`KEY`,v,r.v,KeY FROM r WHERE r.key=9",
-        "r.key r.r.key r.r.key r.r.KEY r.r.KEY r.v r.r.v K",
+        "SELECT `key`,r.key,r.`key` AS x,r.KEY,r.`KEY` AS y,v,r.v,KeY FROM r WHERE r.key=9",
+        "r.key r.r.key x r.r.KEY y r.v r.r.v K",
         row(4, 9, 9, 91, 91, 10, 30, 1));
     check("SELECT r.key AS KEY,r.KEY FROM r WHERE KEY=1", "K r.r.KEY", row(9, 91));
     check(
@@ -410,11 +409,8 @@ public class KeyQueryIT {
     empty("SELECT (a.key) FROM a WHERE KEY=1");
     keys("SELECT `key` FROM plain");
     keys("SELECT KEY FROM a", 1, 2, 4, 7);
-    check("SELECT KEY,a.key,KeY FROM a", "K K");
-    check(
-        "SELECT a.key,`key`,KEY,a.`key`,v,`key` FROM a WHERE KEY=1",
-        "a.key K a.v a.key",
-        row(4, 1, 10, 4));
+    check("SELECT KEY,a.key FROM a", "K");
+    check("SELECT a.key,`key`,KEY,v FROM a WHERE KEY=1", "a.key K a.v", row(4, 1, 10));
     empty("SELECT a.key,`key` FROM a WHERE KEY<0");
     empty("SELECT a.key AS KEY FROM a");
     empty("SELECT a.key+1 FROM a");
@@ -458,7 +454,7 @@ public class KeyQueryIT {
     check("SELECT *" + from, "K " + fields, row(1, 41, 401, 1, 4, 10));
     check("SELECT KEY,*" + from, "K " + fields, row(1, 41, 401, 1, 4, 10));
     check("SELECT *,KEY" + from, fields + " K", row(41, 401, 1, 4, 10, 1));
-    check("SELECT KEY,*,KeY" + from, "K " + fields + " K", row(1, 41, 401, 1, 4, 10, 1));
+    check("SELECT KEY,*,KeY AS k" + from, "K " + fields + " k", row(1, 41, 401, 1, 4, 10, 1));
   }
 
   @Test
@@ -489,7 +485,7 @@ public class KeyQueryIT {
     check("SELECT v `key`" + from, "K a.key", row(1, 10));
     check("SELECT KeY `key`" + from, "a.key", row(1));
     check("SELECT ((KeY)) AS k" + from, "k", row(1));
-    check("SELECT KEY,v AS KEY" + from, "S:key K", row(1, 10));
+    check("SELECT KEY AS id,v AS KEY" + from, "id K", row(1, 10));
     check("SELECT v,`key` AS KeY" + from, "a.v K", row(10, 4));
     check("SELECT KEY+1 AS k,-KEY AS n,(+KEY) AS `key`" + from, "K k n a.key", row(1, 2, -1, 1));
     check("SELECT v AS `key` FROM a", "K a.key", row(1, 10), row(2, 10), row(4, 20), row(7, 10));
@@ -504,17 +500,17 @@ public class KeyQueryIT {
   @Test
   public void directKeysAndHiddenSortSlotsDoNotWidenSparseValueProjections() {
     sortedKeys("SELECT KEY FROM sparse ORDER BY KEY", 1, 2, 3);
-    ordered("SELECT KEY,KeY FROM sparse ORDER BY KEY", "K K", row(1, 1), row(2, 2), row(3, 3));
+    ordered("SELECT KEY,KeY AS k FROM sparse ORDER BY KEY", "K k", row(1, 1), row(2, 2), row(3, 3));
     for (String items : Arrays.asList("x", "KEY,x", "((KeY)),x")) {
       ordered(
           "SELECT " + items + " FROM sparse ORDER BY KEY", "K sparse.x", row(1, 10), row(2, 20));
     }
     ordered(
-        "SELECT x,KeY,x,KEY FROM sparse ORDER BY KEY",
-        "sparse.x K sparse.x K",
-        row(10, 1, 10, 1),
-        row(20, 2, 20, 2));
-    empty("SELECT x,KEY,x,KEY FROM sparse WHERE KEY<0");
+        "SELECT x,KeY,x AS x2 FROM sparse ORDER BY KEY",
+        "sparse.x K x2",
+        row(10, 1, 10),
+        row(20, 2, 20));
+    empty("SELECT x,KEY,x AS x2 FROM sparse WHERE KEY<0");
     ordered(
         "SELECT KEY,x FROM sparse WHERE KEY IN (1,2,3) ORDER BY y,KEY",
         "K sparse.x",
@@ -1233,8 +1229,8 @@ public class KeyQueryIT {
     empty("SELECT jb.key FROM ja JOIN jb");
     String from = " FROM ja JOIN jb ON ja.v=jb.v";
     check(
-        "SELECT ja.KEY,ja.`KEY`,ja.key,ja.`key`" + from,
-        "ja.KEY ja.KEY ja.key ja.key",
+        "SELECT ja.KEY,ja.`KEY` AS x,ja.key,ja.`key` AS y" + from,
+        "ja.KEY x ja.key y",
         row(50, 50, 8, 8));
     check("SELECT *" + from, "ja.KEY ja.key ja.v jb.v", row(50, 8, 200, 200));
     check("SELECT *.KEY" + from, "ja.KEY", row(50));
@@ -1267,8 +1263,8 @@ public class KeyQueryIT {
         row(150, 250));
     rejected("SELECT x.id" + converted + "jb WHERE KEY<200", "row key");
     check(
-        "SELECT x.id,x.id,jb.v" + retained + "jb WHERE KEY<200",
-        "x.id x.id jb.v",
+        "SELECT x.id,x.id AS id,jb.v" + retained + "jb WHERE KEY<200",
+        "x.id id jb.v",
         row(50, 50, 200),
         row(150, 150, 200));
     check(
@@ -1448,35 +1444,85 @@ public class KeyQueryIT {
         row(1),
         row(4));
     check(
-        "SELECT v,key,KEY FROM a WHERE KEY=1 UNION ALL SELECT p,KEY,key FROM b WHERE KEY=2",
-        "a.v K K",
+        "SELECT v,key,KEY AS k FROM a WHERE KEY=1 UNION ALL"
+            + " SELECT p,KEY,key AS k FROM b WHERE KEY=2",
+        "a.v K k",
         row(10, 1, 1),
         row(1, 2, 2));
     check(
-        "SELECT v,KEY,g,KEY FROM a WHERE KEY=1 UNION ALL SELECT p,KEY,g,KEY FROM b WHERE KEY=4",
-        "a.v K a.g K",
-        row(10, 1, 1, 1),
-        row(7, 4, 9, 4));
-    String keyed = "SELECT KEY FROM a %s SELECT KEY,KEY FROM b";
-    String repeated = "SELECT KEY,KEY FROM a %s SELECT KEY FROM b";
-    String trailing = "SELECT KEY,v FROM a %s SELECT KEY,p,KEY FROM b";
+        "SELECT v,KEY,g FROM a WHERE KEY=1 UNION ALL SELECT p,KEY,g FROM b WHERE KEY=4",
+        "a.v K a.g",
+        row(10, 1, 1),
+        row(7, 4, 9));
+    String keyed = "SELECT KEY,v FROM a %s SELECT KEY,KEY AS id,p FROM b";
+    String trailing = "SELECT KEY,v FROM a %s SELECT p,KEY FROM b";
     for (String operator : Arrays.asList("UNION ALL", "UNION", "EXCEPT", "INTERSECT")) {
-      for (String sql : Arrays.asList(keyed, repeated, trailing)) {
-        rejected(String.format(sql, operator), "disagree on the row key");
+      for (String sql : Arrays.asList(keyed, trailing)) {
+        rejected(String.format(sql, operator));
       }
+      rejected(String.format(trailing, operator), "disagree on the row key");
     }
     rejected("SELECT v,KEY FROM a UNION SELECT KEY,v FROM a", "disagree on the row key");
     rejected("SELECT v FROM a UNION SELECT KEY AS k FROM b", "Select KEY explicitly");
   }
 
   @Test
-  public void anonymousDerivedStarsPreserveDuplicateLabelsWithoutSourceKeys() {
+  public void aWildcardOverAnonymousQueriesNeedsDifferentNames() {
     String from =
         " FROM (SELECT s1 AS s FROM us.d1 WHERE KEY<2) CROSS JOIN"
-            + " (SELECT s2 AS s FROM us.d1 WHERE KEY<2)";
-    check("SELECT *" + from, "s s", row(0, 1), row(0, 2), row(1, 1), row(1, 2));
-    check("SELECT *" + from + " WHERE KEY=1", "s s", row(1, 2));
-    rejected("SELECT s" + from, "Column 's' is ambiguous.");
+            + " (SELECT s2 AS %s FROM us.d1 WHERE KEY<2)";
+    String same = String.format(from, "s");
+    rejected("SELECT *" + same, "more than one column 's'");
+    rejected("SELECT COUNT(*)" + same, "more than one column 'count(s)'");
+    rejected("SELECT s" + same, "Column 's' is ambiguous.");
+    String different = String.format(from, "t");
+    check("SELECT *" + different, "s t", row(0, 1), row(0, 2), row(1, 1), row(1, 2));
+    check("SELECT *" + different + " WHERE KEY=1", "s t", row(1, 2));
+  }
+
+  /** The advice to use AS works next to a wildcard and an expression, too. */
+  @Test
+  public void aRenamedColumnGoesWithAWildcard() {
+    String from = " FROM b WHERE KEY=4";
+    check("SELECT p AS x,*" + from, "K x b.g b.key b.p", row(4, 7, 9, 4, 7));
+    check("SELECT *,p AS x,g AS y" + from, "K b.g b.key b.p x y", row(4, 9, 4, 7, 7, 9));
+    check("SELECT KEY AS id,*" + from, "id b.g b.key b.p", row(4, 9, 4, 7));
+    check("SELECT p+1 AS x,*" + from, "K x b.g b.key b.p", row(4, 8, 9, 4, 7));
+    assertEquals(
+        Arrays.asList("b.g", "b.key", "b.p", "b.p + 1"), query("SELECT *,p+1" + from).getPaths());
+    check("SELECT MAX(p) AS x,MAX(*) FROM b", "x max(b.g) max(b.key) max(b.p)", row(9, 9, 8, 9));
+    check("SELECT (SELECT MAX(v) FROM a) AS x,*" + from, "K x b.g b.key b.p", row(4, 20, 9, 4, 7));
+    check(
+        "SELECT (SELECT MAX(v) FROM a) AS x,* FROM b CROSS JOIN plain AS q WHERE b.p=9 AND q.v=20",
+        "x b.g b.key b.p q.v",
+        row(20, 2, 8, 9, 20));
+    // x is the name given with AS, even if the source has a column x as well
+    ordered(
+        "SELECT y AS x,* FROM sparse WHERE KEY<3 ORDER BY x DESC,KEY",
+        "K x sparse.x sparse.y",
+        row(1, null, 10, null),
+        row(2, 30, 20, 30));
+    check("SELECT s.x,s.p FROM (SELECT p AS x,*" + from + ") AS s", "K s.x s.p", row(4, 7, 7));
+  }
+
+  @Test
+  public void sourcesHaveDifferentNames() {
+    for (String from :
+        Arrays.asList(
+            "a,a",
+            "a CROSS JOIN a",
+            "a JOIN a ON a.v=a.g",
+            "a AS x,b AS x",
+            "a AS b,b",
+            "(SELECT v FROM a) AS p,(SELECT p FROM b) AS p")) {
+      rejected("SELECT * FROM " + from, "FROM has more than one source");
+    }
+    check("SELECT x.v,y.g FROM a AS x,a AS y WHERE KEY=1", "K x.v y.g", row(1, 10, 1));
+    rejected(
+        "WITH c AS (SELECT v FROM a),c AS (SELECT p FROM b) SELECT * FROM c",
+        "WITH has more than one query 'c'");
+    rejected("WITH c(x,x) AS (SELECT v,g FROM a) SELECT * FROM c", "more than one column 'x'");
+    check("SELECT v FROM a WHERE KEY<3 GROUP BY v,v", "a.v", row(10));
   }
 
   @Test
@@ -1512,8 +1558,8 @@ public class KeyQueryIT {
         "x y",
         row(3, 1));
     check(
-        "SELECT KEY,t.KEY,t.`KEY` FROM (SELECT `keY` AS `KEY` FROM ka) AS t WHERE t.KEY=1",
-        "K t.KEY t.KEY",
+        "SELECT KEY,t.KEY,t.`KEY` AS x FROM (SELECT `keY` AS `KEY` FROM ka) AS t WHERE t.KEY=1",
+        "K t.KEY x",
         row(3, 1, 1));
     check(
         "SELECT KEY,t.`keY` AS v FROM (SELECT `key` AS KEY,`keY` FROM ka) AS t WHERE KEY=1",
@@ -1636,19 +1682,54 @@ public class KeyQueryIT {
   }
 
   @Test
-  public void aNameAfterAsIsUnique() {
+  public void selectedColumnsHaveDifferentNames() {
+    String message = "more than one column";
     for (String items :
         Arrays.asList(
             "KEY AS `key`,`key`",
             "`key`,v AS `key`",
             "v AS x,g AS x",
-            "v AS `a.g`,g",
-            "KEY AS `key`,*",
-            "* AS x")) {
-      rejected("SELECT " + items + " FROM a", "more than one column");
-      rejected("SELECT * FROM (SELECT " + items + " FROM a) AS p", "more than one column");
+            "v,v",
+            "KEY,KEY",
+            "KEY,v,(KeY)",
+            "KEY,v AS KEY",
+            "v AS KEY,KEY",
+            "*,*",
+            "v,*",
+            "KEY,*,KEY",
+            "v+1,v + 1",
+            "1,1",
+            "MAX(v),MAX(v)",
+            "MAX(*),MAX(v)",
+            "(SELECT MAX(p) FROM b),(SELECT MAX(p) FROM b)",
+            "(SELECT v FROM a WHERE KEY=1),v")) {
+      String select = "SELECT " + items + " FROM a";
+      rejected(select, message);
+      // Whether there are rows makes no difference.
+      rejected(select + " WHERE KEY<0", message);
+      rejected("SELECT * FROM (" + select + ") AS p", message);
+      rejected("WITH c AS (" + select + ") SELECT * FROM c", message);
     }
-    check("SELECT v,v FROM a WHERE KEY=1", "K a.v a.v", row(1, 10, 10));
+    // Only the data tells which columns are behind a wildcard.
+    for (String items : Arrays.asList("v AS `a.g`,g", "KEY AS `key`,*", "* AS x")) {
+      rejected("SELECT " + items + " FROM a", message);
+      rejected("SELECT * FROM (SELECT " + items + " FROM a) AS p", message);
+    }
+    for (String statement :
+        Arrays.asList(
+            "SELECT DISTINCT v,v FROM a",
+            "SELECT v,COUNT(g),v FROM a GROUP BY v",
+            "SELECT v FROM a WHERE EXISTS (SELECT p,p FROM b)",
+            "SELECT v,g FROM a UNION ALL SELECT p,p FROM b",
+            "SELECT p,p FROM b EXCEPT SELECT v,g FROM a",
+            "INSERT INTO unused(KEY,x,y) VALUES (SELECT KEY,v,v FROM a)",
+            "SELECT MIN(v),MIN(v) FROM a OVER WINDOW (SIZE 4 IN [0,8))",
+            "SELECT MIN(v) AS window_start FROM a OVER WINDOW (SIZE 4 IN [0,8))")) {
+      rejected(statement, message);
+    }
+    // The columns of the result are path and value.
+    assertEquals(
+        Arrays.asList("path", "value"), query("SELECT FIRST(p),FIRST(*) FROM b").getPaths());
     check("SELECT KEY AS `key` FROM a WHERE KEY=1", "a.key", row(1));
     check("SELECT v AS `key` FROM a WHERE KEY=1", "K a.key", row(1, 10));
   }
@@ -1660,7 +1741,7 @@ public class KeyQueryIT {
     check("SELECT (SELECT p,g FROM b WHERE KEY=4)" + from, "K b.p b.g", row(1, 7, 9));
     check("SELECT (SELECT KEY,p FROM b WHERE KEY=4)" + from, "K key_value b.p", row(1, 4, 7));
     check("SELECT (SELECT max(p) FROM b) AS top" + from, "K top", row(1, 9));
-    for (String items : Arrays.asList("KEY,p", "p,g", "KEY,KEY", "max(p),min(p)")) {
+    for (String items : Arrays.asList("KEY,p", "p,g", "KEY,KEY AS id", "max(p),min(p)")) {
       for (String name : Arrays.asList("x", "KEY")) {
         rejected(
             "SELECT v,(SELECT " + items + " FROM b WHERE KEY=4) AS " + name + from,
@@ -1774,7 +1855,7 @@ public class KeyQueryIT {
     table("one", "v keep", row(1, 11, 101), row(2, 12, 102));
     for (String subquery :
         Arrays.asList(
-            "SELECT KEY,KEY FROM b WHERE KEY<0",
+            "SELECT KEY,KEY AS id FROM b WHERE KEY<0",
             "SELECT KEY,p FROM b WHERE KEY<0",
             "SELECT KEY AS id,p AS KEY FROM b WHERE KEY=2",
             "SELECT * FROM plain WHERE KEY<0",

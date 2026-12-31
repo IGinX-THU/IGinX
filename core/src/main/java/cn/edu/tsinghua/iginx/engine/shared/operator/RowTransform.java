@@ -24,15 +24,19 @@ import cn.edu.tsinghua.iginx.engine.shared.function.MappingType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 
 public class RowTransform extends AbstractUnaryOperator {
 
   private final List<FunctionCall> functionCallList;
 
-  /** A row that has no value in any of these columns is not part of the result, unless empty. */
-  private List<String> valueColumns = Collections.emptyList();
+  /**
+   * A row without any value is not part of the result, no matter what is in these columns. A
+   * function may name its columns in any way, so the others are not known. Null keeps all rows.
+   */
+  private Set<String> auxiliaryColumns = null;
 
   public RowTransform(Source source, List<FunctionCall> functionCallList) {
     super(OperatorType.RowTransform, source);
@@ -53,12 +57,12 @@ public class RowTransform extends AbstractUnaryOperator {
     return functionCallList;
   }
 
-  public List<String> getValueColumns() {
-    return valueColumns;
+  public Set<String> getAuxiliaryColumns() {
+    return auxiliaryColumns;
   }
 
-  public void setValueColumns(List<String> valueColumns) {
-    this.valueColumns = valueColumns;
+  public void setAuxiliaryColumns(Set<String> auxiliaryColumns) {
+    this.auxiliaryColumns = auxiliaryColumns;
   }
 
   @Override
@@ -69,7 +73,7 @@ public class RowTransform extends AbstractUnaryOperator {
   @Override
   public UnaryOperator copyWithSource(Source source) {
     RowTransform rowTransform = new RowTransform(source, new ArrayList<>(functionCallList));
-    rowTransform.setValueColumns(valueColumns);
+    rowTransform.setAuxiliaryColumns(auxiliaryColumns);
     return rowTransform;
   }
 
@@ -95,6 +99,7 @@ public class RowTransform extends AbstractUnaryOperator {
       return false;
     }
     RowTransform that = (RowTransform) object;
-    return functionCallList.equals(that.functionCallList) && valueColumns.equals(that.valueColumns);
+    return functionCallList.equals(that.functionCallList)
+        && Objects.equals(auxiliaryColumns, that.auxiliaryColumns);
   }
 }

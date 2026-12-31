@@ -78,11 +78,11 @@ public class RelationalColumnMappingIT {
   public void sameBatchRetainsCaseInFiltersAggregatesAndDeletes() throws SessionException {
     sql("INSERT INTO %s(KEY,`key`,`KEY`,`keY`) VALUES (1,11,22,31),(2,12,21,32);");
     SessionExecuteSqlResult rows =
-        sql("SELECT `keY`,KEY,`key`,`KEY`,kEy FROM %s WHERE key>0 ORDER BY `KEY`;");
+        sql("SELECT `keY`,KEY,`key`,`KEY` FROM %s WHERE key>0 ORDER BY `KEY`;");
     assertEquals(
-        asList(table + ".keY", "key", table + ".key", table + ".KEY", "key"), rows.getColumnList());
-    assertEquals(asList(32L, 2L, 12L, 21L, 2L), rows.getDisplayRow(0));
-    assertEquals(asList(31L, 1L, 11L, 22L, 1L), rows.getDisplayRow(1));
+        asList(table + ".keY", "key", table + ".key", table + ".KEY"), rows.getColumnList());
+    assertEquals(asList(32L, 2L, 12L, 21L), rows.getDisplayRow(0));
+    assertEquals(asList(31L, 1L, 11L, 22L), rows.getDisplayRow(1));
     assertArrayEquals(
         new long[] {2},
         sql("SELECT KEY FROM %s WHERE `key`=12 AND `KEY`=21 AND `keY`=32;").getKeys());
