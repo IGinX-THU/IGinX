@@ -444,7 +444,7 @@ public class QueryGenerator extends AbstractGenerator {
       default:
         throw new RuntimeException("Unknown FromPart type: " + fromPart.getType());
     }
-    if (fromPart.hasAlias()) {
+    if (fromPart.isRenamed()) {
       root = rename(root, fromPart.getAliasList(), fromPart.getReferences());
     }
     return root;
@@ -528,7 +528,7 @@ public class QueryGenerator extends AbstractGenerator {
                 default:
                   throw new RuntimeException("Unknown FromPart type: " + fromPart.getType());
               }
-              if (fromPart.hasAlias()) {
+              if (fromPart.isRenamed()) {
                 root = rename(root, fromPart.getAliasList(), fromPart.getReferences());
               }
               joinList.add(root);

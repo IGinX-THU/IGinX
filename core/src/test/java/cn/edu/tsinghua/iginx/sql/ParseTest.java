@@ -240,7 +240,7 @@ public class ParseTest {
     String selectWithSubQuery = "SELECT res.max_a FROM (SELECT max(a) AS max_a FROM root AS res);";
     UnarySelectStatement statement =
         (UnarySelectStatement) TestUtils.buildStatement(selectWithSubQuery);
-    assertEquals(new HashSet<>(Collections.singletonList("res.max_a")), statement.getPathSet());
+    assertEquals(new HashSet<>(Collections.singletonList("max_a")), statement.getPathSet());
 
     assertEquals(FromPartType.SubQuery, statement.getFromParts().get(0).getType());
     SubQueryFromPart subQueryFromPart = (SubQueryFromPart) statement.getFromParts().get(0);

@@ -25,11 +25,13 @@ import cn.edu.tsinghua.iginx.sql.statement.select.BinarySelectStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.SelectStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.SubQueryAlias;
 import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
+import cn.edu.tsinghua.iginx.sql.statement.select.UnnamedColumns;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public class SubQueryFromPart implements FromPart {
 
@@ -38,25 +40,40 @@ public class SubQueryFromPart implements FromPart {
   private JoinCondition joinCondition;
   private final String alias;
   private final SubQueryAlias columnNames;
+  private final UnnamedColumns unnamedColumns;
 
   public SubQueryFromPart(SelectStatement subQuery) {
     this(subQuery, "");
   }
 
   public SubQueryFromPart(SelectStatement subQuery, String alias) {
-    this(subQuery, null, alias);
+    this(subQuery, null, alias, Collections.emptySet());
+  }
+
+  /**
+   * A subquery without a name.
+   *
+   * @param sharedAliases the aliases of its columns that need the name of their source
+   */
+  public SubQueryFromPart(SelectStatement subQuery, Set<String> sharedAliases) {
+    this(subQuery, null, "", sharedAliases);
   }
 
   public SubQueryFromPart(SelectStatement subQuery, JoinCondition joinCondition) {
-    this(subQuery, joinCondition, "");
+    this(subQuery, joinCondition, "", Collections.emptySet());
   }
 
-  public SubQueryFromPart(SelectStatement subQuery, JoinCondition joinCondition, String alias) {
+  private SubQueryFromPart(
+      SelectStatement subQuery,
+      JoinCondition joinCondition,
+      String alias,
+      Set<String> sharedAliases) {
     this.subQuery = subQuery;
     this.joinCondition = joinCondition;
     this.alias = alias;
     if (hasAlias()) {
       this.columnNames = new SubQueryAlias(alias, subQuery);
+      this.unnamedColumns = null;
       this.patterns = new ArrayList<>();
       this.patterns.add(alias + Constants.ALL_PATH_SUFFIX);
       if (subQuery.getFirstUnarySelectStatement().hasDownsample()) {
@@ -66,7 +83,8 @@ public class SubQueryFromPart implements FromPart {
       }
     } else {
       this.columnNames = null;
-      this.patterns = subQuery.calculatePrefixSet();
+      this.unnamedColumns = new UnnamedColumns(subQuery, sharedAliases);
+      this.patterns = unnamedColumns.getNames(subQuery.calculatePrefixSet());
     }
   }
 
@@ -77,12 +95,22 @@ public class SubQueryFromPart implements FromPart {
 
   @Override
   public List<Pair<String, String>> getAliasList() {
-    return hasAlias() ? columnNames.getAliasList() : Collections.emptyList();
+    return hasAlias() ? columnNames.getAliasList() : unnamedColumns.getAliasList();
   }
 
   @Override
   public boolean hasAlias() {
     return alias != null && !alias.isEmpty();
+  }
+
+  @Override
+  public boolean isRenamed() {
+    return !getAliasList().isEmpty();
+  }
+
+  /** The names of the columns if the subquery has no name, or else null. */
+  public UnnamedColumns getUnnamedColumns() {
+    return unnamedColumns;
   }
 
   @Override
@@ -125,6 +153,9 @@ public class SubQueryFromPart implements FromPart {
   public String getPrefix() {
     if (hasAlias()) {
       return alias;
+    }
+    if (unnamedColumns.getSharedSource() != null) {
+      return unnamedColumns.getSharedSource();
     }
     // 如果子查询没有一个公共的前缀，返回null
     if (hasSinglePrefix()) {

@@ -4272,16 +4272,22 @@ public class SQLSessionIT {
 
     statement =
         "SELECT * FROM (SELECT s1 AS s FROM us.d1 WHERE key < 2) CROSS JOIN (SELECT s2 AS s FROM us.d1 WHERE key < 2);";
+    executor.executeAndCompareErrMsg(
+        statement,
+        "The select list has more than one column 'us.d1.s'. Give them different names with AS.");
+
+    statement =
+        "SELECT * FROM (SELECT s1 AS s FROM us.d1 WHERE key < 2) AS a CROSS JOIN (SELECT s2 AS s FROM us.d1 WHERE key < 2) AS b;";
     expected =
         "ResultSets:\n"
-            + "+-+-+\n"
-            + "|s|s|\n"
-            + "+-+-+\n"
-            + "|0|1|\n"
-            + "|0|2|\n"
-            + "|1|1|\n"
-            + "|1|2|\n"
-            + "+-+-+\n"
+            + "+---+---+\n"
+            + "|a.s|b.s|\n"
+            + "+---+---+\n"
+            + "|  0|  1|\n"
+            + "|  0|  2|\n"
+            + "|  1|  1|\n"
+            + "|  1|  2|\n"
+            + "+---+---+\n"
             + "Total line number = 4\n";
     executor.executeAndCompare(statement, expected);
 
@@ -4854,6 +4860,62 @@ public class SQLSessionIT {
         "with p as (select v from test.n) select x.test.n.v from p as x, p as y;",
         "Column 'x.test.n.v' does not exist. The alias 'x' replaces the name of the source, use"
             + " 'x.v' instead.");
+  }
+
+  @Test
+  public void testUnnamedSubQueriesWithTheSameAlias() {
+    executor.execute("INSERT INTO test.n(key, v, w) VALUES (1, 1, 10), (2, 2, 20);");
+    executor.execute("INSERT INTO test.m(key, v, w) VALUES (1, 2, 30), (2, 3, 40);");
+    String from =
+        " FROM (SELECT v AS s, w AS x FROM test.n) CROSS JOIN (SELECT v AS s, w AS y FROM test.m)";
+
+    // the names of the sources tell the columns apart
+    String statement = "SELECT *" + from + " ORDER BY test.n.s, test.m.s;";
+    String expected =
+        "ResultSets:\n"
+            + "+--------+--------+--+--+\n"
+            + "|test.m.s|test.n.s| x| y|\n"
+            + "+--------+--------+--+--+\n"
+            + "|       2|       1|10|30|\n"
+            + "|       3|       1|10|40|\n"
+            + "|       2|       2|20|30|\n"
+            + "|       3|       2|20|40|\n"
+            + "+--------+--------+--+--+\n"
+            + "Total line number = 4\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "SELECT y, test.n.s + 1 AS z" + from + " WHERE test.m.s = test.n.s;";
+    expected =
+        "ResultSets:\n"
+            + "+--+-+\n"
+            + "| y|z|\n"
+            + "+--+-+\n"
+            + "|30|3|\n"
+            + "+--+-+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT * FROM (SELECT v AS s FROM test.n) JOIN (SELECT v AS s, w FROM test.m) USING s;";
+    expected =
+        "ResultSets:\n"
+            + "+--------+--------+\n"
+            + "|test.m.w|test.n.s|\n"
+            + "+--------+--------+\n"
+            + "|      30|       2|\n"
+            + "+--------+--------+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(statement, expected);
+
+    for (String query :
+        new String[] {
+          "SELECT s" + from + ";",
+          "SELECT *" + from + " WHERE s > 1;",
+          "SELECT *" + from + " ORDER BY s;",
+          "SELECT COUNT(x)" + from + " GROUP BY s;"
+        }) {
+      executor.executeAndCompareErrMsg(query, "Column 's' is ambiguous.");
+    }
   }
 
   @Test

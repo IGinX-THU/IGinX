@@ -34,6 +34,7 @@ import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.ExprUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
 import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RawDataType;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BinaryExpression;
@@ -165,6 +166,7 @@ import cn.edu.tsinghua.iginx.sql.statement.select.BinarySelectStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.CommonTableExpression;
 import cn.edu.tsinghua.iginx.sql.statement.select.SelectStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
+import cn.edu.tsinghua.iginx.sql.statement.select.UnnamedColumns;
 import cn.edu.tsinghua.iginx.sql.statement.select.subclause.KeyClause;
 import cn.edu.tsinghua.iginx.sql.utils.ExpressionUtils;
 import cn.edu.tsinghua.iginx.thrift.*;
@@ -196,6 +198,9 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
   /** The queries around the current one, which a condition may refer to. */
   private final Deque<UnarySelectStatement> scopes = new ArrayDeque<>();
+
+  /** The source that a query joins while its ON condition is parsed. */
+  private final Map<UnarySelectStatement, FromPart> joinedSources = new IdentityHashMap<>();
 
   /** Whether the expression is an argument of a function. */
   private boolean inFunction = false;
@@ -828,17 +833,23 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
   private void parseFromParts(FromClauseContext ctx, UnarySelectStatement selectStatement) {
     List<FromPart> fromParts = new ArrayList<>();
+    List<Set<String>> sharedAliases = SharedAliases.find(ctx);
     // a subquery may refer to the sources before it
     selectStatement.setFromParts(fromParts);
     // parse first FromPart
-    fromParts.add(parseTableReference(ctx.tableReference(), selectStatement.getCteList()));
+    fromParts.add(
+        parseTableReference(
+            ctx.tableReference(), selectStatement.getCteList(), sharedAliases.get(0)));
     // parse joined FromPart
     if (ctx.joinPart() != null && !ctx.joinPart().isEmpty()) {
       selectStatement.setHasJoinParts(true);
       boolean alignedByKey = CommaSources.alignedByKey((SelectContext) ctx.getParent());
       for (JoinPartContext joinPartContext : ctx.joinPart()) {
         FromPart joinPart =
-            parseTableReference(joinPartContext.tableReference(), selectStatement.getCteList());
+            parseTableReference(
+                joinPartContext.tableReference(),
+                selectStatement.getCteList(),
+                sharedAliases.get(fromParts.size()));
         // cross join, or sources listed by key
         if (joinPartContext.join() == null) {
           joinPart.setJoinCondition(
@@ -855,9 +866,11 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
           // The columns are looked up below, when the joined source is known as well.
           Map<UnarySelectStatement, Set<String>> requiredColumns = storedColumns;
           storedColumns = null;
+          joinedSources.put(selectStatement, joinPart);
           filter =
               parseOrExpression(joinPartContext.orExpression(), selectStatement, Pos.FromClause)
                   .getFilter();
+          joinedSources.remove(selectStatement);
           storedColumns = requiredColumns;
         }
         List<String> columns = new ArrayList<>();
@@ -914,8 +927,9 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     paths.forEach(selectStatement::addFromPath);
   }
 
+  /** @param sharedAliases see {@link SharedAliases} */
   private FromPart parseTableReference(
-      TableReferenceContext ctx, List<CommonTableExpression> cteList) {
+      TableReferenceContext ctx, List<CommonTableExpression> cteList, Set<String> sharedAliases) {
     if (ctx.path() != null) {
       String fromPath = parsePath(ctx.path());
       for (CommonTableExpression cte : cteList) {
@@ -940,7 +954,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       subStatement.initFreeVariables();
       return ctx.asClause() != null
           ? new SubQueryFromPart(subStatement, parseIdentifier(ctx.asClause().identifier()))
-          : new SubQueryFromPart(subStatement);
+          : new SubQueryFromPart(subStatement, sharedAliases);
     } else {
       ShowColumnsStatement statement = parseShowColumnsOptions(ctx.showColumnsOptions());
       return ctx.asClause() != null
@@ -1409,9 +1423,11 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
         fromParts.stream()
             .flatMap(part -> getOutputPatterns(part).stream())
             .filter(pattern -> !KeyClause.isInternal(pattern))
-            .distinct()
             .collect(Collectors.toList());
     for (String pattern : patterns) {
+      if (!StringUtils.isPattern(pattern) && Collections.frequency(patterns, pattern) > 1) {
+        throw new SQLParserException(Rename.repeatedNameMessage(pattern));
+      }
       // Unnamed subqueries may overlap. Never list a column twice.
       if (patterns.stream().filter(other -> StringUtils.match(pattern, other)).count() > 1) {
         return all;
@@ -1443,7 +1459,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     }
     return part.hasAlias()
         ? Collections.singletonList(part.getPrefix() + Constants.ALL_PATH_SUFFIX)
-        : patterns;
+        : ((SubQueryFromPart) part).getUnnamedColumns().getNames(patterns);
   }
 
   private static List<String> getOutputPatterns(SelectStatement query) {
@@ -1893,7 +1909,8 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
             String.format("GROUP BY column '%s' has '*', which is not supported.", path));
       }
 
-      String fullPath = getFullPath(path, selectStatement, Pos.GroupByClause);
+      boolean isAmbiguous = findAliases(path, selectStatement).size() > 1;
+      String fullPath = isAmbiguous ? path : getFullPath(path, selectStatement, Pos.GroupByClause);
 
       Set<Expression> groupByExprSet = new HashSet<>();
       for (Expression selectExpr : selectStatement.getExpressions()) {
@@ -1909,6 +1926,9 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       // 匹配到了多个select表达式
       if (groupByExprSet.size() > 1) {
         throw new SQLParserException(String.format("GROUP BY column '%s' is ambiguous.", path));
+      }
+      if (groupByExprSet.isEmpty() && isAmbiguous) {
+        throw new SQLParserException(Header.ambiguousColumnMessage(path));
       }
 
       String originPath = getOriginPath(fullPath, selectStatement);
@@ -2040,7 +2060,8 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
   private String findResultColumn(String path, SelectStatement selectStatement) {
     UnarySelectStatement statement = selectStatement.getFirstUnarySelectStatement();
-    String fullPath = getFullPath(path, statement, Pos.OrderByClause);
+    boolean isAmbiguous = findAliases(path, statement).size() > 1;
+    String fullPath = isAmbiguous ? path : getFullPath(path, statement, Pos.OrderByClause);
     Set<String> columns = new HashSet<>();
     for (Expression column : selectStatement.getExpressions()) {
       String name = column.hasAlias() ? column.getAlias() : column.getColumnName();
@@ -2050,6 +2071,9 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     }
     if (columns.size() > 1) {
       throw new SQLParserException(String.format("ORDER BY column '%s' is ambiguous.", path));
+    }
+    if (columns.isEmpty() && isAmbiguous) {
+      throw new SQLParserException(Header.ambiguousColumnMessage(path));
     }
     return columns.isEmpty() ? fullPath : columns.iterator().next();
   }
@@ -2071,7 +2095,8 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
             String.format("ORDER BY column '%s' has '*', which is not supported.", path));
       }
 
-      String fullPath = getFullPath(path, statement, Pos.OrderByClause);
+      boolean isAmbiguous = findAliases(path, statement).size() > 1;
+      String fullPath = isAmbiguous ? path : getFullPath(path, statement, Pos.OrderByClause);
 
       for (Expression selectExpr : selectStatement.getExpressions()) {
         if (ExpressionUtils.isWildcard(selectExpr)) {
@@ -2090,6 +2115,9 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       // 匹配到了多个select表达式
       if (orderByExprs.size() > 1) {
         throw new SQLParserException(String.format("ORDER BY column '%s' is ambiguous.", path));
+      }
+      if (orderByExprs.isEmpty() && isAmbiguous) {
+        throw new SQLParserException(Header.ambiguousColumnMessage(path));
       }
 
       // SELECT v AS x, *: ORDER BY x means v, even if there is a column n.x
@@ -2934,12 +2962,49 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
               && !path.contains("*")
               && isUnknown(path, statement);
     }
-    return isSuffix ? statement.getFromPart(0).getPrefix() + SQLConstant.DOT + path : path;
+    if (isSuffix) {
+      return statement.getFromPart(0).getPrefix() + SQLConstant.DOT + path;
+    }
+    List<String> aliases = findAliases(path, statement);
+    if (aliases.size() > 1) {
+      throw new SQLParserException(Header.ambiguousColumnMessage(path));
+    }
+    return aliases.isEmpty() ? path : aliases.get(0);
   }
 
   private boolean isUnknown(String path, UnarySelectStatement statement) {
     return statement.isFreeVariable(path)
-        && scopes.stream().allMatch(scope -> scope.isFreeVariable(path));
+        && scopes.stream().allMatch(scope -> scope.isFreeVariable(path))
+        && findAliases(path, statement).isEmpty();
+  }
+
+  /**
+   * A subquery without a name shows the alias s of a column of n as s or n.s, and both names can be
+   * used. The nearest query that has the path as a column or an alias decides what it means.
+   *
+   * @return the names of the columns with this alias, empty if the path is none
+   */
+  private List<String> findAliases(String path, UnarySelectStatement statement) {
+    List<UnarySelectStatement> queries = new ArrayList<>();
+    queries.add(statement);
+    queries.addAll(scopes);
+    if (StringUtils.isPattern(path)
+        || queries.stream()
+            .flatMap(query -> query.getFromParts().stream())
+            .noneMatch(part -> part instanceof SubQueryFromPart && !part.hasAlias())) {
+      return Collections.emptyList();
+    }
+    for (UnarySelectStatement query : queries) {
+      List<FromPart> sources = new ArrayList<>(query.getFromParts());
+      if (joinedSources.containsKey(query)) {
+        sources.add(joinedSources.get(query));
+      }
+      List<String> aliases = UnnamedColumns.find(path, sources);
+      if (!aliases.isEmpty() || !query.isFreeVariable(path)) {
+        return aliases;
+      }
+    }
+    return Collections.emptyList();
   }
 
   private List<String> getPathsFromPredicate(

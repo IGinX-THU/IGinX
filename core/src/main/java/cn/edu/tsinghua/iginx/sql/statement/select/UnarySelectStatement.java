@@ -768,7 +768,7 @@ public class UnarySelectStatement extends SelectStatement {
       fromPart.checkColumn(path);
       for (String pattern : fromPart.getPatterns()) {
         if (StringUtils.match(path, pattern)) {
-          if (fromPart instanceof SubQueryFromPart && fromPart.hasAlias()) {
+          if (fromPart instanceof SubQueryFromPart && fromPart.isRenamed()) {
             return PathUtils.recoverRenamedPattern(fromPart.getAliasList(), path).get(0);
           }
           if (fromPart.hasAlias()) {

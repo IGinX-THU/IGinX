@@ -232,15 +232,34 @@ public final class CommaSources {
     return source.subquery() != null && exports(source.subquery().queryClause(), name);
   }
 
-  /** An unnamed subquery exports its columns under the names they have inside it. */
-  private static boolean exports(QueryClauseContext query, String name) {
+  private static SelectContext firstSelect(QueryClauseContext query) {
     while (query.select() == null) {
       query = query.inBracketQuery != null ? query.inBracketQuery : query.leftQuery;
     }
-    SelectContext select = query.select();
+    return query.select();
+  }
+
+  /** The name of the source that all columns of the select come from, null if there are several. */
+  private static String singleSource(SelectContext select) {
+    List<TableReferenceContext> sources = sources(select);
+    if (sources.size() != 1) return null;
+    TableReferenceContext source = sources.get(0);
+    String prefix = prefix(source);
+    return prefix != null || source.subquery() == null
+        ? prefix
+        : singleSource(firstSelect(source.subquery().queryClause()));
+  }
+
+  /**
+   * An unnamed subquery exports its columns under the names they have inside it, an alias also with
+   * the name of its source.
+   */
+  private static boolean exports(QueryClauseContext query, String name) {
+    SelectContext select = firstSelect(query);
     for (SelectSublistContext item : select.selectClause().selectSublist()) {
       if (item.asClause() != null) {
-        if (KeyNames.identifier(item.asClause().identifier()).equals(name)) return true;
+        String alias = KeyNames.identifier(item.asClause().identifier());
+        if (alias.equals(name) || (singleSource(select) + "." + alias).equals(name)) return true;
         continue;
       }
       if (item.expression() == null || item.expression().path() == null) continue;

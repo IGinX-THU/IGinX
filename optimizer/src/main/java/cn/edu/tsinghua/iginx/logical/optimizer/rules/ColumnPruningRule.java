@@ -374,6 +374,8 @@ public class ColumnPruningRule extends Rule {
 
       // 将columns中的列名分成以PrefixA和PrefixB开头的两部分
       if (PrefixA != null && PrefixB != null) {
+        List<String> rightAliases =
+            getColumnsWithoutPrefix(((BinaryOperator) operator).getSourceB(), PrefixB);
         for (String column : columns) {
           if (column.startsWith("*")
               || column.contains("*")
@@ -390,6 +392,7 @@ public class ColumnPruningRule extends Rule {
             rightColumns.clear();
             leftColumns.add(PrefixA + ".*");
             rightColumns.add(PrefixB + ".*");
+            rightColumns.addAll(rightAliases);
 
             // 以及不在左右Prefix的列要加入左子树中
             for (String c : columns) {
@@ -403,6 +406,8 @@ public class ColumnPruningRule extends Rule {
             leftColumns.add(column);
           } else if (OperatorUtils.covers(PrefixB + ".*", column)
               || OperatorUtils.covers(column, PrefixB + ".*")) {
+            rightColumns.add(column);
+          } else if (rightAliases.stream().anyMatch(alias -> OperatorUtils.covers(alias, column))) {
             rightColumns.add(column);
           } else {
             // 如果没有匹配的话，可能是连续JOIN的情况，即SELECT t1.*, t2.*, t3.* FROM t1 JOIN t2 JOIN t3;(这里省略了ON条件）
@@ -492,6 +497,15 @@ public class ColumnPruningRule extends Rule {
         rightColumns,
         tagFilter,
         new ArrayList<>(visitedOperators));
+  }
+
+  /** 没有名字的子查询中，用AS命名的列不带前缀 */
+  private static List<String> getColumnsWithoutPrefix(Source source, String prefix) {
+    return OperatorUtils.getPatternFromOperatorChildren(
+            ((OperatorSource) source).getOperator(), new ArrayList<>())
+        .stream()
+        .filter(pattern -> !OperatorUtils.covers(prefix + ".*", pattern))
+        .collect(Collectors.toList());
   }
 
   /**

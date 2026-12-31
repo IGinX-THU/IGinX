@@ -34,6 +34,11 @@ public interface FromPart {
 
   boolean hasAlias();
 
+  /** Whether the columns of this source have other names in the query than in the source. */
+  default boolean isRenamed() {
+    return hasAlias();
+  }
+
   boolean hasSinglePrefix();
 
   List<String> getPatterns();

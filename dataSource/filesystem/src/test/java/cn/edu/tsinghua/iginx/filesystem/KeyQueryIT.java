@@ -1472,12 +1472,99 @@ public class KeyQueryIT {
         " FROM (SELECT s1 AS s FROM us.d1 WHERE KEY<2) CROSS JOIN"
             + " (SELECT s2 AS %s FROM us.d1 WHERE KEY<2)";
     String same = String.format(from, "s");
-    rejected("SELECT *" + same, "more than one column 's'");
-    rejected("SELECT COUNT(*)" + same, "more than one column 'count(s)'");
+    rejected("SELECT *" + same, "more than one column 'us.d1.s'");
+    rejected("SELECT COUNT(*)" + same, "more than one column 'count(us.d1.s)'");
     rejected("SELECT s" + same, "Column 's' is ambiguous.");
     String different = String.format(from, "t");
     check("SELECT *" + different, "s t", row(0, 1), row(0, 2), row(1, 1), row(1, 2));
     check("SELECT *" + different + " WHERE KEY=1", "s t", row(1, 2));
+  }
+
+  @Test
+  public void anAliasOfAnUnnamedSubqueryBelongsToItsSource() {
+    // Two sources have the alias, so that it is shown with their names.
+    String same = " FROM (SELECT v AS s FROM a WHERE KEY<3)%s(SELECT p AS s FROM b WHERE KEY>4)";
+    String joined = String.format(same, " CROSS JOIN ");
+    check("SELECT *" + joined, "a.s b.s", row(10, 7), row(10, 7), row(10, 9), row(10, 9));
+    check("SELECT b.s" + joined + " WHERE a.s+b.s>18", "b.s", row(9), row(9));
+    check("SELECT b.s,COUNT(a.s) AS c" + joined + " GROUP BY b.s", "b.s c", row(7, 2), row(9, 2));
+    ordered("SELECT DISTINCT b.s AS s" + joined + " ORDER BY s DESC", "s", row(9), row(7));
+    check("SELECT q.t FROM (SELECT b.s AS t" + joined + " LIMIT 1) AS q", "q.t", row(7));
+    check(
+        "SELECT p FROM b WHERE EXISTS (SELECT *" + joined + " WHERE b.s=9)",
+        "K b.p",
+        row(2, 1),
+        row(4, 7),
+        row(6, 7),
+        row(8, 9));
+    String listed = String.format(same, ",");
+    check(
+        "SELECT *" + listed,
+        "K a.s b.s",
+        row(1, 10, null),
+        row(2, 10, null),
+        row(6, null, 7),
+        row(8, null, 9));
+    for (String from : Arrays.asList(joined, listed)) {
+      for (String query :
+          Arrays.asList("SELECT s%s", "SELECT *%s WHERE s>1", "SELECT *%s ORDER BY s")) {
+        rejected(String.format(query, from), "Column 's' is ambiguous.");
+      }
+    }
+
+    // A join may compare the columns.
+    String sources = " FROM (SELECT p AS s,g FROM b) JOIN (SELECT g AS s,v FROM a)";
+    check("SELECT *" + sources + " USING s", "a.v b.g b.s", row(10, 1, 1), row(10, 1, 1));
+    check(
+        "SELECT *" + sources + " ON a.s=b.s",
+        "a.s a.v b.g b.s",
+        row(1, 10, 1, 1),
+        row(1, 10, 1, 1));
+    check(
+        "SELECT * FROM (SELECT p AS s FROM b) JOIN (SELECT g AS s FROM a) USING KEY",
+        "K b.s a.s",
+        row(2, 1, 1),
+        row(4, 7, 2));
+    rejected("SELECT *" + sources + " ON s=s", "Column 's' is ambiguous.");
+
+    // Otherwise the alias alone is the name, and the source may be written in front of it.
+    check("SELECT a.s FROM (SELECT v AS s FROM a) WHERE a.s>10", "K s", row(4, 20));
+    check(
+        "SELECT * FROM (SELECT v AS s FROM a WHERE KEY=4) CROSS JOIN (SELECT p AS t FROM b)"
+            + " WHERE b.t=9 AND s=20",
+        "s t",
+        row(20, 9));
+    // A column of the source has precedence.
+    check("SELECT a.g FROM (SELECT v AS g,g FROM a WHERE KEY=4)", "K a.g", row(4, 2));
+
+    // The nearest name counts, and a subquery with several sources has none.
+    check(
+        "WITH c AS (SELECT v FROM a WHERE KEY=4) SELECT * FROM (SELECT v AS s FROM c)"
+            + " CROSS JOIN (SELECT v AS s FROM a AS x WHERE KEY=1)"
+            + " CROSS JOIN (SELECT s FROM (SELECT p AS s FROM b WHERE KEY=8))",
+        "b.s c.s x.s",
+        row(9, 20, 10));
+    check(
+        "SELECT s,a.s FROM (SELECT x.v AS s FROM a AS x JOIN b ON x.g=b.g)"
+            + " CROSS JOIN (SELECT v AS s FROM a WHERE KEY=4)",
+        "s a.s",
+        row(10, 20),
+        row(10, 20),
+        row(20, 20),
+        row(20, 20),
+        row(10, 20),
+        row(10, 20));
+  }
+
+  /** Column pruning must not lose the columns that a joined subquery shows without its source. */
+  @Test
+  public void joinedSubqueriesKeepTheirRenamedColumns() {
+    String from =
+        " FROM (SELECT p AS x,g FROM b WHERE KEY=2) CROSS JOIN"
+            + " (SELECT v AS y,g FROM a WHERE KEY=4)";
+    check("SELECT *" + from, "a.g b.g x y", row(2, 1, 1, 20));
+    check("SELECT a.g,y,b.g" + from, "a.g y b.g", row(2, 20, 1));
+    check("SELECT y" + from, "y", row(20));
   }
 
   /** The advice to use AS works next to a wildcard and an expression, too. */

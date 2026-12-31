@@ -25,6 +25,7 @@ import static org.junit.Assert.assertThrows;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
+import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Rename;
 import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
@@ -33,6 +34,7 @@ import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
 import org.junit.Test;
@@ -79,6 +81,75 @@ public class SubQueryAliasTest {
     // several sources match, and only their full names tell the columns apart
     assertEquals(
         "p.us.a.v p.us.b.v", names("SELECT * FROM (SELECT v FROM us.*) AS p", "us.a.v", "us.b.v"));
+  }
+
+  @Test
+  public void anAliasThatTwoSourcesHaveGetsTheNameOfItsSource() throws PhysicalException {
+    String query = "SELECT * FROM (SELECT v AS s, w AS x, u FROM n) %s";
+    for (String join :
+        new String[] {
+          ", (SELECT v AS s FROM m)",
+          "CROSS JOIN (SELECT * FROM (SELECT v AS s FROM m))",
+          "CROSS JOIN m CROSS JOIN (SELECT max(v) AS s FROM m)",
+          "CROSS JOIN (SELECT m.v AS s FROM m JOIN k ON m.v = k.v)",
+          "JOIN m USING s"
+        }) {
+      assertEquals(join, "n.s x n.u", names(String.format(query, join), "s", "x", "n.u"));
+    }
+    for (String join :
+        new String[] {
+          "",
+          ", (SELECT v AS t FROM m)",
+          ", (SELECT v AS s FROM m) AS s",
+          "CROSS JOIN m",
+          "JOIN m ON s = m.s",
+          "CROSS JOIN m JOIN k USING s",
+          "CROSS JOIN (SELECT s FROM (SELECT v AS s FROM m) AS p)"
+        }) {
+      UnarySelectStatement select =
+          (UnarySelectStatement) TestUtils.buildStatement(String.format(query, join) + ";");
+      assertEquals(join, Collections.emptyList(), select.getFromPart(0).getAliasList());
+    }
+  }
+
+  @Test
+  public void anAliasMayBeWrittenWithItsSource() {
+    String query = "SELECT n.s, max(n.s) FROM (SELECT v AS s FROM n)";
+    for (String[] expected :
+        new String[][] {
+          {query, "s", "max(s)"},
+          {query + " CROSS JOIN (SELECT v AS t FROM m)", "s", "max(s)"},
+          {query + " CROSS JOIN (SELECT v AS s FROM m)", "n.s", "max(n.s)"},
+          {query + " CROSS JOIN n", "n.s", "max(n.s)"}
+        }) {
+      UnarySelectStatement select =
+          (UnarySelectStatement) TestUtils.buildStatement(expected[0] + " GROUP BY n.s;");
+      assertEquals(
+          expected[0],
+          Arrays.asList(expected[1], expected[2]),
+          select.getExpressions().stream()
+              .map(Expression::getColumnName)
+              .collect(Collectors.toList()));
+    }
+  }
+
+  @Test
+  public void anAliasWithoutItsSourceIsAmbiguous() {
+    String from = " FROM (SELECT v AS s FROM n) CROSS JOIN (SELECT v AS s FROM m)";
+    for (String query :
+        new String[] {
+          "SELECT s" + from,
+          "SELECT n.s" + from + " WHERE s > 1",
+          "SELECT n.s" + from + " ORDER BY s",
+          "SELECT max(n.s)" + from + " GROUP BY s",
+          "SELECT *" + from.replace("CROSS JOIN", "JOIN") + " ON s = 1",
+          "SELECT *" + from + " WHERE EXISTS (SELECT * FROM (SELECT v AS t FROM k) WHERE t = s)"
+        }) {
+      rejected(query, "Column 's' is ambiguous.");
+    }
+    rejected(
+        "SELECT * FROM (SELECT v AS s FROM n), (SELECT w AS s FROM n)",
+        "The select list has more than one column 'n.s'. Give them different names with AS.");
   }
 
   private static void rejected(String sql, String message) {
