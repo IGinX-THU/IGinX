@@ -23,6 +23,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertSame;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
+import cn.edu.tsinghua.iginx.engine.shared.operator.CrossJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Distinct;
 import cn.edu.tsinghua.iginx.engine.shared.operator.InnerJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.MarkJoin;
@@ -156,6 +157,44 @@ public class ColumnPruningConditionTest {
     prune(project(select(exists, new ValueFilter("&mark", Op.E, new Value(true))), "a.v"));
     assertEquals(columns("a.v"), outer.getPatterns());
     assertEquals(columns("a.k", "a.v"), inner.getPatterns());
+  }
+
+  @Test
+  public void testSubQueryWithJoinKeepsOuterColumns() {
+    // select * / s from k where [not] exists (select * from n cross join m where n.v = k.v)
+    // 右侧输出k.v和*，*会覆盖k的所有列，但k的列仍然来自左侧
+    for (boolean isAntiJoin : new boolean[] {false, true}) {
+      assertEquals(columns("k.*"), outerColumnsOfExistsWithJoin("k.*", isAntiJoin));
+      assertEquals(columns("k.s", "k.v"), outerColumnsOfExistsWithJoin("k.s", isAntiJoin));
+    }
+  }
+
+  private static List<String> outerColumnsOfExistsWithJoin(String selected, boolean isAntiJoin) {
+    Project outer = scan("k.*");
+    Project scanN = scan("n.*");
+    Project scanM = scan("m.*");
+    Operator subQuery =
+        new InnerJoin(
+            new OperatorSource(project(scan("k.*"), "k.v")),
+            new OperatorSource(
+                new CrossJoin(new OperatorSource(scanN), new OperatorSource(scanM), "n", "m")),
+            null,
+            null,
+            new PathFilter("n.v", Op.E, "k.v"),
+            new ArrayList<>());
+    MarkJoin exists =
+        new MarkJoin(
+            new OperatorSource(outer),
+            new OperatorSource(project(subQuery, "k.v", "*")),
+            new BoolFilter(true),
+            "&mark",
+            isAntiJoin,
+            JoinAlgType.HashJoin,
+            columns("k.v"));
+    prune(project(select(exists, new ValueFilter("&mark", Op.E, new Value(true))), selected));
+    assertEquals(columns("n.*"), scanN.getPatterns());
+    assertEquals(columns("m.*"), scanM.getPatterns());
+    return outer.getPatterns();
   }
 
   private static Operator select(Operator child, Filter filter) {
