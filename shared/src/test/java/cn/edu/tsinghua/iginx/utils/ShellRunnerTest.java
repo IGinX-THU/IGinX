@@ -20,22 +20,22 @@
 
 package cn.edu.tsinghua.iginx.utils;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import org.junit.Rule;
-import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
+import java.nio.file.Path;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class ShellRunnerTest {
-  @Rule public TemporaryFolder folder = new TemporaryFolder();
+  @TempDir Path folder;
 
   @Test
   public void reportsTestNameAndDistinguishesTimeoutFromFailure() throws Exception {
     for (int code : new int[] {124, 1}) {
-      File script = folder.newFile("exit-" + code + ".sh");
+      File script = Files.createFile(folder.resolve("exit-" + code + ".sh")).toFile();
       Files.write(
           script.toPath(),
           ("#!/bin/bash\necho IGINX_FAILED_TEST=SQLSessionIT\nexit " + code + "\n")
@@ -56,7 +56,7 @@ public class ShellRunnerTest {
   @Test
   public void reportsFirstFailureWhenLaterClassesAlsoFail() throws Exception {
     for (int first : new int[] {124, 1}) {
-      File script = folder.newFile("multiple-" + first + ".sh");
+      File script = Files.createFile(folder.resolve("multiple-" + first + ".sh")).toFile();
       Files.write(
           script.toPath(),
           ("#!/bin/bash\necho IGINX_FAILED_TEST=SQLSessionIT\necho IGINX_FAILED_TEST=UDFIT\nexit "

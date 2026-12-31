@@ -30,8 +30,8 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.Select;
 import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
 import cn.edu.tsinghua.iginx.logical.optimizer.core.Operand;
 import java.util.Collections;
-import org.junit.Assert;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 
 public class OperandTest {
 
@@ -43,20 +43,20 @@ public class OperandTest {
     Operator actual1 = new Reorder(new EmptySource(), Collections.singletonList("*"));
     Operator actual2 = new Project(EmptySource.EMPTY_SOURCE, Collections.emptyList(), null);
 
-    Assert.assertTrue(expected.matches(actual0));
-    Assert.assertTrue(expected.matches(actual1));
-    Assert.assertTrue(expected.matches(actual2));
+    Assertions.assertTrue(expected.matches(actual0));
+    Assertions.assertTrue(expected.matches(actual1));
+    Assertions.assertTrue(expected.matches(actual2));
   }
 
   @Test
   public void testMatchSingleOperator() {
     Operand expected = operand(Project.class, any());
     Operator actual = new Project(EmptySource.EMPTY_SOURCE, Collections.emptyList(), null);
-    Assert.assertTrue(expected.matches(actual));
+    Assertions.assertTrue(expected.matches(actual));
 
     expected = operand(Select.class, any());
     actual = TreeBuilder.buildSelectTree();
-    Assert.assertTrue(expected.matches(actual));
+    Assertions.assertTrue(expected.matches(actual));
   }
 
   @Test
@@ -64,13 +64,13 @@ public class OperandTest {
     Operand expected =
         operand(Reorder.class, operand(Select.class, operand(AbstractJoin.class, any(), any())));
     Operator actual = TreeBuilder.buildJoinTree0();
-    Assert.assertTrue(expected.matches(actual));
+    Assertions.assertTrue(expected.matches(actual));
   }
 
   @Test
   public void testMismatch() {
     Operand expected = operand(Select.class, operand(AbstractJoin.class, any(), any()));
     Operator actual = TreeBuilder.buildJoinTree0();
-    Assert.assertFalse(expected.matches(actual));
+    Assertions.assertFalse(expected.matches(actual));
   }
 }

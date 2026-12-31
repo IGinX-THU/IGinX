@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.format.arrow;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
@@ -27,6 +27,8 @@ import cn.edu.tsinghua.iginx.filesystem.format.FileFormat;
 import com.typesafe.config.ConfigFactory;
 import java.nio.channels.FileChannel;
 import java.nio.file.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 import org.apache.arrow.compression.CommonsCompressionFactory;
 import org.apache.arrow.memory.RootAllocator;
@@ -36,14 +38,14 @@ import org.apache.arrow.vector.VectorSchemaRoot;
 import org.apache.arrow.vector.compression.CompressionUtil.CodecType;
 import org.apache.arrow.vector.ipc.*;
 import org.apache.arrow.vector.ipc.message.IpcOption;
-import org.junit.*;
-import org.junit.rules.TemporaryFolder;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class ArrowFormatTest {
-  @Rule public TemporaryFolder temp = new TemporaryFolder();
+  @TempDir Path temp;
 
   private Path write(boolean stream, CodecType codec) throws Exception {
-    Path file = temp.newFile().toPath();
+    Path file = Files.createTempFile(temp, null, null);
     try (RootAllocator allocator = new RootAllocator(16L << 20);
         VectorSchemaRoot root =
             VectorSchemaRoot.of(

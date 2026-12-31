@@ -21,7 +21,7 @@ package cn.edu.tsinghua.iginx.policy;
 
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.ANNOTATION_MIN_KEY;
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
@@ -39,7 +39,7 @@ import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
 import java.lang.reflect.Proxy;
 import java.util.*;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class SignedFragmentPolicyTest {
   @Test

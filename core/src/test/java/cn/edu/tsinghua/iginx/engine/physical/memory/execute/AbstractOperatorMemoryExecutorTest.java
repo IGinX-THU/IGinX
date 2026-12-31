@@ -21,10 +21,11 @@ package cn.edu.tsinghua.iginx.engine.physical.memory.execute;
 
 import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_END_COL;
 import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_START_COL;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
@@ -78,7 +79,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public abstract class AbstractOperatorMemoryExecutorTest {
 
@@ -2299,22 +2300,26 @@ public abstract class AbstractOperatorMemoryExecutorTest {
     assertEquals(table.getRowSize(), index);
   }
 
-  @Test(expected = InvalidOperatorParameterException.class)
+  @Test
   public void testDownsampleWithoutTimestamp() throws PhysicalException {
-    Table table = generateTableForUnaryOperator(false);
+    assertThrows(
+        InvalidOperatorParameterException.class,
+        () -> {
+          Table table = generateTableForUnaryOperator(false);
 
-    FunctionParams params =
-        new FunctionParams(Collections.singletonList(new BaseExpression("a.a.b")));
+          FunctionParams params =
+              new FunctionParams(Collections.singletonList(new BaseExpression("a.a.b")));
 
-    Downsample downsample =
-        new Downsample(
-            EmptySource.EMPTY_SOURCE,
-            3,
-            3,
-            Collections.singletonList(new FunctionCall(Max.getInstance(), params)),
-            new KeyRange(0, 11));
-    getExecutor().executeUnaryOperator(downsample, table, null);
-    fail();
+          Downsample downsample =
+              new Downsample(
+                  EmptySource.EMPTY_SOURCE,
+                  3,
+                  3,
+                  Collections.singletonList(new FunctionCall(Max.getInstance(), params)),
+                  new KeyRange(0, 11));
+          getExecutor().executeUnaryOperator(downsample, table, null);
+          fail();
+        });
   }
 
   @Test

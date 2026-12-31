@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.session_v2.internal;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.session.Session;
 import cn.edu.tsinghua.iginx.session_v2.query.AggregateQuery;
@@ -43,7 +43,7 @@ import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class SignedKeyTest {
   private static final long MIN = Long.MIN_VALUE + 1;

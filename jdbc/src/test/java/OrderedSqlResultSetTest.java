@@ -18,7 +18,7 @@
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.jdbc.IginXResultSet;
 import cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult;
@@ -32,7 +32,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Collections;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class OrderedSqlResultSetTest {
   @Test

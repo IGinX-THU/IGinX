@@ -19,10 +19,10 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.common;
 
-import static org.junit.Assert.assertArrayEquals;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
@@ -45,18 +45,17 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import org.junit.Rule;
-import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class SignedFileKeysTest {
-  @Rule public TemporaryFolder folder = new TemporaryFolder();
+  @TempDir Path folder;
 
   @Test
   public void rawByteOffsetsAreClippedToTheFile() throws Exception {
     Header header =
         new Header(Field.KEY, Collections.singletonList(new Field("v", DataType.BINARY)));
-    Path file = folder.newFile().toPath();
+    Path file = Files.createTempFile(folder, null, null);
     try (RawFormatRowStream rows =
         new RawFormatRowStream(header, file, 4, ImmutableRangeSet.of(Range.all()))) {
       assertFalse(rows.hasNext());
@@ -65,7 +64,7 @@ public class SignedFileKeysTest {
     for (long key : new long[] {Long.MIN_VALUE + 1, -1, 5, 1L << 62, Long.MAX_VALUE - 1}) {
       try (RawFormatRowStream rows =
           new RawFormatRowStream(header, file, 4, ImmutableRangeSet.of(Range.singleton(key)))) {
-        assertFalse("unexpected offset " + key, rows.hasNext());
+        assertFalse(rows.hasNext(), "unexpected offset " + key);
       }
     }
     try (RawFormatRowStream rows =
@@ -82,7 +81,7 @@ public class SignedFileKeysTest {
   @Test
   public void negativeKeysSurviveReopenMergeAndDelete() throws Exception {
     for (FileLsmConfig.Format format : FileLsmConfig.Format.values()) {
-      Path unit = folder.getRoot().toPath().resolve("iginx_" + format);
+      Path unit = folder.resolve("iginx_" + format);
       FileLsmConfig config =
           new FileLsmConfig(ConfigFactory.parseString("db.storage.fileFormat=" + format));
       try (OneTierDB db = new OneTierDB(unit, config, stage -> {})) {

@@ -20,24 +20,27 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.thrift.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /** Hold real storage work until the ORIGINAL calls have returned cancellation, on every node. */
 public class InFlightRevocationAcceptanceIT {
   static void marker(Path path) throws Exception {
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
     while (!Files.exists(path) && System.nanoTime() < end) Thread.sleep(5);
-    assertTrue("Missing query barrier " + path, Files.exists(path));
+    assertTrue(Files.exists(path), "Missing query barrier " + path);
   }
 
-  @Test(timeout = 360000)
+  @Test
+  @Timeout(value = 360, threadMode = SEPARATE_THREAD)
   public void igt30_threeNodesOriginalCallsCancelBeforeStorageRelease() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       AuthenticatedClusterFixture cluster = new AuthenticatedClusterFixture(env);
@@ -75,7 +78,7 @@ public class InFlightRevocationAcceptanceIT {
                   .getUser(new GetUserReq(node.admin.id).setUsernames(Arrays.asList("u")))
                   .auths
                   .equals(Arrays.asList(EnumSet.of(AuthType.Read, AuthType.Write)))) {
-                assertTrue("Restored permissions did not propagate", System.nanoTime() < restored);
+                assertTrue(System.nanoTime() < restored, "Restored permissions did not propagate");
                 Thread.sleep(20);
               }
             }
@@ -114,11 +117,11 @@ public class InFlightRevocationAcceptanceIT {
                 long session = sessions.get(i).id;
                 while (!entered(node, session) && System.nanoTime() < ready) Thread.sleep(5);
                 assertTrue(
-                    "Request did not enter storage on node " + (i / 2) + " for session " + session,
-                    entered(node, session));
+                    entered(node, session),
+                    "Request did not enter storage on node " + (i / 2) + " for session " + session);
               }
               for (Future<?> query : queries)
-                assertFalse("Query finished before revocation", query.isDone());
+                assertFalse(query.isDone(), "Query finished before revocation");
               long start = System.nanoTime();
               // Rotate the updating node; the other two must learn the change through metadata.
               Connection admin = env.nodes.get((round + 2) % 3).admin;
@@ -129,12 +132,12 @@ public class InFlightRevocationAcceptanceIT {
               } else admin.execute("DROP USER u;");
               for (int i = 0; i < queries.size(); i++) {
                 long remaining = TimeUnit.SECONDS.toNanos(5) - (System.nanoTime() - start);
-                assertTrue("Revocation deadline exceeded", remaining > 0);
+                assertTrue(remaining > 0, "Revocation deadline exceeded");
                 ExecuteSqlResp result = queries.get(i).get(remaining, TimeUnit.NANOSECONDS);
-                assertEquals(result.status.toString(), 401, result.status.code);
+                assertEquals(401, result.status.code, result.status.toString());
                 assertTrue(
-                    result.status.toString(),
-                    result.status.message.contains("Session has been closed"));
+                    result.status.message.contains("Session has been closed"),
+                    result.status.toString());
                 long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
                 assertTrue(elapsed < 5000);
                 for (Path barrier : barriers) assertFalse(Files.exists(barrier.resolve("release")));
@@ -189,7 +192,7 @@ public class InFlightRevocationAcceptanceIT {
             env.directory.resolve("inflight-workers-after-" + i + ".txt"),
             env.nodes.get(i).workerThreadNames(),
             StandardCharsets.UTF_8);
-        assertTrue("Unreleased query workers " + added, added.isEmpty());
+        assertTrue(added.isEmpty(), "Unreleased query workers " + added);
       }
       Path pointer =
           projectRoot()

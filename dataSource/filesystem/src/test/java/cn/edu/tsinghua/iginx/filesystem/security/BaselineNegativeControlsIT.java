@@ -20,22 +20,25 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.thrift.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.*;
 import org.apache.curator.framework.CuratorFramework;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /** Only selected by run_security_baseline.py, against freshly compiled pre-patch server classes. */
 public class BaselineNegativeControlsIT {
-  @Test(timeout = 90000)
+  @Test
+  @Timeout(value = 90, threadMode = SEPARATE_THREAD)
   public void baselineProtocolCounterexamples() throws Exception {
     assertNotNull(
-        "The baseline runner must supply original server classes",
-        System.getProperty("iginx.acceptance.baselineRoot"));
+        System.getProperty("iginx.acceptance.baselineRoot"),
+        "The baseline runner must supply original server classes");
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       SecurityTestEnvironment.Node node = env.node(0, secure("creator", "required"));
       node.config.setProperty("enableRestService", "true");
@@ -68,7 +71,7 @@ public class BaselineNegativeControlsIT {
               "IGT-10 baseline random session was not rejected at entry: " + response.code);
         } catch (org.apache.thrift.transport.TTransportException expected) {
           assertTrue(
-              expected.toString(), expected.getCause() instanceof java.net.SocketTimeoutException);
+              expected.getCause() instanceof java.net.SocketTimeoutException, expected.toString());
           evidence.add("IGT-10 baseline random session hangs instead of returning ACCESS_DENY");
         }
       }
@@ -118,7 +121,7 @@ public class BaselineNegativeControlsIT {
       try (CuratorFramework anonymous = ZkSecurityAcceptanceIT.client(env, false)) {
         String user =
             new String(anonymous.getData().forPath("/user/writer"), StandardCharsets.UTF_8);
-        assertTrue(user, user.contains("password"));
+        assertTrue(user.contains("password"), user);
         anonymous.create().forPath("/baseline-unprivileged");
         anonymous.delete().forPath("/baseline-unprivileged");
         evidence.add("IGT-40/41 baseline anonymous metadata read and root create/delete accepted");

@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.transform;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.transform.pojo.JobScheduleTriggerMaker;
 import java.text.ParseException;
@@ -27,7 +27,7 @@ import java.text.SimpleDateFormat;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.concurrent.TimeUnit;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 import org.quartz.CronTrigger;
 import org.quartz.DateBuilder;
 import org.quartz.Trigger;
@@ -129,8 +129,8 @@ public class TriggerTest {
       previous = next;
     }
     assertNull(
-        "The completed schedule must not produce a fourth output row",
-        trigger.getFireTimeAfter(previous));
+        trigger.getFireTimeAfter(previous),
+        "The completed schedule must not produce a fourth output row");
   }
 
   @Test
@@ -210,8 +210,8 @@ public class TriggerTest {
     long tolerance = 1000L;
 
     assertTrue(
-        "The trigger start time is not within the expected tolerance range.",
-        Math.abs(triggerStartTime - currentTime) <= tolerance);
+        Math.abs(triggerStartTime - currentTime) <= tolerance,
+        "The trigger start time is not within the expected tolerance range.");
 
     // no date, may need to wait till next day
     schedule = "every 5 second ends '23:59:57'";
@@ -234,8 +234,8 @@ public class TriggerTest {
     triggerStartTime = trigger.getStartTime().getTime();
 
     assertTrue(
-        "The trigger start time is not within the expected tolerance range.",
-        Math.abs(triggerStartTime - currentTime) <= tolerance);
+        Math.abs(triggerStartTime - currentTime) <= tolerance,
+        "The trigger start time is not within the expected tolerance range.");
   }
 
   @Test
@@ -252,8 +252,8 @@ public class TriggerTest {
     // Allow a tolerance of 1000 milliseconds
     long tolerance = 1000L;
     assertTrue(
-        "The trigger start time is not within the expected tolerance range.",
-        Math.abs(triggerStartTime - expectedStartTime) <= tolerance);
+        Math.abs(triggerStartTime - expectedStartTime) <= tolerance,
+        "The trigger start time is not within the expected tolerance range.");
 
     // minute
     schedule = "after 3 minute";
@@ -264,8 +264,8 @@ public class TriggerTest {
     triggerStartTime = trigger.getStartTime().getTime();
     expectedStartTime = currentTime + 3 * 60 * 1000L;
     assertTrue(
-        "The trigger start time is not within the expected tolerance range.",
-        Math.abs(triggerStartTime - expectedStartTime) <= tolerance);
+        Math.abs(triggerStartTime - expectedStartTime) <= tolerance,
+        "The trigger start time is not within the expected tolerance range.");
 
     // hour
     schedule = "after 3 hour";
@@ -276,8 +276,8 @@ public class TriggerTest {
     triggerStartTime = trigger.getStartTime().getTime();
     expectedStartTime = currentTime + 3 * 60 * 60 * 1000L;
     assertTrue(
-        "The trigger start time is not within the expected tolerance range.",
-        Math.abs(triggerStartTime - expectedStartTime) <= tolerance);
+        Math.abs(triggerStartTime - expectedStartTime) <= tolerance,
+        "The trigger start time is not within the expected tolerance range.");
 
     // day
     schedule = "after 3 day";
@@ -288,8 +288,8 @@ public class TriggerTest {
     triggerStartTime = trigger.getStartTime().getTime();
     expectedStartTime = currentTime + 3 * 60 * 60 * 24 * 1000L;
     assertTrue(
-        "The trigger start time is not within the expected tolerance range.",
-        Math.abs(triggerStartTime - expectedStartTime) <= tolerance);
+        Math.abs(triggerStartTime - expectedStartTime) <= tolerance,
+        "The trigger start time is not within the expected tolerance range.");
 
     // month
     schedule = "after 3 month";
@@ -311,8 +311,8 @@ public class TriggerTest {
     expectedStartTime = expectedStartCalendar.getTimeInMillis();
     triggerStartTime = trigger.getStartTime().getTime();
     assertTrue(
-        "The trigger start time is not within the expected tolerance range.",
-        Math.abs(triggerStartTime - expectedStartTime) <= tolerance);
+        Math.abs(triggerStartTime - expectedStartTime) <= tolerance,
+        "The trigger start time is not within the expected tolerance range.");
 
     // year
     schedule = "after 3 year";
@@ -334,8 +334,8 @@ public class TriggerTest {
     expectedStartTime = expectedStartCalendar.getTimeInMillis();
     triggerStartTime = trigger.getStartTime().getTime();
     assertTrue(
-        "The trigger start time is not within the expected tolerance range.",
-        Math.abs(triggerStartTime - expectedStartTime) <= tolerance);
+        Math.abs(triggerStartTime - expectedStartTime) <= tolerance,
+        "The trigger start time is not within the expected tolerance range.");
   }
 
   @Test

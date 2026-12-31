@@ -20,7 +20,7 @@
 package cn.edu.tsinghua.iginx.iotdb;
 
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils.validate;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.physical.storage.domain.DataArea;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
@@ -35,7 +35,7 @@ import cn.edu.tsinghua.iginx.iotdb.IoTDBStorage.ScanFilters;
 import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.Collections;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class IoTDBScanFiltersTest {
 

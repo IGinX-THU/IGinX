@@ -19,8 +19,11 @@
  */
 package cn.edu.tsinghua.iginx.integration.tool;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
+import static org.junit.platform.engine.discovery.DiscoverySelectors.selectClass;
 
+import java.lang.reflect.Method;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
@@ -30,37 +33,67 @@ import java.nio.file.Paths;
 import java.util.*;
 import javax.tools.JavaCompiler;
 import javax.tools.ToolProvider;
-import org.junit.*;
-import org.junit.rules.TemporaryFolder;
-import org.junit.runner.Description;
-import org.junit.runner.RunWith;
-import org.junit.runners.BlockJUnit4ClassRunner;
-import org.junit.runners.Parameterized;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.platform.commons.support.AnnotationSupport;
+import org.junit.platform.commons.support.HierarchyTraversalMode;
+import org.junit.platform.engine.support.descriptor.MethodSource;
+import org.junit.platform.launcher.LauncherDiscoveryRequest;
+import org.junit.platform.launcher.TestIdentifier;
+import org.junit.platform.launcher.TestPlan;
+import org.junit.platform.launcher.core.LauncherDiscoveryRequestBuilder;
+import org.junit.platform.launcher.core.LauncherFactory;
 
 /**
  * JUnit-native discovery and its self-tests; exporting a manifest never runs the selected tests.
  */
 public class JUnitDiscoveryTest {
-  @Rule public TemporaryFolder temporary = new TemporaryFolder();
+  @TempDir Path temporary;
 
-  static Map<String, Boolean> discover(Class<?> type) throws Exception {
-    // Focused regressions currently use ordinary JUnit 4. Fail closed if that contract changes:
-    // parameterized/custom runners need a report-name mapping and must not silently lose methods.
-    if (type.isAnnotationPresent(RunWith.class) || type.isAnnotationPresent(Ignore.class)) {
-      throw new IllegalArgumentException("Unsupported runner or ignored class: " + type.getName());
+  static Map<String, Boolean> discover(Class<?> type) {
+    if (AnnotationSupport.isAnnotated(type, Disabled.class)) {
+      throw new IllegalArgumentException("Unsupported disabled class: " + type.getName());
     }
-    Description description = new BlockJUnit4ClassRunner(type).getDescription();
+    LauncherDiscoveryRequest request =
+        LauncherDiscoveryRequestBuilder.request().selectors(selectClass(type)).build();
+    TestPlan plan = LauncherFactory.create().discover(request);
     Map<String, Boolean> methods = new TreeMap<>();
-    for (Description test : description.getChildren()) {
-      String name = test.getMethodName();
-      if (!test.isTest()
-          || name == null
-          || test.getAnnotation(Test.class) == null
-          || methods.put(name, test.getAnnotation(Ignore.class) != null) != null) {
-        throw new IllegalArgumentException("Invalid or duplicate JUnit description: " + test);
+    Set<Method> discovered = new HashSet<>();
+    for (TestIdentifier engine : plan.getRoots()) {
+      for (TestIdentifier container : plan.getChildren(engine)) {
+        for (TestIdentifier test : plan.getChildren(container)) {
+          // The report check compares plain method names. Fail closed for anything that is reported
+          // under another name: parameterized, dynamic and nested tests, and other engines.
+          if (!engine.getUniqueId().equals("[engine:junit-jupiter]")
+              || !test.isTest()
+              || !(test.getSource().orElse(null) instanceof MethodSource)) {
+            throw new IllegalArgumentException("Unsupported kind of test: " + test.getUniqueId());
+          }
+          Method method = ((MethodSource) test.getSource().get()).getJavaMethod();
+          discovered.add(method);
+          if (method.getParameterCount() != 0
+              || methods.put(
+                      method.getName(), AnnotationSupport.isAnnotated(method, Disabled.class))
+                  != null) {
+            throw new IllegalArgumentException("Invalid or duplicate test method: " + method);
+          }
+        }
       }
     }
-    if (methods.isEmpty() || !methods.containsValue(false)) {
+    // JUnit 5 leaves out a private or static test method without an error.
+    for (Method method :
+        AnnotationSupport.findAnnotatedMethods(type, Test.class, HierarchyTraversalMode.TOP_DOWN)) {
+      if (!discovered.contains(method)) {
+        throw new IllegalArgumentException("Invalid test method, JUnit skips it: " + method);
+      }
+    }
+    if (!methods.containsValue(false)) {
       throw new IllegalArgumentException("No runnable JUnit methods: " + type.getName());
     }
     return methods;
@@ -81,7 +114,8 @@ public class JUnitDiscoveryTest {
     Files.write(output, lines, StandardCharsets.UTF_8);
   }
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void exportRequestedClasses() throws Exception {
     String names = System.getProperty("iginx.regression.classes");
     String output = System.getProperty("iginx.regression.output");
@@ -89,8 +123,8 @@ public class JUnitDiscoveryTest {
     if (names == null && output == null) {
       return;
     }
-    assertNotNull("iginx.regression.classes is required", names);
-    assertNotNull("iginx.regression.output is required", output);
+    assertNotNull(names, "iginx.regression.classes is required");
+    assertNotNull(output, "iginx.regression.output is required");
     List<Class<?>> classes = new ArrayList<>();
     for (String name : names.split(",", -1)) {
       classes.add(Class.forName(name, false, getClass().getClassLoader()));
@@ -108,27 +142,30 @@ public class JUnitDiscoveryTest {
   }
 
   @Test
-  public void rejectsIgnoredClassesAndCustomRunners() throws Exception {
-    for (Class<?> type : Arrays.asList(IgnoredFixture.class, CustomRunnerFixture.class)) {
-      try {
-        discover(type);
-        fail("Expected unsupported class to fail: " + type);
-      } catch (IllegalArgumentException expected) {
-        assertTrue(expected.getMessage().contains("Unsupported"));
-      }
+  public void rejectsIgnoredClassesAndCustomRunners() {
+    for (Class<?> type :
+        Arrays.asList(
+            IgnoredFixture.class,
+            ParameterizedFixture.class,
+            NestedFixture.class,
+            JUnit4Fixture.class)) {
+      IllegalArgumentException error =
+          assertThrows(IllegalArgumentException.class, () -> discover(type), type.getName());
+      assertTrue(error.getMessage().contains("Unsupported"), error.getMessage());
     }
   }
 
   @Test
-  public void rejectsInvalidAndEmptyTestClasses() throws Exception {
-    for (Class<?> type : Arrays.asList(InvalidFixture.class, EmptyFixture.class)) {
-      try {
-        discover(type);
-        fail("Expected JUnit initialization to fail: " + type);
-      } catch (org.junit.runners.model.InitializationError expected) {
-        assertFalse(expected.getCauses().isEmpty());
-      }
+  public void rejectsInvalidAndEmptyTestClasses() {
+    for (Class<?> type :
+        Arrays.asList(ParameterFixture.class, PrivateFixture.class, StaticFixture.class)) {
+      IllegalArgumentException error =
+          assertThrows(IllegalArgumentException.class, () -> discover(type), type.getName());
+      assertTrue(error.getMessage().contains("Invalid"), error.getMessage());
     }
+    IllegalArgumentException error =
+        assertThrows(IllegalArgumentException.class, () -> discover(EmptyFixture.class));
+    assertTrue(error.getMessage().contains("No runnable"), error.getMessage());
   }
 
   @Test
@@ -141,9 +178,10 @@ public class JUnitDiscoveryTest {
     }
   }
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void longAnnotationTextCommentsAndStringsCannotAffectDiscovery() throws Exception {
-    Path directory = temporary.newFolder("source with spaces").toPath();
+    Path directory = Files.createDirectory(temporary.resolve("source with spaces"));
     StringBuilder text = new StringBuilder("@A ");
     for (int i = 0; i < 5000; i++) {
       text.append(" @A");
@@ -158,14 +196,15 @@ public class JUnitDiscoveryTest {
             + "String fake = \"@Test public void imaginary() {}\";\n"
             + "String url = \"http://example.test/(value)\";\n"
             + "/* @Test public void inComment() {} */\n"
-            + "@org.junit.Test(timeout=5000) @SuppressWarnings({\"a\", \"b\"}) "
+            + "@org.junit.jupiter.api.Test @org.junit.jupiter.api.Timeout(5) @SuppressWarnings({\"a\", \"b\"}) "
             + "public void actual() { throw new AssertionError(\"executed\"); }\n"
-            + "@org.junit.Ignore(\"reason (with parentheses)\") @org.junit.Test "
+            + "@org.junit.jupiter.api.Disabled(\"reason (with parentheses)\") "
+            + "@org.junit.jupiter.api.Test "
             + "public void disabled() {}\n}";
     Path file = directory.resolve("DiscoveryTextFixture.java");
     Files.write(file, source.getBytes(StandardCharsets.UTF_8));
     JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
-    assertNotNull("Discovery regression requires a JDK", compiler);
+    assertNotNull(compiler, "Discovery regression requires a JDK");
     String classpath =
         System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
     assertEquals(
@@ -193,7 +232,7 @@ public class JUnitDiscoveryTest {
 
   @Test
   public void writesCompleteManifestAndRejectsDuplicateClasses() throws Exception {
-    Path output = temporary.getRoot().toPath().resolve("manifest.tsv");
+    Path output = temporary.resolve("manifest.tsv");
     writeManifest(Collections.<Class<?>>singletonList(ChildFixture.class), output);
     String prefix = ChildFixture.class.getName() + "\t";
     assertEquals(
@@ -214,7 +253,7 @@ public class JUnitDiscoveryTest {
   }
 
   public static class ParentFixture {
-    @BeforeClass
+    @BeforeAll
     public static void before() {
       throw new AssertionError("Discovery must not execute setup");
     }
@@ -226,31 +265,58 @@ public class JUnitDiscoveryTest {
   }
 
   public static class ChildFixture extends ParentFixture {
-    @Test(timeout = 5000)
+    @Test
+    @Timeout(value = 5, threadMode = SEPARATE_THREAD)
     public void current() {
       throw new AssertionError("Discovery must not execute tests");
     }
 
-    @Ignore("existing explicit exclusion")
+    @Disabled("existing explicit exclusion")
     @Test
     public void disabled() {}
   }
 
-  @Ignore("class exclusion must not hide a regression")
+  @Disabled("class exclusion must not hide a regression")
   public static class IgnoredFixture extends ParentFixture {}
 
-  @RunWith(Parameterized.class)
-  public static class CustomRunnerFixture extends ParentFixture {}
+  public static class ParameterizedFixture extends ParentFixture {
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    public void repeated(int parameter) {}
+  }
 
-  public static class InvalidFixture {
+  public static class NestedFixture extends ParentFixture {
+    @Nested
+    class Inner {
+      @Test
+      public void nested() {}
+    }
+  }
+
+  public static class JUnit4Fixture {
+    @org.junit.Test
+    public void old() {}
+  }
+
+  public static class ParameterFixture {
     @Test
     public void invalid(String parameter) {}
+  }
+
+  public static class PrivateFixture extends ParentFixture {
+    @Test
+    private void invalid() {}
+  }
+
+  public static class StaticFixture extends ParentFixture {
+    @Test
+    public static void invalid() {}
   }
 
   public static class EmptyFixture {}
 
   public static class AllIgnoredFixture {
-    @Ignore
+    @Disabled
     @Test
     public void disabled() {}
   }

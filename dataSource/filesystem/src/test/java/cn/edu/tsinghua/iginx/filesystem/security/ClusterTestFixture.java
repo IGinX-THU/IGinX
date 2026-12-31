@@ -20,7 +20,7 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.filesystem.service.rpc.InternalAuth;
 import cn.edu.tsinghua.iginx.filesystem.thrift.*;
@@ -172,7 +172,7 @@ final class ClusterTestFixture {
             }
             fail("Unauthenticated FileSystem method " + method + " accepted");
           } catch (RpcException expected) {
-            assertTrue(expected.getMessage(), expected.getMessage().contains("authentication"));
+            assertTrue(expected.getMessage().contains("authentication"), expected.getMessage());
           }
           assertEquals(before, physical(node, SECRET));
         }

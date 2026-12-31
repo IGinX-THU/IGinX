@@ -25,21 +25,44 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.TimeUnit;
-import org.junit.rules.TemporaryFolder;
+import org.junit.jupiter.api.extension.AfterAllCallback;
+import org.junit.jupiter.api.extension.AfterEachCallback;
+import org.junit.jupiter.api.extension.BeforeAllCallback;
+import org.junit.jupiter.api.extension.BeforeEachCallback;
+import org.junit.jupiter.api.extension.ExtensionContext;
 
 /**
- * Temporary folder of test servers. Fails the test if the folder cannot be deleted: a plain {@link
- * TemporaryFolder} silently leaves the preallocated logs of a server that was not closed.
+ * Temporary folder of test servers, for one test or, in a static field, for the whole class. Fails
+ * the test if the folder cannot be deleted, so that a server that was not closed is noticed.
  */
-public class ServerFolder extends TemporaryFolder {
+public class ServerFolder
+    implements BeforeAllCallback, AfterAllCallback, BeforeEachCallback, AfterEachCallback {
+  private Path root;
+  private boolean shared;
+
+  public Path getRoot() {
+    return root;
+  }
 
   @Override
-  public void delete() {
-    try {
-      delete(getRoot().toPath());
-    } catch (IOException e) {
-      throw new AssertionError("Unable to delete " + getRoot(), e);
-    }
+  public void beforeAll(ExtensionContext context) throws IOException {
+    shared = true;
+    root = Files.createTempDirectory("server");
+  }
+
+  @Override
+  public void beforeEach(ExtensionContext context) throws IOException {
+    if (!shared) root = Files.createTempDirectory("server");
+  }
+
+  @Override
+  public void afterEach(ExtensionContext context) throws IOException {
+    if (!shared) delete(root);
+  }
+
+  @Override
+  public void afterAll(ExtensionContext context) throws IOException {
+    delete(root);
   }
 
   /** Retries, because Windows can keep the files of a process locked just after it exited. */

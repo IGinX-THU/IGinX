@@ -20,16 +20,19 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.thrift.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class InternalRequestIT {
-  @Test(timeout = 180000)
+  @Test
+  @Timeout(value = 180, threadMode = SEPARATE_THREAD)
   public void igt22_realPythonTasksCleanupAndCompaction() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       SecurityTestEnvironment.Node node = env.node(0, secure("creator", "required"));
@@ -60,7 +63,7 @@ public class InternalRequestIT {
           long id = CodeTestFixture.submit(root, request);
           CodeTestFixture.await(root, id, JobState.JOB_FINISHED);
           String output = new String(Files.readAllBytes(exported), StandardCharsets.UTF_8);
-          assertTrue(output, output.contains("11") && output.contains("22"));
+          assertTrue(output.contains("11") && output.contains("22"), output);
           assertEquals(0, root.execute("SELECT * FROM " + temporary + ";").getPathsSize());
         }
       for (String sql :
@@ -80,7 +83,7 @@ public class InternalRequestIT {
           Thread.sleep(50);
         assertEquals(JobState.JOB_FAILED, CodeTestFixture.state(root, id));
       }
-      assertTrue(node.logs(), node.logs().toLowerCase().contains("reserved"));
+      assertTrue(node.logs().toLowerCase().contains("reserved"), node.logs());
       try (Connection raw = node.raw()) {
         denied(raw.client.executeSql(new ExecuteSqlReq(0, "SHOW COLUMNS;")).status);
       }

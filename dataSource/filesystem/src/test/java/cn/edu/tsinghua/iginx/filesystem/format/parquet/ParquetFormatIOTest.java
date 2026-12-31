@@ -19,8 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.format.parquet;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.KeyFilter;
@@ -36,9 +36,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import shaded.iginx.org.apache.parquet.schema.GroupType;
@@ -57,14 +57,14 @@ public class ParquetFormatIOTest {
 
   protected static final Loader LOADER = new Loader(FILE_PATH);
 
-  @Before
+  @BeforeEach
   public void setUp() throws Exception {
     if (new File(FILE_PATH.toString()).createNewFile()) {
       LOGGER.info("Create file: {}", FILE_PATH);
     }
   }
 
-  @After
+  @AfterEach
   public void tearDown() throws Exception {
     if (Files.deleteIfExists(FILE_PATH)) {
       LOGGER.info("Delete file: {}", FILE_PATH);

@@ -19,8 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.engine;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import cn.edu.tsinghua.iginx.engine.shared.exception.UncheckedExecutionException;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
@@ -33,11 +33,11 @@ import cn.edu.tsinghua.iginx.utils.ByteUtils;
 import cn.edu.tsinghua.iginx.utils.SnowFlakeUtils;
 import java.nio.ByteBuffer;
 import java.util.Collections;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 
 public class ContextBuilderTest {
-  @BeforeClass
+  @BeforeAll
   public static void initializeIds() {
     SnowFlakeUtils.init(0);
   }

@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.task;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.EmptyRowStream;
 import cn.edu.tsinghua.iginx.engine.physical.task.visitor.TaskVisitor;
@@ -29,12 +30,13 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
 import java.util.Collections;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class PhysicalTaskCancellationTest {
   /** Starting log4j takes seconds on a busy Windows machine and is not part of any time limit. */
-  @BeforeClass
+  @BeforeAll
   public static void startLogging() {
     task();
   }
@@ -47,7 +49,8 @@ public class PhysicalTaskCancellationTest {
     };
   }
 
-  @Test(timeout = 5000)
+  @Test
+  @Timeout(value = 5, threadMode = SEPARATE_THREAD)
   public void interruptedWaitClosesLateStreamAndPreservesCancellation() throws Exception {
     AbstractPhysicalTask task = task();
     AtomicReference<TaskExecuteResult> observed = new AtomicReference<>();
@@ -91,7 +94,8 @@ public class PhysicalTaskCancellationTest {
     assertSame(observed.get(), task.getResult());
   }
 
-  @Test(timeout = 5000)
+  @Test
+  @Timeout(value = 5, threadMode = SEPARATE_THREAD)
   public void revokedSessionAbortsBothTimedAndUntimedPublicReads() {
     for (SqlControl control : new SqlControl[] {null, new SqlControl(60000)}) {
       AbstractPhysicalTask task = task();
@@ -104,7 +108,8 @@ public class PhysicalTaskCancellationTest {
     }
   }
 
-  @Test(timeout = 5000)
+  @Test
+  @Timeout(value = 5, threadMode = SEPARATE_THREAD)
   public void cancellationRacingWithRevocationPreservesFirstReasonAndClosesLateStream() {
     AbstractPhysicalTask task = task();
     SqlControl control = new SqlControl(60000);
@@ -128,7 +133,8 @@ public class PhysicalTaskCancellationTest {
     assertEquals(1, closed.get());
   }
 
-  @Test(timeout = 5000)
+  @Test
+  @Timeout(value = 5, threadMode = SEPARATE_THREAD)
   public void completedResultIsDeliveredToItsConsumer() throws Exception {
     AbstractPhysicalTask task = task();
     TaskExecuteResult result = new TaskExecuteResult();

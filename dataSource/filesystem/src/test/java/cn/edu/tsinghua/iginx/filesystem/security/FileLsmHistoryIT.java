@@ -20,7 +20,8 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
 import cn.edu.tsinghua.iginx.filesystem.struct.*;
@@ -36,7 +37,8 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class FileLsmHistoryIT {
   private static final byte[] RAW = {0, (byte) 255, (byte) 128};
@@ -136,7 +138,7 @@ public class FileLsmHistoryIT {
             "is_read_only 'false'")) {
       ExecuteSqlResp change =
           owner.admin.sql("ALTER STORAGEENGINE " + mounted.id + " OPTIONS (" + setting + ");");
-      assertNotEquals(setting, 200, change.status.code);
+      assertNotEquals(200, change.status.code, setting);
     }
     owner.admin.execute(
         "ALTER STORAGEENGINE "
@@ -160,7 +162,7 @@ public class FileLsmHistoryIT {
       for (String key :
           Arrays.asList(
               "ip", "PORT", "data_prefix", "schema_prefix", "has_data", "is_read_only", "engine")) {
-        assertNotEquals(key, 200, node.admin.sql(alter + key + " '0');").status.code);
+        assertNotEquals(200, node.admin.sql(alter + key + " '0');").status.code, key);
       }
       node.admin.execute(alter + "password '123456');");
       ok(
@@ -179,7 +181,7 @@ public class FileLsmHistoryIT {
               + "', dummy.struct 'FileTree', dummy.config.unreadable 'SKIP', dummy.config.dot '_');");
       ExecuteSqlResp changed = awaitRows(node.admin, "SELECT * FROM history;", 2);
       assertTrue(
-          changed.paths.toString(), changed.paths.contains("history.replacement.example_csv.x"));
+          changed.paths.contains("history.replacement.example_csv.x"), changed.paths.toString());
       List<List<Object>> expected = values(changed);
       assertEquals(7L, expected.get(0).get(0));
       assertEquals(8L, expected.get(1).get(0));
@@ -195,8 +197,8 @@ public class FileLsmHistoryIT {
               "dir '" + root + "'",
               "dummy.struct 'FileLsm'")) {
         ExecuteSqlResp error = node.admin.sql(alter + invalid + ");");
-        assertNotEquals(invalid, 200, error.status.code);
-        assertNotEquals(invalid, 500, error.status.code);
+        assertNotEquals(200, error.status.code, invalid);
+        assertNotEquals(500, error.status.code, invalid);
         assertEquals(Long.valueOf(id), storage.id());
         ExecuteSqlResp after = awaitRows(node.admin, "SELECT * FROM history;", 2);
         assertEquals(changed.paths, after.paths);
@@ -206,7 +208,8 @@ public class FileLsmHistoryIT {
     }
   }
 
-  @Test(timeout = 180000)
+  @Test
+  @Timeout(value = 180, threadMode = SEPARATE_THREAD)
   public void outerPredicateUsesPromotedKeyWithAndWithoutPushdown() throws Exception {
     Properties defaults = new Properties();
     try (java.io.InputStream input =
@@ -274,7 +277,8 @@ public class FileLsmHistoryIT {
     }
   }
 
-  @Test(timeout = 180000)
+  @Test
+  @Timeout(value = 180, threadMode = SEPARATE_THREAD)
   public void mountedHistoryFollowsNewKeysButRetainsColumnBounds() throws Exception {
     for (boolean pushDown : new boolean[] {false, true}) {
       try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
@@ -309,7 +313,8 @@ public class FileLsmHistoryIT {
     }
   }
 
-  @Test(timeout = 120000)
+  @Test
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void externalByteRangesWithoutPushdown() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       SecurityTestEnvironment.Node owner = env.node(0, null);
@@ -335,7 +340,8 @@ public class FileLsmHistoryIT {
     }
   }
 
-  @Test(timeout = 300000)
+  @Test
+  @Timeout(value = 300, threadMode = SEPARATE_THREAD)
   public void addQueryRemoveRemountAndRejectBrokenUnits() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       SecurityTestEnvironment.Node owner = env.node(0, null);
@@ -374,7 +380,7 @@ public class FileLsmHistoryIT {
             List<List<Object>> data = values(rows);
             int x = rows.paths.indexOf("history.a.x");
             int raw = rows.paths.indexOf("history.a.raw");
-            assertTrue(rows.paths.toString(), x >= 0 && raw >= 0);
+            assertTrue(x >= 0 && raw >= 0, rows.paths.toString());
             for (int i = 0; i < 3; i++) {
               long key = new long[] {10, 31, 40}[i];
               assertEquals(key, data.get(i).get(x));
@@ -397,7 +403,7 @@ public class FileLsmHistoryIT {
             Map<Path, byte[]> after = contents(root);
             assertEquals(before.keySet(), after.keySet());
             for (Path p : before.keySet())
-              assertArrayEquals(p.toString(), before.get(p), after.get(p));
+              assertArrayEquals(before.get(p), after.get(p), p.toString());
           }
         } finally {
           for (Map.Entry<Path, Set<PosixFilePermission>> entry : permissions.entrySet())
@@ -407,7 +413,7 @@ public class FileLsmHistoryIT {
             root.resolve(layout.equals("MIXED") ? "iginx_y" : "iginx_x").resolve("MANIFEST");
         if (layout.equals("ARROW")) Files.delete(manifest);
         else Files.write(manifest, new byte[] {0, 1, 2});
-        assertNotEquals("mounted corrupt " + layout, 200, owner.admin.sql(add).status.code);
+        assertNotEquals(200, owner.admin.sql(add).status.code, "mounted corrupt " + layout);
         ClusterTestFixture.waitForCluster(other, 2, 2);
         assertFalse(other.admin.execute("SHOW COLUMNS;").paths.contains("history.a.x"));
       }

@@ -102,15 +102,15 @@ Java/Python 会话客户端继续使用已有登录和读写接口，公共 `rpc
 
 ## 回归测试
 
-使用 Java 8 和仓库的 JUnit 4 runner：
+使用 Java 8 和 JUnit 5：
 
 ```sh
-mvn -P-format -pl dataSource/filesystem -am test -Dtest=SecurityConfigTest,SessionManagerTest,StatementAuthTableTest,UploadRegistryTest,NaivePolicyReplicaTest,ZkAclTest,InternalAuthTest -DfailIfNoTests=false
-mvn -P-format -pl dataSource/filesystem -am test -Dtest=SecurityIntegrationIT,SecurityStartupIT -DfailIfNoTests=false
-mvn -P-format -pl dataSource/filesystem -am test -Dtest=ClusterSecurityIT -DfailIfNoTests=false
-IGINX_TEST_ETCD=/path/to/etcd mvn -P-format -pl core -am test -Dtest=EtcdAuthIT,ETCDMetaStorageWatchIT -DfailIfNoTests=false
+mvn -P-format -pl dataSource/filesystem -am test -Dtest=SecurityConfigTest,SessionManagerTest,StatementAuthTableTest,UploadRegistryTest,NaivePolicyReplicaTest,ZkAclTest,InternalAuthTest -Dsurefire.failIfNoSpecifiedTests=false
+mvn -P-format -pl dataSource/filesystem -am test -Dtest=SecurityIntegrationIT,SecurityStartupIT -Dsurefire.failIfNoSpecifiedTests=false
+mvn -P-format -pl dataSource/filesystem -am test -Dtest=ClusterSecurityIT -Dsurefire.failIfNoSpecifiedTests=false
+IGINX_TEST_ETCD=/path/to/etcd mvn -P-format -pl core -am test -Dtest=EtcdAuthIT,ETCDMetaStorageWatchIT -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
-集成测试使用临时目录和本机端口，需允许回环网络连接。`SecurityIntegrationIT` 单独运行，避免配置单例被其他测试提前初始化。CI 的 `security-test.yml` 在 Linux/Windows 上运行隔离测试、在 Linux 上验证 etcd，并在安全模式下运行现有 FileSystem 回归清单。每步使用 `assert_test_reports.py` 检查执行数量及失败数，防止漏跑。原来的 UserPermissionIT 清单项已修正为实际存在的 JUnit 4 UserManagementIT；LegacyBehaviorIT 只在非安全模式执行。
+集成测试使用临时目录和本机端口，需允许回环网络连接。`SecurityIntegrationIT` 单独运行，避免配置单例被其他测试提前初始化。CI 的 `security-test.yml` 在 Linux/Windows 上运行隔离测试、在 Linux 上验证 etcd，并在安全模式下运行现有 FileSystem 回归清单。每步使用 `assert_test_reports.py` 检查执行数量及失败数，防止漏跑。原来的 UserPermissionIT 清单项已修正为实际存在的 UserManagementIT；LegacyBehaviorIT 只在非安全模式执行。
 
 完整的设计验收还包括跨节点断网恢复、长查询并发撤销、在线扩容、完整 Python/UDF/Transform、两阶段三节点升级与回退。新增隔离测试不能替代这些部署验收；应结合现有集群、重启和完整回归工作流保存报告。
