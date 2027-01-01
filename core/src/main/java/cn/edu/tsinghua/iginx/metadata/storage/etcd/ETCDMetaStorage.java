@@ -1799,7 +1799,11 @@ public class ETCDMetaStorage implements IMetaStorage {
     GetResponse response =
         client
             .getKVClient()
-            .get(ByteSequence.from(STATISTICS_FRAGMENT_POINTS_PREFIX.getBytes()))
+            .get(
+                ByteSequence.from(STATISTICS_FRAGMENT_POINTS_PREFIX.getBytes()),
+                GetOption.newBuilder()
+                    .withPrefix(ByteSequence.from(STATISTICS_FRAGMENT_POINTS_PREFIX.getBytes()))
+                    .build())
             .get();
     Map<String, List<KeyValue>> timeSeriesRangeListMap = new HashMap<>();
     for (KeyValue kv : response.getKvs()) {
