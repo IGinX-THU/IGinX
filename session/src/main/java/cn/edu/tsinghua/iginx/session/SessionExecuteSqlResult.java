@@ -62,6 +62,7 @@ public class SessionExecuteSqlResult {
   private int replicaNum;
   private long pointsNum;
   private String parseErrorMsg;
+  private String warningMsg;
   private List<IginxInfo> iginxInfos;
   private List<StorageEngineInfo> storageEngineInfos;
   private List<MetaStorageInfo> metaStorageInfos;
@@ -101,6 +102,13 @@ public class SessionExecuteSqlResult {
   public SessionExecuteSqlResult(ExecuteSqlResp resp) {
     this.sqlType = resp.getType();
     this.parseErrorMsg = resp.getParseErrorMsg();
+    // A statement that succeeded with a warning comes back as PARTIAL_SUCCESS, which is not an
+    // error for the session: the warning is only in the message of the status.
+    if (resp.getStatus() != null
+        && resp.getStatus().getCode()
+            == cn.edu.tsinghua.iginx.exception.StatusCode.PARTIAL_SUCCESS.getStatusCode()) {
+      this.warningMsg = resp.getStatus().getMessage();
+    }
     switch (resp.getType()) {
       case GetReplicaNum:
         this.replicaNum = resp.getReplicaNum();
@@ -691,6 +699,15 @@ public class SessionExecuteSqlResult {
 
   public String getParseErrorMsg() {
     return parseErrorMsg;
+  }
+
+  /**
+   * The warning the server attached to a statement it executed, or null. A warning that starts with
+   * STALE_REPLICA means that rows may be missing from the result: it was read from a replica known
+   * to have missed writes, because the master copy was unreachable.
+   */
+  public String getWarningMsg() {
+    return warningMsg;
   }
 
   public long getJobId() {

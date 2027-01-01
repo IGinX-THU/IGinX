@@ -47,12 +47,20 @@ import org.junit.Test;
 public class WritePreflightTest {
   private static final long L = Long.MIN_VALUE + 1;
   private static final long U = Long.MAX_VALUE;
-  static final WritePreflight CHECK =
-      new WritePreflight(
-          id ->
-              new StorageEngineMeta(
-                  id, "localhost", 0, Collections.emptyMap(), StorageEngineType.filesystem, 0),
-          id -> id == 3 ? null : storage(id == 2));
+  /** Storage 3 is not connected. A replica on it refuses the plan. */
+  static final WritePreflight CHECK = preflight(true);
+
+  /** The same, with rejectWriteOnReplicaUnreachable=false, which is the default. */
+  private static final WritePreflight LENIENT = preflight(false);
+
+  private static WritePreflight preflight(boolean rejectUnconnectedReplica) {
+    return new WritePreflight(
+        id ->
+            new StorageEngineMeta(
+                id, "localhost", 0, Collections.emptyMap(), StorageEngineType.filesystem, 0),
+        id -> id == 3 ? null : storage(id == 2),
+        rejectUnconnectedReplica);
+  }
 
   /** The strict storage cannot keep the lowest key or delete a single column. */
   private static IStorage storage(boolean strict) {
@@ -150,6 +158,7 @@ public class WritePreflightTest {
     CHECK.insert(high, -1, U - 1);
   }
 
+  /** With rejectWriteOnReplicaUnreachable=true. */
   @Test
   public void anUnconnectedReplicaRejectsTheEntirePlan() throws Exception {
     InsertStatement batch = batch(true);
@@ -162,5 +171,50 @@ public class WritePreflightTest {
     assertEquals("Insert task failed for unconnected storage: 3", failure.getMessage());
     assertThrows(
         UnconnectedStorageException.class, () -> CHECK.delete(low, delete(low, "ms.d1.s1")));
+  }
+
+  /**
+   * By default a replica whose storage is away does not keep a write out: the master takes it, and
+   * the replica is marked STALE and repaired when its storage is back.
+   */
+  @Test
+  public void anUnconnectedReplicaIsLeftOutOfTheCheckByDefault() throws Exception {
+    InsertStatement batch = batch(true);
+    FragmentMeta high = fragment(null, null, -1, U, 1);
+    FragmentMeta low = fragment(null, null, L, -1, 1);
+    low.getMasterStorageUnit().addReplica(new StorageUnitMeta("replica", 3, "unit1", false));
+    assertEquals(
+        2, InsertSections.plan(batch, singletonList(Arrays.asList(high, low)), LENIENT).size());
+    LENIENT.delete(low, delete(low, "ms.d1.s1"));
+    LENIENT.insert(low, L + 1, -2);
+  }
+
+  /** The master has to take the write: without its storage there is none, whatever the setting. */
+  @Test
+  public void anUnconnectedMasterRejectsThePlanInEitherCase() throws Exception {
+    FragmentMeta away = fragment(null, null, L, U, 3);
+    for (WritePreflight check : Arrays.asList(CHECK, LENIENT)) {
+      PhysicalException failure =
+          assertThrows(UnconnectedStorageException.class, () -> check.insert(away, 0, 1));
+      assertEquals("Insert task failed for unconnected storage: 3", failure.getMessage());
+      assertThrows(
+          UnconnectedStorageException.class, () -> check.delete(away, delete(away, "ms.d1.s1")));
+    }
+  }
+
+  /** A replica that is there is asked, and can still refuse the plan for what it cannot do. */
+  @Test
+  public void aConnectedReplicaStillVetoesByDefault() throws Exception {
+    FragmentMeta fragment = fragment(null, null, L, U, 1);
+    StorageUnitMeta master = fragment.getMasterStorageUnit();
+    master.addReplica(new StorageUnitMeta("away", 3, "unit1", false));
+    LENIENT.delete(fragment, delete(fragment, "ms.d1.s1"));
+    master.addReplica(new StorageUnitMeta("strict", 2, "unit1", false));
+    PhysicalException failure =
+        assertThrows(
+            PhysicalException.class, () -> LENIENT.delete(fragment, delete(fragment, "ms.d1.s1")));
+    assertTrue(failure.getMessage().contains("Storage engine 2: single column"));
+    assertThrows(PhysicalException.class, () -> LENIENT.insert(fragment, L, 0));
+    LENIENT.insert(fragment, L + 1, 0);
   }
 }

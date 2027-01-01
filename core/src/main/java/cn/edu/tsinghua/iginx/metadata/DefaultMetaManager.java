@@ -31,7 +31,6 @@ import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.conf.Constants;
 import cn.edu.tsinghua.iginx.engine.physical.storage.StorageManager;
-import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.metadata.cache.DefaultMetaCache;
 import cn.edu.tsinghua.iginx.metadata.cache.IMetaCache;
 import cn.edu.tsinghua.iginx.metadata.entity.*;
@@ -45,7 +44,6 @@ import cn.edu.tsinghua.iginx.metadata.utils.ReshardStatus;
 import cn.edu.tsinghua.iginx.monitor.HotSpotMonitor;
 import cn.edu.tsinghua.iginx.monitor.RequestsMonitor;
 import cn.edu.tsinghua.iginx.policy.simple.ColumnCalDO;
-import cn.edu.tsinghua.iginx.session.Session;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
 import cn.edu.tsinghua.iginx.thrift.AuthType;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
@@ -73,7 +71,10 @@ public class DefaultMetaManager implements IMetaManager {
   private final List<StorageEngineChangeHook> storageEngineChangeHooks;
   private final List<StorageUnitHook> storageUnitHooks;
   private final RemoteMetaChanges remoteChanges;
-  private long id;
+  private IginxMembership membership;
+
+  private PeerProbe peers;
+  private volatile long id;
 
   // Exclusive upper bound of notified writes. Migration padding is applied only when requested.
   private final AtomicLong maxActiveEndKey = new AtomicLong(Long.MIN_VALUE);
@@ -225,51 +226,23 @@ public class DefaultMetaManager implements IMetaManager {
   }
 
   private void initIginx() throws MetaStorageException {
+    peers = new PeerProbe((int) IginxMembership.ANSWER_MILLIS);
+    membership =
+        new IginxMembership(
+            cache,
+            storage,
+            () -> id,
+            peers,
+            this::publishStorageConnections,
+            config.getRetryCount());
     storage.registerIginxChangeHook(
-        (id, iginx) -> {
+        (changed, iginx) -> {
           if (iginx == null) {
-            cache.removeIginx(id);
-          } else {
-            cache.addIginx(iginx);
-            if (iginx.getIp().equals(config.getIp()) && iginx.getPort() == config.getPort()) {
-              return;
-            }
-            // 尝试与新进来的 iginx 建立连接
-            Session session = new Session(iginx.iginxMetaInfo());
-            int MAX_RETRY_COUNT = config.getRetryCount();
-            int count = 0;
-            while (count < MAX_RETRY_COUNT) {
-              try {
-                session.openSession();
-                LOGGER.info(
-                    "connect to iginx(id = {} ,ip = {} , port = {}), retry times = {}",
-                    iginx.getId(),
-                    iginx.getIp(),
-                    iginx.getPort(),
-                    count);
-                cache
-                    .getIginxConnectivity()
-                    .computeIfAbsent(getIginxId(), k -> new HashSet<>())
-                    .add(iginx.getId());
-                session.closeSession();
-                break;
-              } catch (SessionException e) {
-                LOGGER.info(
-                    "open session of iginx(id = {} ,ip = {} , port = {}) failed, because: ",
-                    iginx.getId(),
-                    iginx.getIp(),
-                    iginx.getPort(),
-                    e);
-                count++;
-                try {
-                  Thread.sleep(3000);
-                } catch (InterruptedException ex) {
-                  LOGGER.error("encounter error when connect to other iginx: ", e);
-                }
-              }
-            }
+            peers.forget(changed);
           }
+          membership.onChange(changed, iginx);
         });
+    storage.registerSessionRecoveryHook(membership::sessionRestored);
     for (IginxMeta iginx : storage.loadIginx().values()) {
       cache.addIginx(iginx);
     }
@@ -277,8 +250,14 @@ public class DefaultMetaManager implements IMetaManager {
     iginx = storage.registerIginx(iginx);
     id = iginx.getId();
     SnowFlakeUtils.init(id);
-    storage.refreshAchievableIginx(iginx);
+    // The listener would add this node as well, but only once the event arrives.
+    cache.addIginx(iginx);
+    // Each peer is given a limited time to answer. This used to be storage.refreshAchievableIginx,
+    // which waited for every peer without limit while holding the lock of the member list: one
+    // peer that accepted the connection and did not answer kept this node from starting.
+    membership.probeAtStart();
     cache.refreshIginxConnectivity(storage.refreshClusterIginxConnectivity());
+    membership.start();
   }
 
   private void initStorageEngine() throws MetaStorageException {
@@ -550,6 +529,122 @@ public class DefaultMetaManager implements IMetaManager {
       } catch (MetaStorageException e) {
         LOGGER.error("update storage engine connections {} error: ", storageEngines, e);
       }
+    }
+  }
+
+  @Override
+  public boolean removeStorageConnection(long storageEngineId) {
+    synchronized (connectionUpdates) {
+      if (!isStorageEngineInConnection(storageEngineId)) {
+        return false;
+      }
+      try {
+        storage.removeStorageConnection(id, storageEngineId);
+        cache.updateStorageConnections(storage.refreshClusterStorageConnections());
+        LOGGER.warn("IGinX {} lost its connection to storage engine {}", id, storageEngineId);
+        return true;
+      } catch (MetaStorageException e) {
+        LOGGER.error("Failed to remove storage connection {} of IGinX {}", storageEngineId, id, e);
+        return false;
+      }
+    }
+  }
+
+  @Override
+  public boolean markReplicaStale(String storageUnitId) {
+    if (!changeReplicaState(
+        storageUnitId,
+        EnumSet.of(StorageUnitState.SYNCED, StorageUnitState.REPAIRING),
+        StorageUnitState.STALE)) {
+      return false;
+    }
+    LOGGER.warn(
+        "replica storage unit {} missed a write: it is STALE until it is repaired", storageUnitId);
+    return true;
+  }
+
+  /**
+   * Changes the state of a replica storage unit if it is one of {@code from}, here and for every
+   * other node. The check is made on the stored state, under the storage unit lock: this node may
+   * not have seen the latest change of another one yet.
+   */
+  @Override
+  public boolean changeReplicaState(
+      String storageUnitId, Set<StorageUnitState> from, StorageUnitState to) {
+    StorageUnitMeta unit = cache.getStorageUnit(storageUnitId);
+    if (unit == null || unit.isMaster() || unit.isDummy()) {
+      return false;
+    }
+    // The usual case of a replica that keeps missing writes: no access to the storage at all.
+    if (to == StorageUnitState.STALE && unit.state() == StorageUnitState.STALE) {
+      return false;
+    }
+    try {
+      storage.lockStorageUnit();
+      try {
+        if (!storage.changeStorageUnitState(storageUnitId, from, to)) {
+          return false;
+        }
+      } finally {
+        storage.releaseStorageUnit();
+      }
+    } catch (MetaStorageException e) {
+      LOGGER.error("cannot set storage unit {} to {}: ", storageUnitId, to, e);
+      return false;
+    }
+    unit.setState(to);
+    LOGGER.info("replica storage unit {} is {} now", storageUnitId, to);
+    for (StorageUnitHook hook : storageUnitHooks) {
+      hook.onChange(unit, unit);
+    }
+    return true;
+  }
+
+  @Override
+  public boolean beginReplicaRepair(String storageUnitId) {
+    try {
+      return storage.beginStorageUnitRepair(storageUnitId, id);
+    } catch (MetaStorageException e) {
+      LOGGER.error("cannot begin the repair of storage unit {}: ", storageUnitId, e);
+      return false;
+    }
+  }
+
+  @Override
+  public void ackReplicaRepair(String storageUnitId) {
+    try {
+      storage.ackStorageUnitRepair(storageUnitId, id);
+    } catch (MetaStorageException e) {
+      LOGGER.error("cannot acknowledge the repair of storage unit {}: ", storageUnitId, e);
+    }
+  }
+
+  @Override
+  public Pair<Long, Set<Long>> getReplicaRepair(String storageUnitId) {
+    try {
+      return storage.getStorageUnitRepair(storageUnitId);
+    } catch (MetaStorageException e) {
+      LOGGER.error("cannot read the repair of storage unit {}: ", storageUnitId, e);
+      return null;
+    }
+  }
+
+  @Override
+  public Set<String> listReplicaRepairs() {
+    try {
+      return storage.listStorageUnitRepairs();
+    } catch (MetaStorageException e) {
+      LOGGER.error("cannot list the repairs of storage units: ", e);
+      return Collections.emptySet();
+    }
+  }
+
+  @Override
+  public void endReplicaRepair(String storageUnitId) {
+    try {
+      storage.endStorageUnitRepair(storageUnitId);
+    } catch (MetaStorageException e) {
+      LOGGER.error("cannot end the repair of storage unit {}: ", storageUnitId, e);
     }
   }
 

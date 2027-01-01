@@ -347,4 +347,274 @@ public class FileLsmReliabilityTest {
     assertTrue("did not drain: " + m.segments.size(), m.segments.size() < 16);
     assertTrue("compaction rewrote the whole unit", m.segments.size() > 1);
   }
+  /** Counts manifest publications; the data files of a commit are synced before each of them. */
+  private static final class Publications implements ManifestStore.Faults {
+    final java.util.concurrent.atomic.AtomicInteger
+        writes = new java.util.concurrent.atomic.AtomicInteger(),
+        published = new java.util.concurrent.atomic.AtomicInteger();
+
+    @Override
+    public void check(ManifestStore.Stage stage) {
+      if (stage == ManifestStore.Stage.PUBLISH) published.incrementAndGet();
+      else writes.incrementAndGet();
+    }
+  }
+
+  @Test
+  public void deleteThatHidesNothingWritesNothing() throws Exception {
+    Publications disk = new Publications();
+    DataTarget otherColumn = new DataTarget(null, Collections.singletonList("b.*"), null);
+    try (OneTierDB db = new OneTierDB(unit, config, disk)) {
+      db.insert(data(10L, 20L));
+      int published = disk.published.get(), writes = disk.writes.get();
+      byte[] manifest = Files.readAllBytes(unit.resolve("MANIFEST"));
+      db.delete(at(99L)); // no such key
+      db.delete(otherColumn); // no such column
+      db.delete(at(99L));
+      assertEquals(published, disk.published.get());
+      assertEquals(writes, disk.writes.get());
+      assertArrayEquals(manifest, Files.readAllBytes(unit.resolve("MANIFEST")));
+
+      db.delete(at(20L)); // hides a row: this one must be durable
+      assertEquals(published + 1, disk.published.get());
+      db.delete(at(20L)); // nothing left to hide
+      assertEquals(published + 1, disk.published.get());
+
+      // The sequence did not drift: later writes still commit and survive a restart.
+      db.insert(data(30L));
+      assertEquals(published + 2, disk.published.get());
+      assertEquals(Arrays.asList(10L, 30L), keys(db.query(ALL, null)));
+    }
+    try (OneTierDB db = open()) {
+      assertEquals(Arrays.asList(10L, 30L), keys(db.query(ALL, null)));
+    }
+  }
+
+  @Test
+  public void emptyDeleteLeavesBufferedRowsToTheNextFlush() throws Exception {
+    Publications disk = new Publications();
+    try (OneTierDB db = new OneTierDB(unit, buffered(), disk)) {
+      db.insert(data(10L, 20L));
+      db.delete(at(99L));
+      assertEquals(0, disk.published.get());
+      db.delete(at(20L)); // hides a buffered row
+      assertEquals(1, disk.published.get());
+      db.delete(at(99L));
+      db.insert(data(30L));
+      db.delete(at(99L));
+      assertEquals(1, disk.published.get());
+      assertEquals(Arrays.asList(10L, 30L), keys(db.query(ALL, null)));
+    }
+    try (OneTierDB db = open()) {
+      assertEquals(Arrays.asList(10L, 30L), keys(db.query(ALL, null)));
+    }
+  }
+
+  @Test
+  public void emptyDeleteStillFailsOnAClosedUnit() throws Exception {
+    OneTierDB db = open();
+    db.insert(data(10L));
+    db.close();
+    assertThrows(IOException.class, () -> db.delete(at(99L)));
+  }
+
+  private static DataView wide(long firstKey, int rows, Random random) {
+    List<Long> keys = new ArrayList<>();
+    List<Object[]> values = new ArrayList<>();
+    for (int i = 0; i < rows; i++) {
+      keys.add(firstKey + i);
+      byte[] text = new byte[16];
+      random.nextBytes(text);
+      values.add(new Object[] {random.nextLong(), text});
+    }
+    Map<String, String> tags = Collections.singletonMap("owner", "a");
+    return DataViewGenerator.genRowDataView(
+        Arrays.asList("a.x", "a.y"),
+        Arrays.asList(tags, tags),
+        Arrays.asList(DataType.LONG, DataType.BINARY),
+        keys,
+        values);
+  }
+
+  /** A wide batch and a one-row batch written in turn: every neighbour differs by far over 8x. */
+  @Test(timeout = 300000)
+  public void segmentsOfVeryDifferentSizesStillMerge() throws Exception {
+    int rounds = 100, rows = 4000;
+    Random random = new Random(7);
+    try (OneTierDB db = open()) {
+      for (int round = 0; round < rounds; round++) {
+        long base = round * 100000L;
+        db.insert(wide(base, rows, random));
+        db.insert(data(base + 50000));
+      }
+    }
+    cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.Manifest m =
+        new ManifestStore(unit, stage -> {}).open(null);
+    assertTrue(
+        "segments did not merge: " + m.segments.size() + " left of " + 2 * rounds,
+        m.segments.size() < 64);
+    try (OneTierDB db = open()) {
+      assertEquals(rounds * (rows + 1), keys(db.query(ALL, null)).size());
+    }
+  }
+  /** A request past its deadline leaves the line for a shared commit instead of being served. */
+  @Test(timeout = 60000)
+  public void insertPastItsDeadlineIsWithdrawnFromTheCommitQueue() throws Exception {
+    CountDownLatch reached = new CountDownLatch(1), resume = new CountDownLatch(1);
+    AtomicBoolean once = new AtomicBoolean();
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    FileLsmManager manager =
+        new FileLsmManager(
+            unit,
+            config,
+            stage -> {
+              if (stage == ManifestStore.Stage.PUBLISH && once.compareAndSet(false, true)) {
+                reached.countDown();
+                try {
+                  if (!resume.await(45, TimeUnit.SECONDS)) throw new IOException("test timeout");
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  throw new InterruptedIOException();
+                }
+              }
+            });
+    try {
+      Future<?> committing =
+          pool.submit(
+              () -> {
+                manager.insert(data(10L));
+                return null;
+              });
+      assertTrue(reached.await(30, TimeUnit.SECONDS));
+
+      cn.edu.tsinghua.iginx.engine.shared.SqlControl request =
+          new cn.edu.tsinghua.iginx.engine.shared.SqlControl(300);
+      Future<Boolean> late =
+          pool.submit(
+              () -> {
+                try (cn.edu.tsinghua.iginx.engine.shared.SqlControl.Scope ignored =
+                    request.enter()) {
+                  manager.insert(data(20L));
+                  return false;
+                } catch (InterruptedIOException withdrawn) {
+                  // the pool thread goes back clean
+                  return !Thread.currentThread().isInterrupted();
+                }
+              });
+      // It fails at its deadline, while the commit it waited for is still running.
+      assertTrue(late.get(20, TimeUnit.SECONDS));
+      assertEquals(1, resume.getCount());
+
+      resume.countDown();
+      committing.get(30, TimeUnit.SECONDS);
+      for (long key : new long[] {30L, 40L}) // both pool threads still serve inserts
+      pool.submit(
+                () -> {
+                  manager.insert(data(key));
+                  return null;
+                })
+            .get(30, TimeUnit.SECONDS);
+      assertEquals(Arrays.asList(10L, 30L, 40L), keys(manager.query(ALL, null)));
+    } finally {
+      resume.countDown();
+      pool.shutdownNow();
+      manager.close();
+    }
+    try (OneTierDB db = open()) {
+      assertEquals(Arrays.asList(10L, 30L, 40L), keys(db.query(ALL, null)));
+    }
+  }
+
+  /**
+   * An insert that a commit already took is not cut short by its deadline: its rows are written, it
+   * returns as usual, and nobody is interrupted.
+   */
+  @Test(timeout = 60000)
+  public void insertThatACommitAlreadyTookRunsToItsEnd() throws Exception {
+    CountDownLatch reached = new CountDownLatch(1), resume = new CountDownLatch(1);
+    AtomicBoolean once = new AtomicBoolean();
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    FileLsmManager manager =
+        new FileLsmManager(
+            unit,
+            config,
+            stage -> {
+              if (stage == ManifestStore.Stage.PUBLISH && once.compareAndSet(false, true)) {
+                reached.countDown();
+                try {
+                  if (!resume.await(45, TimeUnit.SECONDS)) throw new IOException("test timeout");
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  throw new InterruptedIOException();
+                }
+              }
+            });
+    try {
+      cn.edu.tsinghua.iginx.engine.shared.SqlControl request =
+          new cn.edu.tsinghua.iginx.engine.shared.SqlControl(200);
+      Future<Boolean> committing =
+          pool.submit(
+              () -> {
+                try (cn.edu.tsinghua.iginx.engine.shared.SqlControl.Scope ignored =
+                    request.enter()) {
+                  manager.insert(data(10L)); // nobody is committing: it commits itself
+                }
+                return !Thread.currentThread().isInterrupted();
+              });
+      assertTrue(reached.await(30, TimeUnit.SECONDS));
+      Future<?> sharing =
+          pool.submit(
+              () -> {
+                manager.insert(data(20L)); // waits for the commit above, without a deadline
+                return null;
+              });
+      Thread.sleep(700); // the deadline of the first insert is long past
+      assertNotNull(request.getCancellation());
+      assertFalse(committing.isDone());
+      resume.countDown();
+      assertTrue(committing.get(30, TimeUnit.SECONDS));
+      sharing.get(30, TimeUnit.SECONDS);
+      assertEquals(Arrays.asList(10L, 20L), keys(manager.query(ALL, null)));
+    } finally {
+      resume.countDown();
+      pool.shutdownNow();
+      manager.close();
+    }
+    try (OneTierDB db = open()) {
+      assertEquals(Arrays.asList(10L, 20L), keys(db.query(ALL, null)));
+    }
+  }
+
+  /** An insert whose request was over before it began writes nothing either. */
+  @Test(timeout = 60000)
+  public void insertOfARequestThatIsAlreadyOverWritesNothing() throws Exception {
+    FileLsmManager manager = new FileLsmManager(unit, config);
+    try {
+      manager.insert(data(10L));
+      cn.edu.tsinghua.iginx.engine.shared.SqlControl request =
+          new cn.edu.tsinghua.iginx.engine.shared.SqlControl(60000);
+      try (cn.edu.tsinghua.iginx.engine.shared.SqlControl.Scope ignored = request.enter()) {
+        request.cancel("the client is gone");
+        assertThrows(InterruptedIOException.class, () -> manager.insert(data(20L)));
+        assertFalse(Thread.currentThread().isInterrupted());
+      }
+      manager.insert(data(30L));
+      assertEquals(Arrays.asList(10L, 30L), keys(manager.query(ALL, null)));
+    } finally {
+      manager.close();
+    }
+  }
+
+  /** Without a deadline nothing is registered and nothing can interrupt the insert. */
+  @Test
+  public void insertWithoutADeadlineIsUntouched() throws Exception {
+    FileLsmManager manager = new FileLsmManager(unit, config);
+    try {
+      manager.insert(data(10L, 20L));
+      assertFalse(Thread.currentThread().isInterrupted());
+      assertEquals(Arrays.asList(10L, 20L), keys(manager.query(ALL, null)));
+    } finally {
+      manager.close();
+    }
+  }
 }

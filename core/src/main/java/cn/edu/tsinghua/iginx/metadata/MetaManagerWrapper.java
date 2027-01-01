@@ -145,6 +145,47 @@ public class MetaManagerWrapper implements IMetaManager {
   }
 
   @Override
+  public boolean removeStorageConnection(long storageEngineId) {
+    return metaManager.removeStorageConnection(storageEngineId);
+  }
+
+  @Override
+  public boolean markReplicaStale(String storageUnitId) {
+    return metaManager.markReplicaStale(storageUnitId);
+  }
+
+  @Override
+  public boolean changeReplicaState(
+      String storageUnitId, Set<StorageUnitState> from, StorageUnitState to) {
+    return metaManager.changeReplicaState(storageUnitId, from, to);
+  }
+
+  @Override
+  public boolean beginReplicaRepair(String storageUnitId) {
+    return metaManager.beginReplicaRepair(storageUnitId);
+  }
+
+  @Override
+  public void ackReplicaRepair(String storageUnitId) {
+    metaManager.ackReplicaRepair(storageUnitId);
+  }
+
+  @Override
+  public Pair<Long, Set<Long>> getReplicaRepair(String storageUnitId) {
+    return metaManager.getReplicaRepair(storageUnitId);
+  }
+
+  @Override
+  public void endReplicaRepair(String storageUnitId) {
+    metaManager.endReplicaRepair(storageUnitId);
+  }
+
+  @Override
+  public Set<String> listReplicaRepairs() {
+    return metaManager.listReplicaRepairs();
+  }
+
+  @Override
   public Map<Long, Set<Long>> getStorageConnections() {
     return metaManager.getStorageConnections();
   }
