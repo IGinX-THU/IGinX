@@ -37,16 +37,15 @@ import cn.edu.tsinghua.iginx.utils.JsonUtils;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import io.etcd.jetcd.*;
 import io.etcd.jetcd.kv.GetResponse;
-import io.etcd.jetcd.lease.LeaseKeepAliveResponse;
 import io.etcd.jetcd.options.DeleteOption;
 import io.etcd.jetcd.options.GetOption;
 import io.etcd.jetcd.options.PutOption;
 import io.etcd.jetcd.support.CloseableClient;
 import io.etcd.jetcd.support.Observers;
 import io.etcd.jetcd.watch.WatchEvent;
-import io.grpc.stub.StreamObserver;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -70,8 +69,6 @@ public class ETCDMetaStorage implements IMetaStorage {
       "/lock/counter/fragment/requests";
 
   private static final long LOCK_LEASE_SECONDS = 30; // 锁的租约时间，持有锁期间会一直续约
-
-  private static final long HEART_BEAT_INTERVAL = 5; // 和 etcd 之间的心跳包的时间间隔
 
   private static ETCDMetaStorage INSTANCE = null;
 
@@ -98,6 +95,18 @@ public class ETCDMetaStorage implements IMetaStorage {
             thread.setDaemon(true);
             return thread;
           });
+
+  /** 单独的线程：watchScheduler 可能被其他节点的连接检查长时间占用，而租约丢失后需要立即恢复 */
+  private final ScheduledExecutorService registrationScheduler =
+      Executors.newSingleThreadScheduledExecutor(
+          r -> {
+            Thread thread = new Thread(r, "etcd-node-registration");
+            thread.setDaemon(true);
+            return thread;
+          });
+
+  /** 通过本实例登记的节点，以 etcd 中的键为索引 */
+  private final Map<ByteSequence, EtcdNodeRegistration> registrations = new ConcurrentHashMap<>();
 
   private EtcdPrefixWatch iginxWatcher;
   private IginxChangeHook iginxChangeHook = null;
@@ -158,6 +167,12 @@ public class ETCDMetaStorage implements IMetaStorage {
         watchPrefix(
             IGINX_INFO_NODE_PREFIX,
             event -> {
+              EtcdNodeRegistration own = registrations.get(event.getKeyValue().getKey());
+              if (own != null && event.getEventType() == WatchEvent.EventType.DELETE) {
+                // 本节点仍在运行，不能把自己移出节点列表，而是重新登记
+                own.check();
+                return;
+              }
               if (ETCDMetaStorage.this.iginxChangeHook == null) {
                 return;
               }
@@ -481,32 +496,14 @@ public class ETCDMetaStorage implements IMetaStorage {
     try (StorageMutex ignored = new StorageMutex(IGINX_LOCK_NODE)) {
       // 申请一个 id
       long id = nextId(IGINX_ID);
-      Lease lease = this.client.getLeaseClient();
-      long iginxLeaseId = lease.grant(HEART_BEAT_INTERVAL).get().getID();
-      lease.keepAlive(
-          iginxLeaseId,
-          new StreamObserver<LeaseKeepAliveResponse>() {
-            @Override
-            public void onNext(LeaseKeepAliveResponse leaseKeepAliveResponse) {
-              LOGGER.debug("send heart beat to etcd succeed.");
-            }
-
-            @Override
-            public void onError(Throwable throwable) {
-              LOGGER.error("got error when send heart beat to etcd: ", throwable);
-            }
-
-            @Override
-            public void onCompleted() {}
-          });
       iginx = new IginxMeta(id, iginx.getIp(), iginx.getPort(), iginx.getExtraParams());
-      this.client
-          .getKVClient()
-          .put(
-              ByteSequence.from(
-                  generateID(IGINX_INFO_NODE_PREFIX, IGINX_NODE_LENGTH, id).getBytes()),
-              ByteSequence.from(JsonUtils.toJson(iginx)))
-          .get();
+      ByteSequence key =
+          ByteSequence.from(generateID(IGINX_INFO_NODE_PREFIX, IGINX_NODE_LENGTH, id).getBytes());
+      EtcdNodeRegistration registration =
+          new EtcdNodeRegistration(
+              client, key, ByteSequence.from(JsonUtils.toJson(iginx)), registrationScheduler);
+      registration.register();
+      registrations.put(key, registration);
       return iginx;
     } catch (ExecutionException | InterruptedException e) {
       LOGGER.error("got error when register iginx meta: ", e);
@@ -2275,6 +2272,10 @@ public class ETCDMetaStorage implements IMetaStorage {
     this.reshardCounterWatcher = null;
     this.maxActiveEndTimeStatisticsWatcher = null;
     watchScheduler.shutdownNow();
+
+    registrationScheduler.shutdownNow();
+    registrations.values().forEach(EtcdNodeRegistration::close);
+    registrations.clear();
 
     this.client.close();
     this.client = null;

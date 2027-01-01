@@ -22,13 +22,16 @@ package cn.edu.tsinghua.iginx.integration.mds;
 import static cn.edu.tsinghua.iginx.metadata.storage.constant.Constant.*;
 import static org.junit.jupiter.api.Assertions.*;
 
+import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.metadata.DefaultMetaManager;
 import cn.edu.tsinghua.iginx.metadata.IMetaManager;
 import cn.edu.tsinghua.iginx.metadata.entity.ColumnsInterval;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
+import cn.edu.tsinghua.iginx.metadata.entity.IginxMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
+import cn.edu.tsinghua.iginx.metadata.storage.etcd.ETCDMetaStorage;
 import cn.edu.tsinghua.iginx.monitor.HotSpotMonitor;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
 import cn.edu.tsinghua.iginx.utils.Pair;
@@ -191,6 +194,37 @@ public class IMetaManagerTest {
             });
     new Thread(otherThread).start();
     otherThread.get(15, TimeUnit.SECONDS);
+  }
+
+  /** clearMonitors 只由列表中的第一个节点执行，退出的节点如果留在列表中，就没有节点清除统计数据 */
+  @Test
+  @EnabledIfEnvironmentVariable(named = "STORAGE", matches = "etcd")
+  public void exitedIginxLeavesTheList() throws Exception {
+    Config config = ConfigDescriptor.getInstance().getConfig();
+    int retryCount = config.getRetryCount();
+    config.setRetryCount(1); // 另一个节点没有提供服务，不需要反复尝试连接它
+    try {
+      ETCDMetaStorage other = new ETCDMetaStorage();
+      long id;
+      try {
+        id = other.registerIginx(new IginxMeta(0, "127.0.0.1", 1, new HashMap<>())).getId();
+        waitUntilListed(id, true);
+      } finally {
+        other.close();
+      }
+      waitUntilListed(id, false);
+      waitUntilListed(iMetaManager.getIginxId(), true);
+    } finally {
+      config.setRetryCount(retryCount);
+    }
+  }
+
+  private static void waitUntilListed(long id, boolean expected) throws InterruptedException {
+    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+    while (iMetaManager.getIginxList().stream().anyMatch(i -> i.getId() == id) != expected) {
+      assertTrue(System.nanoTime() < end, "iginx " + id + " listed: " + !expected);
+      TimeUnit.MILLISECONDS.sleep(100);
+    }
   }
 
   /** IMetaManager 没有读取请求数和时间序列热度的接口，因此直接检查 etcd 中剩余的键 */
