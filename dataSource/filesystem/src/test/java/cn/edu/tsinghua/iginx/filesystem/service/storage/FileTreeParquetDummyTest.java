@@ -20,7 +20,7 @@
 package cn.edu.tsinghua.iginx.filesystem.service.storage;
 
 import static cn.edu.tsinghua.iginx.thrift.DataType.*;
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;

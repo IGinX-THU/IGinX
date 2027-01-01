@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.metadata;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.metadata.cache.DefaultMetaCache;
 import cn.edu.tsinghua.iginx.metadata.cache.IMetaCache;
@@ -42,8 +43,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.stream.Collectors;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /**
  * Node 0 applies what node 1 wrote while resharding: new storage units, the end of the latest
@@ -66,7 +68,7 @@ public class RemoteMetaChangesTest {
 
   private FragmentMeta initialFragment;
 
-  @Before
+  @BeforeEach
   public void setUp() throws Exception {
     Constructor<DefaultMetaCache> constructor = DefaultMetaCache.class.getDeclaredConstructor();
     constructor.setAccessible(true);
@@ -380,7 +382,8 @@ public class RemoteMetaChangesTest {
   }
 
   /** Storage units and fragments are delivered by different threads. */
-  @Test(timeout = 60000)
+  @Test
+  @Timeout(value = 60, threadMode = SEPARATE_THREAD)
   public void unitsAndFragmentsDeliveredConcurrentlyAreAppliedConsistently() throws Exception {
     ExecutorService threads = Executors.newFixedThreadPool(3);
     try {

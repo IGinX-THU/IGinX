@@ -20,13 +20,16 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.thrift.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
-import org.junit.*;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 /** IGT-17..21. Every destructive negative is followed by a privileged read-back. */
 public class ReservedPrefixAcceptanceIT {
@@ -34,7 +37,7 @@ public class ReservedPrefixAcceptanceIT {
   static SecurityTestEnvironment.Node node;
   static Connection root, ordinary, service;
 
-  @BeforeClass
+  @BeforeAll
   public static void start() throws Exception {
     env = new SecurityTestEnvironment();
     node = env.node(0, secure("creator", "required"));
@@ -46,12 +49,12 @@ public class ReservedPrefixAcceptanceIT {
     service = node.connect("indagent_data_t1", "password");
   }
 
-  @AfterClass
+  @AfterAll
   public static void stop() throws Exception {
     if (env != null) env.close();
   }
 
-  @Before
+  @BeforeEach
   public void reset() throws Exception {
     service.execute("CLEAR DATA;");
     root.execute("CLEAR DATA;");
@@ -81,12 +84,12 @@ public class ReservedPrefixAcceptanceIT {
   }
 
   static void visible(List<String> paths, int size) {
-    assertEquals(paths == null ? "null" : paths.toString(), size, paths == null ? 0 : paths.size());
+    assertEquals(size, paths == null ? 0 : paths.size(), paths == null ? "null" : paths.toString());
     if (paths != null)
       for (String path : paths)
         assertFalse(
-            path,
-            path.contains("indagent.") || path.contains("bigfile.") || path.contains("sys.blob."));
+            path.contains("indagent.") || path.contains("bigfile.") || path.contains("sys.blob."),
+            path);
   }
 
   @Test
@@ -111,7 +114,7 @@ public class ReservedPrefixAcceptanceIT {
                 "SELECT * FROM " + prefix + " INTO OUTFILE \"denied.csv\" AS CSV;")) {
           String before = service.execute("SELECT * FROM *;").toString();
           denied(user.sql(sql).status);
-          assertEquals(sql, before, service.execute("SELECT * FROM *;").toString());
+          assertEquals(before, service.execute("SELECT * FROM *;").toString(), sql);
         }
         String before = reserved();
         denied(
@@ -178,9 +181,9 @@ public class ReservedPrefixAcceptanceIT {
           } else {
             denied(status);
             assertEquals(
-                "Atomic mixed insert: " + method,
                 prior,
-                service.execute("SELECT * FROM *;").toString());
+                service.execute("SELECT * FROM *;").toString(),
+                "Atomic mixed insert: " + method);
           }
         }
       }
@@ -236,10 +239,10 @@ public class ReservedPrefixAcceptanceIT {
       else
         for (String path : ordinary.execute(query).getPaths())
           assertFalse(
-              path,
               path.startsWith("indagent.")
                   || path.startsWith("bigfile.")
-                  || path.startsWith("sys.blob."));
+                  || path.startsWith("sys.blob."),
+              path);
       service.execute(query);
     }
   }
@@ -336,7 +339,7 @@ public class ReservedPrefixAcceptanceIT {
                 user.client.deleteDataInColumns(
                     new DeleteDataInColumnsReq(user.id, Arrays.asList("*"), 0, 10)));
         }
-        assertEquals("operation=" + operation, before, reserved());
+        assertEquals(before, reserved(), "operation=" + operation);
         assertEquals(
             operation == 4 ? 32 : operation == 1 ? 31 : 0, user.execute("COUNT POINTS;").pointsNum);
       }

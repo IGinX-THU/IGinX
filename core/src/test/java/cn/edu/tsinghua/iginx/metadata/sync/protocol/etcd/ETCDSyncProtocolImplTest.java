@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.metadata.sync.protocol.etcd;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.metadata.sync.proposal.ProposalListener;
 import cn.edu.tsinghua.iginx.metadata.sync.proposal.SyncProposal;
@@ -69,19 +70,21 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
-import org.junit.After;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class ETCDSyncProtocolImplTest {
 
   private final ExecutorService watchExecutor = Executors.newCachedThreadPool();
 
-  @After
+  @AfterEach
   public void tearDown() {
     watchExecutor.shutdownNow();
   }
 
-  @Test(timeout = 15000)
+  @Test
+  @Timeout(value = 15, threadMode = SEPARATE_THREAD)
   public void testProposalWatchDeferredUntilListenerRegisteredAndReplaysFromAnchoredRevision()
       throws Exception {
     FakeEtcdCluster etcd = new FakeEtcdCluster(watchExecutor);
@@ -126,7 +129,8 @@ public class ETCDSyncProtocolImplTest {
     }
   }
 
-  @Test(timeout = 15000)
+  @Test
+  @Timeout(value = 15, threadMode = SEPARATE_THREAD)
   public void testVoteWrittenBeforeVoteWatchActivatesIsReplayed() throws Exception {
     FakeEtcdCluster etcd = new FakeEtcdCluster(watchExecutor);
     Client client = etcd.newClient(true);
@@ -166,7 +170,8 @@ public class ETCDSyncProtocolImplTest {
     }
   }
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void testTwoNodeDecisionWithReadyBarrierCompletesUnderStartupSkew() throws Exception {
     for (int round = 0; round < 5; round++) {
       FakeEtcdCluster etcd = new FakeEtcdCluster(watchExecutor);
@@ -223,7 +228,7 @@ public class ETCDSyncProtocolImplTest {
                   });
 
               ready.countDown();
-              assertTrue("Participants did not become ready", ready.await(10, TimeUnit.SECONDS));
+              assertTrue(ready.await(10, TimeUnit.SECONDS), "Participants did not become ready");
 
               SyncProposal proposal = new SyncProposal(id, initialContent);
               protocol.startProposal(
@@ -256,8 +261,8 @@ public class ETCDSyncProtocolImplTest {
                   });
 
               assertTrue(
-                  "Decision was not delivered to every participant",
-                  completed.await(10, TimeUnit.SECONDS));
+                  completed.await(10, TimeUnit.SECONDS),
+                  "Decision was not delivered to every participant");
             } finally {
               protocol.close();
             }
@@ -278,8 +283,8 @@ public class ETCDSyncProtocolImplTest {
       nodeB.start();
       nodeA.join(15000);
       nodeB.join(15000);
-      assertFalse("Participant A did not stop", nodeA.isAlive());
-      assertFalse("Participant B did not stop", nodeB.isAlive());
+      assertFalse(nodeA.isAlive(), "Participant A did not stop");
+      assertFalse(nodeB.isAlive(), "Participant B did not stop");
       if (failure.get() != null) {
         throw new AssertionError("Participant failed in round " + round, failure.get());
       }
@@ -608,7 +613,7 @@ public class ETCDSyncProtocolImplTest {
         return;
       }
       // Both replay and live delivery hold the cluster monitor.
-      assertTrue("Watch revisions must increase", record.revision > lastDeliveredRevision);
+      assertTrue(record.revision > lastDeliveredRevision, "Watch revisions must increase");
       lastDeliveredRevision = record.revision;
       WatchResponse response =
           new WatchResponse(

@@ -20,7 +20,8 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.metadata.storage.constant.Constant;
 import cn.edu.tsinghua.iginx.metadata.storage.zk.*;
@@ -36,7 +37,8 @@ import org.apache.zookeeper.*;
 import org.apache.zookeeper.data.*;
 import org.apache.zookeeper.server.*;
 import org.apache.zookeeper.server.auth.DigestAuthenticationProvider;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class ZkSecurityAcceptanceIT {
   interface Operation {
@@ -87,7 +89,8 @@ public class ZkSecurityAcceptanceIT {
     owner.delete().forPath(child);
   }
 
-  @Test(timeout = 90000)
+  @Test
+  @Timeout(value = 90, threadMode = SEPARATE_THREAD)
   public void igt40_41_42_allMetadataPathsAndPersistentLockParents() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       SecurityTestEnvironment.Node node = env.node(0, secure("creator", "required"));
@@ -141,9 +144,9 @@ public class ZkSecurityAcceptanceIT {
           if (!visited.add(path)) continue;
           try {
             assertFalse(
-                path,
                 new String(anonymous.getData().forPath(path), StandardCharsets.UTF_8)
-                    .contains(password));
+                    .contains(password),
+                path);
           } catch (KeeperException.NoAuthException expected) {
           }
           try {
@@ -170,8 +173,8 @@ public class ZkSecurityAcceptanceIT {
         }
         assertEquals(25, ZooKeeperSecurity.lockParents().size());
         for (String path : ZooKeeperSecurity.lockParents()) {
-          assertEquals(path, 0, owner.checkExists().forPath(path).getEphemeralOwner());
-          assertFalse(path, env.zk.getZKDatabase().getDataTree().getContainers().contains(path));
+          assertEquals(0, owner.checkExists().forPath(path).getEphemeralOwner(), path);
+          assertFalse(env.zk.getZKDatabase().getDataTree().getContainers().contains(path), path);
           noAuth(path, () -> anonymous.create().forPath(path + "/after-idle"));
         }
         node.user("after_idle", AuthType.Read);
@@ -234,9 +237,9 @@ public class ZkSecurityAcceptanceIT {
       throws Exception {
     Process process = node.launch(node.script("zk_acl_migrate", action), "migration-" + action);
     try {
-      assertTrue("Migration timeout: " + node.log, process.waitFor(25, TimeUnit.SECONDS));
+      assertTrue(process.waitFor(25, TimeUnit.SECONDS), "Migration timeout: " + node.log);
       String out = node.logs();
-      assertEquals(out, expected, process.exitValue());
+      assertEquals(expected, process.exitValue(), out);
       assertFalse(out.contains(SECRET));
       return out;
     } finally {
@@ -244,7 +247,8 @@ public class ZkSecurityAcceptanceIT {
     }
   }
 
-  @Test(timeout = 90000)
+  @Test
+  @Timeout(value = 90, threadMode = SEPARATE_THREAD)
   public void igt45_realScriptsFailureExitCodesAndHeldLockRetry() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment();
         CuratorFramework owner = client(env, true)) {
@@ -260,10 +264,10 @@ public class ZkSecurityAcceptanceIT {
       command(node, "check", 1);
       owner.create().withMode(CreateMode.EPHEMERAL).forPath("/lock/user/held");
       String apply = command(node, "apply", 1);
-      assertTrue(apply, apply.contains("Active lock parent skipped: /lock/user"));
+      assertTrue(apply.contains("Active lock parent skipped: /lock/user"), apply);
       node.security(secure("open", "optional").replace(SECRET, "incorrect-password-01234567890"));
       String wrong = command(node, "check", 1);
-      assertTrue(wrong, wrong.contains("account or password is incorrect"));
+      assertTrue(wrong.contains("account or password is incorrect"), wrong);
       assertFalse(wrong.contains("incorrect-password-01234567890"));
       node.security(secure("open", "optional"));
       String endpoint = node.config.getProperty("zookeeperConnectionString");

@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.sql;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.FuncExpression;
@@ -44,7 +44,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class ParseTest {
 
@@ -192,8 +192,8 @@ public class ParseTest {
     long endKey = statement.getKeyRanges().get(0).getEndKey();
     // allow +-1 for the exclusive/inclusive bound adjustment of "key < now()"
     assertTrue(
-        String.format("now() = %d is not within [%d, %d]", endKey, lower, upper),
-        endKey >= lower - 1 && endKey <= upper + 1);
+        endKey >= lower - 1 && endKey <= upper + 1,
+        String.format("now() = %d is not within [%d, %d]", endKey, lower, upper));
   }
 
   @Test
@@ -423,7 +423,7 @@ public class ParseTest {
         (UnarySelectStatement) TestUtils.buildStatement("SELECT * FROM " + from + ";");
     List<String> actual = new ArrayList<>();
     statement.getExpressions().forEach(expression -> actual.add(expression.getColumnName()));
-    assertEquals(from, Arrays.asList(columns), actual);
+    assertEquals(Arrays.asList(columns), actual, from);
   }
 
   @Test

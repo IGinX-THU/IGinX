@@ -20,7 +20,7 @@
 package cn.edu.tsinghua.iginx.relational;
 
 import static cn.edu.tsinghua.iginx.relational.tools.Constants.KEY_NAME;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
 import cn.edu.tsinghua.iginx.engine.physical.storage.domain.DataArea;
@@ -53,7 +53,7 @@ import java.util.Properties;
 import javax.sql.rowset.CachedRowSet;
 import javax.sql.rowset.RowSetMetaDataImpl;
 import javax.sql.rowset.RowSetProvider;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class RelationalKeyLayoutTest {
   @Test

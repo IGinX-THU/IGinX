@@ -20,7 +20,7 @@
 package cn.edu.tsinghua.iginx.integration.func.sql;
 
 import static java.util.Arrays.asList;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.session.Session;
@@ -34,9 +34,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 /** Standalone regression for managed relational engines, including case-insensitive DM and OB. */
 public class RelationalColumnMappingIT {
@@ -52,12 +52,12 @@ public class RelationalColumnMappingIT {
         SQLSessionIT.defaultTestPass);
   }
 
-  @Before
+  @BeforeEach
   public void open() throws SessionException {
     session.openSession();
   }
 
-  @After
+  @AfterEach
   public void close() throws SessionException {
     try {
       sql("DELETE FROM %s.*;");
@@ -70,7 +70,7 @@ public class RelationalColumnMappingIT {
     String statement = String.format(template, table);
     SessionExecuteSqlResult result = session.executeSql(statement);
     String error = result.getParseErrorMsg();
-    assertTrue(statement + ": " + error, error == null || error.isEmpty());
+    assertTrue(error == null || error.isEmpty(), statement + ": " + error);
     return result;
   }
 
@@ -107,11 +107,11 @@ public class RelationalColumnMappingIT {
         sql("SELECT `key`,`KEY`,`keY`,abc,ABC FROM %s ORDER BY KEY;").getValues());
     List<String> paths = sql("SHOW COLUMNS;").getPaths();
     for (String name : asList("key", "KEY", "keY", "abc", "ABC")) {
-      assertTrue(paths.toString(), paths.contains(table + "." + name));
+      assertTrue(paths.contains(table + "." + name), paths.toString());
     }
     for (String path : paths) {
       String normalized = path.toLowerCase(Locale.ROOT);
-      assertFalse(path, normalized.contains("igx$column$v1") || normalized.contains("igx$1$"));
+      assertFalse(normalized.contains("igx$column$v1") || normalized.contains("igx$1$"), path);
     }
   }
 
@@ -157,8 +157,8 @@ public class RelationalColumnMappingIT {
   private final void check(String template, long[] keys, List<Object>... rows)
       throws SessionException {
     SessionExecuteSqlResult result = sql(template);
-    assertArrayEquals(template, keys, result.getKeys());
-    assertEquals(template, asList(rows), result.getValues());
+    assertArrayEquals(keys, result.getKeys(), template);
+    assertEquals(asList(rows), result.getValues(), template);
   }
 
   @Test

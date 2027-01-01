@@ -19,10 +19,10 @@
  */
 package cn.edu.tsinghua.iginx.session_v2;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class IginXClientOptionsTest {
 
@@ -75,7 +75,7 @@ public class IginXClientOptionsTest {
       "::1:6888",
     };
     for (String url : invalid) {
-      assertThrows(url, IllegalArgumentException.class, () -> fromUrl(url));
+      assertThrows(IllegalArgumentException.class, () -> fromUrl(url), url);
     }
     assertThrows(IllegalArgumentException.class, () -> fromUrl(null));
   }

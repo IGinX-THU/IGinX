@@ -19,12 +19,12 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.security;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import java.net.ServerSocket;
 import java.util.HashSet;
 import java.util.Set;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class SecurityPortTest {
   @Test
@@ -33,8 +33,8 @@ public class SecurityPortTest {
     for (int i = 0; i < 128; i++) {
       int port = SecurityTestEnvironment.port();
       assertTrue(
-          "Fixture port overlaps CI ephemeral ranges: " + port, port >= 10000 && port < 30000);
-      assertTrue("Fixture port was assigned twice: " + port, selected.add(port));
+          port >= 10000 && port < 30000, "Fixture port overlaps CI ephemeral ranges: " + port);
+      assertTrue(selected.add(port), "Fixture port was assigned twice: " + port);
       try (ServerSocket listener = new ServerSocket(port)) {
         assertEquals(port, listener.getLocalPort());
       }

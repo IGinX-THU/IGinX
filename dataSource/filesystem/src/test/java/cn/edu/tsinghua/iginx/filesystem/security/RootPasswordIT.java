@@ -20,11 +20,13 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.thrift.*;
 import java.nio.file.Files;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /** IGT-24 and IGT-27: persistent identity, including the actual restart boundary. */
 public class RootPasswordIT {
@@ -60,7 +62,7 @@ public class RootPasswordIT {
             "/api/v1/datapoints",
             RestSecurityAcceptanceIT.auth(user, password),
             RestSecurityAcceptanceIT.INSERT);
-    assertEquals(response.body, accepted ? 200 : 401, response.code);
+    assertEquals(accepted ? 200 : 401, response.code, response.body);
     try (SecurityMqttClient mqtt = new SecurityMqttClient(node.mqtt, user, password)) {
       if (accepted) {
         assertEquals(0, mqtt.code);
@@ -75,7 +77,8 @@ public class RootPasswordIT {
     }
   }
 
-  @Test(timeout = 120000)
+  @Test
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void igt24_27_changePasswordVerifyAfterRestartAndRestore() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       SecurityTestEnvironment.Node node = env.node(0, secure("creator", "required"));

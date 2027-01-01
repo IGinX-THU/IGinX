@@ -21,7 +21,7 @@ package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.EtcdClusterAuthIT.*;
 import static cn.edu.tsinghua.iginx.metadata.storage.constant.Constant.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.metadata.storage.etcd.ETCDMetaStorage;
 import cn.edu.tsinghua.iginx.utils.JsonUtils;

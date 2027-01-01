@@ -20,15 +20,18 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.thrift.*;
 import java.nio.ByteBuffer;
 import java.util.*;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class CodeRegistrationIT {
-  @Test(timeout = 90000)
+  @Test
+  @Timeout(value = 90, threadMode = SEPARATE_THREAD)
   public void igt16_backgroundRegistrationSurvivesSubmitterDisconnect() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       SecurityTestEnvironment.Node node = env.node(0, secure("creator", "required"));
@@ -68,7 +71,8 @@ public class CodeRegistrationIT {
     }
   }
 
-  @Test(timeout = 90000)
+  @Test
+  @Timeout(value = 90, threadMode = SEPARATE_THREAD)
   public void igt16_deniedDirectoryRegistrationDoesNotInvokePip() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       SecurityTestEnvironment.Node node = env.node(0, secure("creator", "required"));
@@ -102,7 +106,7 @@ public class CodeRegistrationIT {
                       Arrays.asList(UDFType.TRANSFORM),
                       ByteBuffer.allocate(0),
                       false)));
-          assertFalse("Rejected registration invoked pip", java.nio.file.Files.exists(marker));
+          assertFalse(java.nio.file.Files.exists(marker), "Rejected registration invoked pip");
           assertEquals(files, CodeTestFixture.files(node.home.resolve("udf")));
           assertEquals(before, SqlSecurityAcceptanceIT.snapshot(node.admin));
         }
@@ -111,13 +115,14 @@ public class CodeRegistrationIT {
         // Installation can exceed the normal RPC timeout on a cold CI runner.
         admin.socket.setTimeout(60000);
         admin.execute(sql);
-        assertTrue("Positive control did not invoke pip", java.nio.file.Files.size(marker) > 0);
+        assertTrue(java.nio.file.Files.size(marker) > 0, "Positive control did not invoke pip");
         admin.execute("DROP FUNCTION \"pip_fixture\";");
       }
     }
   }
 
-  @Test(timeout = 120000)
+  @Test
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void igt16_registrationAndJobPermissionsThroughSqlAndRpc() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       SecurityTestEnvironment.Node node = env.node(0, secure("creator", "required"));

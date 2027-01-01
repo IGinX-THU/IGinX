@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.struct.lsm;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
@@ -33,22 +34,20 @@ import cn.edu.tsinghua.iginx.thrift.*;
 import com.typesafe.config.ConfigFactory;
 import java.io.*;
 import java.nio.file.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
-import org.junit.*;
-import org.junit.rules.TemporaryFolder;
-import org.junit.runner.RunWith;
-import org.junit.runners.Parameterized;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.TestTemplate;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 
-@RunWith(Parameterized.class)
+@ExtendWith(EachFormat.class)
 public class FileLsmTest {
-  @Parameterized.Parameters(name = "{0}")
-  public static Object[] formats() {
-    return FileLsmConfig.Format.values();
-  }
-
-  @Rule public TemporaryFolder dir = new TemporaryFolder();
+  @TempDir Path dir;
   private final FileLsmConfig config;
   private Path unit;
   private static final DataTarget ALL = new DataTarget(null, null, null);
@@ -57,9 +56,9 @@ public class FileLsmTest {
     config = new FileLsmConfig(ConfigFactory.parseString("db.storage.fileFormat=" + format));
   }
 
-  @Before
+  @BeforeEach
   public void setup() {
-    unit = dir.getRoot().toPath().resolve("iginx_a");
+    unit = dir.resolve("iginx_a");
   }
 
   private OneTierDB open() throws IOException {
@@ -91,7 +90,7 @@ public class FileLsmTest {
     return result;
   }
 
-  @Test
+  @TestTemplate
   public void deleteAfterEvictionReopenAndRemount() throws Exception {
     try (OneTierDB db = open()) {
       db.insert(data(10L, 20L, 30L, 40L));
@@ -114,7 +113,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void sparseOverwriteCountProjectionAndSnapshot() throws Exception {
     try (OneTierDB db = open()) {
       db.insert(data(1L, 2L, 3L));
@@ -153,7 +152,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void sparseGroupsAndOverlappingUpdatesKeepOlderCells() throws Exception {
     try (OneTierDB db = open()) {
       List<Long> keys = new ArrayList<>();
@@ -192,7 +191,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void everyTypeSurvivesFlushMergeAndReopen() throws Exception {
     // More than ten columns, so that positional column names do not sort by position.
     DataType[] kinds = {
@@ -252,7 +251,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void partialWideScanCannotPublishIncompleteOrMaskedProjections() throws Exception {
     DataTarget single = new DataTarget(null, Collections.singletonList("a.x"), null);
     try (OneTierDB db = open()) {
@@ -271,7 +270,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void bufferedIndexPinsSurviveDeleteAndLaterWrites() throws Exception {
     FileLsmConfig buffered =
         new FileLsmConfig(
@@ -297,7 +296,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void countUsesNonNullCellsInDisjointSegmentsAndMergesSharedEndpoints() throws Exception {
     try (OneTierDB db = open()) {
       db.insert(data(10L, 11L));
@@ -334,7 +333,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void reopenVerifiesSameLengthCorruptionEvenWithRestoredTimestamp() throws Exception {
     try (OneTierDB db = open()) {
       db.insert(data(1L, 2L));
@@ -360,7 +359,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void tinyRunsShareOneDirectoryAndDrainAfterTheThreshold() throws Exception {
     try (OneTierDB db = open()) {
       for (long i = 0; i < 16; i++) db.insert(data(i));
@@ -378,7 +377,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void projectionRespectsOpenAndDisjointBoundsAcrossCacheHits() throws Exception {
     try (OneTierDB db = open()) {
       db.insert(data(-3L, 1L, 2L, 3L, 4L, 5L));
@@ -395,10 +394,10 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void failuresDoNotAcknowledgeOrDiscardWrites() throws Exception {
     for (ManifestStore.Stage point : ManifestStore.Stage.values()) {
-      unit = dir.getRoot().toPath().resolve("iginx_" + point);
+      unit = dir.resolve("iginx_" + point);
       AtomicBoolean fail = new AtomicBoolean(true);
       OneTierDB db =
           new OneTierDB(
@@ -422,7 +421,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void idleCheckpointAndMemoryDelete() throws Exception {
     FileLsmConfig async =
         new FileLsmConfig(
@@ -444,12 +443,12 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void corruptAndLegacyUnitsAreRejected() throws Exception {
     Files.createDirectories(unit.resolve("tables"));
     assertThrows(IOException.class, this::open);
     assertFalse(Files.exists(unit.resolve("LAYOUT")));
-    unit = dir.getRoot().toPath().resolve("iginx_b");
+    unit = dir.resolve("iginx_b");
     try (OneTierDB db = open()) {
       db.insert(data(1L));
     }
@@ -458,7 +457,7 @@ public class FileLsmTest {
     assertThrows(IOException.class, () -> new FileLsmReadOnlyManager(unit));
   }
 
-  @Test
+  @TestTemplate
   public void compactionKeepsPinnedSegmentsAndWriterOwnership() throws Exception {
     try (OneTierDB db = open()) {
       assertThrows(IOException.class, this::open);
@@ -489,7 +488,8 @@ public class FileLsmTest {
     }
   }
 
-  @Test(timeout = 30000)
+  @TestTemplate
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void flushAndCloseWithConcurrentSnapshot() throws Exception {
     FileLsmConfig buffered =
         new FileLsmConfig(
@@ -549,7 +549,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void failedDeleteLeavesPriorGenerationReadable() throws Exception {
     AtomicBoolean fault = new AtomicBoolean(false);
     try (OneTierDB db =
@@ -581,7 +581,7 @@ public class FileLsmTest {
         Collections.singletonList(new Object[] {value}));
   }
 
-  @Test
+  @TestTemplate
   public void recoveryKeepsBothGenerationsAndUnrelatedFiles() throws Exception {
     try (OneTierDB db = open()) {
       db.insert(data(1L));
@@ -617,7 +617,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void snapshotStaysPinnedAcrossWriterReopen() throws Exception {
     RowStream pinned;
     try (OneTierDB db = open()) {
@@ -635,7 +635,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void parallelOpenRejectsCorruptSegmentAndReleasesWriter() throws Exception {
     try (OneTierDB db = open()) {
       for (long i = 0; i < 8; i++) db.insert(data(i));
@@ -653,7 +653,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void rangeDeletesClipToPhysicalSegmentWithoutFillingHolesAcrossRequests()
       throws Exception {
     try (OneTierDB db = open()) {
@@ -681,7 +681,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void adjacentRunsKeepShuffledKeysDisjointAndOverwritesOrdered() throws Exception {
     List<Long> expected = new ArrayList<>();
     for (long k = 0; k < 64; k++) expected.add(k);
@@ -700,7 +700,7 @@ public class FileLsmTest {
         assertArrayEquals(new Object[] {64L, 64L}, rows.next().getValues());
       }
     }
-    unit = dir.getRoot().toPath().resolve("iginx_overlap");
+    unit = dir.resolve("iginx_overlap");
     try (OneTierDB db = open()) {
       for (long k = 0; k < 48; k++) db.insert(series(k % 3, k));
     }
@@ -715,7 +715,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void boundedCloseConsolidatesFragmentedMicroBatchesWithoutDroppingPrevious()
       throws Exception {
     try (OneTierDB db = open()) {
@@ -730,7 +730,7 @@ public class FileLsmTest {
     for (String ref : old.files()) assertTrue(Files.isRegularFile(unit.resolve(ref)));
   }
 
-  @Test
+  @TestTemplate
   public void sparseDeletesCountOnlyFreshCellsAcrossOverlappingRequests() throws Exception {
     try (OneTierDB db = open()) {
       db.insert(
@@ -775,7 +775,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void closeDoesNotFoldIndependentColumnsOrRewriteIdleUnits() throws Exception {
     try (OneTierDB db = open()) {
       for (long k = 0; k < 8; k++)
@@ -796,7 +796,8 @@ public class FileLsmTest {
     assertArrayEquals(encoded, Files.readAllBytes(unit.resolve("MANIFEST")));
   }
 
-  @Test(timeout = 120000)
+  @TestTemplate
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void boundedCloseDrainsMicroBatchesQueuedBehindFirstMerge() throws Exception {
     CountDownLatch started = new CountDownLatch(1), resume = new CountDownLatch(1);
     try (OneTierDB db =
@@ -880,7 +881,7 @@ public class FileLsmTest {
       Future<?> result = submit(data);
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
       while (threads.size() == before || threads.get(before).getState() != Thread.State.WAITING) {
-        assertTrue("Insert did not queue", System.nanoTime() < deadline);
+        assertTrue(System.nanoTime() < deadline, "Insert did not queue");
         Thread.sleep(1);
       }
       return result;
@@ -908,7 +909,8 @@ public class FileLsmTest {
         .getCause();
   }
 
-  @Test(timeout = 120000)
+  @TestTemplate
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void concurrentInsertsShareOneCommitInArrivalOrder() throws Exception {
     try (BlockedCommit blocked = new BlockedCommit()) {
       List<Future<?>> inserts = new ArrayList<>();
@@ -934,7 +936,8 @@ public class FileLsmTest {
     }
   }
 
-  @Test(timeout = 120000)
+  @TestTemplate
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void rejectedInsertDoesNotFailTheCommitItShares() throws Exception {
     DataView conflict =
         DataViewGenerator.genRowDataView(
@@ -957,7 +960,8 @@ public class FileLsmTest {
     }
   }
 
-  @Test(timeout = 120000)
+  @TestTemplate
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void failedSharedCommitIsReportedToEveryCallerAndKeepsTheRows() throws Exception {
     try (BlockedCommit blocked = new BlockedCommit()) {
       blocked.fail.set(true);
@@ -977,7 +981,8 @@ public class FileLsmTest {
     }
   }
 
-  @Test(timeout = 120000)
+  @TestTemplate
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void cancellingTheCommittingThreadDoesNotFailTheOthers() throws Exception {
     try (BlockedCommit blocked = new BlockedCommit()) {
       Future<?> cancelled = blocked.first(series(0, 0));
@@ -994,7 +999,8 @@ public class FileLsmTest {
     }
   }
 
-  @Test(timeout = 120000)
+  @TestTemplate
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void cancellingTheThreadThatCommitsForOthersHandsTheirRowsOver() throws Exception {
     try (BlockedCommit blocked = new BlockedCommit()) {
       Future<?> first = blocked.first(series(0, 0));
@@ -1021,7 +1027,8 @@ public class FileLsmTest {
     }
   }
 
-  @Test(timeout = 120000)
+  @TestTemplate
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void queuedInsertCanBeWithdrawnBeforeItsCommitStarts() throws Exception {
     try (BlockedCommit blocked = new BlockedCommit()) {
       Future<?> first = blocked.first(series(0, 0));
