@@ -48,7 +48,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * 只在内存里记录“哪个库的哪个 collection 写入了哪些主键”的 Milvus 服务端，监听本机的空闲端口。
  *
- * <p>和真实的 Milvus 一样，请求属于哪个库由连接上的 dbname 头决定，库不存在时请求失败。
+ * <p>和真实的 Milvus 一样，请求属于哪个库由连接上的 dbname 头决定，库不存在时请求失败；collection 要先建索引再加载，加载后才能查询。
  */
 class FakeMilvusServer extends MilvusServiceGrpc.MilvusServiceImplBase
     implements ServerInterceptor, Closeable {
@@ -60,12 +60,18 @@ class FakeMilvusServer extends MilvusServiceGrpc.MilvusServiceImplBase
 
   private static class Collection {
     CollectionSchema schema;
+    volatile boolean indexed;
+    volatile boolean loaded;
     final TreeSet<Long> keys = new TreeSet<>();
   }
 
   private final Map<String, Map<String, Collection>> databases = new ConcurrentHashMap<>();
   private final AtomicInteger connects = new AtomicInteger();
   private final AtomicBoolean failNextConnect = new AtomicBoolean();
+  private final AtomicInteger creating = new AtomicInteger();
+  private final AtomicInteger maxCreating = new AtomicInteger();
+  private volatile long createMillis;
+  private volatile String failingCollection;
   private final Server server;
 
   FakeMilvusServer() throws IOException {
@@ -88,6 +94,31 @@ class FakeMilvusServer extends MilvusServiceGrpc.MilvusServiceImplBase
 
   void failNextConnect() {
     failNextConnect.set(true);
+  }
+
+  /** 之后每次创建 collection 都要花这么久。 */
+  void setCreateMillis(long createMillis) {
+    this.createMillis = createMillis;
+  }
+
+  /** 之后创建这个 collection 都会失败，null 表示不再失败。 */
+  void failCreating(String collection) {
+    failingCollection = collection;
+  }
+
+  /** 此刻正在创建的 collection 数。 */
+  int creating() {
+    return creating.get();
+  }
+
+  /** 到目前为止最多有多少个 collection 在同时创建。 */
+  int maxCreating() {
+    return maxCreating.get();
+  }
+
+  /** 添加一个空库，返回它以前是否不存在。 */
+  boolean addDatabase(String database) {
+    return databases.putIfAbsent(database, new ConcurrentHashMap<>()) == null;
   }
 
   boolean hasDatabase(String database) {
@@ -172,8 +203,8 @@ class FakeMilvusServer extends MilvusServiceGrpc.MilvusServiceImplBase
 
   @Override
   public void createDatabase(CreateDatabaseRequest request, StreamObserver<Status> out) {
-    databases.putIfAbsent(request.getDbName(), new ConcurrentHashMap<>());
-    reply(out, OK);
+    boolean created = addDatabase(request.getDbName());
+    reply(out, created ? OK : error("database already exist: " + request.getDbName()));
   }
 
   @Override
@@ -207,20 +238,27 @@ class FakeMilvusServer extends MilvusServiceGrpc.MilvusServiceImplBase
 
   @Override
   public void createCollection(CreateCollectionRequest request, StreamObserver<Status> out) {
-    Map<String, Collection> database = database();
-    if (database == null) {
-      reply(out, error("database not found[database=" + DB.get() + "]"));
-      return;
-    }
-    Collection collection = new Collection();
+    maxCreating.accumulateAndGet(creating.incrementAndGet(), Math::max);
+    Status status;
     try {
-      collection.schema = CollectionSchema.parseFrom(request.getSchema());
-    } catch (InvalidProtocolBufferException e) {
-      reply(out, error(e.toString()));
-      return;
+      Thread.sleep(createMillis);
+      status = create(request);
+    } catch (InterruptedException | InvalidProtocolBufferException e) {
+      status = error(e.toString());
+    } finally {
+      creating.decrementAndGet();
     }
+    reply(out, status);
+  }
+
+  private Status create(CreateCollectionRequest request) throws InvalidProtocolBufferException {
+    Map<String, Collection> database = database();
+    if (database == null) return error("database not found[database=" + DB.get() + "]");
+    if (request.getCollectionName().equals(failingCollection)) return error("cannot create");
+    Collection collection = new Collection();
+    collection.schema = CollectionSchema.parseFrom(request.getSchema());
     database.putIfAbsent(request.getCollectionName(), collection);
-    reply(out, OK);
+    return OK;
   }
 
   @Override
@@ -244,6 +282,8 @@ class FakeMilvusServer extends MilvusServiceGrpc.MilvusServiceImplBase
 
   @Override
   public void createIndex(CreateIndexRequest request, StreamObserver<Status> out) {
+    Collection collection = collection(request.getCollectionName());
+    if (collection != null) collection.indexed = true;
     reply(out, status(request.getCollectionName()));
   }
 
@@ -264,16 +304,24 @@ class FakeMilvusServer extends MilvusServiceGrpc.MilvusServiceImplBase
 
   @Override
   public void loadCollection(LoadCollectionRequest request, StreamObserver<Status> out) {
+    Collection collection = collection(request.getCollectionName());
+    if (collection != null && !collection.indexed) {
+      reply(out, error("index not found[collection=" + request.getCollectionName() + "]"));
+      return;
+    }
+    if (collection != null) collection.loaded = true;
     reply(out, status(request.getCollectionName()));
   }
 
   @Override
   public void getLoadState(GetLoadStateRequest request, StreamObserver<GetLoadStateResponse> out) {
+    Collection collection = collection(request.getCollectionName());
+    boolean loaded = collection != null && collection.loaded;
     reply(
         out,
         GetLoadStateResponse.newBuilder()
             .setStatus(status(request.getCollectionName()))
-            .setState(LoadState.LoadStateLoaded)
+            .setState(loaded ? LoadState.LoadStateLoaded : LoadState.LoadStateNotLoad)
             .build());
   }
 
@@ -309,9 +357,14 @@ class FakeMilvusServer extends MilvusServiceGrpc.MilvusServiceImplBase
     reply(out, MutationResult.newBuilder().setStatus(status(request.getCollectionName())).build());
   }
 
-  /** 查询结果总是空的。 */
+  /** 查询结果总是空的；没有加载的 collection 不能查询。 */
   @Override
   public void query(QueryRequest request, StreamObserver<QueryResults> out) {
-    reply(out, QueryResults.newBuilder().setStatus(status(request.getCollectionName())).build());
+    Collection collection = collection(request.getCollectionName());
+    Status status =
+        collection != null && !collection.loaded
+            ? error("collection not loaded[collection=" + request.getCollectionName() + "]")
+            : status(request.getCollectionName());
+    reply(out, QueryResults.newBuilder().setStatus(status).build());
   }
 }

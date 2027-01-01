@@ -21,6 +21,7 @@ package cn.edu.tsinghua.iginx.vectordb;
 
 import static org.junit.Assert.*;
 
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.storage.domain.DataArea;
 import cn.edu.tsinghua.iginx.engine.physical.task.TaskExecuteResult;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
@@ -39,15 +40,19 @@ import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
 import cn.edu.tsinghua.iginx.utils.Bitmap;
 import cn.edu.tsinghua.iginx.vectordb.pool.MilvusConnectPool;
 import cn.edu.tsinghua.iginx.vectordb.pool.MilvusConnectPoolConfig;
+import cn.edu.tsinghua.iginx.vectordb.support.impl.MilvusPathSystem;
 import cn.edu.tsinghua.iginx.vectordb.tools.MilvusClientUtils;
 import cn.edu.tsinghua.iginx.vectordb.tools.MilvusPoolClient;
+import cn.edu.tsinghua.iginx.vectordb.tools.NameUtils;
 import io.milvus.v2.client.MilvusClientV2;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.*;
 import org.junit.Test;
@@ -95,7 +100,7 @@ public class MilvusStorageTest {
     if (result.getException() != null) throw result.getException();
   }
 
-  /** 向库中的每一列写入主键为 key 的一行。 */
+  /** 向库中的每一列写入主键为 key 的一行。一半的列是 BINARY，值不是合法的字符串。 */
   private static void insert(MilvusStorage storage, String database, long key) throws Exception {
     List<String> paths = new ArrayList<>();
     List<Map<String, String>> tags = new ArrayList<>();
@@ -105,10 +110,10 @@ public class MilvusStorageTest {
     for (int i = 0; i < COLUMNS; i++) {
       paths.add("wide.c" + i);
       tags.add(new HashMap<>());
-      types.add(DataType.LONG);
+      types.add(i % 2 == 0 ? DataType.LONG : DataType.BINARY);
       bitmaps.add(new Bitmap(1));
       bitmaps.get(i).mark(0);
-      values[i] = new Object[] {key};
+      values[i] = new Object[] {i % 2 == 0 ? (Object) key : new byte[] {(byte) 0xff, 0}};
     }
     RawData data =
         new RawData(
@@ -130,6 +135,145 @@ public class MilvusStorageTest {
     for (TreeSet<Long> keys : columns) {
       assertEquals(new TreeSet<>(Arrays.asList(expected)), keys);
     }
+  }
+
+  /** 读取整个库，每一列都要在结果中。 */
+  private static void assertEveryColumnIsReadable(MilvusStorage storage, String database)
+      throws Exception {
+    Project project = new Project(SOURCE, Collections.singletonList("*"), null);
+    TaskExecuteResult result = storage.executeProject(project, area(database));
+    succeed(result);
+    Set<String> names = new HashSet<>();
+    result.getRowStream().getHeader().getFields().forEach(field -> names.add(field.getName()));
+    Set<String> expected = new HashSet<>();
+    for (int i = 0; i < COLUMNS; i++) expected.add("wide.c" + i);
+    assertEquals(expected, names);
+  }
+
+  /** 每个任务在自己的线程上同时执行，返回前等它们全部成功。 */
+  private static void runTogether(List<Callable<Void>> tasks) throws Exception {
+    ExecutorService threads = Executors.newFixedThreadPool(tasks.size());
+    try {
+      for (Future<Void> result : threads.invokeAll(tasks, 60, TimeUnit.SECONDS)) result.get();
+    } finally {
+      threads.shutdownNow();
+    }
+  }
+
+  @Test
+  public void newColumnsAreCreatedInParallelAndReadableAtOnce() throws Exception {
+    try (FakeMilvusServer server = new FakeMilvusServer()) {
+      server.setCreateMillis(20);
+      MilvusStorage storage = storage(server);
+      try {
+        insert(storage, "unit0", 1);
+        assertEveryColumnHas(server, "unit0", 1L);
+        assertEveryColumnIsReadable(storage, "unit0");
+        assertTrue(server.maxCreating() > 1);
+        // The client of the insert itself and a quarter of the pool.
+        assertTrue(server.maxCreating() <= 1 + CLIENTS / 4);
+      } finally {
+        storage.release();
+      }
+    }
+  }
+
+  @Test
+  public void insertsShareTheClientsThatCreateColumns() throws Exception {
+    try (FakeMilvusServer server = new FakeMilvusServer()) {
+      server.setCreateMillis(20);
+      MilvusStorage storage = storage(server);
+      try {
+        List<Callable<Void>> inserts = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+          String database = "unit" + i;
+          inserts.add(
+              () -> {
+                insert(storage, database, 1);
+                return null;
+              });
+        }
+        runTogether(inserts);
+        for (int i = 0; i < 2; i++) {
+          assertEveryColumnHas(server, "unit" + i, 1L);
+          assertEveryColumnIsReadable(storage, "unit" + i);
+        }
+        assertTrue(server.maxCreating() <= 2 + CLIENTS / 4);
+      } finally {
+        storage.release();
+      }
+    }
+  }
+
+  @Test
+  public void concurrentInsertsCanCreateTheSameColumns() throws Exception {
+    try (FakeMilvusServer server = new FakeMilvusServer()) {
+      server.setCreateMillis(20);
+      server.addDatabase("unit0");
+      MilvusStorage storage = storage(server);
+      try {
+        List<Callable<Void>> inserts = new ArrayList<>();
+        for (long key = 1; key <= 2; key++) {
+          long k = key;
+          inserts.add(
+              () -> {
+                insert(storage, "unit0", k);
+                return null;
+              });
+        }
+        runTogether(inserts);
+        assertEveryColumnHas(server, "unit0", 1L, 2L);
+        assertEveryColumnIsReadable(storage, "unit0");
+      } finally {
+        storage.release();
+      }
+    }
+  }
+
+  @Test
+  public void failedCreationFailsTheInsertAndCanBeRepeated() throws Exception {
+    try (FakeMilvusServer server = new FakeMilvusServer()) {
+      server.setCreateMillis(20);
+      server.failCreating(NameUtils.escape("wide.c6[[LONG]]"));
+      MilvusStorage storage = storage(server);
+      try {
+        assertThrows(PhysicalException.class, () -> insert(storage, "unit0", 1));
+        // Nothing is left running, not every other column was created, and nothing was written.
+        assertEquals(0, server.creating());
+        int created = server.keys("unit0").size();
+        assertTrue(created > 0 && created < COLUMNS - 1);
+        for (TreeSet<Long> keys : server.keys("unit0")) assertTrue(keys.isEmpty());
+
+        server.failCreating(null);
+        insert(storage, "unit0", 2);
+        assertEveryColumnHas(server, "unit0", 2L);
+        // Includes the columns that the failed insert had already created.
+        assertEveryColumnIsReadable(storage, "unit0");
+      } finally {
+        storage.release();
+      }
+    }
+  }
+
+  @Test
+  public void pathSystemAcceptsParallelAdds() throws Exception {
+    MilvusPathSystem paths = new MilvusPathSystem("unit0");
+    int threads = 8;
+    int each = 2000;
+    List<Callable<Void>> tasks = new ArrayList<>();
+    for (int i = 0; i < threads; i++) {
+      int first = i * each;
+      tasks.add(
+          () -> {
+            for (int c = first; c < first + each; c++) {
+              paths.addPath("wide.c" + c + "[[LONG]]", false, DataType.LONG);
+              if (c % 500 == 0) paths.findPaths("wide", null);
+            }
+            return null;
+          });
+    }
+    runTogether(tasks);
+    assertEquals(threads * each, paths.findPaths("wide", null).size());
   }
 
   @Test
