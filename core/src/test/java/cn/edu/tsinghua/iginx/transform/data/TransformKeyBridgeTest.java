@@ -20,7 +20,7 @@
 package cn.edu.tsinghua.iginx.transform.data;
 
 import static cn.edu.tsinghua.iginx.thrift.DataType.LONG;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
@@ -40,13 +40,12 @@ import org.apache.arrow.vector.BigIntVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
 import org.apache.arrow.vector.ipc.ArrowStreamReader;
 import org.apache.arrow.vector.ipc.ArrowStreamWriter;
-import org.junit.Rule;
-import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class TransformKeyBridgeTest {
 
-  @Rule public TemporaryFolder folder = new TemporaryFolder();
+  @TempDir Path folder;
 
   @Test
   public void arrowIpcUsesTheKeyMarkerAndValueOrdinals() throws Exception {
@@ -148,7 +147,7 @@ public class TransformKeyBridgeTest {
     assertEquals(ColumnRole.VALUE, result.getHeader().getField(0).getRole());
     assertEquals(Arrays.asList("`key`", "sum"), result.getPythonColumnNames());
 
-    Path file = folder.newFile().toPath();
+    Path file = Files.createTempFile(folder, null, null);
     new FileAppendWriter(file.toString()).write(result);
     assertEquals(Arrays.asList("key,sum", "20100,40400"), Files.readAllLines(file));
   }
@@ -159,7 +158,7 @@ public class TransformKeyBridgeTest {
         Arrays.asList(new Field("key", LONG), new Field("Key", LONG), new Field("KEY", LONG));
     BatchData batch = new BatchData(new Header(Field.KEY, values));
     batch.appendRow(new Row(batch.getHeader(), 10L, new Object[] {1L, 2L, 3L}));
-    Path file = folder.newFile().toPath();
+    Path file = Files.createTempFile(folder, null, null);
     new FileAppendWriter(file.toString()).write(batch);
     assertEquals(Arrays.asList("key,`key`,`Key`,`KEY`", "10,1,2,3"), Files.readAllLines(file));
     assertEquals(Arrays.asList("key", "`key`", "Key", "KEY"), batch.getPythonColumnNames());

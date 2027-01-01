@@ -19,16 +19,16 @@
  */
 package cn.edu.tsinghua.iginx.integration.regression;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.integration.tool.TestUtils;
 import cn.edu.tsinghua.iginx.session.Session;
 import cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -39,13 +39,13 @@ public class MixClusterShowColumnsRegressionTest {
 
   private Session session;
 
-  @Before
+  @BeforeEach
   public void setUp() throws SessionException {
     session = new Session("127.0.0.1", 6888);
     session.openSession();
   }
 
-  @After
+  @AfterEach
   public void tearDown() throws SessionException {
     session.closeSession();
     session = null;

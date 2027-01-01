@@ -128,7 +128,7 @@ jobs:
 
             - name: Prepare Data For IGinX-6888
               shell: bash
-              run: python .github/scripts/test/run_bounded.py --timeout 300 --label restart-prepare-6888 --retry-downloads 2 -- mvn test -q -Dtest=RestartIT#prepareDataForIGinX6888 -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 300 --label restart-prepare-6888 --retry-downloads 2 -- mvn test -q -Dtest=RestartIT#prepareDataForIGinX6888 -Dsurefire.failIfNoSpecifiedTests=false -P-format
 
             - name: Stop IGinX-6888
               uses: ./.github/actions/iginxRunner
@@ -144,7 +144,7 @@ jobs:
 
             - name: Prepare Data For IGinX-6889
               shell: bash
-              run: python .github/scripts/test/run_bounded.py --timeout 300 --label restart-prepare-6889 --retry-downloads 2 -- mvn test -q -Dtest=RestartIT#prepareDataForIGinX6889 -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 300 --label restart-prepare-6889 --retry-downloads 2 -- mvn test -q -Dtest=RestartIT#prepareDataForIGinX6889 -Dsurefire.failIfNoSpecifiedTests=false -P-format
 
             - name: Stop IGinX-6889
               uses: ./.github/actions/iginxRunner
@@ -157,7 +157,7 @@ jobs:
 
             - name: Test Restart IGinX-6888
               shell: bash
-              run: python .github/scripts/test/run_bounded.py --timeout 300 --label restart-test-6888 --retry-downloads 2 -- mvn test -q -Dtest=RestartIT#testRestartIGinX6888 -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 300 --label restart-test-6888 --retry-downloads 2 -- mvn test -q -Dtest=RestartIT#testRestartIGinX6888 -Dsurefire.failIfNoSpecifiedTests=false -P-format
 
             - name: Stop IGinX-6888
               uses: ./.github/actions/iginxRunner
@@ -173,7 +173,7 @@ jobs:
 
             - name: Test Restart IGinX-6889
               shell: bash
-              run: python .github/scripts/test/run_bounded.py --timeout 300 --label restart-test-6889 --retry-downloads 2 -- mvn test -q -Dtest=RestartIT#testRestartIGinX6889 -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 300 --label restart-test-6889 --retry-downloads 2 -- mvn test -q -Dtest=RestartIT#testRestartIGinX6889 -Dsurefire.failIfNoSpecifiedTests=false -P-format
 
             - name: Stop IGinX-6889
               uses: ./.github/actions/iginxRunner
@@ -193,7 +193,7 @@ jobs:
 
             - name: Test Restart IGinX-6888 And IGinX-6889
               shell: bash
-              run: python .github/scripts/test/run_bounded.py --timeout 300 --label restart-test-6888-6889 --retry-downloads 2 -- mvn test -q -Dtest=RestartIT#testRestartIGinX6888And6889 -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 300 --label restart-test-6888-6889 --retry-downloads 2 -- mvn test -q -Dtest=RestartIT#testRestartIGinX6888And6889 -Dsurefire.failIfNoSpecifiedTests=false -P-format
 
             - name: Show IGinX-6888 log
               if: always()

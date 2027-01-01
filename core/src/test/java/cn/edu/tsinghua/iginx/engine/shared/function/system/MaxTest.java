@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.engine.shared.function.system;
 
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class MaxTest {
 

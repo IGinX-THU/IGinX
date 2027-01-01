@@ -21,7 +21,7 @@ package cn.edu.tsinghua.iginx.sql;
 
 import static java.util.Collections.emptyList;
 import static java.util.Collections.singletonList;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
 import cn.edu.tsinghua.iginx.engine.logical.utils.LogicalFilterUtils;
@@ -43,7 +43,7 @@ import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.statement.DeleteStatement;
 import java.util.Arrays;
 import java.util.List;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class DeleteKeyPredicateTest {
   private static final long L = Long.MIN_VALUE + 1;
@@ -56,12 +56,12 @@ public class DeleteKeyPredicateTest {
     DeleteStatement stmt = parse(clause);
     assertEquals(State.EXACT, stmt.getState());
     assertFalse(stmt.isDeleteAll());
-    assertEquals(clause, Arrays.asList(ranges), stmt.getKeyRanges());
+    assertEquals(Arrays.asList(ranges), stmt.getKeyRanges(), clause);
   }
 
   private static void assertEmpty(String clause) {
     SQLParserException error = assertThrows(SQLParserException.class, () -> parse(clause));
-    assertTrue(error.getMessage(), error.getMessage().contains("This clause delete nothing"));
+    assertTrue(error.getMessage().contains("This clause delete nothing"), error.getMessage());
   }
 
   @Test
@@ -97,7 +97,7 @@ public class DeleteKeyPredicateTest {
             "KEY + 1 = 2",
             "KEY=9223372036854775808",
             "KEY=-9223372036854775809")) {
-      assertThrows(invalid, SQLParserException.class, () -> parse(invalid));
+      assertThrows(SQLParserException.class, () -> parse(invalid), invalid);
     }
   }
 

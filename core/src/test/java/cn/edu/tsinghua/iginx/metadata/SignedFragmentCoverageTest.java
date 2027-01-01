@@ -23,7 +23,7 @@ import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
 import static cn.edu.tsinghua.iginx.engine.shared.source.EmptySource.EMPTY_SOURCE;
 import static cn.edu.tsinghua.iginx.thrift.DataType.LONG;
 import static java.util.Collections.singletonList;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.OperatorMemoryExecutor;
@@ -49,7 +49,7 @@ import java.lang.reflect.Proxy;
 import java.util.*;
 import java.util.ArrayList;
 import java.util.List;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class SignedFragmentCoverageTest {
   /** A metadata store that applies the changes of fragments to the list and can fail. */

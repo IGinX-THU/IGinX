@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.service.rpc;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.*;
@@ -30,16 +31,20 @@ import cn.edu.tsinghua.iginx.filesystem.struct.DataTarget;
 import cn.edu.tsinghua.iginx.filesystem.thrift.DataUnit;
 import com.typesafe.config.ConfigFactory;
 import java.net.*;
-import org.junit.*;
-import org.junit.rules.TemporaryFolder;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
 public class FileLsmRemoteTest {
-  @Rule public TemporaryFolder dir = new TemporaryFolder();
+  @TempDir Path dir;
 
-  @Test(timeout = 120000)
+  @Test
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void slicedWritesAndRemoteRemount() throws Exception {
     for (String format : new String[] {"PARQUET", "ARROW", "TSFILE"}) {
-      String root = dir.newFolder(format).toString();
+      String root = Files.createDirectory(dir.resolve(format)).toString();
       StorageConfig config =
           new StorageConfig(
               root, "FileLsm", ConfigFactory.parseString("db.storage.fileFormat=" + format));

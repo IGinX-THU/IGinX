@@ -19,8 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.sql;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
@@ -37,7 +37,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class SubQueryAliasTest {
 
@@ -94,7 +94,7 @@ public class SubQueryAliasTest {
           "CROSS JOIN (SELECT m.v AS s FROM m JOIN k ON m.v = k.v)",
           "JOIN m USING s"
         }) {
-      assertEquals(join, "n.s x n.u", names(String.format(query, join), "s", "x", "n.u"));
+      assertEquals("n.s x n.u", names(String.format(query, join), "s", "x", "n.u"), join);
     }
     for (String join :
         new String[] {
@@ -108,7 +108,7 @@ public class SubQueryAliasTest {
         }) {
       UnarySelectStatement select =
           (UnarySelectStatement) TestUtils.buildStatement(String.format(query, join) + ";");
-      assertEquals(join, Collections.emptyList(), select.getFromPart(0).getAliasList());
+      assertEquals(Collections.emptyList(), select.getFromPart(0).getAliasList(), join);
     }
   }
 
@@ -125,11 +125,11 @@ public class SubQueryAliasTest {
       UnarySelectStatement select =
           (UnarySelectStatement) TestUtils.buildStatement(expected[0] + " GROUP BY n.s;");
       assertEquals(
-          expected[0],
           Arrays.asList(expected[1], expected[2]),
           select.getExpressions().stream()
               .map(Expression::getColumnName)
-              .collect(Collectors.toList()));
+              .collect(Collectors.toList()),
+          expected[0]);
     }
   }
 
@@ -154,13 +154,13 @@ public class SubQueryAliasTest {
 
   private static void rejected(String sql, String message) {
     Exception e =
-        assertThrows(sql, SQLParserException.class, () -> TestUtils.buildStatement(sql + ";"));
-    assertEquals(sql, message, e.getMessage());
+        assertThrows(SQLParserException.class, () -> TestUtils.buildStatement(sql + ";"), sql);
+    assertEquals(message, e.getMessage(), sql);
   }
 
   private static void rejectedByData(String sql, String message, String... columns) {
-    Exception e = assertThrows(sql, PhysicalException.class, () -> names(sql, columns));
-    assertEquals(sql, message, e.getMessage());
+    Exception e = assertThrows(PhysicalException.class, () -> names(sql, columns), sql);
+    assertEquals(message, e.getMessage(), sql);
   }
 
   private static String missing(String path, String alias, String instead) {

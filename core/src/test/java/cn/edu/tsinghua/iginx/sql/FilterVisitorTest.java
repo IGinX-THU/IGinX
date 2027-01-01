@@ -21,7 +21,7 @@ package cn.edu.tsinghua.iginx.sql;
 
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
 import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class FilterVisitorTest {
 

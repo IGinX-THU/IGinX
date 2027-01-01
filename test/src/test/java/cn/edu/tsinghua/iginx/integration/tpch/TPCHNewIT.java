@@ -27,10 +27,10 @@ import com.google.common.collect.ArrayListMultimap;
 import java.io.IOException;
 import java.text.ParseException;
 import java.util.List;
-import org.junit.After;
-import org.junit.Assert;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -40,14 +40,14 @@ public class TPCHNewIT {
 
   protected final Session session = new Session("127.0.0.1", 6888);
 
-  @Before
+  @BeforeEach
   public void setUp() throws SessionException, IOException, ParseException {
     session.openSession();
     session.executeSql("CLEAR DATA;");
     TPCHUtils.insert(session);
   }
 
-  @After
+  @AfterEach
   public void tearDown() throws SessionException {
     session.executeSql("CLEAR DATA;");
     session.closeSession();
@@ -83,7 +83,7 @@ public class TPCHNewIT {
     if (iterationTimes > MAX_REPETITIONS_NUM) {
       LOGGER.error(
           "Repeatedly executed query more than {} times, test failed.", MAX_REPETITIONS_NUM);
-      Assert.fail();
+      Assertions.fail();
     }
 
     TPCHUtils.showRules(session);

@@ -20,15 +20,18 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.thrift.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class PairedSessionControlsIT {
-  @Test(timeout = 300000)
+  @Test
+  @Timeout(value = 300, threadMode = SEPARATE_THREAD)
   public void invalidSessionsEveryEntryAndForeignResources() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment();
         PairedControlReport report = new PairedControlReport("sessions")) {
