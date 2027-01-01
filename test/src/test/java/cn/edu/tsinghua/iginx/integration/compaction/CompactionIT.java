@@ -19,16 +19,16 @@
  */
 package cn.edu.tsinghua.iginx.integration.compaction;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.integration.tool.MultiConnection;
 import cn.edu.tsinghua.iginx.session.Session;
 import org.apache.commons.lang3.RandomStringUtils;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -41,7 +41,7 @@ public class CompactionIT {
   protected static String defaultTestPass = "root";
   protected static MultiConnection session;
 
-  @Before
+  @BeforeEach
   public void setUp() {
     session =
         new MultiConnection(
@@ -56,7 +56,7 @@ public class CompactionIT {
     }
   }
 
-  @After
+  @AfterEach
   public void tearDown() {
     try {
       session.executeSql("SET CONFIG \"enableInstantCompaction\" \"false\";");

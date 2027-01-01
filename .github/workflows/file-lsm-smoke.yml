@@ -35,7 +35,7 @@ jobs:
             - name: Verify the file formats
               shell: bash
               run: |
-                  python .github/scripts/test/run_bounded.py --timeout 1400 --label filesystem-storage --retry-downloads 2 -- mvn -B -ntp -P-format -pl dependency,dataSource/filesystem -am test -Dtest=FileLsmTest -DfailIfNoTests=false -Dmaven.test.failure.ignore=false -Duser.timezone=Asia/Shanghai
+                  python .github/scripts/test/run_bounded.py --timeout 1400 --label filesystem-storage --retry-downloads 2 -- mvn -B -ntp -P-format -pl dependency,dataSource/filesystem -am test -Dtest=FileLsmTest -Dsurefire.failIfNoSpecifiedTests=false -Dmaven.test.failure.ignore=false -Duser.timezone=Asia/Shanghai
                   python .github/scripts/test/assert_test_reports.py "dataSource/filesystem/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsmTest.xml:93"
             - uses: ./.github/actions/testDiagnostics
               if: failure() || cancelled()

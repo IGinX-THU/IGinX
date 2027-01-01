@@ -20,7 +20,7 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.thrift.*;
 import java.nio.ByteBuffer;
@@ -28,10 +28,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import org.apache.thrift.TBase;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class PairedReservedControlsIT {
-  @Test(timeout = 300000)
+  @Test
+  @Timeout(value = 300, threadMode = SEPARATE_THREAD)
   @SuppressWarnings({"rawtypes", "unchecked"})
   public void explicitWildcardCompositeAndCsvOperations() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment();

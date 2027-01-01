@@ -28,8 +28,8 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.Select;
 import cn.edu.tsinghua.iginx.logical.optimizer.core.iterator.*;
 import java.util.Arrays;
 import java.util.List;
-import org.junit.Assert;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 
 public class IteratorTest {
 
@@ -38,13 +38,13 @@ public class IteratorTest {
     Operator root = TreeBuilder.buildSelectTree();
     TreeIterator it = new DeepFirstIterator(root);
     List<Class<? extends Operator>> expectedOrder = Arrays.asList(Select.class, Project.class);
-    Assert.assertTrue(matchExpectedOrder(expectedOrder, it));
+    Assertions.assertTrue(matchExpectedOrder(expectedOrder, it));
 
     root = TreeBuilder.buildJoinTree0();
     it = new DeepFirstIterator(root);
     expectedOrder =
         Arrays.asList(Reorder.class, Select.class, InnerJoin.class, Project.class, Project.class);
-    Assert.assertTrue(matchExpectedOrder(expectedOrder, it));
+    Assertions.assertTrue(matchExpectedOrder(expectedOrder, it));
 
     root = TreeBuilder.buildJoinTree1();
     it = new DeepFirstIterator(root);
@@ -58,7 +58,7 @@ public class IteratorTest {
             Select.class,
             Project.class,
             Project.class);
-    Assert.assertTrue(matchExpectedOrder(expectedOrder, it));
+    Assertions.assertTrue(matchExpectedOrder(expectedOrder, it));
   }
 
   @Test
@@ -66,13 +66,13 @@ public class IteratorTest {
     Operator root = TreeBuilder.buildSelectTree();
     TreeIterator it = new ReverseDeepFirstIterator(root);
     List<Class<? extends Operator>> expectedOrder = Arrays.asList(Project.class, Select.class);
-    Assert.assertTrue(matchExpectedOrder(expectedOrder, it));
+    Assertions.assertTrue(matchExpectedOrder(expectedOrder, it));
 
     root = TreeBuilder.buildJoinTree0();
     it = new ReverseDeepFirstIterator(root);
     expectedOrder =
         Arrays.asList(Project.class, Project.class, InnerJoin.class, Select.class, Reorder.class);
-    Assert.assertTrue(matchExpectedOrder(expectedOrder, it));
+    Assertions.assertTrue(matchExpectedOrder(expectedOrder, it));
 
     root = TreeBuilder.buildJoinTree1();
     it = new ReverseDeepFirstIterator(root);
@@ -86,7 +86,7 @@ public class IteratorTest {
             OuterJoin.class,
             Select.class,
             Reorder.class);
-    Assert.assertTrue(matchExpectedOrder(expectedOrder, it));
+    Assertions.assertTrue(matchExpectedOrder(expectedOrder, it));
   }
 
   @Test
@@ -94,13 +94,13 @@ public class IteratorTest {
     Operator root = TreeBuilder.buildSelectTree();
     TreeIterator it = new LeveledIterator(root);
     List<Class<? extends Operator>> expectedOrder = Arrays.asList(Select.class, Project.class);
-    Assert.assertTrue(matchExpectedOrder(expectedOrder, it));
+    Assertions.assertTrue(matchExpectedOrder(expectedOrder, it));
 
     root = TreeBuilder.buildJoinTree0();
     it = new LeveledIterator(root);
     expectedOrder =
         Arrays.asList(Reorder.class, Select.class, InnerJoin.class, Project.class, Project.class);
-    Assert.assertTrue(matchExpectedOrder(expectedOrder, it));
+    Assertions.assertTrue(matchExpectedOrder(expectedOrder, it));
 
     root = TreeBuilder.buildJoinTree1();
     it = new LeveledIterator(root);
@@ -114,7 +114,7 @@ public class IteratorTest {
             Project.class,
             Select.class,
             Project.class);
-    Assert.assertTrue(matchExpectedOrder(expectedOrder, it));
+    Assertions.assertTrue(matchExpectedOrder(expectedOrder, it));
   }
 
   @Test
@@ -122,13 +122,13 @@ public class IteratorTest {
     Operator root = TreeBuilder.buildSelectTree();
     TreeIterator it = new ReverseLeveledIterator(root);
     List<Class<? extends Operator>> expectedOrder = Arrays.asList(Project.class, Select.class);
-    Assert.assertTrue(matchExpectedOrder(expectedOrder, it));
+    Assertions.assertTrue(matchExpectedOrder(expectedOrder, it));
 
     root = TreeBuilder.buildJoinTree0();
     it = new ReverseLeveledIterator(root);
     expectedOrder =
         Arrays.asList(Project.class, Project.class, InnerJoin.class, Select.class, Reorder.class);
-    Assert.assertTrue(matchExpectedOrder(expectedOrder, it));
+    Assertions.assertTrue(matchExpectedOrder(expectedOrder, it));
 
     root = TreeBuilder.buildJoinTree1();
     it = new ReverseLeveledIterator(root);
@@ -142,7 +142,7 @@ public class IteratorTest {
             OuterJoin.class,
             Select.class,
             Reorder.class);
-    Assert.assertTrue(matchExpectedOrder(expectedOrder, it));
+    Assertions.assertTrue(matchExpectedOrder(expectedOrder, it));
   }
 
   private boolean matchExpectedOrder(List<Class<? extends Operator>> opList, TreeIterator it) {

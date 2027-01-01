@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.integration.func.session;
 
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.integration.controller.Controller;
@@ -32,8 +32,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.junit.After;
-import org.junit.Before;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -73,7 +73,7 @@ public abstract class BaseSessionIT {
     this.isAbleToDelete = dbConf.getEnumValue(DBConf.DBConfType.isAbleToDelete);
   }
 
-  @Before
+  @BeforeEach
   public void setUp() {
     try {
       session =
@@ -85,7 +85,7 @@ public abstract class BaseSessionIT {
     }
   }
 
-  @After
+  @AfterEach
   public void tearDown() {
     try {
       clearData();

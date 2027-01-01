@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.relational;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.relational.RelationalStorage.QueryBatch;
@@ -31,7 +31,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class QueryBatchFailureTest {
   private final AtomicInteger closed = new AtomicInteger();

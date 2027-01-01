@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.auth;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
@@ -43,14 +43,14 @@ import org.apache.thrift.TApplicationException;
 import org.apache.thrift.TException;
 import org.apache.thrift.protocol.TBinaryProtocol;
 import org.apache.thrift.transport.TMemoryBuffer;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 
 public class OpenSessionTest {
   private final UserMeta user =
       new UserMeta("reader", "password", UserType.OrdinaryUser, EnumSet.of(AuthType.Read));
 
-  @BeforeClass
+  @BeforeAll
   public static void init() {
     SnowFlakeUtils.init(0);
   }
@@ -90,7 +90,7 @@ public class OpenSessionTest {
           request(), request().setProtocolVersion(rpcConstants.PROTOCOL_VERSION + 1)
         }) {
       TApplicationException refused = assertThrows(TApplicationException.class, () -> open(other));
-      assertTrue(refused.getMessage(), refused.getMessage().contains("Client version mismatch"));
+      assertTrue(refused.getMessage().contains("Client version mismatch"), refused.getMessage());
     }
   }
 

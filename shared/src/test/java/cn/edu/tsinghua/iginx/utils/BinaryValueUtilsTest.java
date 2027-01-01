@@ -19,10 +19,10 @@
  */
 package cn.edu.tsinghua.iginx.utils;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.charset.StandardCharsets;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class BinaryValueUtilsTest {
 

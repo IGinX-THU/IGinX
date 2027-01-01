@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.struct.lsm;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
@@ -28,21 +29,25 @@ import cn.edu.tsinghua.iginx.filesystem.struct.DataTarget;
 import cn.edu.tsinghua.iginx.filesystem.thrift.DataUnit;
 import com.typesafe.config.ConfigFactory;
 import java.nio.file.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.stream.Collectors;
-import org.junit.*;
-import org.junit.rules.TemporaryFolder;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
 /** Requires a runner permitted to create directory symlinks. */
 public class FileLsmLinksIT {
-  @Rule public TemporaryFolder folder = new TemporaryFolder();
+  @TempDir Path folder;
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void followInRootDirectoriesButNeverCyclesOrEscapes() throws Exception {
-    Path root = folder.newFolder("tree").toPath();
+    Path root = Files.createDirectory(folder.resolve("tree"));
     Path data = Files.createDirectory(root.resolve("data"));
     Files.write(data.resolve("sample"), new byte[] {42});
-    Path outside = folder.newFolder("outside").toPath();
+    Path outside = Files.createDirectory(folder.resolve("outside"));
     Files.write(outside.resolve("secret"), new byte[] {3});
     try {
       Files.createSymbolicLink(root.resolve("alias"), data);
@@ -63,7 +68,7 @@ public class FileLsmLinksIT {
         assertEquals(Arrays.asList("tree.alias.sample", "tree.data.sample"), names);
       }
     } finally {
-      // Unlink only the fixture links, before TemporaryFolder traverses its tree.
+      // Unlink only the fixture links, before JUnit deletes the temporary tree.
       for (Path link :
           Arrays.asList(
               root.resolve("alias"),

@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.service;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.EmptyRowStream;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
@@ -30,7 +30,7 @@ import cn.edu.tsinghua.iginx.filesystem.thrift.DataUnit;
 import cn.edu.tsinghua.iginx.thrift.AggregateType;
 import java.util.Collections;
 import java.util.Map;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class ReadOnlyMountTest {
   private static final class Reader implements Service {

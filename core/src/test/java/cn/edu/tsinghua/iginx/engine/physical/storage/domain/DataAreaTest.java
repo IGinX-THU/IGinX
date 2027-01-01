@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.storage.domain;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
@@ -30,7 +30,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.ValueFilter;
 import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
 import java.util.ArrayList;
 import java.util.Arrays;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class DataAreaTest {
   private static final DataArea AREA = new DataArea("unit1", new KeyInterval(-2, 3));

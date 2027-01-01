@@ -20,7 +20,7 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.thrift.*;
 import java.nio.ByteBuffer;
@@ -102,11 +102,11 @@ final class CodeTestFixture {
       actual = state(reader, job);
       if (actual == target) return;
       assertFalse(
-          "Job failed: " + job + " " + actual,
-          actual == JobState.JOB_FAILED || actual == JobState.JOB_PARTIALLY_FAILED);
+          actual == JobState.JOB_FAILED || actual == JobState.JOB_PARTIALLY_FAILED,
+          "Job failed: " + job + " " + actual);
       Thread.sleep(50);
     } while (System.nanoTime() < end);
-    assertEquals("Job " + job, target, actual);
+    assertEquals(target, actual, "Job " + job);
   }
 
   static SortedMap<String, String> files(Path directory) throws Exception {
