@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.integration.expansion.filesystem;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
 import cn.edu.tsinghua.iginx.filesystem.service.storage.*;
@@ -29,31 +29,22 @@ import cn.edu.tsinghua.iginx.integration.expansion.filesystem.FileSystemHistoryD
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import com.typesafe.config.ConfigFactory;
 import java.nio.file.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.stream.Stream;
-import org.junit.*;
-import org.junit.rules.TemporaryFolder;
-import org.junit.runner.RunWith;
-import org.junit.runners.Parameterized;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
-@RunWith(Parameterized.class)
 public class FileSystemHistoryLayoutTest {
-  @Parameterized.Parameters(name = "{0}")
-  public static Object[] layouts() {
-    return Layout.values();
-  }
+  @TempDir Path folder;
 
-  @Rule public TemporaryFolder folder = new TemporaryFolder();
-  private final Layout layout;
-
-  public FileSystemHistoryLayoutTest(Layout layout) {
-    this.layout = layout;
-  }
-
-  @Test
-  public void historyIsReadableAfterTwoMounts() throws Exception {
-    Path root = folder.newFolder("mn").toPath();
-    Path live = folder.newFolder("iginx_mn").toPath().resolve("MANIFEST");
+  @ParameterizedTest(name = "{0}")
+  @EnumSource(Layout.class)
+  public void historyIsReadableAfterTwoMounts(Layout layout) throws Exception {
+    Path root = Files.createDirectory(folder.resolve("mn"));
+    Path live = Files.createDirectory(folder.resolve("iginx_mn")).resolve("MANIFEST");
     Files.write(live, new byte[] {1, 2, 3});
     List<Long> keys = Arrays.asList(10L, 30L, 40L);
     List<List<Object>> values = new ArrayList<>();

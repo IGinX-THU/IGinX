@@ -19,9 +19,9 @@
  */
 package cn.edu.tsinghua.iginx.sql;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertThrows;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.expr.ConstantExpression;
@@ -40,7 +40,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class TimeLiteralOverflowTest {
   private static final String WRAPPED_ONE = "18446744073709551617ns";
@@ -81,9 +81,9 @@ public class TimeLiteralOverflowTest {
             "1600-01-01T00:00:00",
             "2400-01-01T00:00:00",
             "2023-02-29T00:00:00")) {
-      assertThrows(text, SQLParserException.class, () -> insertKey(text));
+      assertThrows(SQLParserException.class, () -> insertKey(text), text);
       DeleteStatement statement = delete(text);
-      assertThrows(text, SQLParserException.class, () -> resolve(statement));
+      assertThrows(SQLParserException.class, () -> resolve(statement), text);
       assertEquals(State.PENDING, statement.getState());
       assertTrue(statement.getKeyRanges().isEmpty());
       assertThrows(SQLParserException.class, statement::requireExecutable);
@@ -143,7 +143,7 @@ public class TimeLiteralOverflowTest {
         Arrays.asList(
             WRAPPED_ONE, "1ns IN (9223372036854775807,5)", "1ns IN [0,9223372036854775808]")) {
       assertThrows(
-          window, SQLParserException.class, () -> TestUtils.buildStatement(prefix + window + ");"));
+          SQLParserException.class, () -> TestUtils.buildStatement(prefix + window + ");"), window);
     }
     UnarySelectStatement valid =
         (UnarySelectStatement)

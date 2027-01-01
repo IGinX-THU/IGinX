@@ -7,7 +7,7 @@ import os
 import shutil
 import subprocess
 import zipfile
-from jupiter_reports import clear_reports, filesystem_results, verify_jupiter
+from jupiter_reports import clear_reports, filesystem_results, verify_jupiter, jupiter_classes
 import paired_controls
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -45,13 +45,14 @@ def main():
         clear_reports(original)
         run(command + ["-Dmaven.test.failure.ignore=true"], original, "jupiter-original.log")
         clear_reports(ROOT)
-        run(command + ["-Dmaven.test.failure.ignore=false"], ROOT, "jupiter-current.log")
+        run(command + ["-Dmaven.test.failure.ignore=false", "-Dtest=" + ",".join(jupiter_classes()),
+                       "-Dsurefire.failIfNoSpecifiedTests=false"], ROOT, "jupiter-current.log")
         before, after = filesystem_results(original), filesystem_results(ROOT)
         verify_jupiter(before, after)
         (DIRECTORY / "jupiter-comparison.json").write_text(json.dumps({"baseline": BASELINE, "before": before, "result": after}, indent=2) + "\n")
         print(f"FileSystem Jupiter: {len(after['methods'])} current methods, zero failures/errors/skips; original historical failures recorded separately.")
         return
-    run([maven, "-B", "-P!format", "-pl", "dependency,dataSource/filesystem", "-am", "test", "-Dtest=BaselineNegativeControlsIT,MqttLegacyIT", "-DfailIfNoTests=false", "-Diginx.acceptance.baselineRoot=" + str(original)], ROOT, "counterexamples.log")
+    run([maven, "-B", "-P!format", "-pl", "dependency,dataSource/filesystem", "-am", "test", "-Dtest=BaselineNegativeControlsIT,MqttLegacyIT", "-Dsurefire.failIfNoSpecifiedTests=false", "-Diginx.acceptance.baselineRoot=" + str(original)], ROOT, "counterexamples.log")
     import sys
     subprocess.run([sys.executable, str(ROOT / ".github/scripts/test/assert_test_reports.py"), "dataSource/filesystem/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.filesystem.security.BaselineNegativeControlsIT.xml:2", "dataSource/filesystem/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.filesystem.security.MqttLegacyIT.xml:1"], cwd=ROOT, check=True)
     reports = ROOT / "dataSource/filesystem/target/surefire-reports"
@@ -61,7 +62,7 @@ def main():
         for name in paired_controls.METHODS:
             (reports / ("TEST-cn.edu.tsinghua.iginx.filesystem.security." + name + ".xml")).unlink(missing_ok=True)
         command = [maven, "-B", "-P!format", "-pl", "dependency,dataSource/filesystem", "-am", "test",
-                   "-DfailIfNoTests=false", "-Dtest=" + ",".join(paired_controls.METHODS), "-Duser.timezone=Asia/Shanghai"]
+                   "-Dsurefire.failIfNoSpecifiedTests=false", "-Dtest=" + ",".join(paired_controls.METHODS), "-Duser.timezone=Asia/Shanghai"]
         if phase == "before":
             command.append("-Diginx.acceptance.baselineRoot=" + str(original))
         run(command, ROOT, "paired-" + phase + ".log")

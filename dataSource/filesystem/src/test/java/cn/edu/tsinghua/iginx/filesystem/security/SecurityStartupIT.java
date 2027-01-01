@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.security;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import java.io.*;
 import java.net.*;
@@ -28,15 +29,17 @@ import java.nio.file.*;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
-import org.junit.Rule;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 public class SecurityStartupIT {
-  @Rule public ServerFolder temp = new ServerFolder();
+  @RegisterExtension public ServerFolder temp = new ServerFolder();
 
-  @Test(timeout = 45000)
+  @Test
+  @Timeout(value = 45, threadMode = SEPARATE_THREAD)
   public void invalidConfigurationsNeverOpenService() throws Exception {
-    Path home = temp.getRoot().toPath();
+    Path home = temp.getRoot();
     String secret = "startup-test-secret-never-log-123456";
     List<String> invalid =
         new ArrayList<>(Arrays.asList("reserved.prefixs=indagent", "reserved.prefixes=indagent"));
@@ -81,11 +84,11 @@ public class SecurityStartupIT {
               .redirectOutput(log.toFile())
               .start();
       try {
-        assertTrue("Invalid config did not stop startup", process.waitFor(10, TimeUnit.SECONDS));
+        assertTrue(process.waitFor(10, TimeUnit.SECONDS), "Invalid config did not stop startup");
         assertNotEquals(0, process.exitValue());
         String output = new String(Files.readAllBytes(log), StandardCharsets.UTF_8);
         assertFalse(output.contains(secret));
-        assertTrue(output, output.contains(i == 2 ? "must not be readable" : "reserved."));
+        assertTrue(output.contains(i == 2 ? "must not be readable" : "reserved."), output);
         try (Socket socket = new Socket()) {
           try {
             socket.connect(new InetSocketAddress("127.0.0.1", port), 500);

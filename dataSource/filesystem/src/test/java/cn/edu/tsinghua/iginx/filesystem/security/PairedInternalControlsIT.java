@@ -20,17 +20,20 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.filesystem.thrift.*;
 import java.nio.ByteBuffer;
 import java.util.*;
 import org.apache.thrift.protocol.TBinaryProtocol;
 import org.apache.thrift.transport.TSocket;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class PairedInternalControlsIT {
-  @Test(timeout = 120000)
+  @Test
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void allFourInternalMethodsRejectMissingAndIncorrectCredentials() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment();
         PairedControlReport report = new PairedControlReport("internal")) {
@@ -76,7 +79,7 @@ public class PairedInternalControlsIT {
                   client.delete(unit, target);
               }
             } catch (RpcException denied) {
-              assertTrue(denied.getMessage(), denied.getMessage().contains("authentication"));
+              assertTrue(denied.getMessage().contains("authentication"), denied.getMessage());
               outcome = "denied";
             }
           }

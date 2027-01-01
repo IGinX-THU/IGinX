@@ -20,7 +20,7 @@
 package cn.edu.tsinghua.iginx.integration.func.udf;
 
 import static cn.edu.tsinghua.iginx.integration.controller.Controller.clearAllData;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.integration.controller.Controller;
@@ -32,7 +32,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import org.apache.commons.lang3.RandomStringUtils;
-import org.junit.*;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -46,20 +50,20 @@ public class RemoteUDFIT {
   private static boolean dummyNoData = true;
   private static List<String> taskToBeRemoved;
 
-  @BeforeClass
+  @BeforeAll
   public static void setUp() throws SessionException {
     session = new Session("127.0.0.1", 6888, "root", "root");
     session.openSession();
     tool = new UDFTestTools(session);
   }
 
-  @AfterClass
+  @AfterAll
   public static void tearDown() throws SessionException {
     clearAllData(session);
     session.closeSession();
   }
 
-  @Before
+  @BeforeEach
   public void insertData() {
     long startKey = 0L;
     long endKey = 15000L;
@@ -106,12 +110,12 @@ public class RemoteUDFIT {
     Controller.after(session);
   }
 
-  @After
+  @AfterEach
   public void clearData() {
     Controller.clearData(session);
   }
 
-  @Before
+  @BeforeEach
   public void resetTaskToBeDropped() {
     if (taskToBeRemoved == null) {
       taskToBeRemoved = new ArrayList<>();
@@ -121,7 +125,7 @@ public class RemoteUDFIT {
   }
 
   // drop unwanted UDFs no matter what
-  @After
+  @AfterEach
   public void dropTasks() {
     for (String name : taskToBeRemoved) {
       tool.execute(String.format(DROP_SQL, name));

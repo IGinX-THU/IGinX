@@ -23,16 +23,16 @@ import java.sql.*;
 import java.util.HashMap;
 import java.util.Properties;
 import java.util.Vector;
-import org.junit.After;
-import org.junit.Assert;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 public class TSDBClientIT {
 
   private Connection connection;
 
-  @Before
+  @BeforeEach
   public void before() throws SQLException {
     String url =
         "jdbc:iginx:tsdb:;database=benchmark;lindorm.tsdb.driver.socket.timeout=30000;lindorm.tsdb.driver.connect.timeout=30000;lindorm.tsdb.driver.http.compression=false";
@@ -41,10 +41,10 @@ public class TSDBClientIT {
     info.put("iginx.authorities", "192.168.100.101:6888#192.168.100.101:7888#192.168.100.101:6888");
 
     connection = DriverManager.getConnection(url, info);
-    Assert.assertNotNull(connection);
+    Assertions.assertNotNull(connection);
   }
 
-  @After
+  @AfterEach
   public void after() throws SQLException {
     try {
       ((IginxConnection) connection).getSessionPool().executeSql("clear data;");
@@ -87,12 +87,12 @@ public class TSDBClientIT {
       }
     }
 
-    Assert.assertEquals("device_id,time,field0", preparedColumns.toString());
-    Assert.assertEquals("?,?,?", preparedVariables.toString());
+    Assertions.assertEquals("device_id,time,field0", preparedColumns.toString());
+    Assertions.assertEquals("?,?,?", preparedVariables.toString());
 
     String insertSql =
         getInsertSql(tableName, preparedColumns.toString(), preparedVariables.toString());
-    Assert.assertEquals(INSERT_SQL, insertSql);
+    Assertions.assertEquals(INSERT_SQL, insertSql);
   }
 
   @Test
@@ -149,6 +149,6 @@ public class TSDBClientIT {
       tuple.put("field0", String.format("value%d", key));
       expected.add(tuple);
     }
-    Assert.assertEquals(expected, result);
+    Assertions.assertEquals(expected, result);
   }
 }

@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.server;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.filesystem.service.rpc.InternalAuth;
 import cn.edu.tsinghua.iginx.filesystem.thrift.*;
@@ -27,7 +27,7 @@ import java.nio.ByteBuffer;
 import java.util.*;
 import org.apache.thrift.*;
 import org.apache.thrift.protocol.TBinaryProtocol;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class InternalAuthTest {
   @Test

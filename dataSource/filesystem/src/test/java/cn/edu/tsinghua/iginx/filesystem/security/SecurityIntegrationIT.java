@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.security;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.IginxWorker;
 import cn.edu.tsinghua.iginx.auth.SessionManager;
@@ -50,13 +51,17 @@ import org.glassfish.grizzly.http.server.HttpServer;
 import org.glassfish.grizzly.threadpool.ThreadPoolConfig;
 import org.glassfish.jersey.grizzly2.httpserver.GrizzlyHttpServerFactory;
 import org.glassfish.jersey.server.ResourceConfig;
-import org.junit.*;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /**
  * Real worker, FileSystem RPC, ZooKeeper and HTTP, in an isolated fork and temporary directories.
  */
 public class SecurityIntegrationIT {
-  @ClassRule public static ServerFolder temp = new ServerFolder();
+  @RegisterExtension public static ServerFolder temp = new ServerFolder();
 
   private static ZooKeeperServer zk;
   private static ServerCnxnFactory factory;
@@ -72,9 +77,9 @@ public class SecurityIntegrationIT {
     }
   }
 
-  @BeforeClass
+  @BeforeAll
   public static void start() throws Exception {
-    Path home = temp.getRoot().toPath();
+    Path home = temp.getRoot();
     zk = new ZooKeeperServer(home.resolve("snap").toFile(), home.resolve("log").toFile(), 2000);
     factory = ServerCnxnFactory.createFactory(new InetSocketAddress("127.0.0.1", 0), 100);
     factory.startup(zk);
@@ -153,7 +158,7 @@ public class SecurityIntegrationIT {
     http.start();
   }
 
-  @AfterClass
+  @AfterAll
   public static void stop() throws Exception {
     if (http != null) http.shutdownNow();
     if (worker != null) {
@@ -193,11 +198,11 @@ public class SecurityIntegrationIT {
   }
 
   private static void assertOk(Status status) {
-    assertEquals(status.toString(), RpcUtils.SUCCESS.code, status.code);
+    assertEquals(RpcUtils.SUCCESS.code, status.code, status.toString());
   }
 
   private static void assertDenied(Status status) {
-    assertEquals(status.toString(), RpcUtils.ACCESS_DENY.code, status.code);
+    assertEquals(RpcUtils.ACCESS_DENY.code, status.code, status.toString());
   }
 
   private static List<String> columns(long id, String pattern) {
@@ -228,7 +233,7 @@ public class SecurityIntegrationIT {
             response instanceof Status
                 ? (Status) response
                 : (Status) response.getClass().getMethod("getStatus").invoke(response);
-        assertEquals(method.getName() + ": " + status, RpcUtils.ACCESS_DENY.code, status.code);
+        assertEquals(RpcUtils.ACCESS_DENY.code, status.code, method.getName() + ": " + status);
       }
       count++;
     }
@@ -248,13 +253,13 @@ public class SecurityIntegrationIT {
     List<String> visible = columns(reader, "*");
     assertTrue(visible.contains("business.value"));
     assertFalse(
-        visible.toString(),
         visible.stream()
             .anyMatch(
                 p ->
                     p.startsWith("indagent.")
                         || p.startsWith("bigfile.")
-                        || p.startsWith("sys.blob.")));
+                        || p.startsWith("sys.blob.")),
+        visible.toString());
     assertTrue(columns(service, "*").contains("indagent.secret"));
     assertOk(sql(root, "INSERT INTO indagent2 (key, allowed) VALUES (1, 3);"));
     assertTrue(columns(reader, "in*").contains("indagent2.allowed"));
@@ -430,7 +435,7 @@ public class SecurityIntegrationIT {
   public void restAuthenticatesFallbacksAndAsyncWrites() throws Exception {
     int before = SessionManager.getInstance().getSessionIds().size();
     for (String path : Arrays.asList("/", "/unknown", "/api/v1/datapoints/query", "/annotations"))
-      assertEquals(path, 401, request(path, null, null));
+      assertEquals(401, request(path, null, null), path);
     assertEquals(401, request("/", "reader:wrong", null));
     assertEquals(200, request("/", "reader:password", null));
     String metric = "{\"name\":\"rest.allowed\",\"tags\":{},\"datapoints\":[[1,9]]}";
@@ -481,7 +486,7 @@ public class SecurityIntegrationIT {
           }
           fail("unsigned method " + method + " accepted");
         } catch (RpcException expected) {
-          assertTrue(expected.getMessage(), expected.getMessage().contains("authentication"));
+          assertTrue(expected.getMessage().contains("authentication"), expected.getMessage());
         }
       }
       prefix.setCredential(InternalAuth.sign(SECRET, "getUnits", prefix));
@@ -495,7 +500,8 @@ public class SecurityIntegrationIT {
     }
   }
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void mqttUsesCallerAndRejectsSubscriptionsAndRevokedConnections() throws Exception {
     cn.edu.tsinghua.iginx.conf.Config config =
         cn.edu.tsinghua.iginx.conf.ConfigDescriptor.getInstance().getConfig();
@@ -644,7 +650,8 @@ public class SecurityIntegrationIT {
     }
   }
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void wildcardsFilterBeforeAggregationPaginationAndDelete() throws Exception {
     for (String wildcard : Arrays.asList("*", "in*", "sys.*")) {
       QueryDataResp query =
@@ -710,7 +717,7 @@ public class SecurityIntegrationIT {
     if (paths != null)
       for (String path : paths)
         assertFalse(
-            path,
-            path.contains("indagent.") || path.contains("bigfile.") || path.contains("sys.blob."));
+            path.contains("indagent.") || path.contains("bigfile.") || path.contains("sys.blob."),
+            path);
   }
 }

@@ -19,14 +19,14 @@
  */
 package cn.edu.tsinghua.iginx.sql.key;
 
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.edu.tsinghua.iginx.engine.StatementBuilder;
 import cn.edu.tsinghua.iginx.sql.SqlParser;
 import cn.edu.tsinghua.iginx.sql.SqlParser.SelectContext;
 import org.antlr.v4.runtime.tree.Trees;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class CommaSourcesTest {
 
@@ -38,11 +38,11 @@ public class CommaSourcesTest {
   }
 
   private static void aligned(String... queries) {
-    for (String sql : queries) assertTrue(sql, aligned(sql, 0));
+    for (String sql : queries) assertTrue(aligned(sql, 0), sql);
   }
 
   private static void product(String... queries) {
-    for (String sql : queries) assertFalse(sql, aligned(sql, 0));
+    for (String sql : queries) assertFalse(aligned(sql, 0), sql);
   }
 
   @Test

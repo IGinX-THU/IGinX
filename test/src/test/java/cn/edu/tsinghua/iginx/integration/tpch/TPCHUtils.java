@@ -38,7 +38,7 @@ import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.stream.Collectors;
-import org.junit.Assert;
+import org.junit.jupiter.api.Assertions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -332,7 +332,7 @@ public class TPCHUtils {
           TPCHUtils.readSqlFileAsString("src/test/resources/tpch/queries/q" + queryId + ".sql");
     } catch (IOException e) {
       LOGGER.error("Fail to read sql file: q{}.sql. Caused by: ", queryId, e);
-      Assert.fail();
+      Assertions.fail();
     }
     String[] sqls = sqlString.split(";");
     String sql = sqls[sqls.length - 2] + ";";
@@ -342,7 +342,7 @@ public class TPCHUtils {
       result = session.executeSql(sql);
     } catch (SessionException e) {
       LOGGER.error("Statement: \"{}\" execute fail. Caused by:", sql, e);
-      Assert.fail();
+      Assertions.fail();
     }
     long cost = System.currentTimeMillis() - startTime;
     if (needValidate) {
@@ -413,7 +413,7 @@ public class TPCHUtils {
       }
     } catch (IOException e) {
       LOGGER.error("Read file {} fail. Caused by:", filePath, e);
-      Assert.fail();
+      Assertions.fail();
     }
     return data;
   }
