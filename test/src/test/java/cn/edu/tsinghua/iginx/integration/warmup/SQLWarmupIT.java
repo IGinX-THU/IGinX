@@ -52,15 +52,11 @@ public class SQLWarmupIT implements AutoCloseable {
   private final int records;
   private final int repeat;
 
-  protected SQLWarmupIT(Session session, String[] queries, int records, int repeat) {
-    this.session = session;
-    this.records = records;
-    this.queries = queries;
-    this.repeat = repeat;
-  }
-
   public SQLWarmupIT() throws IOException {
-    this(new Session(IP, PORT, USERNAME, PASSWORD), getQueries(SQL), RECORD, WARMUP);
+    this.session = new Session(IP, PORT, USERNAME, PASSWORD);
+    this.queries = getQueries(SQL);
+    this.records = RECORD;
+    this.repeat = WARMUP;
   }
 
   private static String[] getQueries(String name) throws IOException {
