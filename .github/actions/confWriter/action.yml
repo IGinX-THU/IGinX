@@ -320,7 +320,7 @@ runs:
           with:
               paths: ${{ inputs.Root-Dir-Path }}/core/target/iginx-core-*/conf/config.properties
               statements: |
-                  s/#data.struct=FileLsm/#data.struct=FileLsm#data.config.db.storage.fileFormat=${{ env.IGINX_FS_HISTORY_FORMAT == 'ARROW' && 'ARROW' || 'PARQUET' }}/g
+                  s/#data.struct=FileLsm/#data.struct=FileLsm#data.config.db.storage.fileFormat=${{ env.IGINX_FS_HISTORY_FORMAT == 'MIXED' && 'PARQUET' || env.IGINX_FS_HISTORY_FORMAT }}/g
 
         - name: Set Read-Only
           uses: ./.github/actions/edit

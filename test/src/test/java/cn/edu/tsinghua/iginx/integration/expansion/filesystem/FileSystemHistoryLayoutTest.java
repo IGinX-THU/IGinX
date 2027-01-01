@@ -68,10 +68,13 @@ public class FileSystemHistoryLayoutTest {
     try (Stream<Path> files = Files.walk(root)) {
       List<String> names = new ArrayList<>();
       files.forEach(p -> names.add(p.getFileName().toString()));
-      assertEquals(layout != Layout.ARROW, names.stream().anyMatch(n -> n.endsWith(".parquet")));
+      assertEquals(
+          layout != Layout.ARROW && layout != Layout.TSFILE,
+          names.stream().anyMatch(n -> n.endsWith(".parquet")));
       assertEquals(
           layout == Layout.ARROW || layout == Layout.MIXED,
           names.stream().anyMatch(n -> n.endsWith(".arrow")));
+      assertEquals(layout == Layout.TSFILE, names.stream().anyMatch(n -> n.endsWith(".tsfile")));
       assertEquals("FileLsm", layout.structure());
       assertTrue(names.contains("MANIFEST"));
     }
