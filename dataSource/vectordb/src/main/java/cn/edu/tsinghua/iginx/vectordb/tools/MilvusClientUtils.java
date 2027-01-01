@@ -187,7 +187,12 @@ public class MilvusClientUtils {
     } catch (InterruptedException e) {
       throw e;
     } catch (IllegalArgumentException e) {
-      createDatabase(client, databaseName);
+      try {
+        createDatabase(client, databaseName);
+      } catch (MilvusClientException failure) {
+        // Another insert created it in the meantime. Milvus has no error code of its own for this.
+        if (!String.valueOf(failure.getMessage()).contains("database already exist")) throw failure;
+      }
       client.useDatabase(databaseName);
     }
   }
@@ -385,17 +390,6 @@ public class MilvusClientUtils {
               .build());
     }
 
-    List<IndexParam> indexes = new ArrayList<>();
-    Map<String, Object> extraParams = new HashMap<>();
-    extraParams.put("nlist", MILVUS_INDEX_PARAM_NLIST);
-    indexes.add(
-        IndexParam.builder()
-            .fieldName(MILVUS_VECTOR_FIELD_NAME)
-            .indexType(DEFAULT_INDEX_TYPE)
-            .metricType(DEFAULT_METRIC_TYPE)
-            .extraParams(extraParams)
-            .build());
-
     client.createCollection(
         builder
             .collectionSchema(schema)
@@ -409,13 +403,52 @@ public class MilvusClientUtils {
     PathUtils.getPathSystem(client, pathSystem)
         .addPath(PathUtils.getPathUnescaped(databaseName, collectionName, ""), false, fieldType);
 
+    createIndex(client, escapedCollectionName);
+    loadCollection(client, escapedCollectionName);
+  }
+
+  private static void createIndex(MilvusClientV2 client, String escapedCollectionName) {
+    List<IndexParam> indexes = new ArrayList<>();
+    Map<String, Object> extraParams = new HashMap<>();
+    extraParams.put("nlist", MILVUS_INDEX_PARAM_NLIST);
+    indexes.add(
+        IndexParam.builder()
+            .fieldName(MILVUS_VECTOR_FIELD_NAME)
+            .indexType(DEFAULT_INDEX_TYPE)
+            .metricType(DEFAULT_METRIC_TYPE)
+            .extraParams(extraParams)
+            .build());
+
     client.createIndex(
         CreateIndexReq.builder()
             .collectionName(escapedCollectionName)
             .indexParams(indexes)
             .build());
+  }
+
+  private static void loadCollection(MilvusClientV2 client, String escapedCollectionName) {
     client.loadCollection(
         LoadCollectionReq.builder().collectionName(escapedCollectionName).async(false).build());
+  }
+
+  /**
+   * 为读取加载 collection，缺少索引时先补建。
+   *
+   * <p>创建新列时如果停在建索引之前，collection
+   * 已经存在，再次写入会成功，但没有索引就不能加载。在这里补建，写入和正常的读取都不增加请求。重复建相同的索引不会报错，所以可以同时补建。
+   *
+   * <p>只补建 IGinX 自己的 collection，不修改用户已有的库。
+   */
+  private static void loadForQuery(
+      MilvusClientV2 client, String databaseName, String escapedCollectionName) {
+    try {
+      loadCollection(client, escapedCollectionName);
+    } catch (MilvusClientException e) {
+      if (isDummy(databaseName) || e.getServerErrCode() != MILVUS_INDEX_NOT_FOUND) throw e;
+      LOGGER.warn("Creating the missing index of {}.{}", databaseName, escapedCollectionName);
+      createIndex(client, escapedCollectionName);
+      loadCollection(client, escapedCollectionName);
+    }
   }
 
   public static boolean addProperty(
@@ -628,12 +661,7 @@ public class MilvusClientUtils {
           databaseName,
           collectionName,
           () -> client.getLoadState(state),
-          () ->
-              client.loadCollection(
-                  LoadCollectionReq.builder()
-                      .collectionName(collectionNameEscaped)
-                      .async(false)
-                      .build()));
+          () -> loadForQuery(client, databaseName, collectionNameEscaped));
     } catch (RuntimeException e) {
       throw new IllegalStateException(
           "Cannot load Milvus collection "

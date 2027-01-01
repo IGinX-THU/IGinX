@@ -42,6 +42,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -72,6 +74,10 @@ class FakeMilvusServer extends MilvusServiceGrpc.MilvusServiceImplBase
   private final AtomicInteger maxCreating = new AtomicInteger();
   private volatile long createMillis;
   private volatile String failingCollection;
+  private volatile String failingReply;
+  private volatile String failingIndex;
+  private volatile CountDownLatch databaseRequests = new CountDownLatch(0);
+  private volatile String databaseFailure;
   private final Server server;
 
   FakeMilvusServer() throws IOException {
@@ -104,6 +110,31 @@ class FakeMilvusServer extends MilvusServiceGrpc.MilvusServiceImplBase
   /** 之后创建这个 collection 都会失败，null 表示不再失败。 */
   void failCreating(String collection) {
     failingCollection = collection;
+  }
+
+  /** 之后创建这个 collection 时，服务端已经建好，客户端收到的却是错误。null 表示不再失败。 */
+  void failAfterCreating(String collection) {
+    failingReply = collection;
+  }
+
+  /** 之后为这个 collection 建索引都会失败，null 表示不再失败。 */
+  void failIndexing(String collection) {
+    failingIndex = collection;
+  }
+
+  /** 收到这么多个创建库的请求之后才开始处理它们，这样每个请求发出时库都还不存在。 */
+  void awaitDatabaseRequests(int requests) {
+    databaseRequests = new CountDownLatch(requests);
+  }
+
+  /** 之后创建库时，服务端已经建好，客户端收到的却是这个错误。null 表示不再失败。 */
+  void failAfterCreatingDatabase(String reason) {
+    databaseFailure = reason;
+  }
+
+  /** 库中有多少个 collection 建了索引。 */
+  long indexed(String database) {
+    return databases.get(database).values().stream().filter(c -> c.indexed).count();
   }
 
   /** 此刻正在创建的 collection 数。 */
@@ -203,8 +234,19 @@ class FakeMilvusServer extends MilvusServiceGrpc.MilvusServiceImplBase
 
   @Override
   public void createDatabase(CreateDatabaseRequest request, StreamObserver<Status> out) {
+    databaseRequests.countDown();
+    try {
+      databaseRequests.await(10, TimeUnit.SECONDS);
+    } catch (InterruptedException e) {
+      reply(out, error(e.toString()));
+      return;
+    }
     boolean created = addDatabase(request.getDbName());
-    reply(out, created ? OK : error("database already exist: " + request.getDbName()));
+    if (databaseFailure != null) {
+      reply(out, error(databaseFailure));
+    } else {
+      reply(out, created ? OK : error("database already exist: " + request.getDbName()));
+    }
   }
 
   @Override
@@ -258,7 +300,7 @@ class FakeMilvusServer extends MilvusServiceGrpc.MilvusServiceImplBase
     Collection collection = new Collection();
     collection.schema = CollectionSchema.parseFrom(request.getSchema());
     database.putIfAbsent(request.getCollectionName(), collection);
-    return OK;
+    return request.getCollectionName().equals(failingReply) ? error("reply lost") : OK;
   }
 
   @Override
@@ -282,6 +324,10 @@ class FakeMilvusServer extends MilvusServiceGrpc.MilvusServiceImplBase
 
   @Override
   public void createIndex(CreateIndexRequest request, StreamObserver<Status> out) {
+    if (request.getCollectionName().equals(failingIndex)) {
+      reply(out, error("cannot index"));
+      return;
+    }
     Collection collection = collection(request.getCollectionName());
     if (collection != null) collection.indexed = true;
     reply(out, status(request.getCollectionName()));
@@ -306,7 +352,13 @@ class FakeMilvusServer extends MilvusServiceGrpc.MilvusServiceImplBase
   public void loadCollection(LoadCollectionRequest request, StreamObserver<Status> out) {
     Collection collection = collection(request.getCollectionName());
     if (collection != null && !collection.indexed) {
-      reply(out, error("index not found[collection=" + request.getCollectionName() + "]"));
+      reply(
+          out,
+          Status.newBuilder()
+              .setErrorCode(ErrorCode.IndexNotExist)
+              .setCode(700)
+              .setReason("index not found[collection=" + request.getCollectionName() + "]")
+              .build());
       return;
     }
     if (collection != null) collection.loaded = true;

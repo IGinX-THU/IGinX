@@ -45,6 +45,8 @@ import cn.edu.tsinghua.iginx.vectordb.tools.MilvusClientUtils;
 import cn.edu.tsinghua.iginx.vectordb.tools.MilvusPoolClient;
 import cn.edu.tsinghua.iginx.vectordb.tools.NameUtils;
 import io.milvus.v2.client.MilvusClientV2;
+import io.milvus.v2.service.collection.request.AddFieldReq;
+import io.milvus.v2.service.collection.request.CreateCollectionReq;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -251,6 +253,135 @@ public class MilvusStorageTest {
         assertEveryColumnIsReadable(storage, "unit0");
       } finally {
         storage.release();
+      }
+    }
+  }
+
+  @Test
+  public void concurrentInsertsCanCreateTheSameDatabase() throws Exception {
+    try (FakeMilvusServer server = new FakeMilvusServer()) {
+      MilvusStorage storage = storage(server);
+      try {
+        server.awaitDatabaseRequests(4);
+        List<Callable<Void>> inserts = new ArrayList<>();
+        for (long key = 1; key <= 4; key++) {
+          long k = key;
+          inserts.add(
+              () -> {
+                insert(storage, "unit0", k);
+                return null;
+              });
+        }
+        runTogether(inserts);
+        assertEveryColumnHas(server, "unit0", 1L, 2L, 3L, 4L);
+        assertEveryColumnIsReadable(storage, "unit0");
+      } finally {
+        storage.release();
+      }
+    }
+  }
+
+  @Test
+  public void otherErrorsOfCreatingADatabaseFailTheInsert() throws Exception {
+    try (FakeMilvusServer server = new FakeMilvusServer()) {
+      MilvusStorage storage = storage(server);
+      try {
+        // Even if the database exists afterwards: only "already exist" counts as success.
+        server.failAfterCreatingDatabase("no quota");
+        PhysicalException e =
+            assertThrows(PhysicalException.class, () -> insert(storage, "unit0", 1));
+        assertEquals("no quota", e.getCause().getMessage());
+        assertEquals(0, server.keys("unit0").size());
+
+        server.failAfterCreatingDatabase(null);
+        insert(storage, "unit0", 2);
+        assertEveryColumnHas(server, "unit0", 2L);
+      } finally {
+        storage.release();
+      }
+    }
+  }
+
+  @Test
+  public void columnWithoutIndexIsReadableAfterARepeatedInsert() throws Exception {
+    try (FakeMilvusServer server = new FakeMilvusServer()) {
+      server.failIndexing(NameUtils.escape("wide.c6[[LONG]]"));
+      MilvusStorage storage = storage(server);
+      MilvusStorage restarted = storage(server);
+      try {
+        assertThrows(PhysicalException.class, () -> insert(storage, "unit0", 1));
+        server.failIndexing(null);
+        insert(storage, "unit0", 2);
+        assertEveryColumnHas(server, "unit0", 2L);
+        assertEquals(COLUMNS - 1, server.indexed("unit0"));
+
+        // Another node, or this one after a restart, knows nothing about the failed insert.
+        assertEveryColumnIsReadable(restarted, "unit0");
+        assertEveryColumnIsReadable(storage, "unit0");
+        assertEquals(COLUMNS, server.indexed("unit0"));
+      } finally {
+        storage.release();
+        restarted.release();
+      }
+    }
+  }
+
+  @Test
+  public void columnWithALostCreationReplyIsReadableAfterARepeatedInsert() throws Exception {
+    try (FakeMilvusServer server = new FakeMilvusServer()) {
+      server.failAfterCreating(NameUtils.escape("wide.c6[[LONG]]"));
+      MilvusStorage storage = storage(server);
+      try {
+        assertThrows(PhysicalException.class, () -> insert(storage, "unit0", 1));
+        insert(storage, "unit0", 2);
+        assertEveryColumnHas(server, "unit0", 2L);
+        assertEveryColumnIsReadable(storage, "unit0");
+      } finally {
+        storage.release();
+      }
+    }
+  }
+
+  @Test
+  public void readingAUserDatabaseNeverCreatesAnIndex() throws Exception {
+    try (FakeMilvusServer server = new FakeMilvusServer()) {
+      server.addDatabase("math");
+      MilvusConnectPool pool =
+          new MilvusConnectPoolConfig("127.0.0.1", server.port(), "grpc", null, null, 1, 0, 1)
+              .milvusConnectPool();
+      try (MilvusPoolClient pooled = new MilvusPoolClient(pool)) {
+        CreateCollectionReq.CollectionSchema schema =
+            CreateCollectionReq.CollectionSchema.builder().build();
+        schema.addField(
+            AddFieldReq.builder()
+                .fieldName("id")
+                .isPrimaryKey(true)
+                .dataType(io.milvus.v2.common.DataType.Int64)
+                .build());
+        MilvusClientV2 client = pooled.getClient();
+        MilvusClientUtils.switchDatabase(client, "math");
+        client.createCollection(
+            CreateCollectionReq.builder()
+                .collectionName("scores")
+                .collectionSchema(schema)
+                .build());
+        RuntimeException e =
+            assertThrows(
+                IllegalStateException.class,
+                () ->
+                    MilvusClientUtils.query(
+                        client,
+                        "math",
+                        "scores",
+                        Collections.singletonList("id"),
+                        null,
+                        null,
+                        new MilvusPathSystem(""),
+                        1));
+        assertTrue(e.getMessage().contains("index not found"));
+        assertEquals(0, server.indexed("math"));
+      } finally {
+        pool.close();
       }
     }
   }

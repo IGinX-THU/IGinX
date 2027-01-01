@@ -205,6 +205,10 @@ public class MilvusStorage implements IStorage {
             collectionAndField.getK() + "." + collectionAndField.getV() + "[[" + dataType + "]]";
         if (!collections.contains(NameUtils.escape(collectionNames[j]))) {
           missing.put(collectionNames[j], dataType);
+        } else if (pathSystem.getColumn(collectionNames[j]) == null) {
+          // Created by another node, or by an insert that did not get the reply. Without its path
+          // the column would be missing from every result.
+          pathSystem.addPath(collectionNames[j], false, dataType);
         }
       }
       createCollections(client, databaseName, missing, pathSystem);
