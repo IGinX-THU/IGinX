@@ -8,7 +8,7 @@
 storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=false#is_read_only=false#dir=data-lsm#data.struct=FileLsm#data.config.db.storage.fileFormat=PARQUET#data.config.db.memtable.capacity=100MiB#data.config.db.memtable.timeout=0s
 ```
 
-- `fileFormat` 默认为 `PARQUET`，也可以在建库时选择 `ARROW`。现有单元的格式写在清单中，不能就地更换。
+- `fileFormat` 默认为 `PARQUET`，也可以在建库时选择 `ARROW` 或 `TSFILE`。现有单元的格式写在清单中，不能就地更换。
 - `capacity` 默认为 100 MiB。将 `timeout` 设为正值（例如 `1s`）会启用内存缓冲，达到容量或定时检查点时刷盘。此时已应答的数据在提交前仍可能因进程崩溃而丢失。关闭写端会等待刷盘，失败时应处理错误并重试。
 - `timeout` 为 `0s` 时，每次写入在返回前都已提交。同一单元上并发到达的写入共用一次提交，客户端越多，每次写入分摊的落盘开销越小。单个客户端逐条写入时没有合并对象，小批量写入请尽量攒成大批。
 - LegacyParquet 已移除，`data.struct=LegacyParquet` 和 `dummy.struct=LegacyParquet` 会在初始化时报错。已有的 LegacyParquet 库需用仍包含该结构的版本读取，本版本不提供迁移工具。旧的 `data.config.write.buffer.size` 和 `data.config.write.buffer.timeout` 也随之失效，请改用 `data.config.db.memtable.capacity` 和 `data.config.db.memtable.timeout`。
@@ -16,6 +16,7 @@ storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=false#is_re
 - 写端以独占方式创建不可变段和删除记录。只有清单发布后这些文件才可见。意外退出后，下次持有写锁的首次修改会在有限范围内检查未发布的文件。只读挂载不做清理。重开仍逐文件检查当前代的长度和校验和。
 - 关闭时会刷完待提交的写入并等候已启动的合并。后续合并受输入大小和轮数限制，因此关闭后可能仍有多个段。不要将文件数量当作提交是否成功的标志。
 - 新写入的 Parquet 段使用 V2 数据页，压缩方式仍为 UNCOMPRESSED。旧段可以和新段共存，无需转换。一个表目录可以容纳多个提交，请以清单中的路径为准。
+- TsFile 段采用 TsFile V4 格式。每个段是一个对齐设备 `root.segment`，Key 为时间戳，列依次命名为 `c0`、`c1`，与逻辑列的对应关系记录在清单中。整数列使用 TS_2DIFF 编码，浮点列使用 GORILLA，布尔列使用 RLE，BINARY 列存为 BLOB，均不再压缩。读写使用 TsFile 2.3.1，这是最后一个支持 Java 8 的版本。更新的版本需要 Java 17，磁盘格式相同，可以直接读取这些段。
 - 对没有缓冲数据、删除记录或筛选条件，且各段键范围互不重叠的查询，COUNT 直接累加清单中各列的非空值数。其他情况先合并可见数据再计数。
 
 ## 只读挂载已有库
@@ -26,7 +27,7 @@ storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=false#is_re
 storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=true#is_read_only=true#dummy_dir=archive#dummy.struct=FileLsm
 ```
 
-`dummy.struct=FileLsm` 按单元校验清单和文件，支持同一根目录下的 Parquet、Arrow 混合单元。每次查询开始时检查已提交版本，已开始的查询保留原快照。任一单元损坏时整库挂载失败。跨进程复制请使用静态快照，避免源端合并回收仍在读取的段。LegacyParquet 写出的旧库不能用本版本挂载。
+`dummy.struct=FileLsm` 按单元校验清单和文件，同一根目录下的单元可以分别使用 Parquet、Arrow 或 TsFile。每次查询开始时检查已提交版本，已开始的查询保留原快照。任一单元损坏时整库挂载失败。跨进程复制请使用静态快照，避免源端合并回收仍在读取的段。LegacyParquet 写出的旧库不能用本版本挂载。
 
 挂载时登记的列范围保持不变。新快照为已登记的列追加了键时，即使键超出初始范围，后续查询也能读到它，查询中的 `WHERE key` 条件仍然生效。要访问登记范围之外的新列，请重新挂载。
 
@@ -64,4 +65,4 @@ storageEngineList=127.0.0.1#6668#filesystem#iginx_port=6888#has_data=true#is_rea
 
 ## 验证历史数据
 
-扩容测试可将 `IGINX_FS_HISTORY_FORMAT` 设为 `DEFAULT`、`PARQUET`、`ARROW` 或 `MIXED`。数据生成和节点启动要使用同一个值。单元测试 `FileSystemHistoryLayoutTest` 会分别检查各场景实际生成的文件类型和两次挂载的查询结果。外部格式样本及生成脚本位于 `dataSource/filesystem/src/test/resources/filelsm`。
+扩容测试可将 `IGINX_FS_HISTORY_FORMAT` 设为 `DEFAULT`、`PARQUET`、`ARROW`、`TSFILE` 或 `MIXED`。数据生成和节点启动要使用同一个值。单元测试 `FileSystemHistoryLayoutTest` 会分别检查各场景实际生成的文件类型和两次挂载的查询结果。外部格式样本及生成脚本位于 `dataSource/filesystem/src/test/resources/filelsm`。

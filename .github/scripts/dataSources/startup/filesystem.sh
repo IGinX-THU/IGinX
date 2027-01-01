@@ -57,7 +57,7 @@ case "$IGINX_FS_HISTORY_FORMAT" in
   DEFAULT)
     sed -i"" -e "s/#data.struct=FileLsm//g" "$config"
     ;;
-  PARQUET|ARROW|MIXED)
+  PARQUET|ARROW|TSFILE|MIXED)
     write_format=$IGINX_FS_HISTORY_FORMAT
     if [[ "$write_format" == MIXED ]]; then write_format=PARQUET; fi
     sed -i"" -e "s/#data.struct=FileLsm/#data.struct=FileLsm#data.config.db.storage.fileFormat=$write_format/g" "$config"
