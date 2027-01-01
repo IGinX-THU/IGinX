@@ -84,6 +84,9 @@ jobs:
             - name: Run test for node registration
               run: python .github/scripts/test/run_bounded.py --timeout 900 --label etcd-registration --retry-downloads 2 -- mvn test -q -Dtest=ETCDMetaStorageRegistrationTest "-Dsurefire.failIfNoSpecifiedTests=false" -P-format
 
+            - name: Run test for connection records
+              run: python .github/scripts/test/run_bounded.py --timeout 900 --label etcd-connections --retry-downloads 2 -- mvn test -q -Dtest=ETCDMetaStorageConnectionTest "-Dsurefire.failIfNoSpecifiedTests=false" -P-format
+
             - name: Run test for sync protocol
               timeout-minutes: 16
               shell: bash

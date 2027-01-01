@@ -37,6 +37,10 @@ import cn.edu.tsinghua.iginx.utils.JsonUtils;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import io.etcd.jetcd.*;
 import io.etcd.jetcd.kv.GetResponse;
+import io.etcd.jetcd.kv.TxnResponse;
+import io.etcd.jetcd.op.Cmp;
+import io.etcd.jetcd.op.CmpTarget;
+import io.etcd.jetcd.op.Op;
 import io.etcd.jetcd.options.DeleteOption;
 import io.etcd.jetcd.options.GetOption;
 import io.etcd.jetcd.options.PutOption;
@@ -647,21 +651,76 @@ public class ETCDMetaStorage implements IMetaStorage {
     }
   }
 
+  private EtcdNodeRegistration registration(long iginxId) throws MetaStorageException {
+    String key = generateID(IGINX_INFO_NODE_PREFIX, IGINX_NODE_LENGTH, iginxId);
+    EtcdNodeRegistration registration = registrations.get(ByteSequence.from(key.getBytes()));
+    if (registration == null) {
+      throw new MetaStorageException("IGinX " + iginxId + " is not registered by this node");
+    }
+    return registration;
+  }
+
+  private ByteSequence storageConnectionKey(long iginxId) {
+    return ByteSequence.from(
+        generateID(STORAGE_CONNECTION_NODE_PREFIX, IGINX_NODE_LENGTH, iginxId).getBytes());
+  }
+
+  private static long[] connectionIds(ByteSequence record) {
+    return record == null ? new long[0] : JsonUtils.fromJson(record.getBytes(), long[].class);
+  }
+
+  // 本节点的连接以 EtcdNodeRegistration 中的为准：租约丢失后、重新登记前，etcd 中没有它的记录。
+  // 调用下面两个方法时持有 STORAGE_CONNECTION_LOCK_NODE。
+
   private void mergeStorageConnections(long iginxId, LongStream added)
+      throws MetaStorageException, ExecutionException, InterruptedException {
+    EtcdNodeRegistration node = registration(iginxId);
+    ByteSequence key = storageConnectionKey(iginxId);
+    long[] ids = mergeConnectionIds(connectionIds(node.get(key)), added);
+    if (ids.length > 0) {
+      node.update(key, ByteSequence.from(JsonUtils.toJson(ids)));
+    }
+  }
+
+  /** 返回本节点原来是否连接这个数据源 */
+  private boolean removeOwnConnection(long iginxId, long storageEngineId)
+      throws MetaStorageException, ExecutionException, InterruptedException {
+    EtcdNodeRegistration node = registration(iginxId);
+    ByteSequence key = storageConnectionKey(iginxId);
+    long[] ids = connectionIds(node.get(key));
+    if (!StorageConnectionIds.contains(ids, storageEngineId)) return false;
+    long[] remaining = StorageConnectionIds.without(ids, storageEngineId);
+    node.update(key, remaining.length == 0 ? null : ByteSequence.from(JsonUtils.toJson(remaining)));
+    return true;
+  }
+
+  /** 其他节点退出或重新登记时不持有锁，因此只修改读取之后没有变化的记录，否则会把它绑定到原来的租约上 */
+  private void removeConnectionOfOther(KeyValue record, long storageEngineId)
       throws ExecutionException, InterruptedException {
-    // A prefix range starting at our key also includes other nodes' connections.
-    ByteSequence key =
-        ByteSequence.from(
-            generateID(STORAGE_CONNECTION_NODE_PREFIX, IGINX_NODE_LENGTH, iginxId).getBytes());
-    KV kv = client.getKVClient();
-    GetResponse response = kv.get(key).get();
-    long[] existing =
-        response.getKvs().isEmpty()
-            ? new long[0]
-            : JsonUtils.fromJson(response.getKvs().get(0).getValue().getBytes(), long[].class);
-    long[] ids = mergeConnectionIds(existing, added);
-    if (!Arrays.equals(existing, ids)) {
-      kv.put(key, ByteSequence.from(JsonUtils.toJson(ids))).get();
+    while (record != null) {
+      long[] ids = connectionIds(record.getValue());
+      if (!StorageConnectionIds.contains(ids, storageEngineId)) return;
+      long[] remaining = StorageConnectionIds.without(ids, storageEngineId);
+      ByteSequence key = record.getKey();
+      Op change =
+          remaining.length == 0
+              ? Op.delete(key, DeleteOption.DEFAULT)
+              : Op.put(
+                  key,
+                  ByteSequence.from(JsonUtils.toJson(remaining)),
+                  PutOption.newBuilder().withLeaseId(record.getLease()).build());
+      TxnResponse response =
+          client
+              .getKVClient()
+              .txn()
+              .If(new Cmp(key, Cmp.Op.EQUAL, CmpTarget.modRevision(record.getModRevision())))
+              .Then(change)
+              .Else(Op.get(key, GetOption.DEFAULT))
+              .commit()
+              .get();
+      if (response.isSucceeded()) return;
+      List<KeyValue> current = response.getGetResponses().get(0).getKvs();
+      record = current.isEmpty() ? null : current.get(0);
     }
   }
 
@@ -729,28 +788,17 @@ public class ETCDMetaStorage implements IMetaStorage {
         this.client.getKVClient().delete(ByteSequence.from(nodeName.getBytes())).get();
       }
 
-      String local = generateID(STORAGE_CONNECTION_NODE_PREFIX, IGINX_NODE_LENGTH, iginxId);
+      boolean removed = removeOwnConnection(iginxId, storageEngineId), connected = false;
+      ByteSequence local = storageConnectionKey(iginxId);
       ByteSequence prefix =
           ByteSequence.from(STORAGE_CONNECTION_NODE_PREFIX.getBytes(StandardCharsets.UTF_8));
       KV kv = client.getKVClient();
-      boolean removed = false, connected = false;
       for (KeyValue record :
           kv.get(prefix, GetOption.newBuilder().withPrefix(prefix).build()).get().getKvs()) {
-        long[] ids = JsonUtils.fromJson(record.getValue().getBytes(), long[].class);
-        if (!StorageConnectionIds.contains(ids, storageEngineId)) continue;
-        if (!forAllIginx && !local.equals(record.getKey().toString(StandardCharsets.UTF_8))) {
+        if (local.equals(record.getKey())) continue;
+        if (forAllIginx) removeConnectionOfOther(record, storageEngineId);
+        else if (StorageConnectionIds.contains(connectionIds(record.getValue()), storageEngineId))
           connected = true;
-          continue;
-        }
-        long[] remaining = StorageConnectionIds.without(ids, storageEngineId);
-        if (remaining.length == 0) kv.delete(record.getKey()).get();
-        else
-          kv.put(
-                  record.getKey(),
-                  ByteSequence.from(JsonUtils.toJson(remaining)),
-                  PutOption.newBuilder().withLeaseId(record.getLease()).build())
-              .get();
-        removed = true;
       }
       if (!forAllIginx && removed && !connected)
         kv.delete(ByteSequence.from(nodeName.getBytes(StandardCharsets.UTF_8))).get();
@@ -810,14 +858,12 @@ public class ETCDMetaStorage implements IMetaStorage {
               });
 
       long[] ids = achievableIds.stream().mapToLong(Long::longValue).toArray();
-      this.client
-          .getKVClient()
-          .put(
+      registration(iginx.getId())
+          .update(
               ByteSequence.from(
                   generateID(IGINX_CONNECTION_NODE_PREFIX, IGINX_NODE_LENGTH, iginx.getId())
                       .getBytes()),
-              ByteSequence.from(JsonUtils.toJson(ids)))
-          .get();
+              ByteSequence.from(JsonUtils.toJson(ids)));
     } catch (ExecutionException | InterruptedException e) {
       LOGGER.error("got error when connect to other iginx: ", e);
       throw new MetaStorageException(e);

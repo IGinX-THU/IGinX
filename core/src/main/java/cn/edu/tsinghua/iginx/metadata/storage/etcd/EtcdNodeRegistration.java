@@ -23,11 +23,15 @@ import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
 import io.etcd.jetcd.KeyValue;
 import io.etcd.jetcd.lease.LeaseKeepAliveResponse;
+import io.etcd.jetcd.op.Op;
 import io.etcd.jetcd.options.PutOption;
 import io.etcd.jetcd.support.CloseableClient;
+import io.grpc.Status;
 import io.grpc.stub.StreamObserver;
 import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -36,10 +40,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * 本节点在 etcd 中的信息。它绑定在租约上，节点运行时一直存在，退出后自动消失，相当于 ZooKeeper 的临时节点。
+ * 本节点在 etcd 中的记录：节点的信息，以及它能连接的节点和数据源。它们绑定在同一个租约上，节点运行时一直存在，退出后自动消失，相当于 ZooKeeper 的临时节点。
  *
  * <p>与 etcd 失去联系或进程停顿的时间超过租约时，仍在运行的节点也会丢失租约，而 jetcd 0.5.11 不会恢复它：etcd 回复租约不存在时调用 onError，超过本地期限时只调用
- * onCompleted，之后都不再续约。这时申请新的租约，重新写入同一个键，因此节点的 id 不变。
+ * onCompleted，之后都不再续约。这时申请新的租约，重新写入全部记录，因此节点的 id 和连接不变。租约到期后 etcd 中已经没有这些记录，所以在内存中保留它们的内容。
  */
 final class EtcdNodeRegistration implements AutoCloseable {
 
@@ -56,12 +60,14 @@ final class EtcdNodeRegistration implements AutoCloseable {
 
   private final Client client;
 
+  /** 节点的信息的键，其他记录与它一起写入 */
   private final ByteSequence key;
-
-  private final ByteSequence value;
 
   /** jetcd 的回调持有它自己的锁，不能在其中访问 etcd，因此恢复都在这个线程池中执行。 */
   private final ScheduledExecutorService scheduler;
+
+  // guarded by this: 绑定在租约上的全部记录
+  private final Map<ByteSequence, ByteSequence> records = new LinkedHashMap<>();
 
   // guarded by this: 正在续约的租约
   private long lease = NO_LEASE;
@@ -76,16 +82,75 @@ final class EtcdNodeRegistration implements AutoCloseable {
       Client client, ByteSequence key, ByteSequence value, ScheduledExecutorService scheduler) {
     this.client = client;
     this.key = key;
-    this.value = value;
     this.scheduler = scheduler;
+    records.put(key, value);
   }
 
   synchronized void register() throws ExecutionException, InterruptedException {
     stopRenewal();
     long granted = client.getLeaseClient().grant(LEASE_SECONDS).get().getID();
-    client.getKVClient().put(key, value, PutOption.newBuilder().withLeaseId(granted).build()).get();
+    PutOption option = PutOption.newBuilder().withLeaseId(granted).build();
+    // 一次写入全部记录：原来的租约可能还没有到期，仍然绑定在它上面的记录之后会消失
+    Op[] puts =
+        records.entrySet().stream()
+            .map(record -> Op.put(record.getKey(), record.getValue(), option))
+            .toArray(Op[]::new);
+    client.getKVClient().txn().Then(puts).commit().get();
     lease = granted;
     renewal = client.getLeaseClient().keepAlive(granted, new RenewalObserver(granted));
+  }
+
+  /** 本节点写入的记录，没有时返回 null。租约丢失后、重新登记前，它不在 etcd 中。 */
+  synchronized ByteSequence get(ByteSequence record) {
+    return records.get(record);
+  }
+
+  /** 写入一条记录，content 为 null 时删除它。记录与节点的信息一起消失，也一起恢复。 */
+  synchronized void update(ByteSequence record, ByteSequence content)
+      throws ExecutionException, InterruptedException {
+    ByteSequence previous = records.get(record);
+    remember(record, content);
+    try {
+      if (content == null) {
+        client.getKVClient().delete(record).get();
+      } else if (!putWithLease(record, content)) {
+        register();
+      }
+    } catch (Exception e) {
+      // 不知道 etcd 是否已经执行，因此恢复原来的内容，并使用新的租约重新写入全部记录
+      remember(record, previous);
+      stopRenewal();
+      check();
+      throw e;
+    }
+  }
+
+  // called with this held
+  private void remember(ByteSequence record, ByteSequence content) {
+    if (content == null) {
+      records.remove(record);
+    } else {
+      records.put(record, content);
+    }
+  }
+
+  /** 租约已经丢失时返回 false。etcd 中的租约可能已经到期，而 jetcd 还没有发现。 */
+  private boolean putWithLease(ByteSequence record, ByteSequence content)
+      throws ExecutionException, InterruptedException {
+    if (lease == NO_LEASE) {
+      return false;
+    }
+    PutOption option = PutOption.newBuilder().withLeaseId(lease).build();
+    try {
+      client.getKVClient().put(record, content, option).get();
+      return true;
+    } catch (ExecutionException e) {
+      // jetcd 的 KV 不转换这个错误，gRPC 的异常被包装在多层 ExecutionException 中
+      if (Status.fromThrowable(e).getCode() == Status.Code.NOT_FOUND) {
+        return false;
+      }
+      throw e;
+    }
   }
 
   /** 节点的信息可能已经不在 etcd 中：检查，并在需要时重新登记。不会阻塞。 */
