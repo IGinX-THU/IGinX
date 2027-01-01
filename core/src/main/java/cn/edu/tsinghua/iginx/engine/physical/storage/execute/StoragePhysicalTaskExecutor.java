@@ -397,6 +397,9 @@ public class StoragePhysicalTaskExecutor {
   private void failToExecuteInsertOrDelete(
       StoragePhysicalTask task, List<StorageUnitMeta> replicas) {
     MemoryPhysicalTask followerTask = executeParentTaskIfNeed(task);
+    if (followerTask == null) {
+      return; // nobody waits for an asynchronous task, such as the copy of a write to a replica
+    }
     for (StorageUnitMeta replica : replicas) {
       if (replica.getId().equals(task.getStorageUnit())) {
         continue;
