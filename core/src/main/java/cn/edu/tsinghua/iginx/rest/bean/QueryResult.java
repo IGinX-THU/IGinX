@@ -149,8 +149,7 @@ public class QueryResult {
       return String.format("\"name\": \"%s\"", queryAggregators.get(pos).getMetric_name());
     } else {
       // downsample query, window_start & window_end columns are attached
-      if (queryMetrics.get(pos).getAggregators() != null
-          && queryMetrics.get(pos).getAggregators().size() != 0) {
+      if (queryAggregators.get(pos).isDownsample()) {
         return String.format(
             "\"names\": [\"%s\", \"%s\", \"%s\"]",
             WINDOW_START_COL, WINDOW_END_COL, queryMetrics.get(pos).getName());

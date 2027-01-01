@@ -220,6 +220,14 @@ public class RestIT {
     testQueryMax();
     testQueryMin();
     testQuerySum();
+    testQueryDev();
+    testQueryDiff();
+    testQueryDiv();
+    testQueryFilter();
+    testQueryRate();
+    testQuerySampler();
+    testQueryPercentile();
+    testQueryAggregatorsWithoutData();
   }
 
   private void testQueryWithoutTags() {
@@ -311,6 +319,114 @@ public class RestIT {
     String result =
         "{\"queries\":[{\"sample_size\": 3,\"results\": [{ \"names\": [\"window_start\", \"window_end\", \"archive.file.tracked\"],\"group_by\": [{\"name\": \"type\",\"type\": \"number\"}], \"tags\": {\"dc\": [\"DC1\"],\"host\": [\"server1\"]}, \"values\": [[1359763200001,1359763200001],[1359763200001,1359936000000],[1359763200001,159.6]]}]}]}";
     executeAndCompare(json, result);
+  }
+
+  private static final String TRACKED_TAGS = "\"dc\": [\"DC1\"],\"host\": [\"server1\"]";
+
+  private static String queriesOf(String... results) {
+    return "{\"queries\":[" + String.join(",", results) + "]}";
+  }
+
+  // 没有窗口列的结果，values中每个数据点为[timestamp,value]
+  private static String resultOf(int sampleSize, String name, String tags, String values) {
+    return String.format(
+        "{\"sample_size\": %d,\"results\": [{ \"name\": \"%s\",\"group_by\": [{\"name\": \"type\",\"type\": \"number\"}], \"tags\": {%s}, \"values\": [%s]}]}",
+        sampleSize, name, tags, values);
+  }
+
+  private void testQueryDev() {
+    String json = "testQueryDev.json";
+    String result =
+        resultOf(
+            3,
+            "archive.file.tracked",
+            TRACKED_TAGS,
+            "[1359788280001,3030.5024999999996],[1359788400001,0.0]");
+    executeAndCompare(json, queriesOf(result));
+  }
+
+  private void testQueryDiff() {
+    String json = "testQueryDiff.json";
+    String result =
+        resultOf(
+            3,
+            "archive.file.tracked",
+            TRACKED_TAGS,
+            "[1359788400000,110.1],[1359788410000,-100.19999999999999]");
+    executeAndCompare(json, queriesOf(result));
+  }
+
+  private void testQueryDiv() {
+    String json = "testQueryDiv.json";
+    String result =
+        resultOf(
+            3,
+            "archive.file.tracked",
+            TRACKED_TAGS,
+            "[1359788300000,6.6],[1359788400000,61.65],[1359788410000,11.55]");
+    executeAndCompare(json, queriesOf(result));
+  }
+
+  private void testQueryFilter() {
+    String json = "testQueryFilter.json";
+    String result =
+        resultOf(
+            3, "archive.file.tracked", TRACKED_TAGS, "[1359788300000,13.2],[1359788410000,23.1]");
+    executeAndCompare(json, queriesOf(result));
+  }
+
+  private void testQueryRate() {
+    String json = "testQueryRate.json";
+    String result =
+        resultOf(
+            3,
+            "archive.file.tracked",
+            TRACKED_TAGS,
+            "[1359788400000,1.101],[1359788410000,-10.019999999999998]");
+    executeAndCompare(json, queriesOf(result));
+  }
+
+  private void testQuerySampler() {
+    String json = "testQuerySampler.json";
+    String result =
+        resultOf(
+            3, "archive.file.tracked", TRACKED_TAGS, "[1359788400000,73.98],[1359788410000,138.6]");
+    executeAndCompare(json, queriesOf(result));
+  }
+
+  private void testQueryPercentile() {
+    String json = "testQueryPercentile.json";
+    String result =
+        resultOf(
+            3, "archive.file.tracked", TRACKED_TAGS, "[1359788280001,13.2],[1359788400001,23.1]");
+    executeAndCompare(json, queriesOf(result));
+  }
+
+  private void testQueryAggregatorsWithoutData() {
+    String[] results = new String[7];
+    Arrays.fill(results, resultOf(0, "archive_.a.b.c", "", ""));
+    executeAndCompare("testQueryAggregatorsWithoutData.json", queriesOf(results));
+  }
+
+  // dev, diff, div, filter, rate, sampler, percentile
+  @Test
+  public void testQueryAggregatorsOnLong() throws Exception {
+    assertEquals("", execute("insertLong.json", TYPE.INSERT));
+
+    String[] values = {
+      "[1359788280001,225.0],[1359788400001,0.0]",
+      "[1359788400000,30],[1359788410000,-15]",
+      "[1359788300000,5.0],[1359788400000,20.0],[1359788410000,12.5]",
+      "[1359788300000,10]",
+      "[1359788400000,0.3],[1359788410000,-1.5]",
+      "[1359788400000,24.0],[1359788410000,150.0]",
+      "[1359788280001,10],[1359788400001,25]"
+    };
+    String[] results =
+        Arrays.stream(values)
+            .map(value -> resultOf(3, "archive.file.count", "\"host\": [\"server1\"]", value))
+            .toArray(String[]::new);
+    executeAndCompare("testQueryAggregatorsOnLong.json", queriesOf(results));
   }
 
   @Test

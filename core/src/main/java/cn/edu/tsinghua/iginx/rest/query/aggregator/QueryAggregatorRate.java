@@ -24,14 +24,11 @@ import cn.edu.tsinghua.iginx.rest.RestUtils;
 import cn.edu.tsinghua.iginx.rest.bean.QueryResultDataset;
 import cn.edu.tsinghua.iginx.session.SessionQueryDataSet;
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.thrift.TimePrecision;
 import java.util.List;
 import java.util.Map;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 public class QueryAggregatorRate extends QueryAggregator {
-  private static final Logger LOGGER = LoggerFactory.getLogger(QueryAggregatorRate.class);
-
   public QueryAggregatorRate() {
     super(QueryAggregatorType.RATE);
   }
@@ -42,13 +39,18 @@ public class QueryAggregatorRate extends QueryAggregator {
       List<String> paths,
       List<Map<String, List<String>>> tagList,
       long startKey,
-      long endKey) {
+      long endKey,
+      TimePrecision timePrecision) {
     QueryResultDataset queryResultDataset = new QueryResultDataset();
     try {
-      SessionQueryDataSet sessionQueryDataSet = session.queryData(paths, startKey, endKey, tagList);
+      SessionQueryDataSet sessionQueryDataSet =
+          session.queryData(paths, startKey, endKey, tagList, timePrecision);
       queryResultDataset.setPaths(getPathsFromSessionQueryDataSet(sessionQueryDataSet));
-      DataType type = RestUtils.checkType(sessionQueryDataSet);
       int n = sessionQueryDataSet.getKeys().length;
+      if (n == 0) {
+        return queryResultDataset;
+      }
+      DataType type = RestUtils.checkType(sessionQueryDataSet);
       int m = sessionQueryDataSet.getPaths().size();
       int datapoints = 0;
       switch (type) {
@@ -60,7 +62,7 @@ public class QueryAggregatorRate extends QueryAggregator {
             for (int j = 0; j < m; j++) {
               if (sessionQueryDataSet.getValues().get(i).get(j) != null) {
                 if (nowd == null) {
-                  nowd = (double) sessionQueryDataSet.getValues().get(i).get(j);
+                  nowd = ((Number) sessionQueryDataSet.getValues().get(i).get(j)).doubleValue();
                 }
                 datapoints += 1;
               }
@@ -81,7 +83,7 @@ public class QueryAggregatorRate extends QueryAggregator {
           throw new Exception("Unsupported data type");
       }
     } catch (Exception e) {
-      LOGGER.error("unexpected error: ", e);
+      return handleFailure(e);
     }
     return queryResultDataset;
   }

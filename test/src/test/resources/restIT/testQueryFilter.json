@@ -1,0 +1,19 @@
+{
+  "start_absolute": 1,
+  "end_relative": {
+    "value": "5",
+    "unit": "days"
+  },
+  "metrics": [
+    {
+      "name": "archive.file.tracked",
+      "aggregators": [
+        {
+          "name": "filter",
+          "filter_op": "lt",
+          "threshold": "25"
+        }
+      ]
+    }
+  ]
+}

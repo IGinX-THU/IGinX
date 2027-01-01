@@ -24,14 +24,11 @@ import cn.edu.tsinghua.iginx.rest.RestUtils;
 import cn.edu.tsinghua.iginx.rest.bean.QueryResultDataset;
 import cn.edu.tsinghua.iginx.session.SessionQueryDataSet;
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.thrift.TimePrecision;
 import java.util.List;
 import java.util.Map;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 public class QueryAggregatorDev extends QueryAggregator {
-  private static final Logger LOGGER = LoggerFactory.getLogger(QueryAggregatorDev.class);
-
   public QueryAggregatorDev() {
     super(QueryAggregatorType.DEV);
   }
@@ -42,13 +39,18 @@ public class QueryAggregatorDev extends QueryAggregator {
       List<String> paths,
       List<Map<String, List<String>>> tagList,
       long startKey,
-      long endKey) {
+      long endKey,
+      TimePrecision timePrecision) {
     QueryResultDataset queryResultDataset = new QueryResultDataset();
     try {
-      SessionQueryDataSet sessionQueryDataSet = session.queryData(paths, startKey, endKey, tagList);
+      SessionQueryDataSet sessionQueryDataSet =
+          session.queryData(paths, startKey, endKey, tagList, timePrecision);
       queryResultDataset.setPaths(getPathsFromSessionQueryDataSet(sessionQueryDataSet));
-      DataType type = RestUtils.checkType(sessionQueryDataSet);
       int n = sessionQueryDataSet.getKeys().length;
+      if (n == 0) {
+        return queryResultDataset;
+      }
+      DataType type = RestUtils.checkType(sessionQueryDataSet);
       int m = sessionQueryDataSet.getPaths().size();
       switch (type) {
         case LONG:
@@ -58,9 +60,11 @@ public class QueryAggregatorDev extends QueryAggregator {
           long cnt = 0;
           for (int i = 0; i < n; i++) {
             for (int j = 0; j < m; j++) {
-              if (sessionQueryDataSet.getValues().get(i).get(j) != null) {
-                sum += (double) sessionQueryDataSet.getValues().get(i).get(j);
-                sum2 += Math.pow((double) sessionQueryDataSet.getValues().get(i).get(j), 2);
+              Object value = sessionQueryDataSet.getValues().get(i).get(j);
+              if (value != null) {
+                double now = ((Number) value).doubleValue();
+                sum += now;
+                sum2 += Math.pow(now, 2);
                 cnt += 1;
                 datapoints += 1;
               }
@@ -83,7 +87,7 @@ public class QueryAggregatorDev extends QueryAggregator {
           throw new Exception("Unsupported data type");
       }
     } catch (Exception e) {
-      LOGGER.error("unexpected error: ", e);
+      return handleFailure(e);
     }
     return queryResultDataset;
   }
