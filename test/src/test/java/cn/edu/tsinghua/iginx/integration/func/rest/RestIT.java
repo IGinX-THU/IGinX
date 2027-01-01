@@ -443,6 +443,38 @@ public class RestIT {
     executeAndCompare(json, result);
   }
 
+  // 与查询一致，只删除同时满足所有tag的序列
+  @Test
+  public void testDeleteMultiTags() throws Exception {
+    if (!isAbleToDelete) {
+      return;
+    }
+    assertEquals("", execute("insertMultiTags.json", TYPE.INSERT));
+    assertEquals("", execute("testDeleteMultiTags.json", TYPE.DELETE));
+
+    String name = "archive.file.multitag";
+    String result =
+        queriesOf(
+            resultOf(0, name, "", ""),
+            resultOf(1, name, "\"dc\": [\"DC2\"],\"host\": [\"server1\"]", "[1359788400000,2]"),
+            resultOf(1, name, "\"dc\": [\"DC1\"],\"host\": [\"server2\"]", "[1359788400000,3]"));
+    executeAndCompare("testQueryMultiTags.json", result);
+  }
+
+  @Test
+  public void testDeleteMultiMetrics() throws Exception {
+    if (!isAbleToDelete) {
+      return;
+    }
+    assertEquals("", execute("testDeleteMultiMetrics.json", TYPE.DELETE));
+
+    String result =
+        queriesOf(
+            resultOf(0, "archive.file.tracked", "", ""),
+            resultOf(0, "archive.file.search", "", ""));
+    executeAndCompare("testQueryWithoutTags.json", result);
+  }
+
   @Test
   public void testDeleteMetric() throws Exception {
     if (!isAbleToDelete) {

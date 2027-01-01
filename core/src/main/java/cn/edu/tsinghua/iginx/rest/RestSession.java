@@ -423,7 +423,8 @@ public class RestSession {
     DeleteDataInColumnsReq req = new DeleteDataInColumnsReq(sessionId, paths, startKey, endKey);
     if (!tagList.isEmpty()) {
       req.setTagsList(tagList);
-      req.setFilterType(TagFilterType.Or);
+      // the same series as queryData
+      req.setFilterType(TagFilterType.And);
     }
     req.setTimePrecision(timePrecision);
 

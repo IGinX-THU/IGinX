@@ -92,7 +92,6 @@ public class QueryExecutor {
               query.getStartAbsolute(),
               query.getEndAbsolute(),
               query.getTimePrecision());
-          session.closeSession();
         } else if (queryMetric.getAggregators().isEmpty()) {
           ret.addResultSet(
               new QueryAggregatorNone()
