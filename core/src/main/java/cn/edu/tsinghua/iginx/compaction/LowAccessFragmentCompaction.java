@@ -129,6 +129,7 @@ public class LowAccessFragmentCompaction extends Compaction {
             pointsNum += fragmentMetaPointsMap.getOrDefault(fragmentMeta, 0L);
             if (pointsNum > maxStorageUnitPoint) {
               maxStorageUnitMeta = fragmentMeta.getMasterStorageUnit();
+              maxStorageUnitPoint = pointsNum;
             }
             storageUnitPointsMap.put(fragmentMeta.getMasterStorageUnitId(), pointsNum);
           }

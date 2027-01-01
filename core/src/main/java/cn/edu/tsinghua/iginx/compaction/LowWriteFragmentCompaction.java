@@ -120,6 +120,7 @@ public class LowWriteFragmentCompaction extends Compaction {
           pointsNum += fragmentMetaPointsMap.getOrDefault(fragmentMeta, 0L);
           if (pointsNum > maxStorageUnitPoint) {
             maxStorageUnitMeta = fragmentMeta.getMasterStorageUnit();
+            maxStorageUnitPoint = pointsNum;
           }
           storageUnitPointsMap.put(fragmentMeta.getMasterStorageUnitId(), pointsNum);
           totalPoints += fragmentMetaPointsMap.getOrDefault(fragmentMeta, 0L);
