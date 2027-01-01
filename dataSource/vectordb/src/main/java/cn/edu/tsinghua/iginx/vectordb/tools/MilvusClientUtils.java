@@ -33,6 +33,7 @@ import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.BinaryValueUtils;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.vectordb.entity.Column;
+import cn.edu.tsinghua.iginx.vectordb.pool.PooledMilvusClient;
 import cn.edu.tsinghua.iginx.vectordb.support.PathSystem;
 import com.google.gson.JsonObject;
 import io.milvus.orm.iterator.QueryIterator;
@@ -189,6 +190,21 @@ public class MilvusClientUtils {
       createDatabase(client, databaseName);
       client.useDatabase(databaseName);
     }
+  }
+
+  /**
+   * 切换到已有的库。与 {@link #useDatabase} 不同：client 已经在该库上时不重建连接，库不存在时也不会创建。
+   *
+   * <p>用于一次操作中按列执行的任务。不检查库是否仍然存在，库已被删除时由后续请求报错；操作开始时仍要用 {@link #useDatabase}。
+   */
+  public static void switchDatabase(MilvusClientV2 client, String databaseName)
+      throws InterruptedException, UnsupportedEncodingException {
+    String escapedDatabaseName = NameUtils.escape(databaseName);
+    if (client instanceof PooledMilvusClient
+        && ((PooledMilvusClient) client).isUsing(escapedDatabaseName)) {
+      return;
+    }
+    client.useDatabase(escapedDatabaseName);
   }
 
   public static void createDatabase(MilvusClientV2 client, String databaseName) {
@@ -461,7 +477,7 @@ public class MilvusClientUtils {
   public static boolean dropCollection(
       MilvusClientV2 client, String databaseName, String collectionName, Set<String> fields)
       throws UnsupportedEncodingException, InterruptedException {
-    client.useDatabase(NameUtils.escape(databaseName));
+    switchDatabase(client, databaseName);
 
     if (!client.hasCollection(
         HasCollectionReq.builder().collectionName(NameUtils.escape(collectionName)).build())) {
@@ -549,7 +565,7 @@ public class MilvusClientUtils {
       KeyRange keyRange,
       PathSystem pathSystem)
       throws UnsupportedEncodingException, InterruptedException {
-    client.useDatabase(NameUtils.escape(databaseName));
+    switchDatabase(client, databaseName);
     if (!client.hasCollection(
         HasCollectionReq.builder().collectionName(NameUtils.escape(collectionName)).build())) {
       throw new IllegalStateException(
@@ -604,7 +620,7 @@ public class MilvusClientUtils {
       collectionNameEscaped = NameUtils.escape(collectionName);
     }
 
-    useDatabase(client, databaseName);
+    switchDatabase(client, databaseName);
 
     GetLoadStateReq state = GetLoadStateReq.builder().collectionName(collectionNameEscaped).build();
     try {
