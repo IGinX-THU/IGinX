@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.metadata.utils;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.conf.Constants;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
@@ -27,16 +27,19 @@ import cn.edu.tsinghua.iginx.metadata.entity.StorageUnitMeta;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
 import cn.edu.tsinghua.iginx.utils.JsonUtils;
 import java.nio.file.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
-import org.junit.*;
-import org.junit.rules.TemporaryFolder;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.opentest4j.TestAbortedException;
 
 public class FileSystemLayoutTest {
-  @Rule public TemporaryFolder temp = new TemporaryFolder();
+  @TempDir Path temp;
 
   @Test
   public void rejectsBothDirectionsBeforeCreatingData() throws Exception {
-    Path root = temp.getRoot().toPath();
+    Path root = temp;
     Path dummy = Files.createDirectory(root.resolve("existing"));
     Map<String, String> params = new HashMap<>();
     params.put("has_data", "true");
@@ -62,7 +65,7 @@ public class FileSystemLayoutTest {
 
   @Test
   public void rejectsTraversalAndDeniedPathsWithoutCreatingAnything() throws Exception {
-    Path root = temp.getRoot().toPath();
+    Path root = temp;
     Path forbidden = root.resolve("forbidden");
     assertNull(
         StorageEngineUtils.checkedDirectory(forbidden.toString(), path -> false, false, true));
@@ -79,7 +82,7 @@ public class FileSystemLayoutTest {
     }
     assertFalse(Files.exists(forbidden));
     params.put("dir", forbidden.toString());
-    params.put("dummy_dir", temp.newFolder().toString());
+    params.put("dummy_dir", Files.createTempDirectory(temp, null).toString());
     params.put("has_data", "true");
     params.put("is_read_only", "true");
     assertTrue(
@@ -89,13 +92,13 @@ public class FileSystemLayoutTest {
 
   @Test
   public void checksRealPathBeforeCreatingMissingDescendants() throws Exception {
-    Path root = temp.getRoot().toPath();
-    Path dummy = temp.newFolder().toPath().toRealPath();
+    Path root = temp;
+    Path dummy = Files.createTempDirectory(temp, null).toRealPath();
     Path alias = root.resolve("alias");
     try {
       Files.createSymbolicLink(alias, dummy);
     } catch (UnsupportedOperationException | java.io.IOException | SecurityException e) {
-      Assume.assumeNoException("Symlinks unavailable on this host", e);
+      throw new TestAbortedException("Symlinks unavailable on this host", e);
     }
     Path nested = alias.resolve("new/child");
     assertNull(

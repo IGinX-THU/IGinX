@@ -20,9 +20,9 @@
 package cn.edu.tsinghua.iginx.integration.distributed.startup;
 
 import static cn.edu.tsinghua.iginx.thrift.DataType.LONG;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.integration.expansion.iotdb.IoTDB12HistoryDataGenerator;
@@ -40,9 +40,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -57,14 +57,14 @@ public class ClusterIT {
 
   protected final Session session6890 = new Session("127.0.0.1", 6890);
 
-  @Before
+  @BeforeEach
   public void setUp() throws SessionException, IOException, ParseException {
     session6888.openSession();
     session6889.openSession();
     session6890.openSession();
   }
 
-  @After
+  @AfterEach
   public void tearDown() throws SessionException {
     session6888.closeSession();
     session6889.closeSession();

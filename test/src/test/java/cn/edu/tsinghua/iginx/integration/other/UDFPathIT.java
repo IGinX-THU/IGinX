@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.integration.other;
 
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
@@ -34,9 +34,9 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.stream.Collectors;
-import org.junit.AfterClass;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -54,13 +54,13 @@ public class UDFPathIT {
   private static String defaultTestUser = "root";
   private static String defaultTestPass = "root";
 
-  @BeforeClass
+  @BeforeAll
   public static void setUp() throws SessionException {
     session = new Session(defaultTestHost, defaultTestPort, defaultTestUser, defaultTestPass);
     session.openSession();
   }
 
-  @AfterClass
+  @AfterAll
   public static void tearDown() throws SessionException {
     session.closeSession();
   }

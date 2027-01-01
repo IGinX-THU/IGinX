@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.format;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
@@ -31,7 +31,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class ExternalFixturesTest {
   private static final Path ROOT = Paths.get("src/test/resources/filelsm");
@@ -52,33 +52,33 @@ public class ExternalFixturesTest {
       FileFormat format = name.endsWith(".parquet") ? new ParquetFormat() : new ArrowFormat();
       Path path = ROOT.resolve(name);
       assertThrows(
-          name,
           IOException.class,
-          () -> format.newReader("p", path, ConfigFactory.parseString("nested=FAIL")));
+          () -> format.newReader("p", path, ConfigFactory.parseString("nested=FAIL")),
+          name);
       try (FileFormat.Reader reader = format.newReader("p", path, ConfigFactory.empty())) {
         List<String> fields = new ArrayList<>(reader.find(Collections.singletonList("*")).keySet());
-        assertEquals(name, 8, fields.size());
+        assertEquals(8, fields.size(), name);
         assertFalse(fields.contains("p.list"));
         try (RowStream rows = reader.read(fields, null)) {
           Row first = rows.next();
-          assertEquals(name, 0, first.getKey());
-          assertEquals(name, 10L, first.getValue("p.key"));
-          assertEquals(name, 1000000001L, first.getValue("p.stamp"));
-          assertEquals(name, 2, ((Number) first.getValue("p.day")).intValue());
-          assertEquals(name, 12.30, first.getValue("p.low"));
+          assertEquals(0, first.getKey(), name);
+          assertEquals(10L, first.getValue("p.key"), name);
+          assertEquals(1000000001L, first.getValue("p.stamp"), name);
+          assertEquals(2, ((Number) first.getValue("p.day")).intValue(), name);
+          assertEquals(12.30, first.getValue("p.low"), name);
           assertArrayEquals(
-              name,
               "1234567890123456.78".getBytes(StandardCharsets.UTF_8),
-              (byte[]) first.getValue("p.high"));
+              (byte[]) first.getValue("p.high"),
+              name);
           assertArrayEquals(
-              name, "中文".getBytes(StandardCharsets.UTF_8), (byte[]) first.getValue("p.label"));
-          assertArrayEquals(name, RAW, (byte[]) first.getValue("p.fixed"));
-          assertNull(name, first.getValue("p.bytes"));
-          assertArrayEquals(name, new byte[0], (byte[]) rows.next().getValue("p.bytes"));
+              "中文".getBytes(StandardCharsets.UTF_8), (byte[]) first.getValue("p.label"), name);
+          assertArrayEquals(RAW, (byte[]) first.getValue("p.fixed"), name);
+          assertNull(first.getValue("p.bytes"), name);
+          assertArrayEquals(new byte[0], (byte[]) rows.next().getValue("p.bytes"), name);
           Row last = rows.next();
-          assertEquals(name, 2L, last.getKey());
-          assertArrayEquals(name, RAW, (byte[]) last.getValue("p.bytes"));
-          assertFalse(name, rows.hasNext());
+          assertEquals(2L, last.getKey(), name);
+          assertArrayEquals(RAW, (byte[]) last.getValue("p.bytes"), name);
+          assertFalse(rows.hasNext(), name);
         }
       }
     }
@@ -110,8 +110,8 @@ public class ExternalFixturesTest {
               format.newReader("p", ROOT.resolve(name), ConfigFactory.empty());
           RowStream rows = reader.read(Arrays.asList("p.id", "p.stamp"), null)) {
         Row row = rows.next();
-        assertEquals(name, 10L, row.getValue("p.id"));
-        assertEquals(name, 1000000L, row.getValue("p.stamp"));
+        assertEquals(10L, row.getValue("p.id"), name);
+        assertEquals(1000000L, row.getValue("p.stamp"), name);
         assertFalse(rows.hasNext());
       }
     }

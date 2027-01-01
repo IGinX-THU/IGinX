@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.transform.driver;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
@@ -39,14 +40,15 @@ import cn.edu.tsinghua.iginx.transform.pojo.PythonTask;
 import cn.edu.tsinghua.iginx.transform.pojo.SQLTask;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.Rule;
-import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 import pemja.core.PythonInterpreter;
 import pemja.core.PythonInterpreterConfig;
 
@@ -128,13 +130,13 @@ public class PemjaWorkerTimeoutTest {
     }
   }
 
-  @Rule public TemporaryFolder temporary = new TemporaryFolder();
+  @TempDir Path temporary;
 
   @Test
   public void chainedPandasWorkersCanProcessRowsAcrossInterpreterLifetimes() throws Exception {
     String module = "pandas_probe_" + UUID.randomUUID().toString().replace("-", "");
     Files.write(
-        temporary.getRoot().toPath().resolve(module + ".py"),
+        temporary.resolve(module + ".py"),
         ("import pandas as pd\n"
                 + "class Probe:\n"
                 + "    def transform(self, rows):\n"
@@ -152,13 +154,11 @@ public class PemjaWorkerTimeoutTest {
               .setPythonExec(
                   System.getProperty(
                       "pemjax.python", ConfigDescriptor.getInstance().getConfig().getPythonCMD()))
-              .addPythonPaths(temporary.getRoot().getAbsolutePath())
+              .addPythonPaths(temporary.toString())
               .build());
       try {
         PythonInterpreter interpreter = ThreadInterpreterManager.getInterpreter();
-        assertTrue(
-            CheckUtils.importCheck(temporary.getRoot().toPath().resolve(module + ".py").toString())
-                .isEmpty());
+        assertTrue(CheckUtils.importCheck(temporary.resolve(module + ".py").toString()).isEmpty());
         interpreter.exec("import " + module);
         CollectionWriter output = new CollectionWriter();
         PemjaWorker downstream = new PemjaWorker("second", module, "Probe", interpreter, output);
@@ -182,13 +182,14 @@ public class PemjaWorkerTimeoutTest {
     }
   }
 
-  @Test(timeout = 20000)
+  @Test
+  @Timeout(value = 20, threadMode = SEPARATE_THREAD)
   public void returnsBeforeNativeSleepFinishesButOwnsPendingCallAndDiscardsOutput()
       throws Exception {
     String module = "blocking_probe_" + UUID.randomUUID().toString().replace("-", "");
-    java.nio.file.Path started = temporary.getRoot().toPath().resolve("started");
+    java.nio.file.Path started = temporary.resolve("started");
     Files.write(
-        temporary.getRoot().toPath().resolve(module + ".py"),
+        temporary.resolve(module + ".py"),
         ("import time\nclass Probe:\n    def transform(self, data):\n"
                 + "        open(r'"
                 + started
@@ -211,7 +212,7 @@ public class PemjaWorkerTimeoutTest {
             .setPythonExec(
                 System.getProperty(
                     "pemjax.python", ConfigDescriptor.getInstance().getConfig().getPythonCMD()))
-            .addPythonPaths(temporary.getRoot().getAbsolutePath())
+            .addPythonPaths(temporary.toString())
             .build();
     PemjaWorker worker =
         new PemjaWorker("probe", module, "Probe", null, output, 1500) {
@@ -224,14 +225,14 @@ public class PemjaWorkerTimeoutTest {
       worker.process(sampleBatch());
       fail("Expected a timeout");
     } catch (WriteBatchException expected) {
-      assertTrue(expected.getMessage(), expected.getMessage().contains("timed out"));
+      assertTrue(expected.getMessage().contains("timed out"), expected.getMessage());
     } finally {
       worker.close();
     }
-    assertTrue("Test must reach the actual Python call", Files.exists(started));
-    assertTrue("Quartz should return before the Python worker exits", worker.isDraining());
+    assertTrue(Files.exists(started), "Test must reach the actual Python call");
+    assertTrue(worker.isDraining(), "Quartz should return before the Python worker exits");
     Thread.sleep(800);
-    assertTrue("The Pemjax cancellation grace period is not proof of exit", worker.isDraining());
+    assertTrue(worker.isDraining(), "The Pemjax cancellation grace period is not proof of exit");
     long start = System.nanoTime();
     while (worker.isDraining() && System.nanoTime() - start < TimeUnit.SECONDS.toNanos(10))
       Thread.sleep(20);

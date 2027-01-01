@@ -20,7 +20,7 @@
 package cn.edu.tsinghua.iginx.engine.shared.function.udf;
 
 import static cn.edu.tsinghua.iginx.thrift.DataType.LONG;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
@@ -32,7 +32,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class PythonKeyBridgeTest {
 

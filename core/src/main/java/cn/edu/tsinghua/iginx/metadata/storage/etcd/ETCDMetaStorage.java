@@ -38,6 +38,7 @@ import cn.edu.tsinghua.iginx.utils.Pair;
 import io.etcd.jetcd.*;
 import io.etcd.jetcd.kv.GetResponse;
 import io.etcd.jetcd.lease.LeaseKeepAliveResponse;
+import io.etcd.jetcd.options.DeleteOption;
 import io.etcd.jetcd.options.GetOption;
 import io.etcd.jetcd.options.PutOption;
 import io.etcd.jetcd.watch.WatchEvent;
@@ -1516,10 +1517,16 @@ public class ETCDMetaStorage implements IMetaStorage {
     return timeseriesHeatMap;
   }
 
+  /** etcd 的键没有父子关系，删除前缀本身不会删除其下的键 */
+  private void deleteByPrefix(String prefix) throws InterruptedException, ExecutionException {
+    ByteSequence key = ByteSequence.from(prefix.getBytes(StandardCharsets.UTF_8));
+    client.getKVClient().delete(key, DeleteOption.newBuilder().withPrefix(key).build()).get();
+  }
+
   @Override
   public void removeTimeseriesHeat() throws MetaStorageException {
     try {
-      client.getKVClient().delete(ByteSequence.from(STATISTICS_TIMESERIES_HEAT_PREFIX.getBytes()));
+      deleteByPrefix(STATISTICS_TIMESERIES_HEAT_PREFIX);
     } catch (Exception e) {
       throw new MetaStorageException("encounter error when removing timeseries heat: ", e);
     }
@@ -1699,14 +1706,8 @@ public class ETCDMetaStorage implements IMetaStorage {
   @Override
   public void removeFragmentRequests() throws MetaStorageException {
     try {
-      client
-          .getKVClient()
-          .delete(ByteSequence.from(STATISTICS_FRAGMENT_REQUESTS_PREFIX_WRITE.getBytes()))
-          .get();
-      client
-          .getKVClient()
-          .delete(ByteSequence.from(STATISTICS_FRAGMENT_REQUESTS_PREFIX_READ.getBytes()))
-          .get();
+      deleteByPrefix(STATISTICS_FRAGMENT_REQUESTS_PREFIX_WRITE);
+      deleteByPrefix(STATISTICS_FRAGMENT_REQUESTS_PREFIX_READ);
     } catch (Exception e) {
       throw new MetaStorageException("encounter error when removing fragment requests: ", e);
     }
@@ -1765,7 +1766,7 @@ public class ETCDMetaStorage implements IMetaStorage {
           .getLockClient()
           .unlock(ByteSequence.from(FRAGMENT_REQUESTS_COUNTER_LOCK_NODE.getBytes()))
           .get();
-      client.getLeaseClient().revoke(timeseriesHeatCounterLease).get();
+      client.getLeaseClient().revoke(fragmentRequestsCounterLease).get();
       fragmentRequestsCounterLease = -1L;
     } catch (Exception e) {
       throw new MetaStorageException(
@@ -1799,7 +1800,11 @@ public class ETCDMetaStorage implements IMetaStorage {
     GetResponse response =
         client
             .getKVClient()
-            .get(ByteSequence.from(STATISTICS_FRAGMENT_POINTS_PREFIX.getBytes()))
+            .get(
+                ByteSequence.from(STATISTICS_FRAGMENT_POINTS_PREFIX.getBytes()),
+                GetOption.newBuilder()
+                    .withPrefix(ByteSequence.from(STATISTICS_FRAGMENT_POINTS_PREFIX.getBytes()))
+                    .build())
             .get();
     Map<String, List<KeyValue>> timeSeriesRangeListMap = new HashMap<>();
     for (KeyValue kv : response.getKvs()) {
@@ -1921,12 +1926,20 @@ public class ETCDMetaStorage implements IMetaStorage {
     GetResponse writeResponse =
         client
             .getKVClient()
-            .get(ByteSequence.from(STATISTICS_FRAGMENT_HEAT_PREFIX_WRITE.getBytes()))
+            .get(
+                ByteSequence.from(STATISTICS_FRAGMENT_HEAT_PREFIX_WRITE.getBytes()),
+                GetOption.newBuilder()
+                    .withPrefix(ByteSequence.from(STATISTICS_FRAGMENT_HEAT_PREFIX_WRITE.getBytes()))
+                    .build())
             .get();
     GetResponse readResponse =
         client
             .getKVClient()
-            .get(ByteSequence.from(STATISTICS_FRAGMENT_HEAT_PREFIX_READ.getBytes()))
+            .get(
+                ByteSequence.from(STATISTICS_FRAGMENT_HEAT_PREFIX_READ.getBytes()),
+                GetOption.newBuilder()
+                    .withPrefix(ByteSequence.from(STATISTICS_FRAGMENT_HEAT_PREFIX_READ.getBytes()))
+                    .build())
             .get();
     Map<String, List<KeyValue>> timeSeriesWriteRangeListMap = new HashMap<>();
     Map<String, List<KeyValue>> timeSeriesReadRangeListMap = new HashMap<>();
@@ -1992,10 +2005,8 @@ public class ETCDMetaStorage implements IMetaStorage {
   @Override
   public void removeFragmentHeat() throws MetaStorageException {
     try {
-      client
-          .getKVClient()
-          .delete(ByteSequence.from(STATISTICS_FRAGMENT_HEAT_PREFIX_WRITE.getBytes()))
-          .get();
+      deleteByPrefix(STATISTICS_FRAGMENT_HEAT_PREFIX_WRITE);
+      deleteByPrefix(STATISTICS_FRAGMENT_HEAT_PREFIX_READ);
     } catch (Exception e) {
       throw new MetaStorageException("encounter error when removing fragment heat: ", e);
     }

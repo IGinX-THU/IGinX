@@ -54,7 +54,7 @@ def read_discovery(manifest, classes):
 def run_maven(maven, arguments, timeout, label, root=ROOT):
     command = [sys.executable, str(ROOT / ".github/scripts/test/run_bounded.py"),
                "--timeout", str(timeout), "--label", label, "--retry-downloads", "2", "--",
-               maven, "-B", "-P!format", "test", "-DfailIfNoTests=false", *arguments]
+               maven, "-B", "-P!format", "test", "-Dsurefire.failIfNoSpecifiedTests=false", *arguments]
     return subprocess.run(command, cwd=root).returncode
 
 

@@ -20,7 +20,7 @@
 package cn.edu.tsinghua.iginx.integration.func.session;
 
 import static cn.edu.tsinghua.iginx.integration.controller.Controller.clearAllData;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
@@ -37,7 +37,12 @@ import cn.edu.tsinghua.iginx.utils.EnvUtils;
 import java.io.*;
 import java.nio.file.Paths;
 import java.util.*;
-import org.junit.*;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pemja.core.PythonInterpreter;
@@ -85,7 +90,7 @@ public class PySessionIT {
     interpreter.exec("t = tests.Tests()");
   }
 
-  @BeforeClass
+  @BeforeAll
   public static void setUp() throws SessionException {
     // 清除历史数据
     LOGGER.info("Clear all data before executing pysession tests.");
@@ -134,7 +139,7 @@ public class PySessionIT {
     }
   }
 
-  @Before
+  @BeforeEach
   public void insertBaseData() {
     try {
       LOGGER.info("Insert base data before executing pysession tests.");
@@ -323,8 +328,8 @@ public class PySessionIT {
   public void testAddStorageEngine() {
     String output = "";
     // if python >=3.13, fastparquet is not supported(for now).
-    Assume.assumeFalse(
-        "Test skipped: Python >= 3.13, fastparquet is not supported.", pythonNewerThan313());
+    Assumptions.assumeFalse(
+        pythonNewerThan313(), "Test skipped: Python >= 3.13, fastparquet is not supported.");
     try {
       LOGGER.info("add storage engine");
       output = runPythonScript("addStorageEngine");
@@ -471,9 +476,9 @@ public class PySessionIT {
 
   @Test
   public void testDebugInfo() {
-    org.junit.Assume.assumeFalse(
-        "Debug RPC is disabled in security mode",
-        "true".equalsIgnoreCase(System.getenv("IGINX_TEST_SECURITY")));
+    org.junit.jupiter.api.Assumptions.assumeFalse(
+        "true".equalsIgnoreCase(System.getenv("IGINX_TEST_SECURITY")),
+        "Debug RPC is disabled in security mode");
     String result = "";
     try {
       LOGGER.info("get debug info");
@@ -605,7 +610,7 @@ public class PySessionIT {
     assertEquals(expected, result);
   }
 
-  @After
+  @AfterEach
   public void clearData() {
     if (!isAbleToDelete) {
       return;
@@ -619,7 +624,7 @@ public class PySessionIT {
     }
   }
 
-  @AfterClass
+  @AfterAll
   public static void tearDown() throws SessionException {
     clearAllData(session);
     session.closeSession();

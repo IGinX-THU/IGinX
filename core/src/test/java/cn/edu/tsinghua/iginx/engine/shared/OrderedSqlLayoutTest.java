@@ -20,7 +20,7 @@
 package cn.edu.tsinghua.iginx.engine.shared;
 
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
@@ -34,7 +34,7 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class OrderedSqlLayoutTest {
   private final Header header =

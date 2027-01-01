@@ -20,7 +20,7 @@
 package cn.edu.tsinghua.iginx.vectordb.tools;
 
 import static cn.edu.tsinghua.iginx.vectordb.tools.Constants.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -29,7 +29,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class BinaryFieldUtilsTest {
 
@@ -78,10 +78,14 @@ public class BinaryFieldUtilsTest {
     assertArrayEquals(full, roundTrip(full));
   }
 
-  @Test(expected = IllegalArgumentException.class)
+  @Test
   public void binaryTooLarge() {
-    byte[] bytes = new byte[MILVUS_BINARY_MAX_BYTES + 1];
-    bytes[0] = (byte) 0xFF;
-    BinaryFieldUtils.addBinaryValue(new JsonObject(), bytes);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> {
+          byte[] bytes = new byte[MILVUS_BINARY_MAX_BYTES + 1];
+          bytes[0] = (byte) 0xFF;
+          BinaryFieldUtils.addBinaryValue(new JsonObject(), bytes);
+        });
   }
 }

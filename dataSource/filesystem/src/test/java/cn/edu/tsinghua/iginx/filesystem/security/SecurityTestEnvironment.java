@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.security;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.thrift.*;
 import cn.edu.tsinghua.iginx.utils.RpcUtils;
@@ -136,11 +136,11 @@ final class SecurityTestEnvironment implements AutoCloseable {
   }
 
   static void ok(Status status) {
-    assertEquals(status.toString(), RpcUtils.SUCCESS.code, status.code);
+    assertEquals(RpcUtils.SUCCESS.code, status.code, status.toString());
   }
 
   static void denied(Status status) {
-    assertEquals(status.toString(), RpcUtils.ACCESS_DENY.code, status.code);
+    assertEquals(RpcUtils.ACCESS_DENY.code, status.code, status.toString());
   }
 
   static String secure(String acl, String internal) {
@@ -481,7 +481,7 @@ final class SecurityTestEnvironment implements AutoCloseable {
 
     ExecuteSqlResp execute(String sql) throws Exception {
       ExecuteSqlResp r = sql(sql);
-      assertEquals(sql + ": " + r.status, 200, r.status.code);
+      assertEquals(200, r.status.code, sql + ": " + r.status);
       return r;
     }
 

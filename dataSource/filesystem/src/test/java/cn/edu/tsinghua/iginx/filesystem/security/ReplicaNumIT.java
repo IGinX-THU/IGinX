@@ -20,14 +20,16 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.thrift.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import org.apache.curator.framework.CuratorFramework;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class ReplicaNumIT {
   static void shortage(SecurityTestEnvironment.Node node, CuratorFramework metadata)
@@ -35,14 +37,14 @@ public class ReplicaNumIT {
     ExecuteSqlResp r = node.admin.sql("INSERT INTO replica (key,a) VALUES (1,1);");
     assertNotEquals(200, r.status.code);
     assertTrue(
-        r.status.toString(),
-        r.status.message.contains("not enough storage engines for replication"));
+        r.status.message.contains("not enough storage engines for replication"),
+        r.status.toString());
     assertFalse(r.status.toString().contains("IndexOutOfBounds"));
     for (String path : Arrays.asList("/fragment", "/unit"))
       assertTrue(
-          path,
           metadata.checkExists().forPath(path) == null
-              || metadata.getChildren().forPath(path).isEmpty());
+              || metadata.getChildren().forPath(path).isEmpty(),
+          path);
   }
 
   static void copies(SecurityTestEnvironment.Node node, int number) throws Exception {
@@ -74,7 +76,7 @@ public class ReplicaNumIT {
         break;
       }
     }
-    assertTrue("No primary storage unit", engine >= 0);
+    assertTrue(engine >= 0, "No primary storage unit");
     for (StorageEngineInfo info :
         env.nodes
             .get(0)
@@ -100,7 +102,8 @@ public class ReplicaNumIT {
     return r;
   }
 
-  @Test(timeout = 150000)
+  @Test
+  @Timeout(value = 150, threadMode = SEPARATE_THREAD)
   public void igt36_firstStartPreservesConfiguredReplicasAndSurvivesPrimaryLoss() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment();
         CuratorFramework metadata = ZkSecurityAcceptanceIT.client(env, false)) {
@@ -110,9 +113,9 @@ public class ReplicaNumIT {
       assertEquals(
           "1", new String(metadata.getData().forPath("/replicaNum"), StandardCharsets.UTF_8));
       assertTrue(
-          first.logs(),
           first.logs().contains("writable storage engines")
-              && first.logs().contains("required for replication"));
+              && first.logs().contains("required for replication"),
+          first.logs());
       shortage(first, metadata);
       for (int i = 1; i < 3; i++) {
         SecurityTestEnvironment.Node node = env.node(1, null);
@@ -143,7 +146,8 @@ public class ReplicaNumIT {
     }
   }
 
-  @Test(timeout = 90000)
+  @Test
+  @Timeout(value = 90, threadMode = SEPARATE_THREAD)
   public void igt36_wildcardUsesReplicaAndFailsWhenEveryCopyIsOffline() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment();
         CuratorFramework metadata = ZkSecurityAcceptanceIT.client(env, true)) {
@@ -165,13 +169,14 @@ public class ReplicaNumIT {
       assertEquals(before, readAfterFailure(reader, "SELECT * FROM *;").toString());
       for (int i = 0; i < 2; i++) if (env.nodes.get(i) != primary) env.nodes.get(i).stop();
       assertNotEquals(
-          "Unavailable replicas must not look like an empty schema",
           200,
-          reader.sql("SELECT * FROM *;").status.code);
+          reader.sql("SELECT * FROM *;").status.code,
+          "Unavailable replicas must not look like an empty schema");
     }
   }
 
-  @Test(timeout = 90000)
+  @Test
+  @Timeout(value = 90, threadMode = SEPARATE_THREAD)
   public void igt37_existingMetadataWinsOverConfiguration() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment();
         CuratorFramework metadata = ZkSecurityAcceptanceIT.client(env, false)) {
@@ -185,7 +190,8 @@ public class ReplicaNumIT {
     }
   }
 
-  @Test(timeout = 150000)
+  @Test
+  @Timeout(value = 150, threadMode = SEPARATE_THREAD)
   public void igt37_twoReplicasNeedThreeEnginesIncludingClientPartitioning() throws Exception {
     for (boolean clients : Arrays.asList(false, true))
       try (SecurityTestEnvironment env = new SecurityTestEnvironment();

@@ -20,19 +20,21 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.thrift.*;
 import java.util.*;
 import java.util.concurrent.*;
-import org.junit.*;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 
 public class MqttSecurityAcceptanceIT {
   static SecurityTestEnvironment env;
   static SecurityTestEnvironment.Node node;
   static Connection service;
 
-  @BeforeClass
+  @BeforeAll
   public static void start() throws Exception {
     env = new SecurityTestEnvironment();
     node = env.node(0, secure("creator", "required"));
@@ -44,7 +46,7 @@ public class MqttSecurityAcceptanceIT {
     service = node.connect("indagent_data_t1", "password");
   }
 
-  @AfterClass
+  @AfterAll
   public static void stop() throws Exception {
     if (env != null) env.close();
   }
