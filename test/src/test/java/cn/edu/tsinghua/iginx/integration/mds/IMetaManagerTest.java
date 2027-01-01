@@ -149,6 +149,28 @@ public class IMetaManagerTest {
   }
 
   @Test
+  public void fragmentRequestsAreAddedToPoints() throws Exception {
+    FragmentMeta fragmentMeta =
+        new FragmentMeta(
+            new ColumnsInterval("points.a", "points.b"),
+            KeyInterval.getDefaultKeyInterval(),
+            "test");
+    iMetaManager.addFragment(fragmentMeta);
+    try {
+      // 第一次上报时节点还不存在，写入的数值不能重复累加
+      iMetaManager.updateFragmentRequests(
+          Collections.singletonMap(fragmentMeta, 3L), Collections.singletonMap(fragmentMeta, 50L));
+      assertEquals(Long.valueOf(3), iMetaManager.loadFragmentPoints().get(fragmentMeta));
+      // 再次上报时累加
+      iMetaManager.updateFragmentRequests(
+          Collections.singletonMap(fragmentMeta, 4L), Collections.singletonMap(fragmentMeta, 60L));
+      assertEquals(Long.valueOf(7), iMetaManager.loadFragmentPoints().get(fragmentMeta));
+    } finally {
+      iMetaManager.removeFragment(fragmentMeta);
+    }
+  }
+
+  @Test
   public void clearMonitorsRemovesFragmentHeat() throws Exception {
     FragmentMeta fragmentMeta =
         new FragmentMeta(

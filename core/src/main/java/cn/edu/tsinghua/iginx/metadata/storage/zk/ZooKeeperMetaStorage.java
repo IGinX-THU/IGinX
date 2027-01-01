@@ -1908,10 +1908,13 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
             .creatingParentsIfNeeded()
             .withMode(CreateMode.PERSISTENT)
             .forPath(path, JsonUtils.toJson(timeseriesLoadEntry.getValue()));
+      } else {
+        byte[] data = this.client.getData().forPath(path);
+        long heat = JsonUtils.fromJson(data, Long.class);
+        this.client
+            .setData()
+            .forPath(path, JsonUtils.toJson(heat + timeseriesLoadEntry.getValue()));
       }
-      byte[] data = this.client.getData().forPath(path);
-      long heat = JsonUtils.fromJson(data, Long.class);
-      this.client.setData().forPath(path, JsonUtils.toJson(heat + timeseriesLoadEntry.getValue()));
     }
   }
 
@@ -2042,12 +2045,13 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
               .creatingParentsIfNeeded()
               .withMode(CreateMode.PERSISTENT)
               .forPath(requestsPath, JsonUtils.toJson(writeRequestsEntry.getValue()));
+        } else {
+          byte[] data = this.client.getData().forPath(requestsPath);
+          long requests = JsonUtils.fromJson(data, Long.class);
+          this.client
+              .setData()
+              .forPath(requestsPath, JsonUtils.toJson(requests + writeRequestsEntry.getValue()));
         }
-        byte[] data = this.client.getData().forPath(requestsPath);
-        long requests = JsonUtils.fromJson(data, Long.class);
-        this.client
-            .setData()
-            .forPath(requestsPath, JsonUtils.toJson(requests + writeRequestsEntry.getValue()));
 
         if (this.client.checkExists().forPath(pointsPath) == null) {
           this.client
@@ -2055,12 +2059,13 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
               .creatingParentsIfNeeded()
               .withMode(CreateMode.PERSISTENT)
               .forPath(pointsPath, JsonUtils.toJson(writeRequestsEntry.getValue()));
+        } else {
+          byte[] data = this.client.getData().forPath(pointsPath);
+          long points = JsonUtils.fromJson(data, Long.class);
+          this.client
+              .setData()
+              .forPath(pointsPath, JsonUtils.toJson(points + writeRequestsEntry.getValue()));
         }
-        data = this.client.getData().forPath(pointsPath);
-        long points = JsonUtils.fromJson(data, Long.class);
-        this.client
-            .setData()
-            .forPath(pointsPath, JsonUtils.toJson(points + writeRequestsEntry.getValue()));
       }
     }
     for (Entry<FragmentMeta, Long> readRequestsEntry : readRequestsMap.entrySet()) {
@@ -2076,12 +2081,13 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
             .creatingParentsIfNeeded()
             .withMode(CreateMode.PERSISTENT)
             .forPath(path, JsonUtils.toJson(readRequestsEntry.getValue()));
+      } else {
+        byte[] data = this.client.getData().forPath(path);
+        long requests = JsonUtils.fromJson(data, Long.class);
+        this.client
+            .setData()
+            .forPath(path, JsonUtils.toJson(requests + readRequestsEntry.getValue()));
       }
-      byte[] data = this.client.getData().forPath(path);
-      long requests = JsonUtils.fromJson(data, Long.class);
-      this.client
-          .setData()
-          .forPath(path, JsonUtils.toJson(requests + readRequestsEntry.getValue()));
     }
   }
 
