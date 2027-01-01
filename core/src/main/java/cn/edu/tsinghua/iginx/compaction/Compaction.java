@@ -84,11 +84,13 @@ public abstract class Compaction {
             result.add(lastFragmentGroup);
           }
           lastFragmentGroup = new ArrayList<>();
+          lastFragmentGroup.add(fragmentMeta);
         }
       }
       lastFragment = fragmentMeta;
     }
-    if (!lastFragmentGroup.isEmpty()) {
+    // 只有一个分片的组没有可以合并的对象，不返回
+    if (lastFragmentGroup.size() > 1) {
       result.add(lastFragmentGroup);
     }
     return result;
