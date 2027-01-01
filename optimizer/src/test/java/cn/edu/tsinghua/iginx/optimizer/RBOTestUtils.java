@@ -22,6 +22,7 @@ package cn.edu.tsinghua.iginx.optimizer;
 import cn.edu.tsinghua.iginx.logical.optimizer.rules.Rule;
 import cn.edu.tsinghua.iginx.logical.optimizer.rules.RuleCollection;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 public class RBOTestUtils {
@@ -29,12 +30,13 @@ public class RBOTestUtils {
   private static final RuleCollection ruleCollection = RuleCollection.INSTANCE;
 
   /**
-   * 禁止给定规则之外的规则
+   * 只启用给定规则，禁止其他规则。配置文件可能没有启用给定规则，所以要先启用它
    *
    * @param ruleNames 给定规则名列表
    * @return 被禁止的规则名列表
    */
   public static List<String> banRuleExceptGivenRule(List<String> ruleNames) {
+    ruleCollection.unbanRulesByName(ruleNames);
     List<String> bannedRules = new ArrayList<>();
     for (Rule rule : ruleCollection) {
       if (!ruleNames.contains(rule.getRuleName())) {
@@ -46,19 +48,12 @@ public class RBOTestUtils {
   }
 
   /**
-   * 禁止给定规则之外的规则
+   * 只启用给定规则，禁止其他规则。配置文件可能没有启用给定规则，所以要先启用它
    *
    * @param ruleName 给定规则名
    * @return 被禁止的规则名列表
    */
   public static List<String> banRuleExceptGivenRule(String ruleName) {
-    List<String> bannedRules = new ArrayList<>();
-    for (Rule rule : ruleCollection) {
-      if (!ruleName.equals(rule.getRuleName())) {
-        bannedRules.add(rule.getRuleName());
-      }
-    }
-    ruleCollection.banRulesByName(bannedRules);
-    return bannedRules;
+    return banRuleExceptGivenRule(Collections.singletonList(ruleName));
   }
 }
