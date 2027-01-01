@@ -41,6 +41,8 @@ import io.etcd.jetcd.lease.LeaseKeepAliveResponse;
 import io.etcd.jetcd.options.DeleteOption;
 import io.etcd.jetcd.options.GetOption;
 import io.etcd.jetcd.options.PutOption;
+import io.etcd.jetcd.support.CloseableClient;
+import io.etcd.jetcd.support.Observers;
 import io.etcd.jetcd.watch.WatchEvent;
 import io.grpc.stub.StreamObserver;
 import java.nio.charset.StandardCharsets;
@@ -48,7 +50,6 @@ import java.util.*;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.stream.LongStream;
@@ -68,26 +69,24 @@ public class ETCDMetaStorage implements IMetaStorage {
   private static final String FRAGMENT_REQUESTS_COUNTER_LOCK_NODE =
       "/lock/counter/fragment/requests";
 
-  private static final long MAX_LOCK_TIME = 30; // 最长锁住 30 秒
+  private static final long LOCK_LEASE_SECONDS = 30; // 锁的租约时间，持有锁期间会一直续约
 
   private static final long HEART_BEAT_INTERVAL = 5; // 和 etcd 之间的心跳包的时间间隔
 
   private static ETCDMetaStorage INSTANCE = null;
 
-  private final Lock iginxLeaseLock = new ReentrantLock();
-  private final Lock iginxConnectionLock = new ReentrantLock();
-  private final Lock storageUnitLeaseLock = new ReentrantLock();
-  private final Lock fragmentLeaseLock = new ReentrantLock();
-  private final Lock userLeaseLock = new ReentrantLock();
-  private final Lock pyFunctionLeaseLock = new ReentrantLock();
-  private final Lock transformJobLeaseLock = new ReentrantLock();
-  private final Lock fragmentRequestsCounterLeaseLock = new ReentrantLock();
-  private final Lock fragmentHeatCounterLeaseLock = new ReentrantLock();
-  private final Lock timeseriesHeatCounterLeaseLock = new ReentrantLock();
-  private final Lock reshardStatusLeaseLock = new ReentrantLock();
-  private final Lock reshardCounterLeaseLock = new ReentrantLock();
-  private final Lock maxActiveEndTimeStatisticsLeaseLock = new ReentrantLock();
-  private final Lock replicaNumLeaseLock = new ReentrantLock();
+  private final ClusterLock storageUnitLock = new ClusterLock(STORAGE_UNIT_LOCK_NODE);
+  private final ClusterLock fragmentLock = new ClusterLock(FRAGMENT_LOCK_NODE);
+  private final ClusterLock timeseriesHeatCounterLock =
+      new ClusterLock(TIMESERIES_HEAT_COUNTER_LOCK_NODE);
+  private final ClusterLock fragmentRequestsCounterLock =
+      new ClusterLock(FRAGMENT_REQUESTS_COUNTER_LOCK_NODE);
+  private final ClusterLock fragmentHeatCounterLock =
+      new ClusterLock(FRAGMENT_HEAT_COUNTER_LOCK_NODE);
+  private final ClusterLock reshardStatusLock = new ClusterLock(RESHARD_STATUS_LOCK_NODE);
+  private final ClusterLock reshardCounterLock = new ClusterLock(RESHARD_COUNTER_LOCK_NODE);
+  private final ClusterLock maxActiveEndKeyStatisticsLock =
+      new ClusterLock(ACTIVE_END_TIME_COUNTER_LOCK_NODE);
 
   private Client client;
 
@@ -102,43 +101,24 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   private EtcdPrefixWatch iginxWatcher;
   private IginxChangeHook iginxChangeHook = null;
-  private long iginxLease = -1L;
-  private long iginxConnectionLease = -1L;
   private EtcdPrefixWatch storageWatcher;
   private StorageChangeHook storageChangeHook = null;
   private EtcdPrefixWatch storageUnitWatcher;
   private StorageUnitChangeHook storageUnitChangeHook = null;
-  private long storageUnitLease = -1L;
   private EtcdPrefixWatch fragmentWatcher;
   private FragmentChangeHook fragmentChangeHook = null;
-  private long fragmentLease = -1L;
   private EtcdPrefixWatch userWatcher;
   private UserChangeHook userChangeHook = null;
-  private long userLease = -1L;
   private EtcdPrefixWatch pyFunctionWatcher;
   private PyFunctionChangeHook pyFunctionChangeHook = null;
   private TransformJobChangeHook transformJobChangeHook = null;
-  private long pyFunctionLease = -1L;
-
-  private long transformJobLease = -1L;
-
-  private long fragmentRequestsCounterLease = -1L;
-
-  private long fragmentHeatCounterLease = -1L;
-
-  private long timeseriesHeatCounterLease = -1L;
 
   private EtcdPrefixWatch reshardStatusWatcher;
   private ReshardStatusChangeHook reshardStatusChangeHook = null;
-  private long reshardStatusLease = -1L;
   private EtcdPrefixWatch reshardCounterWatcher;
   private ReshardCounterChangeHook reshardCounterChangeHook = null;
-  private long reshardCounterLease = -1L;
   private EtcdPrefixWatch maxActiveEndTimeStatisticsWatcher;
   private MaxActiveEndKeyStatisticsChangeHook maxActiveEndKeyStatisticsChangeHook = null;
-  private long maxActiveEndTimeStatisticsLease = -1L;
-
-  private long replicaNumLease = -1L;
 
   private final int IGINX_NODE_LENGTH = 7;
 
@@ -469,33 +449,9 @@ public class ETCDMetaStorage implements IMetaStorage {
         .getVersion();
   }
 
-  private void lockIginx() throws MetaStorageException {
-    try {
-      iginxLeaseLock.lock();
-      iginxLease = client.getLeaseClient().grant(MAX_LOCK_TIME).get().getID();
-      client.getLockClient().lock(ByteSequence.from(IGINX_LOCK_NODE.getBytes()), iginxLease);
-    } catch (Exception e) {
-      iginxLeaseLock.unlock();
-      throw new MetaStorageException("acquire iginx mutex error: ", e);
-    }
-  }
-
-  private void releaseIginx() throws MetaStorageException {
-    try {
-      client.getLockClient().unlock(ByteSequence.from(IGINX_LOCK_NODE.getBytes())).get();
-      client.getLeaseClient().revoke(iginxLease).get();
-      iginxLease = -1L;
-    } catch (Exception e) {
-      throw new MetaStorageException("release iginx error: ", e);
-    } finally {
-      iginxLeaseLock.unlock();
-    }
-  }
-
   @Override
   public Map<Long, IginxMeta> loadIginx() throws MetaStorageException {
-    try {
-      lockIginx();
+    try (StorageMutex ignored = new StorageMutex(IGINX_LOCK_NODE)) {
       Map<Long, IginxMeta> iginxMap = new HashMap<>();
       GetResponse response =
           this.client
@@ -517,17 +473,12 @@ public class ETCDMetaStorage implements IMetaStorage {
     } catch (ExecutionException | InterruptedException e) {
       LOGGER.error("got error when load iginx: ", e);
       throw new MetaStorageException(e);
-    } finally {
-      if (iginxLease != -1) {
-        releaseIginx();
-      }
     }
   }
 
   @Override
   public IginxMeta registerIginx(IginxMeta iginx) throws MetaStorageException {
-    try {
-      lockIginx();
+    try (StorageMutex ignored = new StorageMutex(IGINX_LOCK_NODE)) {
       // 申请一个 id
       long id = nextId(IGINX_ID);
       Lease lease = this.client.getLeaseClient();
@@ -560,10 +511,6 @@ public class ETCDMetaStorage implements IMetaStorage {
     } catch (ExecutionException | InterruptedException e) {
       LOGGER.error("got error when register iginx meta: ", e);
       throw new MetaStorageException(e);
-    } finally {
-      if (iginxLease != -1) {
-        releaseIginx();
-      }
     }
   }
 
@@ -572,14 +519,25 @@ public class ETCDMetaStorage implements IMetaStorage {
     this.iginxChangeHook = hook;
   }
 
-  // Each acquisition owns a separate lease. Wait for etcd to grant the lock before
-  // reading the current IDs, and release exactly that lease on every exit path.
+  /**
+   * 一次加锁。每次加锁使用单独的租约，构造函数在 etcd 授予锁之后才返回。
+   *
+   * <p>从申请租约到释放锁期间一直续约，因此排队和持有的时间都可以超过 {@link #LOCK_LEASE_SECONDS}，与 ZooKeeper
+   * 的临时节点一致。进程退出后不再续约，其他节点最多等待一个租约的时间。
+   *
+   * <p>撤销租约会删除锁的键，因此不需要另外调用 unlock。与 etcd 失去联系的时间超过租约时，锁可能已经被其他节点获取，这时释放锁会抛出异常。
+   */
   private final class StorageMutex implements AutoCloseable {
+    private final String name;
     private final long lease;
+    private final CloseableClient renewal;
 
     StorageMutex(String name) throws MetaStorageException {
+      this.name = name;
       try {
-        lease = client.getLeaseClient().grant(MAX_LOCK_TIME).get().getID();
+        // 先申请租约还能让 jetcd 更新过期的认证令牌：加锁时令牌过期，etcd 返回的错误 jetcd 无法识别，会直接失败
+        lease = client.getLeaseClient().grant(LOCK_LEASE_SECONDS).get().getID();
+        renewal = client.getLeaseClient().keepAlive(lease, Observers.observer(response -> {}));
         try {
           client.getLockClient().lock(ByteSequence.from(name, StandardCharsets.UTF_8), lease).get();
         } catch (Exception failure) {
@@ -598,11 +556,49 @@ public class ETCDMetaStorage implements IMetaStorage {
 
     @Override
     public void close() throws MetaStorageException {
+      renewal.close();
       try {
         client.getLeaseClient().revoke(lease).get();
       } catch (Exception failure) {
         if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
-        throw new MetaStorageException("Cannot revoke storage lock lease", failure);
+        throw new MetaStorageException(
+            "Cannot release " + name + ", its lease may have expired while it was held", failure);
+      }
+    }
+  }
+
+  /** 加锁和释放在不同方法中的锁。必须由加锁的线程释放，同一线程可以重复加锁，与 ZooKeeper 的 InterProcessMutex 一致。 */
+  private final class ClusterLock {
+    private final String name;
+    private final ReentrantLock local = new ReentrantLock();
+    private StorageMutex held; // guarded by local
+
+    ClusterLock(String name) {
+      this.name = name;
+    }
+
+    void acquire() throws MetaStorageException {
+      local.lock();
+      if (local.getHoldCount() > 1) return;
+      try {
+        held = new StorageMutex(name);
+      } finally {
+        if (held == null) local.unlock();
+      }
+    }
+
+    void release() throws MetaStorageException {
+      if (!local.isHeldByCurrentThread()) {
+        throw new MetaStorageException("Cannot release " + name + ", this thread does not hold it");
+      }
+      try {
+        if (local.getHoldCount() == 1) {
+          StorageMutex mutex = held;
+          held = null;
+          mutex.close();
+        }
+      } finally {
+        local.unlock();
       }
     }
   }
@@ -772,36 +768,10 @@ public class ETCDMetaStorage implements IMetaStorage {
     this.storageChangeHook = hook;
   }
 
-  private void lockIginxConnection() throws MetaStorageException {
-    try {
-      iginxConnectionLock.lock();
-      iginxConnectionLease = client.getLeaseClient().grant(MAX_LOCK_TIME).get().getID();
-      client
-          .getLockClient()
-          .lock(ByteSequence.from(IGINX_CONNECTION_LOCK_NODE.getBytes()), iginxConnectionLease);
-    } catch (Exception e) {
-      iginxConnectionLock.unlock();
-      throw new MetaStorageException("acquire iginx connection mutex error: ", e);
-    }
-  }
-
-  private void releaseIginxConnection() throws MetaStorageException {
-    try {
-      client.getLockClient().unlock(ByteSequence.from(IGINX_CONNECTION_LOCK_NODE.getBytes())).get();
-      client.getLeaseClient().revoke(iginxConnectionLease).get();
-      iginxConnectionLease = -1L;
-    } catch (Exception e) {
-      throw new MetaStorageException("release iginx connection error: ", e);
-    } finally {
-      iginxConnectionLock.unlock();
-    }
-  }
-
   @Override
   public void refreshAchievableIginx(IginxMeta iginx) throws MetaStorageException {
-    try {
-      lockIginx();
-      lockIginxConnection();
+    try (StorageMutex nodes = new StorageMutex(IGINX_LOCK_NODE);
+        StorageMutex connections = new StorageMutex(IGINX_CONNECTION_LOCK_NODE)) {
       List<Long> achievableIds = new ArrayList<>();
       GetResponse response =
           this.client
@@ -854,20 +824,12 @@ public class ETCDMetaStorage implements IMetaStorage {
     } catch (ExecutionException | InterruptedException e) {
       LOGGER.error("got error when connect to other iginx: ", e);
       throw new MetaStorageException(e);
-    } finally {
-      if (iginxLease != -1) {
-        releaseIginx();
-      }
-      if (iginxConnectionLease != -1) {
-        releaseIginxConnection();
-      }
     }
   }
 
   @Override
   public Map<Long, Set<Long>> refreshClusterIginxConnectivity() throws MetaStorageException {
-    try {
-      lockIginxConnection();
+    try (StorageMutex ignored = new StorageMutex(IGINX_CONNECTION_LOCK_NODE)) {
       Map<Long, Set<Long>> connectionMap = new HashMap<>();
       GetResponse response =
           this.client
@@ -893,10 +855,6 @@ public class ETCDMetaStorage implements IMetaStorage {
       return connectionMap;
     } catch (Exception e) {
       throw new MetaStorageException("get error when update cluster storage connections", e);
-    } finally {
-      if (iginxConnectionLease != -1) {
-        releaseIginxConnection();
-      }
     }
   }
 
@@ -1000,18 +958,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public void lockStorageUnit() throws MetaStorageException {
-    try {
-      storageUnitLeaseLock.lock();
-      storageUnitLease = client.getLeaseClient().grant(MAX_LOCK_TIME).get().getID();
-      client
-          .getLockClient()
-          .lock(ByteSequence.from(STORAGE_UNIT_LOCK_NODE.getBytes()), storageUnitLease)
-          .get()
-          .getKey();
-    } catch (Exception e) {
-      storageUnitLeaseLock.unlock();
-      throw new MetaStorageException("acquire storage unit mutex error: ", e);
-    }
+    storageUnitLock.acquire();
   }
 
   @Override
@@ -1039,15 +986,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public void releaseStorageUnit() throws MetaStorageException {
-    try {
-      client.getLockClient().unlock(ByteSequence.from(STORAGE_UNIT_LOCK_NODE.getBytes())).get();
-      client.getLeaseClient().revoke(storageUnitLease).get();
-      storageUnitLease = -1L;
-    } catch (Exception e) {
-      throw new MetaStorageException("release storage mutex error: ", e);
-    } finally {
-      storageUnitLeaseLock.unlock();
-    }
+    storageUnitLock.release();
   }
 
   @Override
@@ -1083,17 +1022,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public void lockFragment() throws MetaStorageException {
-    try {
-      fragmentLeaseLock.lock();
-      fragmentLease = client.getLeaseClient().grant(MAX_LOCK_TIME).get().getID();
-      client
-          .getLockClient()
-          .lock(ByteSequence.from(FRAGMENT_LOCK_NODE.getBytes()), fragmentLease)
-          .get();
-    } catch (Exception e) {
-      fragmentLeaseLock.unlock();
-      throw new MetaStorageException("acquire fragment mutex error: ", e);
-    }
+    fragmentLock.acquire();
   }
 
   @Override
@@ -1290,15 +1219,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public void releaseFragment() throws MetaStorageException {
-    try {
-      client.getLockClient().unlock(ByteSequence.from(FRAGMENT_LOCK_NODE.getBytes())).get();
-      client.getLeaseClient().revoke(fragmentLease).get();
-      fragmentLease = -1L;
-    } catch (Exception e) {
-      throw new MetaStorageException("release fragment mutex error: ", e);
-    } finally {
-      fragmentLeaseLock.unlock();
-    }
+    fragmentLock.release();
   }
 
   @Override
@@ -1306,34 +1227,10 @@ public class ETCDMetaStorage implements IMetaStorage {
     this.fragmentChangeHook = hook;
   }
 
-  private void lockUser() throws MetaStorageException {
-    try {
-      userLeaseLock.lock();
-      userLease = client.getLeaseClient().grant(MAX_LOCK_TIME).get().getID();
-      client.getLockClient().lock(ByteSequence.from(USER_LOCK_NODE.getBytes()), userLease);
-    } catch (Exception e) {
-      userLeaseLock.unlock();
-      throw new MetaStorageException("acquire user mutex error: ", e);
-    }
-  }
-
-  private void releaseUser() throws MetaStorageException {
-    try {
-      client.getLockClient().unlock(ByteSequence.from(USER_LOCK_NODE.getBytes())).get();
-      client.getLeaseClient().revoke(userLease).get();
-      userLease = -1L;
-    } catch (Exception e) {
-      throw new MetaStorageException("release user mutex error: ", e);
-    } finally {
-      userLeaseLock.unlock();
-    }
-  }
-
   @Override
   public List<UserMeta> loadUser(UserMeta userMeta) throws MetaStorageException {
     Map<String, UserMeta> users = new HashMap<>();
-    try {
-      lockUser();
+    try (StorageMutex ignored = new StorageMutex(USER_LOCK_NODE)) {
       GetResponse response =
           this.client
               .getKVClient()
@@ -1358,10 +1255,6 @@ public class ETCDMetaStorage implements IMetaStorage {
     } catch (ExecutionException | InterruptedException e) {
       LOGGER.error("got error when load user: ", e);
       throw new MetaStorageException(e);
-    } finally {
-      if (userLease != -1) {
-        releaseUser();
-      }
     }
     // 服务器上没有用户信息，添加本地用户信息
     addUser(userMeta);
@@ -1381,8 +1274,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public void updateUser(UserMeta userMeta) throws MetaStorageException {
-    try {
-      lockUser();
+    try (StorageMutex ignored = new StorageMutex(USER_LOCK_NODE)) {
       io.etcd.jetcd.kv.PutResponse response =
           this.client
               .getKVClient()
@@ -1399,10 +1291,6 @@ public class ETCDMetaStorage implements IMetaStorage {
     } catch (ExecutionException | InterruptedException e) {
       LOGGER.error("got error when add/update user: ", e);
       throw new MetaStorageException(e);
-    } finally {
-      if (userLease != -1) {
-        releaseUser();
-      }
     }
     if (userChangeHook != null) {
       userChangeHook.onChange(userMeta.getUsername(), userMeta, userMeta.getRevision());
@@ -1412,8 +1300,7 @@ public class ETCDMetaStorage implements IMetaStorage {
   @Override
   public long removeUser(String username) throws MetaStorageException {
     long revision;
-    try {
-      lockUser();
+    try (StorageMutex ignored = new StorageMutex(USER_LOCK_NODE)) {
       io.etcd.jetcd.kv.DeleteResponse response =
           this.client
               .getKVClient()
@@ -1423,10 +1310,6 @@ public class ETCDMetaStorage implements IMetaStorage {
     } catch (ExecutionException | InterruptedException e) {
       LOGGER.error("got error when remove user: ", e);
       throw new MetaStorageException(e);
-    } finally {
-      if (userLease != -1) {
-        releaseUser();
-      }
     }
     if (userChangeHook != null) {
       userChangeHook.onChange(username, null, revision);
@@ -1534,18 +1417,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public void lockTimeseriesHeatCounter() throws MetaStorageException {
-    try {
-      timeseriesHeatCounterLeaseLock.lock();
-      timeseriesHeatCounterLease = client.getLeaseClient().grant(MAX_LOCK_TIME).get().getID();
-      client
-          .getLockClient()
-          .lock(
-              ByteSequence.from(TIMESERIES_HEAT_COUNTER_LOCK_NODE.getBytes()),
-              timeseriesHeatCounterLease);
-    } catch (Exception e) {
-      timeseriesHeatCounterLeaseLock.unlock();
-      throw new MetaStorageException("acquire fragment mutex error: ", e);
-    }
+    timeseriesHeatCounterLock.acquire();
   }
 
   @Override
@@ -1591,18 +1463,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public void releaseTimeseriesHeatCounter() throws MetaStorageException {
-    try {
-      client
-          .getLockClient()
-          .unlock(ByteSequence.from(TIMESERIES_HEAT_COUNTER_LOCK_NODE.getBytes()))
-          .get();
-      client.getLeaseClient().revoke(timeseriesHeatCounterLease).get();
-      timeseriesHeatCounterLease = -1L;
-    } catch (Exception e) {
-      throw new MetaStorageException("release fragment mutex error: ", e);
-    } finally {
-      timeseriesHeatCounterLeaseLock.unlock();
-    }
+    timeseriesHeatCounterLock.release();
   }
 
   @Override
@@ -1648,7 +1509,8 @@ public class ETCDMetaStorage implements IMetaStorage {
               .getKVClient()
               .put(
                   ByteSequence.from(requestsPath.getBytes()),
-                  ByteSequence.from(JsonUtils.toJson(writeRequestsEntry.getValue())));
+                  ByteSequence.from(JsonUtils.toJson(writeRequestsEntry.getValue())))
+              .get();
         } else {
           long requests =
               JsonUtils.fromJson(response.getKvs().get(0).getValue().getBytes(), Long.class);
@@ -1656,7 +1518,8 @@ public class ETCDMetaStorage implements IMetaStorage {
               .getKVClient()
               .put(
                   ByteSequence.from(requestsPath.getBytes()),
-                  ByteSequence.from(JsonUtils.toJson(requests + writeRequestsEntry.getValue())));
+                  ByteSequence.from(JsonUtils.toJson(requests + writeRequestsEntry.getValue())))
+              .get();
         }
 
         response = client.getKVClient().get(ByteSequence.from(pointsPath.getBytes())).get();
@@ -1665,7 +1528,8 @@ public class ETCDMetaStorage implements IMetaStorage {
               .getKVClient()
               .put(
                   ByteSequence.from(pointsPath.getBytes()),
-                  ByteSequence.from(JsonUtils.toJson(writeRequestsEntry.getValue())));
+                  ByteSequence.from(JsonUtils.toJson(writeRequestsEntry.getValue())))
+              .get();
         } else {
           long points =
               JsonUtils.fromJson(response.getKvs().get(0).getValue().getBytes(), Long.class);
@@ -1673,7 +1537,8 @@ public class ETCDMetaStorage implements IMetaStorage {
               .getKVClient()
               .put(
                   ByteSequence.from(pointsPath.getBytes()),
-                  ByteSequence.from(JsonUtils.toJson(points + writeRequestsEntry.getValue())));
+                  ByteSequence.from(JsonUtils.toJson(points + writeRequestsEntry.getValue())))
+              .get();
         }
       }
     }
@@ -1690,7 +1555,8 @@ public class ETCDMetaStorage implements IMetaStorage {
             .getKVClient()
             .put(
                 ByteSequence.from(path.getBytes()),
-                ByteSequence.from(JsonUtils.toJson(readRequestsEntry.getValue())));
+                ByteSequence.from(JsonUtils.toJson(readRequestsEntry.getValue())))
+            .get();
       } else {
         long requests =
             JsonUtils.fromJson(response.getKvs().get(0).getValue().getBytes(), Long.class);
@@ -1698,7 +1564,8 @@ public class ETCDMetaStorage implements IMetaStorage {
             .getKVClient()
             .put(
                 ByteSequence.from(path.getBytes()),
-                ByteSequence.from(JsonUtils.toJson(requests + readRequestsEntry.getValue())));
+                ByteSequence.from(JsonUtils.toJson(requests + readRequestsEntry.getValue())))
+            .get();
       }
     }
   }
@@ -1715,19 +1582,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public void lockFragmentRequestsCounter() throws MetaStorageException {
-    try {
-      fragmentRequestsCounterLeaseLock.lock();
-      fragmentRequestsCounterLease = client.getLeaseClient().grant(MAX_LOCK_TIME).get().getID();
-      client
-          .getLockClient()
-          .lock(
-              ByteSequence.from(TIMESERIES_HEAT_COUNTER_LOCK_NODE.getBytes()),
-              fragmentRequestsCounterLease);
-    } catch (Exception e) {
-      fragmentRequestsCounterLeaseLock.unlock();
-      throw new MetaStorageException(
-          "encounter error when acquiring fragment requests counter mutex: ", e);
-    }
+    fragmentRequestsCounterLock.acquire();
   }
 
   @Override
@@ -1752,7 +1607,8 @@ public class ETCDMetaStorage implements IMetaStorage {
           .getKVClient()
           .put(
               ByteSequence.from(STATISTICS_FRAGMENT_REQUESTS_COUNTER_PREFIX.getBytes()),
-              ByteSequence.from(JsonUtils.toJson(0)));
+              ByteSequence.from(JsonUtils.toJson(0)))
+          .get();
     } catch (Exception e) {
       throw new MetaStorageException(
           "encounter error when resetting fragment requests counter: ", e);
@@ -1761,19 +1617,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public void releaseFragmentRequestsCounter() throws MetaStorageException {
-    try {
-      client
-          .getLockClient()
-          .unlock(ByteSequence.from(FRAGMENT_REQUESTS_COUNTER_LOCK_NODE.getBytes()))
-          .get();
-      client.getLeaseClient().revoke(fragmentRequestsCounterLease).get();
-      fragmentRequestsCounterLease = -1L;
-    } catch (Exception e) {
-      throw new MetaStorageException(
-          "encounter error when resetting fragment requests counter: ", e);
-    } finally {
-      fragmentRequestsCounterLeaseLock.unlock();
-    }
+    fragmentRequestsCounterLock.release();
   }
 
   @Override
@@ -1883,14 +1727,16 @@ public class ETCDMetaStorage implements IMetaStorage {
             .getKVClient()
             .put(
                 ByteSequence.from(path.getBytes()),
-                ByteSequence.from(JsonUtils.toJson(writeHotspotEntry.getValue())));
+                ByteSequence.from(JsonUtils.toJson(writeHotspotEntry.getValue())))
+            .get();
       } else {
         long heat = JsonUtils.fromJson(response.getKvs().get(0).getValue().getBytes(), Long.class);
         client
             .getKVClient()
             .put(
                 ByteSequence.from(path.getBytes()),
-                ByteSequence.from(JsonUtils.toJson(heat + writeHotspotEntry.getValue())));
+                ByteSequence.from(JsonUtils.toJson(heat + writeHotspotEntry.getValue())))
+            .get();
       }
     }
     for (Map.Entry<FragmentMeta, Long> readHotspotEntry : readHotspotMap.entrySet()) {
@@ -1906,14 +1752,16 @@ public class ETCDMetaStorage implements IMetaStorage {
             .getKVClient()
             .put(
                 ByteSequence.from(path.getBytes()),
-                ByteSequence.from(JsonUtils.toJson(readHotspotEntry.getValue())));
+                ByteSequence.from(JsonUtils.toJson(readHotspotEntry.getValue())))
+            .get();
       } else {
         long heat = JsonUtils.fromJson(response.getKvs().get(0).getValue().getBytes(), Long.class);
         client
             .getKVClient()
             .put(
                 ByteSequence.from(path.getBytes()),
-                ByteSequence.from(JsonUtils.toJson(heat + readHotspotEntry.getValue())));
+                ByteSequence.from(JsonUtils.toJson(heat + readHotspotEntry.getValue())))
+            .get();
       }
     }
   }
@@ -2014,52 +1862,40 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public void lockFragmentHeatCounter() throws MetaStorageException {
-    try {
-      fragmentHeatCounterLeaseLock.lock();
-      fragmentHeatCounterLease = client.getLeaseClient().grant(MAX_LOCK_TIME).get().getID();
-      client
-          .getLockClient()
-          .lock(
-              ByteSequence.from(FRAGMENT_HEAT_COUNTER_LOCK_NODE.getBytes()),
-              fragmentHeatCounterLease);
-    } catch (Exception e) {
-      fragmentHeatCounterLeaseLock.unlock();
-      throw new MetaStorageException("acquire fragment heat counter mutex error: ", e);
-    }
+    fragmentHeatCounterLock.acquire();
   }
 
   @Override
   public void incrementFragmentHeatCounter() throws MetaStorageException {
-    client
-        .getKVClient()
-        .put(
-            ByteSequence.from(STATISTICS_FRAGMENT_HEAT_COUNTER_PREFIX.getBytes()),
-            ByteSequence.from(JsonUtils.toJson(getFragmentHeatCounter() + 1)));
+    try {
+      client
+          .getKVClient()
+          .put(
+              ByteSequence.from(STATISTICS_FRAGMENT_HEAT_COUNTER_PREFIX.getBytes()),
+              ByteSequence.from(JsonUtils.toJson(getFragmentHeatCounter() + 1)))
+          .get();
+    } catch (Exception e) {
+      throw new MetaStorageException("encounter error when updating fragment heat counter: ", e);
+    }
   }
 
   @Override
   public void resetFragmentHeatCounter() throws MetaStorageException {
-    client
-        .getKVClient()
-        .put(
-            ByteSequence.from(STATISTICS_FRAGMENT_HEAT_COUNTER_PREFIX.getBytes()),
-            ByteSequence.from(JsonUtils.toJson(0)));
+    try {
+      client
+          .getKVClient()
+          .put(
+              ByteSequence.from(STATISTICS_FRAGMENT_HEAT_COUNTER_PREFIX.getBytes()),
+              ByteSequence.from(JsonUtils.toJson(0)))
+          .get();
+    } catch (Exception e) {
+      throw new MetaStorageException("encounter error when resetting fragment heat counter: ", e);
+    }
   }
 
   @Override
   public void releaseFragmentHeatCounter() throws MetaStorageException {
-    try {
-      client
-          .getLockClient()
-          .unlock(ByteSequence.from(FRAGMENT_HEAT_COUNTER_LOCK_NODE.getBytes()))
-          .get();
-      client.getLeaseClient().revoke(fragmentHeatCounterLease).get();
-      fragmentHeatCounterLease = -1L;
-    } catch (Exception e) {
-      throw new MetaStorageException("release fragment heat counter mutex error: ", e);
-    } finally {
-      fragmentHeatCounterLeaseLock.unlock();
-    }
+    fragmentHeatCounterLock.release();
   }
 
   @Override
@@ -2108,16 +1944,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public void lockReshardStatus() throws MetaStorageException {
-    try {
-      reshardStatusLeaseLock.lock();
-      reshardStatusLease = client.getLeaseClient().grant(MAX_LOCK_TIME).get().getID();
-      client
-          .getLockClient()
-          .lock(ByteSequence.from(RESHARD_STATUS_LOCK_NODE.getBytes()), reshardStatusLease);
-    } catch (Exception e) {
-      reshardStatusLeaseLock.unlock();
-      throw new MetaStorageException("acquire reshard status mutex error: ", e);
-    }
+    reshardStatusLock.acquire();
   }
 
   @Override
@@ -2136,15 +1963,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public void releaseReshardStatus() throws MetaStorageException {
-    try {
-      client.getLockClient().unlock(ByteSequence.from(RESHARD_STATUS_LOCK_NODE.getBytes())).get();
-      client.getLeaseClient().revoke(reshardStatusLease).get();
-      reshardStatusLease = -1L;
-    } catch (Exception e) {
-      throw new MetaStorageException("release reshard status mutex error: ", e);
-    } finally {
-      reshardStatusLeaseLock.unlock();
-    }
+    reshardStatusLock.release();
   }
 
   @Override
@@ -2163,34 +1982,35 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public void lockReshardCounter() throws MetaStorageException {
-    try {
-      reshardCounterLeaseLock.lock();
-      reshardCounterLease = client.getLeaseClient().grant(MAX_LOCK_TIME).get().getID();
-      client
-          .getLockClient()
-          .lock(ByteSequence.from(RESHARD_COUNTER_LOCK_NODE.getBytes()), reshardCounterLease);
-    } catch (Exception e) {
-      reshardCounterLeaseLock.unlock();
-      throw new MetaStorageException("acquire reshard counter mutex error: ", e);
-    }
+    reshardCounterLock.acquire();
   }
 
   @Override
   public void incrementReshardCounter() throws MetaStorageException {
-    client
-        .getKVClient()
-        .put(
-            ByteSequence.from(RESHARD_COUNTER_NODE_PREFIX.getBytes()),
-            ByteSequence.from(JsonUtils.toJson(getReshardCounter() + 1)));
+    try {
+      client
+          .getKVClient()
+          .put(
+              ByteSequence.from(RESHARD_COUNTER_NODE_PREFIX.getBytes()),
+              ByteSequence.from(JsonUtils.toJson(getReshardCounter() + 1)))
+          .get();
+    } catch (Exception e) {
+      throw new MetaStorageException("encounter error when updating reshard counter: ", e);
+    }
   }
 
   @Override
   public void resetReshardCounter() throws MetaStorageException {
-    client
-        .getKVClient()
-        .put(
-            ByteSequence.from(RESHARD_COUNTER_NODE_PREFIX.getBytes()),
-            ByteSequence.from(JsonUtils.toJson(0)));
+    try {
+      client
+          .getKVClient()
+          .put(
+              ByteSequence.from(RESHARD_COUNTER_NODE_PREFIX.getBytes()),
+              ByteSequence.from(JsonUtils.toJson(0)))
+          .get();
+    } catch (Exception e) {
+      throw new MetaStorageException("encounter error when resetting reshard counter: ", e);
+    }
   }
 
   private int getReshardCounter() throws MetaStorageException {
@@ -2210,15 +2030,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public void releaseReshardCounter() throws MetaStorageException {
-    try {
-      client.getLockClient().unlock(ByteSequence.from(RESHARD_COUNTER_LOCK_NODE.getBytes())).get();
-      client.getLeaseClient().revoke(reshardCounterLease).get();
-      reshardCounterLease = -1L;
-    } catch (Exception e) {
-      throw new MetaStorageException("release reshard counter mutex error: ", e);
-    } finally {
-      reshardCounterLeaseLock.unlock();
-    }
+    reshardCounterLock.release();
   }
 
   @Override
@@ -2235,31 +2047,6 @@ public class ETCDMetaStorage implements IMetaStorage {
     this.reshardCounterChangeHook = hook;
   }
 
-  private void lockPyFunction() throws MetaStorageException {
-    try {
-      pyFunctionLeaseLock.lock();
-      pyFunctionLease = client.getLeaseClient().grant(MAX_LOCK_TIME).get().getID();
-      client
-          .getLockClient()
-          .lock(ByteSequence.from(PYFUNCTION_LOCK_NODE.getBytes()), pyFunctionLease);
-    } catch (Exception e) {
-      pyFunctionLeaseLock.unlock();
-      throw new MetaStorageException("acquire python function mutex error: ", e);
-    }
-  }
-
-  private void releasePyFunction() throws MetaStorageException {
-    try {
-      client.getLockClient().unlock(ByteSequence.from(PYFUNCTION_LOCK_NODE.getBytes())).get();
-      client.getLeaseClient().revoke(pyFunctionLease).get();
-      pyFunctionLease = -1L;
-    } catch (Exception e) {
-      throw new MetaStorageException("release user mutex error: ", e);
-    } finally {
-      pyFunctionLeaseLock.unlock();
-    }
-  }
-
   @Override
   public void registerPyFunctionChangeHook(PyFunctionChangeHook hook) {
     pyFunctionChangeHook = hook;
@@ -2267,8 +2054,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public List<PyFunctionMeta> loadPyFunction() throws MetaStorageException {
-    try {
-      lockPyFunction();
+    try (StorageMutex ignored = new StorageMutex(PYFUNCTION_LOCK_NODE)) {
       Map<String, PyFunctionMeta> taskMetaMap = new HashMap<>();
       GetResponse response =
           this.client
@@ -2293,10 +2079,6 @@ public class ETCDMetaStorage implements IMetaStorage {
     } catch (ExecutionException | InterruptedException e) {
       LOGGER.error("got error when load python functions: ", e);
       throw new MetaStorageException(e);
-    } finally {
-      if (pyFunctionLease != -1) {
-        releasePyFunction();
-      }
     }
   }
 
@@ -2307,8 +2089,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public void updatePyFunction(PyFunctionMeta pyFunctionMeta) throws MetaStorageException {
-    try {
-      lockPyFunction();
+    try (StorageMutex ignored = new StorageMutex(PYFUNCTION_LOCK_NODE)) {
       this.client
           .getKVClient()
           .put(
@@ -2318,10 +2099,6 @@ public class ETCDMetaStorage implements IMetaStorage {
     } catch (ExecutionException | InterruptedException e) {
       LOGGER.error("got error when add/update python functions: ", e);
       throw new MetaStorageException(e);
-    } finally {
-      if (pyFunctionLease != -1) {
-        releasePyFunction();
-      }
     }
     if (pyFunctionChangeHook != null) {
       pyFunctionChangeHook.onChange(pyFunctionMeta.getName(), pyFunctionMeta);
@@ -2330,8 +2107,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public void dropPyFunction(String name) throws MetaStorageException {
-    try {
-      lockPyFunction();
+    try (StorageMutex ignored = new StorageMutex(PYFUNCTION_LOCK_NODE)) {
       this.client
           .getKVClient()
           .delete(ByteSequence.from((PYFUNCTION_NODE_PREFIX + name).getBytes()))
@@ -2339,10 +2115,6 @@ public class ETCDMetaStorage implements IMetaStorage {
     } catch (ExecutionException | InterruptedException e) {
       LOGGER.error("got error when remove python functions: ", e);
       throw new MetaStorageException(e);
-    } finally {
-      if (pyFunctionLease != -1) {
-        releasePyFunction();
-      }
     }
     if (pyFunctionChangeHook != null) {
       pyFunctionChangeHook.onChange(name, null);
@@ -2351,8 +2123,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public List<TransformJobMeta> loadTransformJobs() throws MetaStorageException {
-    try {
-      lockTransformJob();
+    try (StorageMutex ignored = new StorageMutex(TRANSFORM_JOB_LOCK_NODE)) {
       Map<String, TransformJobMeta> jobMetaMap = new HashMap<>();
       GetResponse response =
           this.client
@@ -2377,41 +2148,12 @@ public class ETCDMetaStorage implements IMetaStorage {
     } catch (ExecutionException | InterruptedException e) {
       LOGGER.error("got error when load transform jobs: ", e);
       throw new MetaStorageException(e);
-    } finally {
-      if (transformJobLease != -1) {
-        releaseTransformJob();
-      }
     }
   }
 
   @Override
   public void registerTransformJobChangeHook(TransformJobChangeHook hook) {
     transformJobChangeHook = hook;
-  }
-
-  private void lockTransformJob() throws MetaStorageException {
-    try {
-      transformJobLeaseLock.lock();
-      transformJobLease = client.getLeaseClient().grant(MAX_LOCK_TIME).get().getID();
-      client
-          .getLockClient()
-          .lock(ByteSequence.from(TRANSFORM_JOB_LOCK_NODE.getBytes()), transformJobLease);
-    } catch (Exception e) {
-      transformJobLeaseLock.unlock();
-      throw new MetaStorageException("acquire transform job mutex error: ", e);
-    }
-  }
-
-  private void releaseTransformJob() throws MetaStorageException {
-    try {
-      client.getLockClient().unlock(ByteSequence.from(TRANSFORM_JOB_LOCK_NODE.getBytes())).get();
-      client.getLeaseClient().revoke(transformJobLease).get();
-      transformJobLease = -1L;
-    } catch (Exception e) {
-      throw new MetaStorageException("release transform job mutex error: ", e);
-    } finally {
-      transformJobLeaseLock.unlock();
-    }
   }
 
   @Override
@@ -2421,8 +2163,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public void updateTransformJob(TransformJobMeta descriptor) throws MetaStorageException {
-    try {
-      lockTransformJob();
+    try (StorageMutex ignored = new StorageMutex(TRANSFORM_JOB_LOCK_NODE)) {
       this.client
           .getKVClient()
           .put(
@@ -2432,10 +2173,6 @@ public class ETCDMetaStorage implements IMetaStorage {
     } catch (ExecutionException | InterruptedException e) {
       LOGGER.error("got error when storing transform job: ", e);
       throw new MetaStorageException(e);
-    } finally {
-      if (transformJobLease != -1) {
-        releaseTransformJob();
-      }
     }
     if (transformJobChangeHook != null) {
       transformJobChangeHook.onChange(descriptor.getName(), descriptor);
@@ -2444,8 +2181,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public void dropTransformJob(String name) throws MetaStorageException {
-    try {
-      lockTransformJob();
+    try (StorageMutex ignored = new StorageMutex(TRANSFORM_JOB_LOCK_NODE)) {
       this.client
           .getKVClient()
           .delete(ByteSequence.from((TRANSFORM_JOB_NODE_PREFIX + name).getBytes()))
@@ -2453,10 +2189,6 @@ public class ETCDMetaStorage implements IMetaStorage {
     } catch (ExecutionException | InterruptedException e) {
       LOGGER.error("got error when remove transform job: ", e);
       throw new MetaStorageException(e);
-    } finally {
-      if (transformJobLease != -1) {
-        releaseTransformJob();
-      }
     }
     if (transformJobChangeHook != null) {
       transformJobChangeHook.onChange(name, null);
@@ -2465,18 +2197,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public void lockMaxActiveEndKeyStatistics() throws MetaStorageException {
-    try {
-      maxActiveEndTimeStatisticsLeaseLock.lock();
-      maxActiveEndTimeStatisticsLease = client.getLeaseClient().grant(MAX_LOCK_TIME).get().getID();
-      client
-          .getLockClient()
-          .lock(
-              ByteSequence.from(ACTIVE_END_TIME_COUNTER_LOCK_NODE.getBytes()),
-              maxActiveEndTimeStatisticsLease);
-    } catch (Exception e) {
-      maxActiveEndTimeStatisticsLeaseLock.unlock();
-      throw new MetaStorageException("acquire max active end time mutex error: ", e);
-    }
+    maxActiveEndKeyStatisticsLock.acquire();
   }
 
   @Override
@@ -2486,7 +2207,8 @@ public class ETCDMetaStorage implements IMetaStorage {
           .getKVClient()
           .put(
               ByteSequence.from(MAX_ACTIVE_END_TIME_STATISTICS_NODE.getBytes()),
-              ByteSequence.from(JsonUtils.toJson(endKey)));
+              ByteSequence.from(JsonUtils.toJson(endKey)))
+          .get();
     } catch (Exception e) {
       throw new MetaStorageException(
           "encounter error when adding or updating max active end time statistics: ", e);
@@ -2518,18 +2240,7 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public void releaseMaxActiveEndKeyStatistics() throws MetaStorageException {
-    try {
-      client
-          .getLockClient()
-          .unlock(ByteSequence.from(ACTIVE_END_TIME_COUNTER_LOCK_NODE.getBytes()))
-          .get();
-      client.getLeaseClient().revoke(maxActiveEndTimeStatisticsLease).get();
-      maxActiveEndTimeStatisticsLease = -1L;
-    } catch (Exception e) {
-      throw new MetaStorageException("release user mutex error: ", e);
-    } finally {
-      maxActiveEndTimeStatisticsLeaseLock.unlock();
-    }
+    maxActiveEndKeyStatisticsLock.release();
   }
 
   @Override
@@ -2569,36 +2280,10 @@ public class ETCDMetaStorage implements IMetaStorage {
     this.client = null;
   }
 
-  private void lockReplicaNum() throws MetaStorageException {
-    try {
-      replicaNumLeaseLock.lock();
-      replicaNumLease = client.getLeaseClient().grant(MAX_LOCK_TIME).get().getID();
-      client
-          .getLockClient()
-          .lock(ByteSequence.from(REPLICA_NUM_LOCK_NODE.getBytes()), replicaNumLease);
-    } catch (Exception e) {
-      replicaNumLeaseLock.unlock();
-      throw new MetaStorageException("acquire replica number mutex error: ", e);
-    }
-  }
-
-  private void releaseReplicaNum() throws MetaStorageException {
-    try {
-      client.getLockClient().unlock(ByteSequence.from(REPLICA_NUM_LOCK_NODE.getBytes())).get();
-      client.getLeaseClient().revoke(replicaNumLease).get();
-      replicaNumLease = -1L;
-    } catch (Exception e) {
-      throw new MetaStorageException("release replica number mutex error: ", e);
-    } finally {
-      replicaNumLeaseLock.unlock();
-    }
-  }
-
   @Override
   public int setReplicaNum(int replicaNum) throws MetaStorageException {
     int ret = replicaNum;
-    try {
-      lockReplicaNum();
+    try (StorageMutex ignored = new StorageMutex(REPLICA_NUM_LOCK_NODE)) {
       GetResponse response =
           this.client.getKVClient().get(ByteSequence.from(REPLICA_NUM_NODE.getBytes())).get();
       if (response.getKvs().isEmpty()) {
@@ -2619,10 +2304,6 @@ public class ETCDMetaStorage implements IMetaStorage {
     } catch (ExecutionException | InterruptedException e) {
       LOGGER.error("got error when load replica number: ", e);
       throw new MetaStorageException(e);
-    } finally {
-      if (replicaNumLease != -1) {
-        releaseReplicaNum();
-      }
     }
     return ret;
   }

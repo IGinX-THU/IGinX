@@ -40,6 +40,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -171,6 +173,24 @@ public class IMetaManagerTest {
       HotSpotMonitor.getInstance().clear();
       iMetaManager.removeFragment(fragmentMeta);
     }
+  }
+
+  /** 更新统计数据失败时也要释放锁，否则其他线程和其他节点会一直等待 */
+  @Test
+  public void failedStatisticsUpdateReleasesItsLock() throws Exception {
+    Map<FragmentMeta, Long> invalid = Collections.singletonMap(null, 1L);
+    iMetaManager.updateFragmentHeat(invalid, invalid);
+    iMetaManager.updateFragmentRequests(invalid, invalid);
+
+    FutureTask<Void> otherThread =
+        new FutureTask<>(
+            () -> {
+              iMetaManager.updateFragmentHeat(Collections.emptyMap(), Collections.emptyMap());
+              iMetaManager.updateFragmentRequests(Collections.emptyMap(), Collections.emptyMap());
+              return null;
+            });
+    new Thread(otherThread).start();
+    otherThread.get(15, TimeUnit.SECONDS);
   }
 
   /** IMetaManager 没有读取请求数和时间序列热度的接口，因此直接检查 etcd 中剩余的键 */

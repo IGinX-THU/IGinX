@@ -175,8 +175,11 @@ public class DefaultMetaManager implements IMetaManager {
               persistMaxActiveEndKey();
 
               storage.lockReshardCounter();
-              storage.incrementReshardCounter();
-              storage.releaseReshardCounter();
+              try {
+                storage.incrementReshardCounter();
+              } finally {
+                storage.releaseReshardCounter();
+              }
             }
             if (reshardStatus.equals(NON_RESHARDING)) {
               if (isProposer) {
@@ -193,8 +196,11 @@ public class DefaultMetaManager implements IMetaManager {
           }
         });
     storage.lockReshardStatus();
-    storage.removeReshardStatus();
-    storage.releaseReshardStatus();
+    try {
+      storage.removeReshardStatus();
+    } finally {
+      storage.releaseReshardStatus();
+    }
   }
 
   private void initReshardCounter() throws MetaStorageException {
@@ -206,13 +212,19 @@ public class DefaultMetaManager implements IMetaManager {
             }
             if (isProposer && counter == getIginxList().size() - 1) {
               storage.lockReshardCounter();
-              storage.resetReshardCounter();
-              storage.releaseReshardCounter();
+              try {
+                storage.resetReshardCounter();
+              } finally {
+                storage.releaseReshardCounter();
+              }
 
               if (reshardStatus == EXECUTING) {
                 storage.lockReshardStatus();
-                storage.updateReshardStatus(NON_RESHARDING);
-                storage.releaseReshardStatus();
+                try {
+                  storage.updateReshardStatus(NON_RESHARDING);
+                } finally {
+                  storage.releaseReshardStatus();
+                }
               }
             }
           } catch (MetaStorageException e) {
@@ -220,8 +232,11 @@ public class DefaultMetaManager implements IMetaManager {
           }
         });
     storage.lockReshardCounter();
-    storage.removeReshardCounter();
-    storage.releaseReshardCounter();
+    try {
+      storage.removeReshardCounter();
+    } finally {
+      storage.releaseReshardCounter();
+    }
   }
 
   private void initIginx() throws MetaStorageException {
@@ -739,6 +754,20 @@ public class DefaultMetaManager implements IMetaManager {
         .collect(Collectors.toList());
   }
 
+  /** 其中一个锁释放失败时，仍然要释放另一个，否则其他节点会一直等待 */
+  private void releaseFragmentAndStorageUnit() {
+    try {
+      storage.releaseStorageUnit();
+    } catch (Exception e) {
+      LOGGER.error("release storage unit lock error: ", e);
+    }
+    try {
+      storage.releaseFragment();
+    } catch (Exception e) {
+      LOGGER.error("release fragment lock error: ", e);
+    }
+  }
+
   @Override
   public boolean createFragmentsAndStorageUnits(
       List<StorageUnitMeta> storageUnits, List<FragmentMeta> fragments) {
@@ -804,12 +833,7 @@ public class DefaultMetaManager implements IMetaManager {
     } catch (MetaStorageException e) {
       LOGGER.error("create fragment error: ", e);
     } finally {
-      try {
-        storage.releaseFragment();
-        storage.releaseStorageUnit();
-      } catch (MetaStorageException e) {
-        LOGGER.error("release fragment lock error: ", e);
-      }
+      releaseFragmentAndStorageUnit();
     }
     return false;
   }
@@ -867,12 +891,7 @@ public class DefaultMetaManager implements IMetaManager {
     } catch (MetaStorageException e) {
       LOGGER.error("create fragment error: ", e);
     } finally {
-      try {
-        storage.releaseFragment();
-        storage.releaseStorageUnit();
-      } catch (MetaStorageException e) {
-        LOGGER.error("release fragment lock error: ", e);
-      }
+      releaseFragmentAndStorageUnit();
     }
 
     return fragment;
@@ -1142,12 +1161,7 @@ public class DefaultMetaManager implements IMetaManager {
     } catch (MetaStorageException e) {
       LOGGER.error("encounter error when init fragment: ", e);
     } finally {
-      try {
-        storage.releaseStorageUnit();
-        storage.releaseFragment();
-      } catch (MetaStorageException e) {
-        LOGGER.error("encounter error when release fragment lock: ", e);
-      }
+      releaseFragmentAndStorageUnit();
     }
     return false;
   }
@@ -1522,9 +1536,12 @@ public class DefaultMetaManager implements IMetaManager {
       Map<FragmentMeta, Long> writeRequestsMap, Map<FragmentMeta, Long> readRequestsMap) {
     try {
       storage.lockFragmentRequestsCounter();
-      storage.updateFragmentRequests(writeRequestsMap, readRequestsMap);
-      storage.incrementFragmentRequestsCounter();
-      storage.releaseFragmentRequestsCounter();
+      try {
+        storage.updateFragmentRequests(writeRequestsMap, readRequestsMap);
+        storage.incrementFragmentRequestsCounter();
+      } finally {
+        storage.releaseFragmentRequestsCounter();
+      }
     } catch (Exception e) {
       LOGGER.error("encounter error when update fragment requests: ", e);
     }
@@ -1535,9 +1552,12 @@ public class DefaultMetaManager implements IMetaManager {
       Map<FragmentMeta, Long> writeHotspotMap, Map<FragmentMeta, Long> readHotspotMap) {
     try {
       storage.lockFragmentHeatCounter();
-      storage.updateFragmentHeat(writeHotspotMap, readHotspotMap);
-      storage.incrementFragmentHeatCounter();
-      storage.releaseFragmentHeatCounter();
+      try {
+        storage.updateFragmentHeat(writeHotspotMap, readHotspotMap);
+        storage.incrementFragmentHeatCounter();
+      } finally {
+        storage.releaseFragmentHeatCounter();
+      }
     } catch (Exception e) {
       LOGGER.error("encounter error when update fragment heat: ", e);
     }
@@ -1549,19 +1569,26 @@ public class DefaultMetaManager implements IMetaManager {
       Thread.sleep(1000);
       if (getIginxList().get(0).getId() == getIginxId()) {
         storage.lockFragmentRequestsCounter();
+        try {
+          storage.resetFragmentRequestsCounter();
+          storage.removeFragmentRequests();
+        } finally {
+          storage.releaseFragmentRequestsCounter();
+        }
         storage.lockFragmentHeatCounter();
+        try {
+          storage.resetFragmentHeatCounter();
+          storage.removeFragmentHeat();
+        } finally {
+          storage.releaseFragmentHeatCounter();
+        }
         storage.lockTimeseriesHeatCounter();
-
-        storage.resetFragmentRequestsCounter();
-        storage.resetFragmentHeatCounter();
-        storage.resetTimeseriesHeatCounter();
-        storage.removeFragmentRequests();
-        storage.removeFragmentHeat();
-        storage.removeTimeseriesHeat();
-
-        storage.releaseFragmentRequestsCounter();
-        storage.releaseFragmentHeatCounter();
-        storage.releaseTimeseriesHeatCounter();
+        try {
+          storage.resetTimeseriesHeatCounter();
+          storage.removeTimeseriesHeat();
+        } finally {
+          storage.releaseTimeseriesHeatCounter();
+        }
       }
       HotSpotMonitor.getInstance().clear();
       RequestsMonitor.getInstance().clear();
