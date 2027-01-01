@@ -43,7 +43,7 @@ public class FileLsmRemoteTest {
   @Test
   @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void slicedWritesAndRemoteRemount() throws Exception {
-    for (String format : new String[] {"PARQUET", "ARROW"}) {
+    for (String format : new String[] {"PARQUET", "ARROW", "TSFILE"}) {
       String root = Files.createDirectory(dir.resolve(format)).toString();
       StorageConfig config =
           new StorageConfig(

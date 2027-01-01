@@ -349,7 +349,7 @@ public class FileLsmHistoryIT {
       owner.start();
       other.start();
       ClusterTestFixture.waitForCluster(other, 2, 2);
-      for (String layout : Arrays.asList("PARQUET", "ARROW", "MIXED")) {
+      for (String layout : Arrays.asList("PARQUET", "ARROW", "TSFILE", "MIXED")) {
         Path root = Files.createDirectories(owner.home.resolve("archive-" + layout));
         write(root, layout.equals("MIXED") ? "PARQUET" : layout, "x", 0);
         if (layout.equals("MIXED")) write(root, "ARROW", "y", 100);

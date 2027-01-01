@@ -25,8 +25,16 @@ import java.util.Locale;
 
 public final class FileLsmConfig implements Closeable {
   public enum Format {
-    PARQUET,
-    ARROW
+    PARQUET("parquet"),
+    ARROW("arrow"),
+    TSFILE("tsfile");
+
+    /** Suffix of the segment files, without the dot. */
+    public final String extension;
+
+    Format(String extension) {
+      this.extension = extension;
+    }
   }
 
   public final Format format;

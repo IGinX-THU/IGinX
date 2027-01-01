@@ -58,6 +58,7 @@ public final class SegmentIO {
   private static final int CELL_WEIGHT = 40; // key, reference and a boxed primitive
   private final ManifestStore store;
   private final Format format;
+  private final boolean cached; // Arrow batches need no decoding, so do not cache them.
   // Segment names are immutable. Bound the cache by the number of column chunks, not just files.
   private final Cache<Path, ParquetMetadata> footers =
       Caffeine.newBuilder()
@@ -68,6 +69,11 @@ public final class SegmentIO {
                       + footer.getBlocks().stream()
                           .mapToInt(block -> block.getColumns().size())
                           .sum())
+          .build();
+  private final Cache<Path, TsFileSegment.Index> indexes =
+      Caffeine.newBuilder()
+          .maximumWeight(4096)
+          .weigher((Path path, TsFileSegment.Index index) -> 16 + index.chunks())
           .build();
   // Immutable small fixed-width projections, before applying version-specific deletions.
   private final Cache<String, Projection> points =
@@ -154,11 +160,13 @@ public final class SegmentIO {
   public void clearCache() {
     points.invalidateAll();
     footers.invalidateAll();
+    indexes.invalidateAll();
   }
 
   public SegmentIO(ManifestStore store, Format format) {
     this.store = store;
     this.format = format;
+    cached = format != Format.ARROW;
   }
 
   public Segment write(ManifestStore destination, long sequence, RowStream rows, long rowBound)
@@ -172,9 +180,9 @@ public final class SegmentIO {
       }
       // Single fixed-width runs are common merge inputs. Populate the existing
       // bounded projection cache from the validated stream, avoiding a second
-      // Parquet decode. A partial, failed or overlapping run is never installed.
+      // decode. A partial, failed or overlapping run is never installed.
       Projection projection =
-          format == Format.PARQUET
+          cached
                   && physical.size() == 1
                   && physical.get(0).getType() != DataType.BINARY
                   && rowBound > 0
@@ -184,10 +192,12 @@ public final class SegmentIO {
       segment.data =
           destination.stage(
               sequence,
-              format == Format.ARROW ? "arrow" : "parquet",
+              format.extension,
               file -> {
                 try {
                   if (format == Format.ARROW) writeArrow(file, physical, input, segment);
+                  else if (format == Format.TSFILE)
+                    writeTsFile(file, physical, input, segment, projection);
                   else writeParquet(file, physical, input, segment, projection);
                 } catch (PhysicalException e) {
                   throw new IOException(e);
@@ -214,6 +224,29 @@ public final class SegmentIO {
     return row;
   }
 
+  private static Row record(RowStream input, Segment segment, Projection projection)
+      throws PhysicalException, IOException {
+    Row row = record(input, segment);
+    if (projection != null && segment.rows <= projection.keys.length) {
+      int index = (int) segment.rows - 1;
+      projection.keys[index] = row.getKey();
+      projection.values[index] = row.getValues()[0];
+    }
+    return row;
+  }
+
+  private static void writeTsFile(
+      OutputStream output,
+      List<Field> fields,
+      RowStream input,
+      Segment segment,
+      Projection projection)
+      throws IOException, PhysicalException {
+    TsFileSegment.Writer writer = new TsFileSegment.Writer(output, fields);
+    while (input.hasNext()) writer.write(record(input, segment, projection));
+    writer.finish();
+  }
+
   private static void writeParquet(
       OutputStream output,
       List<Field> fields,
@@ -230,15 +263,8 @@ public final class SegmentIO {
             .withRowGroupSize(512 * 1024)
             .withMaxPaddingSize(0)
             .build()) {
-      while (input.hasNext()) {
-        Row row = record(input, segment);
-        if (projection != null && segment.rows <= projection.keys.length) {
-          int index = (int) segment.rows - 1;
-          projection.keys[index] = row.getKey();
-          projection.values[index] = row.getValues()[0];
-        }
-        writer.write(ProjectUtils.toRecord(row));
-      }
+      while (input.hasNext())
+        writer.write(ProjectUtils.toRecord(record(input, segment, projection)));
     }
   }
 
@@ -299,7 +325,7 @@ public final class SegmentIO {
     }
   }
 
-  // Populate numeric projections while streaming a full, small Parquet run. Never retain
+  // Populate numeric projections while streaming a full, small run. Never retain
   // BINARY buffers or expose a partial projection after cancellation, pruning or failure.
   private final class Capture {
     private final long[] keys;
@@ -332,11 +358,39 @@ public final class SegmentIO {
       columns.forEach((i, column) -> points.asMap().putIfAbsent(prefix + names.get(i), column));
       columns.clear();
     }
+
+    RowStream wrap(RowStream rows) {
+      return new RowStream() {
+        @Override
+        public Header getHeader() throws PhysicalException {
+          return rows.getHeader();
+        }
+
+        @Override
+        public boolean hasNext() throws PhysicalException {
+          if (rows.hasNext()) return true;
+          finish();
+          return false;
+        }
+
+        @Override
+        public Row next() throws PhysicalException {
+          Row row = rows.next();
+          append(row.getKey(), row.getValues());
+          return row;
+        }
+
+        @Override
+        public void close() throws PhysicalException {
+          rows.close();
+        }
+      };
+    }
   }
 
   /** Avoid filling the cache with a succession of large runs that evict each other. */
   public boolean fitsCache(List<Segment> runs, int width) {
-    if (format != Format.PARQUET || width == 0) return false;
+    if (!cached || width == 0) return false;
     long budget = PROJECTION_BYTES / width;
     for (Segment run : runs) {
       if (run.rows > budget / CELL_WEIGHT) return false;
@@ -348,7 +402,7 @@ public final class SegmentIO {
   RowStream read(Segment s, List<Field> fields, Filter keyFilter, boolean fits) throws IOException {
     Header header = new Header(Field.KEY, fields);
     boolean small = s.rows <= PROJECTION_ROWS && s.data.size <= (4L << 20);
-    if (format == Format.PARQUET
+    if (cached
         && fields.size() == 1
         && fields.get(0).getType() != DataType.BINARY
         && (small || (fits && !Filters.isTrue(keyFilter)))) {
@@ -369,7 +423,7 @@ public final class SegmentIO {
                     Path source = file == null ? store.path(s.data) : file;
                     return new Projection(
                         (int) s.rows,
-                        readParquet(
+                        readRows(
                             source, header, Collections.singletonList(name), null, false, null));
                   } catch (IOException e) {
                     throw new UncheckedIOException(e);
@@ -389,13 +443,33 @@ public final class SegmentIO {
       return new ArrowFormatRowStream(
           file, header, names, Constants.KEY, Filters.toRangeSet(keyFilter), s.batches);
     Capture capture = fits && Filters.isTrue(keyFilter) ? new Capture(s, fields, names) : null;
-    return readParquet(
+    return readRows(
         file,
         header,
         names,
         keyFilter,
         true,
         capture == null || capture.columns.isEmpty() ? null : capture);
+  }
+
+  private RowStream readRows(
+      Path file,
+      Header header,
+      List<String> names,
+      Filter keyFilter,
+      boolean pruneEmpty,
+      Capture capture)
+      throws IOException {
+    if (format == Format.PARQUET)
+      return readParquet(file, header, names, keyFilter, pruneEmpty, capture);
+    TsFileSegment.Index index = indexes.getIfPresent(file);
+    if (index == null) {
+      index = new TsFileSegment.Index(file);
+      indexes.put(file, index);
+    }
+    RowStream rows =
+        TsFileSegment.read(file, index, header, names, Filters.toRangeSet(keyFilter), pruneEmpty);
+    return capture == null ? rows : capture.wrap(rows);
   }
 
   // Null cells cannot override an older version. Keep groups with incomplete statistics.

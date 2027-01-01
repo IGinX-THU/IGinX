@@ -113,23 +113,27 @@ public class FileLsmMountTest {
   public void mixedFormatsKeepTagsKeysAndContents() throws Exception {
     create("one", "PARQUET", 0);
     create("two", "ARROW", 100);
+    create("three", "TSFILE", 200);
+    Map<String, Integer> bases = new HashMap<>();
+    bases.put("one", 0);
+    bases.put("two", 100);
+    bases.put("three", 200);
     Files.write(root.resolve("iginx_one/table.tmp"), new byte[] {1});
     Map<Path, Integer> before = snapshot();
     for (String structure : Arrays.asList("FileLsm", "FileTree", "FileLsm")) {
       try (StorageService fs = mount(structure, "");
           RowStream rows = fs.query(DUMMY, ALL, null)) {
         Header header = rows.getHeader();
-        assertEquals(2, header.getFieldSize());
+        assertEquals(3, header.getFieldSize());
         assertEquals(
             structure.equals("FileTree") ? "dir\\.v1.a.x" : "a.x", header.getField(0).getName());
-        assertNotEquals(header.getField(0).getTags(), header.getField(1).getTags());
+        assertEquals(3, header.getFields().stream().map(Field::getTags).distinct().count());
         for (long key : new long[] {10, 30, 40}) {
           Row row = rows.next();
           assertEquals(key, row.getKey());
-          for (int i = 0; i < 2; i++)
+          for (int i = 0; i < 3; i++)
             assertEquals(
-                key + ("two".equals(header.getField(i).getTags().get("site")) ? 100 : 0),
-                row.getValues()[i]);
+                key + bases.get(header.getField(i).getTags().get("site")), row.getValues()[i]);
         }
         assertFalse(rows.hasNext());
         if (structure.equals("FileLsm")) {

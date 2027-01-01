@@ -285,10 +285,7 @@ public class FileLsmReliabilityTest {
     assertTrue(failed.get());
     try (java.util.stream.Stream<Path> files = Files.walk(unit)) {
       assertEquals(
-          16,
-          files
-              .filter(p -> p.toString().endsWith(".parquet") || p.toString().endsWith(".arrow"))
-              .count());
+          16, files.filter(p -> p.toString().endsWith("." + config.format.extension)).count());
     }
     try (OneTierDB db = open()) {
       List<Long> expected = new ArrayList<>();

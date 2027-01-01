@@ -192,6 +192,66 @@ public class FileLsmTest {
   }
 
   @TestTemplate
+  public void everyTypeSurvivesFlushMergeAndReopen() throws Exception {
+    // More than ten columns, so that positional column names do not sort by position.
+    DataType[] kinds = {
+      DataType.BOOLEAN,
+      DataType.INTEGER,
+      DataType.LONG,
+      DataType.FLOAT,
+      DataType.DOUBLE,
+      DataType.BINARY
+    };
+    Object[][] samples = {
+      {true, false},
+      {Integer.MIN_VALUE, Integer.MAX_VALUE},
+      {Long.MIN_VALUE, Long.MAX_VALUE},
+      {Float.NaN, -0F},
+      {Double.NEGATIVE_INFINITY, Double.NaN},
+      {new byte[0], new byte[] {(byte) 255, 0}}
+    };
+    List<String> paths = new ArrayList<>();
+    List<DataType> types = new ArrayList<>();
+    for (int i = 0; i < 12; i++) {
+      paths.add(String.format("t.v%02d", i));
+      types.add(kinds[i % 6]);
+    }
+    Map<Long, Object[]> expected = new TreeMap<>();
+    try (OneTierDB db = open()) {
+      for (int batch = 0; batch < 9; batch++) {
+        List<Long> keys = new ArrayList<>();
+        List<Object[]> rows = new ArrayList<>();
+        for (long key = batch * 5; key < batch * 5 + 10; key++) {
+          Object[] row = new Object[12];
+          for (int i = 0; i < row.length; i++)
+            if ((key + i + batch) % 3 != 0) row[i] = samples[i % 6][(int) (key + batch) % 2];
+          keys.add(key);
+          rows.add(row);
+          Object[] merged = expected.computeIfAbsent(key, k -> new Object[12]);
+          for (int i = 0; i < row.length; i++) if (row[i] != null) merged[i] = row[i];
+        }
+        db.insert(DataViewGenerator.genRowDataView(paths, null, types, keys, rows));
+      }
+    }
+    try (OneTierDB db = open();
+        RowStream rows = db.query(ALL, null)) {
+      Header header = rows.getHeader();
+      for (Map.Entry<Long, Object[]> entry : expected.entrySet()) {
+        Row row = rows.next();
+        assertEquals((long) entry.getKey(), row.getKey());
+        for (int i = 0; i < 12; i++) {
+          int column = header.indexOf(new Field(paths.get(i), types.get(i)));
+          Object value = row.getValue(column);
+          if (value instanceof byte[])
+            assertArrayEquals((byte[]) entry.getValue()[i], (byte[]) value);
+          else assertEquals(entry.getValue()[i], value);
+        }
+      }
+      assertFalse(rows.hasNext());
+    }
+  }
+
+  @TestTemplate
   public void partialWideScanCannotPublishIncompleteOrMaskedProjections() throws Exception {
     DataTarget single = new DataTarget(null, Collections.singletonList("a.x"), null);
     try (OneTierDB db = open()) {
@@ -536,7 +596,7 @@ public class FileLsmTest {
     prior.removeAll(current.files());
     assertEquals(1, prior.size());
     Path previousData = unit.resolve(prior.iterator().next());
-    String suffix = config.format == FileLsmConfig.Format.ARROW ? ".arrow" : ".parquet";
+    String suffix = "." + config.format.extension;
     Path orphan =
         Files.copy(
             data,

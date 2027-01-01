@@ -307,7 +307,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                history: [PARQUET, ARROW, MIXED]
+                history: [PARQUET, ARROW, TSFILE, MIXED]
         uses: ./.github/workflows/DB-CE.yml
         with:
             db-matrix: '["FileSystem"]'
@@ -324,7 +324,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                format: [PARQUET, ARROW]
+                format: [PARQUET, ARROW, TSFILE]
         uses: ./.github/workflows/DB-CE.yml
         with:
             db-matrix: '["FileSystem"]'
