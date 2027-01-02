@@ -22,16 +22,22 @@ package cn.edu.tsinghua.iginx.metadata.storage.zk;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageUnitMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageUnitState;
+import cn.edu.tsinghua.iginx.metadata.exception.MetaStorageException;
+import cn.edu.tsinghua.iginx.security.SecurityConfig;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
 import cn.edu.tsinghua.iginx.utils.ServerFolder;
 import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermission;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -41,6 +47,7 @@ import java.util.concurrent.TimeUnit;
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.CuratorFrameworkFactory;
 import org.apache.curator.retry.ExponentialBackoffRetry;
+import org.apache.zookeeper.KeeperException;
 import org.apache.zookeeper.data.Stat;
 import org.apache.zookeeper.server.ServerCnxnFactory;
 import org.apache.zookeeper.server.ZooKeeperServer;
@@ -292,5 +299,70 @@ public class ZooKeeperReplicaStateTest {
       assertTrue(System.nanoTime() < end, "the record outlived its node");
       Thread.sleep(20);
     }
+  }
+
+  private SecurityConfig security(String acl) throws Exception {
+    Path file = temp.getRoot().resolve("security-" + acl + ".properties");
+    Files.write(
+        file,
+        ("zookeeper.user=meta\nzookeeper.password=test-only-password-123456789\nzookeeper.acl="
+                + acl)
+            .getBytes(StandardCharsets.UTF_8));
+    if (Files.getFileStore(file).supportsFileAttributeView("posix"))
+      Files.setPosixFilePermissions(
+          file, EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
+    return SecurityConfig.load(file);
+  }
+
+  /** The client of a node that has the metadata account configured. */
+  private CuratorFramework account(SecurityConfig security) throws Exception {
+    CuratorFramework account =
+        ZooKeeperSecurity.configure(
+                CuratorFrameworkFactory.builder()
+                    .connectString("127.0.0.1:" + factory.getLocalPort())
+                    .retryPolicy(new ExponentialBackoffRetry(20, 2)),
+                security)
+            .build();
+    account.start();
+    assertTrue(account.blockUntilConnected(5, TimeUnit.SECONDS));
+    return account;
+  }
+
+  private static void repair(ZooKeeperMetaStorage storage, String unit) throws Exception {
+    assertTrue(storage.beginStorageUnitRepair(unit, 1));
+    storage.ackStorageUnitRepair(unit, 1);
+    assertEquals(Collections.singleton(1L), storage.getStorageUnitRepair(unit).v);
+    storage.endStorageUnitRepair(unit);
+    assertTrue(storage.listStorageUnitRepairs().isEmpty());
+  }
+
+  /** A repair ran before the ACLs were applied: nobody else may write its records afterwards. */
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
+  public void applyClosesTheRepairRecordsToOthers() throws Exception {
+    repair(storage, "unit0000000001");
+    SecurityConfig security = security("creator");
+    try (CuratorFramework account = account(security)) {
+      assertEquals(1, ZooKeeperAclMigration.run(account, security, "check"));
+      assertEquals(0, ZooKeeperAclMigration.run(account, security, "apply"));
+      assertEquals(0, ZooKeeperAclMigration.run(account, security, "check"));
+      MetaStorageException denied =
+          assertThrows(
+              MetaStorageException.class, () -> storage.beginStorageUnitRepair("unit1", 9));
+      assertTrue(denied.getCause() instanceof KeeperException.NoAuthException, denied.toString());
+      repair(new ZooKeeperMetaStorage(account), "unit0000000001");
+    }
+  }
+
+  /** The records were created with the ACL of the account, which is then given up. */
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
+  public void revertOpensTheRepairRecordsAgain() throws Exception {
+    SecurityConfig security = security("creator");
+    try (CuratorFramework account = account(security)) {
+      repair(new ZooKeeperMetaStorage(account), "unit0000000001");
+      assertEquals(0, ZooKeeperAclMigration.run(account, security, "revert"));
+    }
+    repair(storage, "unit0000000001");
   }
 }

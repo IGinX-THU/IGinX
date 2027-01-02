@@ -24,20 +24,24 @@ import static org.junit.jupiter.api.Assertions.*;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageUnitMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.UserMeta;
+import cn.edu.tsinghua.iginx.metadata.exception.MetaStorageException;
 import cn.edu.tsinghua.iginx.security.SecurityConfig;
 import cn.edu.tsinghua.iginx.thrift.AuthType;
 import cn.edu.tsinghua.iginx.thrift.UserType;
 import cn.edu.tsinghua.iginx.utils.ServerFolder;
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
+import io.etcd.jetcd.options.OptionsUtil;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -72,6 +76,8 @@ public class ETCDMetaStorageWatchIT {
   private static int peerPort;
 
   private static Process etcd;
+
+  private static SecurityConfig security;
 
   private static long nextKey = 1000;
 
@@ -166,12 +172,12 @@ public class ETCDMetaStorageWatchIT {
       Files.setPosixFilePermissions(
           file, EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
     }
+    security = SecurityConfig.load(file);
     try (Client open = Client.builder().endpoints(endpoint()).build()) {
       waitFor(open.getAuthClient().userAdd(b("root"), b(PASSWORD)));
       waitFor(open.getAuthClient().userGrantRole(b("root"), b("root")));
       // The same least-privilege account as a migrated deployment (SecurityMode.md).
-      assertEquals(
-          0, EtcdAuthMigration.run(open.getAuthClient(), SecurityConfig.load(file), "apply"));
+      assertEquals(0, EtcdAuthMigration.run(open.getAuthClient(), security, "apply"));
       waitFor(open.getAuthClient().authEnable());
     }
   }
@@ -286,6 +292,53 @@ public class ETCDMetaStorageWatchIT {
     writer.removeUser("watch_it_user");
     expect("create " + start);
     expect("drop watch_it_user");
+    expect("create " + reshard());
+  }
+
+  /** One repair of a replica as two nodes record it, both with the account of IGinX. */
+  private void repair(String unit) throws Exception {
+    assertTrue(writer.beginStorageUnitRepair(unit, 1));
+    assertFalse(reader.beginStorageUnitRepair(unit, 2));
+    writer.ackStorageUnitRepair(unit, 1);
+    reader.ackStorageUnitRepair(unit, 2);
+    assertEquals(Long.valueOf(1), reader.getStorageUnitRepair(unit).k);
+    assertEquals(new HashSet<>(Arrays.asList(1L, 2L)), writer.getStorageUnitRepair(unit).v);
+    assertEquals(Collections.singleton(unit), reader.listStorageUnitRepairs());
+    writer.endStorageUnitRepair(unit);
+    assertNull(reader.getStorageUnitRepair(unit));
+    assertTrue(reader.listStorageUnitRepairs().isEmpty());
+  }
+
+  @Test
+  public void replicaRepairIsRecordedWithTheDedicatedAccount() throws Exception {
+    try (Client root = root()) {
+      assertEquals(0, EtcdAuthMigration.run(root.getAuthClient(), security, "check"));
+    }
+    repair("unit0000000001");
+  }
+
+  /**
+   * An account that was provisioned before the replica repair existed: check reports it, and apply
+   * completes it while the nodes are running.
+   */
+  @Test
+  public void repeatedApplyCompletesAnEarlierGrant() throws Exception {
+    ByteSequence role = b("iginx_iginx_metadata");
+    ByteSequence prefix = b("/repair");
+    expect("create " + reshard());
+    try (Client root = root()) {
+      waitFor(
+          root.getAuthClient().roleRevokePermission(role, prefix, OptionsUtil.prefixEndOf(prefix)));
+      MetaStorageException denied =
+          assertThrows(
+              MetaStorageException.class, () -> writer.beginStorageUnitRepair("unit0000000002", 1));
+      assertEquals(
+          io.grpc.Status.Code.PERMISSION_DENIED, io.grpc.Status.fromThrowable(denied).getCode());
+      assertEquals(1, EtcdAuthMigration.run(root.getAuthClient(), security, "check"));
+      assertEquals(0, EtcdAuthMigration.run(root.getAuthClient(), security, "apply"));
+      assertEquals(0, EtcdAuthMigration.run(root.getAuthClient(), security, "check"));
+    }
+    repair("unit0000000002");
     expect("create " + reshard());
   }
 }

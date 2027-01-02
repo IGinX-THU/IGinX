@@ -112,7 +112,12 @@ public class EtcdAuthIT {
         assertEquals(0, EtcdAuthMigration.run(root.getAuthClient(), security, "check"));
         for (String key :
             Arrays.asList(
-                "/user/u", "/lock/user/1", "/id/iginx", "/storage/engine", "/policy/version")) {
+                "/user/u",
+                "/lock/user/1",
+                "/id/iginx",
+                "/storage/engine",
+                "/policy/version",
+                "/repair/unit/unit0000000001")) {
           waitFor(configured.getKVClient().put(b(key), b("ok")));
           assertEquals(1, waitFor(configured.getKVClient().get(b(key))).getCount());
         }

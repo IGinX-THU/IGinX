@@ -33,17 +33,21 @@ Use `sbin/zk_acl_migrate.sh` or `.bat` with check/apply/revert. Back up metadata
 New deployments starting directly with creator mode must also run apply/check after initialization to secure the ZooKeeper root `/`.
 
 1. Deploy patched nodes with common credentials, `zookeeper.acl=open` and `internal.auth=optional`. Restart each node and verify reads/writes.
-2. Run check/apply/check. Only IGinX metadata roots are changed. `/other`, `/indagent` and `/zookeeper` remain untouched. Root `/` keeps anonymous READ; only the metadata account gets write/admin rights. Active lock directories are skipped with a nonzero result; retry after release.
+2. Run check/apply/check. Only IGinX metadata roots are changed. `/other`, `/indagent` and `/zookeeper` remain untouched. Root `/` keeps anonymous READ; only the metadata account gets write/admin rights. Active lock directories are skipped with a nonzero result; retry after release. The roots include the replica repair records, `/unit_repair`.
 3. Switch nodes to creator/required and restart sequentially. Apply/check again to cover nodes created during rollout. An unchanged apply reports zero changes.
 4. To revert, first restart every node with open/optional, run revert, then remove security configuration and restart. Check reports nonzero after reverting. Do not remove credentials while creator ACLs are still active.
+
+**Run check again after every IGinX upgrade.** A new version may add metadata roots. If check returns nonzero, run apply; nodes that are already correct are not changed.
 
 All 25 lock parent/intermediate nodes are persistent. ZooKeeper 3.7.2 masks container ownership to zero in client Stat, so that field cannot prove persistence. Migration atomically replaces idle, unverified lock subtrees and records an HMAC proof bound to each path and creation zxid in the otherwise-unused Curator parent payload. It refuses replacement when an active lock child exists. The embedded-server tests inspect the actual container set as well as ACLs.
 
 ## etcd maintenance window
 
-Use `sbin/etcd_auth_migrate check|apply|revert`. Supply the operator root password through an interactive prompt or `IGINX_ETCD_ROOT_PASSWORD`. The dedicated `<user>_iginx_metadata` role grants the byte-prefix ranges `[root, prefixEnd(root))` used by IGinX, including `/id`. Existing keys include `/userroot` and `/storage000…`; granting only slash-delimited descendants is insufficient. Other applications must not reuse IGinX prefixes. Tests verify that `/other`, `/indagent`, and `/application-user` remain outside the grant. Repeated apply leaves correct permissions intact. Shared roles and unrelated account roles are rejected.
+Use `sbin/etcd_auth_migrate check|apply|revert`. Supply the operator root password through an interactive prompt or `IGINX_ETCD_ROOT_PASSWORD`. The dedicated `<user>_iginx_metadata` role grants the byte-prefix ranges `[root, prefixEnd(root))` used by IGinX, including `/id` and the replica repair records, `/repair`. Existing keys include `/userroot` and `/storage000…`; granting only slash-delimited descendants is insufficient. Other applications must not reuse IGinX prefixes. Tests verify that `/other`, `/indagent`, and `/application-user` remain outside the grant. Repeated apply leaves correct permissions intact. Shared roles and unrelated account roles are rejected.
 
 **Verified limitation: jetcd 0.5.11 with etcd 3.5.13 requires downtime for authentication rollout.** Configured credentials fail while global auth is disabled. Provision accounts first, stop IGinX, install credentials, explicitly enable etcd auth as the operator, and restart configured nodes. Then verify data access, watches and check. Only the operator provisioning command can use an anonymous connection after an explicit auth-not-enabled response; the server never falls back.
+
+**Run check again after every IGinX upgrade.** A new version may add metadata prefixes, which a role provisioned by an earlier version lacks; without `/repair`, for example, replica repair fails with `permission denied`. If check returns nonzero, run apply. It only adds the missing permissions; authentication stays enabled and IGinX nodes need no restart. A few metadata requests that are in flight at that moment may fail with `revision of auth store is old`; later ones succeed, so prefer a quiet period.
 
 For rollback, stop nodes, explicitly disable global auth where compatible with other applications, revoke the managed role and remove IGinX credentials before restarting. Otherwise retain authentication and the required account. Migration never toggles global authentication and never removes unrelated data, users or roles.
 
