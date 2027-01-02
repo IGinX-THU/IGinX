@@ -23,9 +23,13 @@ import static cn.edu.tsinghua.iginx.engine.shared.operator.filter.InFilter.InOp.
 import static cn.edu.tsinghua.iginx.engine.shared.operator.filter.InFilter.InOp.getOppositeOp;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUtils;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
+import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.Collection;
+import java.util.EnumMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -115,10 +119,20 @@ public class InFilter implements Filter {
 
   Set<Value> values = new HashSet<>();
 
+  /** The numeric values as doubles, by their type. */
+  private final Map<DataType, Set<Double>> numbers = new EnumMap<>(DataType.class);
+
   public InFilter(String path, InOp inOp, Collection<Value> values) {
     this.path = path;
     this.values.addAll(values);
     this.inOp = inOp;
+    for (Value value : this.values) {
+      if (ValueUtils.isNumericType(value) && !value.isNull()) {
+        numbers
+            .computeIfAbsent(value.getDataType(), type -> new HashSet<>())
+            .add(ValueUtils.transformToDouble(value).getDoubleV());
+      }
+    }
   }
 
   public String getPath() {
@@ -149,8 +163,29 @@ public class InFilter implements Filter {
     }
   }
 
+  /** Numbers are equal under the same conditions as with {@link Op#E}, whatever their types are. */
   public boolean validate(Value value) {
-    return values.contains(value) ^ inOp.isNotOp();
+    return (values.contains(value) || containsNumber(value)) ^ inOp.isNotOp();
+  }
+
+  /** Numbers of different types are equal if they are equal as doubles. */
+  private boolean containsNumber(Value value) {
+    if (!ValueUtils.isNumericType(value) || value.isNull()) {
+      return false;
+    }
+    Double number = null;
+    for (Map.Entry<DataType, Set<Double>> entry : numbers.entrySet()) {
+      if (entry.getKey() == value.getDataType()) {
+        continue;
+      }
+      if (number == null) {
+        number = ValueUtils.transformToDouble(value).getDoubleV();
+      }
+      if (entry.getValue().contains(number)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @Override

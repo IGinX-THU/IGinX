@@ -22,6 +22,7 @@ package cn.edu.tsinghua.iginx.engine.physical.memory.execute.naive;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils.calculateHashJoinPath;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils.checkHeadersComparable;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils.constructNewHead;
+import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils.getUnionHeader;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.checkJoinColumns;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.checkNeedTypeCast;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.combineMultipleColumns;
@@ -47,6 +48,7 @@ import cn.edu.tsinghua.iginx.engine.physical.exception.UnexpectedOperatorExcepti
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.OperatorMemoryExecutor;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.AddKeyColumnLazyStream;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.NumericCastLazyStream;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.ProjectKeyLazyStream;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.StoredColumnLazyStream;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.ValueRowLazyStream;
@@ -2371,6 +2373,12 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
     // 检查输入两表的header是否可比较
     checkHeadersComparable(tableA.getHeader(), tableB.getHeader());
+
+    // 两侧类型不同的数值列先转换为公共类型，再去重
+    Header headerA = getUnionHeader(tableA.getHeader(), tableB.getHeader());
+    Header headerB = getUnionHeader(tableB.getHeader(), tableA.getHeader());
+    tableA = transformToTable(NumericCastLazyStream.cast(tableA, headerA));
+    tableB = transformToTable(NumericCastLazyStream.cast(tableB, headerB));
 
     // 判断是否去重
     if (union.isDistinct()) {
