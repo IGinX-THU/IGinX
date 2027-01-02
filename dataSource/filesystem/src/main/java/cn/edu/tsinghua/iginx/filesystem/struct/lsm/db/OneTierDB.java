@@ -53,6 +53,8 @@ public final class OneTierDB implements Closeable {
   private static final int FAN_IN = 8;
   private static final long MERGE_BYTES = 128L << 20;
   private static final long SMALL_SEGMENT_BYTES = 16L << 10;
+  // A run may hold one segment up to SKEW times as large as the rest of it together.
+  private static final int SKEW = 2;
   // At most one outstanding merge per writer and two running merges across all units.
   private static final ExecutorService MERGES =
       Executors.newFixedThreadPool(
@@ -62,7 +64,7 @@ public final class OneTierDB implements Closeable {
             thread.setDaemon(true);
             return thread;
           });
-  private boolean compacting, closing, dirty;
+  private boolean compacting, closing, dirty, stuck;
   private long closeBytes;
   private int closeRounds;
   private final FileLsmConfig config;
@@ -76,6 +78,10 @@ public final class OneTierDB implements Closeable {
   private long version;
   private volatile boolean closed;
   private IOException failure;
+
+  // Synchronous inserts waiting for a commit, oldest first. Never held during disk I/O.
+  private final Deque<Insert> arrivals = new ArrayDeque<>();
+  private boolean committing;
 
   public OneTierDB(Path path, FileLsmConfig config, ManifestStore.Faults faults)
       throws IOException {
@@ -92,6 +98,7 @@ public final class OneTierDB implements Closeable {
       }
     }
     io = new SegmentIO(store, committed.format);
+    if (config != null) SegmentIO.warmUp(committed.format);
     tombstones = new Tombstones(store, io);
     version = committed.sequence;
     if (config != null && config.timeoutMillis > 0) {
@@ -135,40 +142,199 @@ public final class OneTierDB implements Closeable {
     if (failure != null) flush();
   }
 
-  public synchronized void insert(DataView data) throws IOException {
+  public void insert(DataView data) throws IOException {
+    insert(data, null);
+  }
+
+  /**
+   * Inserts, and lets the caller take the insert back while it waits in line for a commit.
+   *
+   * @param withdrawal receives, before the insert enters the line, the action that withdraws it;
+   *     null if the caller never withdraws. The action does nothing once a commit has taken the
+   *     insert: from then on its rows are written, and the insert returns as usual. A withdrawn
+   *     insert has written nothing and fails with an {@link InterruptedIOException}.
+   */
+  public void insert(DataView data, java.util.function.Consumer<Runnable> withdrawal)
+      throws IOException {
+    if (config == null || config.timeoutMillis > 0) {
+      insertBuffered(data);
+      return;
+    }
+    Insert insert = new Insert(data);
+    if (withdrawal != null) withdrawal.accept(insert::withdraw);
+    insert.commit();
+  }
+
+  private synchronized void insertBuffered(DataView data) throws IOException {
     writable();
-    // Backpressure only at a sustained backlog. wait() releases the writer monitor.
+    awaitBacklog();
+    apply(data);
+    if (memory.bytes() >= config.capacity) flush();
+  }
+
+  // Backpressure only at a sustained backlog. wait() releases the writer monitor.
+  private void awaitBacklog() throws IOException {
     while (compacting && committed.segments.size() >= BACKLOG) {
       awaitMerge();
       writable();
     }
+  }
+
+  private void apply(DataView data) throws IOException {
     MemTable.Batch batch = MemTable.prepare(data, schema(committed, memory));
     synchronized (snapshots) {
-      memory = memory.insert(batch);
-      if (memory.empty()) return;
+      MemTable next = memory.insert(batch);
+      if (next == memory) return;
+      memory = next;
       version++;
     }
-    if (config.timeoutMillis == 0 || memory.bytes() >= config.capacity) flush();
+  }
+
+  /**
+   * One synchronous insert. Inserts that arrive while a commit is running share the next one: the
+   * first of them to wake up applies all of them and commits once. Nobody waits for company, so a
+   * single client commits exactly as before.
+   *
+   * <p>A caller only fails for its own reasons or because the shared commit failed. A rejected
+   * batch, or a cancelled committing thread, never fails the others.
+   */
+  private final class Insert {
+    private final DataView data;
+    // Written by the committing thread, then published under the arrivals lock.
+    private boolean applied, done;
+    // Under the arrivals lock: whether it entered the line, and whether its caller took it back.
+    private boolean queued, withdrawn;
+    private long sequence;
+    private Throwable error;
+
+    private Insert(DataView data) {
+      this.data = data;
+    }
+
+    /** Takes the insert out of the line, unless a commit has it already. */
+    private void withdraw() {
+      synchronized (arrivals) {
+        if (!queued) {
+          withdrawn = true; // it has not entered the line yet, and will not
+        } else if (!applied && arrivals.remove(this)) {
+          withdrawn = true;
+          arrivals.notifyAll();
+        }
+      }
+    }
+
+    private void commit() throws IOException {
+      boolean interrupted = false;
+      List<Insert> group;
+      synchronized (arrivals) {
+        if (withdrawn) throw new InterruptedIOException("FileLsm insert withdrawn before it began");
+        queued = true;
+        arrivals.addLast(this);
+      }
+      try {
+        while (true) {
+          synchronized (arrivals) {
+            while (!done && !withdrawn && committing) {
+              try {
+                arrivals.wait();
+              } catch (InterruptedException e) {
+                interrupted = true;
+                // Not picked up yet, so it can still be withdrawn. Otherwise report the outcome.
+                if (arrivals.remove(this))
+                  throw new InterruptedIOException("Interrupted waiting for a FileLsm commit");
+              }
+            }
+            if (withdrawn)
+              throw new InterruptedIOException(
+                  "FileLsm insert withdrawn while it waited for a commit");
+            if (done) break;
+            committing = true;
+            group = new ArrayList<>(arrivals);
+            arrivals.clear();
+          }
+          commitGroup(group, this);
+        }
+      } finally {
+        if (interrupted) Thread.currentThread().interrupt();
+      }
+      if (error instanceof IOException) throw (IOException) error;
+      if (error instanceof RuntimeException) throw (RuntimeException) error;
+      if (error instanceof Error) throw (Error) error;
+    }
+  }
+
+  private void commitGroup(List<Insert> group, Insert self) {
+    Throwable problem = null;
+    try {
+      synchronized (this) {
+        try {
+          writable();
+          awaitBacklog();
+          for (Insert insert : group) {
+            if (insert.applied) continue;
+            // The rest waits for the next commit instead of growing this one without bound.
+            if (memory.bytes() >= config.capacity) break;
+            try {
+              apply(insert.data);
+              insert.applied = true;
+              insert.sequence = version;
+            } catch (IOException | RuntimeException rejected) {
+              insert.error = rejected;
+              insert.done = true;
+            }
+          }
+          flush();
+        } finally {
+          for (Insert insert : group)
+            if (insert.applied && failure == null && committed.sequence >= insert.sequence)
+              insert.done = true;
+        }
+      }
+    } catch (Throwable e) {
+      problem = e;
+    }
+    // Cancelling the committing thread aborts its commit. Its rows and those of the others
+    // stay in memory, and the next caller in line commits them.
+    boolean cancelled = problem != null && Thread.currentThread().isInterrupted();
+    synchronized (arrivals) {
+      for (int i = group.size() - 1; i >= 0; i--) {
+        Insert insert = group.get(i);
+        if (insert.done) continue;
+        if (insert == self && problem != null) insert.error = problem;
+        else if (problem != null && !cancelled)
+          insert.error = new IOException("Shared FileLsm commit failed", problem);
+        else {
+          arrivals.addFirst(insert);
+          continue;
+        }
+        insert.done = true;
+      }
+      committing = false;
+      arrivals.notifyAll();
+    }
   }
 
   private interface Transaction {
+    /** The manifest to publish, or null when the transaction changes nothing. */
     Manifest prepare() throws IOException;
   }
 
-  private void commit(Transaction transaction, MemTable retained) throws IOException {
+  /** Returns false, having written nothing, if the transaction had nothing to change. */
+  private boolean commit(Transaction transaction, MemTable retained) throws IOException {
     IOException problem = null;
     for (int attempt = 0; attempt < 3; attempt++) {
       try {
         if (Thread.currentThread().isInterrupted())
           throw new InterruptedIOException("FileLsm commit interrupted");
         Manifest next = transaction.prepare();
+        if (next == null) return false;
         store.publish(committed, next);
         dirty = true;
         synchronized (snapshots) {
           committed = next;
           memory = retained;
         }
-        return;
+        return true;
       } catch (IOException | RuntimeException e) {
         store.abort();
         problem =
@@ -239,7 +405,7 @@ public final class OneTierDB implements Closeable {
     int best = -1, count = 1;
     long bestCost = Long.MAX_VALUE;
     for (int i = 0; i < segments.size() - 1; i++) {
-      long bytes = 0, smallest = Long.MAX_VALUE, largest = 0;
+      long bytes = 0, largest = 0;
       for (int j = i; j < Math.min(segments.size(), i + FAN_IN); j++) {
         Segment s = segments.get(j);
         if (adjacent && j > i) {
@@ -250,9 +416,12 @@ public final class OneTierDB implements Closeable {
         for (Manifest.FileRef delta : s.tombstones) size += delta.size;
         if (size > MERGE_BYTES - bytes) break;
         bytes += size;
-        smallest = Math.min(smallest, size);
         largest = Math.max(largest, size);
-        if (largest > smallest * 8) break;
+        // Judge the run by its total, not by its smallest member: wide and narrow batches
+        // written in turn differ by far more than any fixed ratio, and no two neighbours ever
+        // qualified. A large segment waits until the small ones beside it add up, so each
+        // merge still grows it by at least 1/SKEW. Keep widening instead of giving up.
+        if (largest > (bytes - largest) * SKEW) continue;
         int length = j - i + 1;
         if (length >= 2 && (length > count || (length == count && bytes < bestCost))) {
           best = i;
@@ -275,7 +444,19 @@ public final class OneTierDB implements Closeable {
     // a dozen tiny files. Do not turn every new micro-batch into a whole-unit rewrite.
     if (size < COMPACT_AT && (!draining || size <= FAN_IN)) return;
     Manifest batch = selectInputs();
-    if (batch == null) return;
+    if (batch == null) {
+      // Nothing forces a merge here: say so once, instead of letting the manifest grow unseen.
+      if (size >= BACKLOG && !stuck) {
+        stuck = true;
+        LoggerFactory.getLogger(OneTierDB.class)
+            .warn(
+                "FileLsm {} holds {} segments and no run of them can be merged",
+                committed.unit,
+                size);
+      }
+      return;
+    }
+    stuck = false;
     if (size < COMPACT_AT
         && (batch.segments.size() < FAN_IN
             || batch.segments.stream()
@@ -390,22 +571,32 @@ public final class OneTierDB implements Closeable {
     writable();
     RangeSet<Long> ranges = Filters.toRangeSet(target.getFilter());
     Predicate<Field> matches = field -> matches(field, target);
-    MemTable retained = memory.delete(matches, ranges);
+    MemTable buffered = memory, retained = buffered.delete(matches, ranges);
     long sequence = ++version;
+    boolean changed;
     try {
-      commit(
-          () -> {
-            Manifest next = new Manifest(committed.unit, committed.format, sequence);
-            for (Segment segment : committed.segments) {
-              Segment updated = tombstones.delete(segment, sequence, matches, ranges);
-              if (updated != null) next.segments.add(updated);
-            }
-            return next;
-          },
-          retained);
+      changed =
+          commit(
+              () -> {
+                // Both report "untouched" by handing back the object they were given.
+                boolean touched = retained != buffered;
+                Manifest next = new Manifest(committed.unit, committed.format, sequence);
+                for (Segment segment : committed.segments) {
+                  Segment updated = tombstones.delete(segment, sequence, matches, ranges);
+                  touched |= updated != segment;
+                  if (updated != null) next.segments.add(updated);
+                }
+                return touched ? next : null;
+              },
+              retained);
     } catch (IOException e) {
       version--;
       throw e;
+    }
+    if (!changed) {
+      // Nothing was hidden, so there is nothing to make durable: no manifest, no fsync.
+      version--;
+      return;
     }
     // A delete commits disk masks but never acknowledges unrelated buffered inserts.
     if (!retained.empty()) version++;
@@ -427,14 +618,9 @@ public final class OneTierDB implements Closeable {
       if (closed) throw new IOException("FileLsm is closed");
       manifest = committed;
       mem = memory;
-      mem.pin();
       store.pin();
     }
-    Runnable release =
-        () -> {
-          mem.release();
-          store.release();
-        };
+    Runnable release = store::release;
     boolean handedOff = false;
     try {
       List<Field> output = new ArrayList<>(), selected = new ArrayList<>();

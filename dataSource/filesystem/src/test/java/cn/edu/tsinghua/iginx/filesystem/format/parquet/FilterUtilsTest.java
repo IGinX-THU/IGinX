@@ -19,9 +19,9 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.format.parquet;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
@@ -33,7 +33,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.OrFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.ValueFilter;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.Arrays;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 import shaded.iginx.org.apache.parquet.filter2.predicate.FilterApi;
 import shaded.iginx.org.apache.parquet.filter2.predicate.FilterPredicate;
 import shaded.iginx.org.apache.parquet.filter2.predicate.Operators;

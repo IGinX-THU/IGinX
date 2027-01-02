@@ -20,13 +20,10 @@
 package cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
-import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.AddSchemaPrefix;
-import java.util.ArrayList;
-import java.util.List;
 
 public class AddSchemaPrefixLazyStream extends UnaryLazyStream {
 
@@ -42,22 +39,7 @@ public class AddSchemaPrefixLazyStream extends UnaryLazyStream {
   @Override
   public Header getHeader() throws PhysicalException {
     if (header == null) {
-      Header header = stream.getHeader();
-      String schemaPrefix = addSchemaPrefix.getSchemaPrefix();
-
-      List<Field> fields = new ArrayList<>();
-      header
-          .getFields()
-          .forEach(
-              field -> {
-                if (schemaPrefix != null)
-                  fields.add(
-                      new Field(
-                          schemaPrefix + "." + field.getName(), field.getType(), field.getTags()));
-                else fields.add(new Field(field.getName(), field.getType(), field.getTags()));
-              });
-
-      this.header = new Header(header.getKey(), fields);
+      header = stream.getHeader().withSchemaPrefix(addSchemaPrefix.getSchemaPrefix());
     }
     return header;
   }
@@ -73,6 +55,7 @@ public class AddSchemaPrefixLazyStream extends UnaryLazyStream {
       throw new IllegalStateException("row stream doesn't have more data!");
     }
 
+    Header header = getHeader();
     Row row = stream.next();
     if (header.hasKey()) {
       return new Row(header, row.getKey(), row.getValues());

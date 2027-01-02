@@ -20,14 +20,16 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.thrift.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /** IGT-30 runs separately for each metadata backend; no timing threshold is configurable. */
 public class SessionRevokeAcceptanceIT {
@@ -35,7 +37,12 @@ public class SessionRevokeAcceptanceIT {
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
     OpenSessionResp r;
     do {
-      r = c.client.openSession(new OpenSessionReq().setUsername(user).setPassword(password));
+      r =
+          c.client.openSession(
+              new OpenSessionReq()
+                  .setProtocolVersion(rpcConstants.PROTOCOL_VERSION)
+                  .setUsername(user)
+                  .setPassword(password));
       if (r.status.code == 200) {
         c.id = r.sessionId;
         return;
@@ -45,7 +52,8 @@ public class SessionRevokeAcceptanceIT {
     ok(r.status);
   }
 
-  @Test(timeout = 240000)
+  @Test
+  @Timeout(value = 240, threadMode = SEPARATE_THREAD)
   public void igt30_twentyRoundsAllChangesAllNodes() throws Exception {
     String backend = System.getProperty("iginx.security.backend", "zookeeper");
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
@@ -111,7 +119,7 @@ public class SessionRevokeAcceptanceIT {
                 .getUser(new GetUserReq(n.admin.id).setUsernames(Arrays.asList("u")))
                 .auths
                 .equals(Arrays.asList(EnumSet.of(AuthType.Read, AuthType.Write)))) {
-              assertTrue("Restored permissions did not propagate", System.nanoTime() < ready);
+              assertTrue(System.nanoTime() < ready, "Restored permissions did not propagate");
               Thread.sleep(20);
             }
           }
@@ -155,8 +163,8 @@ public class SessionRevokeAcceptanceIT {
           }
           for (int n = 0; n < 3; n++) {
             assertTrue(
-                backend + " " + round + " " + change + " node=" + n,
-                delays[n] >= 0 && delays[n] <= 5000);
+                delays[n] >= 0 && delays[n] <= 5000,
+                backend + " " + round + " " + change + " node=" + n);
             if (round >= 0) {
               maximum = Math.max(maximum, delays[n]);
               samples.add(backend + "," + round + "," + change + "," + n + "," + delays[n]);
@@ -213,17 +221,18 @@ public class SessionRevokeAcceptanceIT {
             StandardCharsets.UTF_8);
         int actual = env.nodes.get(n).workerThreads();
         assertTrue(
-            "Worker growth on node " + n + ": " + threads[n] + " -> " + actual,
-            actual <= threads[n]);
+            actual <= threads[n],
+            "Worker growth on node " + n + ": " + threads[n] + " -> " + actual);
         assertTrue(
-            "Unreleased workers on node " + n + ": " + remaining.get(n),
-            remaining.get(n).isEmpty());
+            remaining.get(n).isEmpty(),
+            "Unreleased workers on node " + n + ": " + remaining.get(n));
       }
     }
   }
 
   // IGT-31 explicitly exercises ZooKeeper/Curator reconnection, on either CI group.
-  @Test(timeout = 90000)
+  @Test
+  @Timeout(value = 90, threadMode = SEPARATE_THREAD)
   public void igt31_revokeAfterTwentySecondDisconnect() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       SecurityTcpProxy proxy = new SecurityTcpProxy(env.factory.getLocalPort());

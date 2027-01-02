@@ -42,6 +42,13 @@ jobs:
             - name: Test CI helper scripts
               run: python -m unittest discover -s .github/scripts/test -p "test_*.py" -v
 
+            - name: Test the Python client
+              shell: bash
+              working-directory: session_py
+              env:
+                  PYTHONPATH: iginx
+              run: python -m unittest discover -s tests -v
+
             - name: Test with Maven
               run: |
                   python .github/scripts/test/run_bounded.py --timeout 1200 --label core-unit --retry-downloads 2 -- mvn clean package -DutTestEnv=true -pl dependency,core -am -P-format -q
@@ -52,22 +59,23 @@ jobs:
             - name: Verify constant task scheduling
               timeout-minutes: 5
               run: |
-                  python .github/scripts/test/run_bounded.py --timeout 270 --label constant-scheduling --retry-downloads 2 -- mvn test -DutTestEnv=true -pl optimizer -am -Dtest=ConstantTaskSchedulingTest -DfailIfNoTests=false -P-format -q
+                  python .github/scripts/test/run_bounded.py --timeout 270 --label constant-scheduling --retry-downloads 2 -- mvn test -DutTestEnv=true -pl core -am -Dtest=ConstantTaskSchedulingTest "-Dsurefire.failIfNoSpecifiedTests=false" -P-format -q
 
             - name: Check FileLsm durability, formats and history mounts
               shell: bash
               timeout-minutes: 15
               run: |
-                  python .github/scripts/test/run_bounded.py --timeout 840 --label file-lsm --retry-downloads 2 -- mvn -B test -DutTestEnv=true -pl test -am -Dtest=FileSystemLayoutTest,ZooKeeperMembershipTest,StorageConnectionIdsTest,FileLsmTest,FileLsmReliabilityTest,FileLsmMountTest,ReadOnlyMountTest,FileLsmRemoteTest,ExternalFixturesTest,ArrowFormatTest,RawOffsetTest,FileSystemHistoryLayoutTest -DfailIfNoTests=false -Dmaven.test.failure.ignore=false -P-format -q
+                  python .github/scripts/test/run_bounded.py --timeout 840 --label file-lsm --retry-downloads 2 -- mvn -B test -DutTestEnv=true -pl test -am -Dtest=FileSystemLayoutTest,ZooKeeperMembershipTest,StorageConnectionIdsTest,FileLsmTest,TsFileSegmentTest,FileLsmReliabilityTest,FileLsmMountTest,ReadOnlyMountTest,FileLsmRemoteTest,PooledTTransportTest,RemoteServiceBrokenReadTest,ExternalFixturesTest,ArrowFormatTest,RawOffsetTest,FileSystemHistoryLayoutTest -Dsurefire.failIfNoSpecifiedTests=false -Dmaven.test.failure.ignore=false -P-format -q
                   fs=dataSource/filesystem/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.filesystem
-                  python .github/scripts/test/assert_test_reports.py "$fs.struct.lsm.FileLsmTest.xml:16" "$fs.struct.lsm.FileLsmReliabilityTest.xml:16" "$fs.struct.lsm.FileLsmMountTest.xml:11" "$fs.service.ReadOnlyMountTest.xml:2" "$fs.service.rpc.FileLsmRemoteTest.xml:1" "$fs.format.ExternalFixturesTest.xml:4" "$fs.format.arrow.ArrowFormatTest.xml:1" "$fs.format.raw.RawOffsetTest.xml:2" "core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.metadata.utils.FileSystemLayoutTest.xml:4" "core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.metadata.storage.zk.ZooKeeperMembershipTest.xml:7" "core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.metadata.storage.etcd.StorageConnectionIdsTest.xml:1"
+                  python .github/scripts/test/assert_test_reports.py "$fs.struct.lsm.FileLsmTest.xml:75" "$fs.struct.lsm.db.storage.TsFileSegmentTest.xml:5" "$fs.struct.lsm.FileLsmReliabilityTest.xml:24" "$fs.struct.lsm.FileLsmMountTest.xml:11" "$fs.service.ReadOnlyMountTest.xml:2" "$fs.service.rpc.FileLsmRemoteTest.xml:1" "$fs.service.rpc.client.pool.PooledTTransportTest.xml:6" "$fs.service.rpc.client.RemoteServiceBrokenReadTest.xml:1" "$fs.format.ExternalFixturesTest.xml:4" "$fs.format.arrow.ArrowFormatTest.xml:1" "$fs.format.raw.RawOffsetTest.xml:2" "core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.metadata.utils.FileSystemLayoutTest.xml:4" "core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.metadata.storage.zk.ZooKeeperMembershipTest.xml:7" "core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.metadata.storage.etcd.StorageConnectionIdsTest.xml:1"
                   report=test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.expansion.filesystem.FileSystemHistoryLayoutTest.xml
-                  python .github/scripts/test/assert_test_reports.py "$report:4"
+                  python .github/scripts/test/assert_test_reports.py "$report:5"
                   python - "$report" <<'PY'
                   import sys, xml.etree.ElementTree as ET
                   cases = ET.parse(sys.argv[1]).getroot().findall("testcase")
-                  for layout in ("DEFAULT", "PARQUET", "ARROW", "MIXED"):
-                      count = sum(c.get("name", "").endswith("[" + layout + "]") and c.find("skipped") is None for c in cases)
+                  # JUnit 5 reports the number of the layout in FileSystemHistoryDataGenerator.Layout, not its name.
+                  for number, layout in enumerate(("DEFAULT", "PARQUET", "ARROW", "TSFILE", "MIXED"), 1):
+                      count = sum(c.get("name", "").endswith(f"[{number}]") and c.find("skipped") is None for c in cases)
                       print(f"{layout} history mounts: {count} executed")
                       if count != 1:
                           raise SystemExit("Missing or duplicate filesystem history layout")
@@ -78,7 +86,33 @@ jobs:
               shell: bash
               run: |
                   python -c "from pathlib import Path; [Path(p).unlink(missing_ok=True) for p in ['test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.tool.JUnitDiscoveryTest.xml', 'test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.func.udf.TransformScheduleTest.xml', 'test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.expansion.neo4j.Neo4jHistoryDataGeneratorTest.xml', 'dataSource/relational/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.relational.JdbcMetadataReaderTest.xml', 'dataSource/influxdb/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.influxdb.InfluxDBPointWriterTest.xml', 'dataSource/vectordb/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.vectordb.MilvusStorageTest.xml', 'dataSource/vectordb/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.vectordb.tools.MilvusClientUtilsTest.xml']]"
-                  python .github/scripts/test/run_bounded.py --timeout 900 --label junit-discovery --retry-downloads 2 -- mvn -B test -DutTestEnv=true -pl test -am -Dtest=JUnitDiscoveryTest,TransformScheduleTest,TestEnvironmentControllerTest,Neo4jHistoryDataGeneratorTest,JdbcMetadataReaderTest,InfluxDBPointWriterTest,MilvusStorageTest,MilvusClientUtilsTest -DfailIfNoTests=false -P-format -q
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label junit-discovery --retry-downloads 2 -- mvn -B test -DutTestEnv=true -pl test -am -Dtest=JUnitDiscoveryTest,TransformScheduleTest,TestEnvironmentControllerTest,Neo4jHistoryDataGeneratorTest,JdbcMetadataReaderTest,InfluxDBPointWriterTest,MilvusStorageTest,MilvusClientUtilsTest -Dsurefire.failIfNoSpecifiedTests=false -P-format -q
                   python .github/scripts/test/assert_test_reports.py "test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.tool.JUnitDiscoveryTest.xml:7" "test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.func.udf.TransformScheduleTest.xml:3" "test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.expansion.neo4j.Neo4jHistoryDataGeneratorTest.xml:1" "dataSource/relational/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.relational.JdbcMetadataReaderTest.xml:6" "dataSource/influxdb/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.influxdb.InfluxDBPointWriterTest.xml:4" "dataSource/vectordb/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.vectordb.MilvusStorageTest.xml:1" "dataSource/vectordb/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.vectordb.tools.MilvusClientUtilsTest.xml:3"
+
+            # KeyProjectionIT and KeyQueryIT start an embedded IGinX and need a JVM of their own.
+            - name: Verify row keys in the clients and storage engines
+              timeout-minutes: 25
+              shell: bash
+              run: |
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label row-keys --retry-downloads 2 -- mvn -B test -pl jdbc,test -am -DreuseForks=false -Dtest=KeyProjectionIT,KeyQueryIT,SignedFileKeysTest,SignedTimestampTest,InfluxDBDeletePatternTest,IoTDBScanFiltersTest,Neo4jDeletePathTest,RedisDeletePathTest,SignedRedisKeysTest,QueryBatchFailureTest,RelationalKeyLayoutTest,MilvusDeleteTest,OrderedSqlResultSetTest -Dsurefire.failIfNoSpecifiedTests=false -P-format -q
+                  report=target/surefire-reports/TEST-cn.edu.tsinghua.iginx
+                  fs=dataSource/filesystem/$report.filesystem
+                  python .github/scripts/test/assert_test_reports.py "$fs.KeyProjectionIT.xml:26" "$fs.KeyQueryIT.xml:59" "$fs.common.SignedFileKeysTest.xml:3" "dataSource/influxdb/$report.influxdb.SignedTimestampTest.xml:2" "dataSource/influxdb/$report.influxdb.InfluxDBDeletePatternTest.xml:4" "dataSource/iotdb12/$report.iotdb.IoTDBScanFiltersTest.xml:3" "dataSource/neo4j/$report.neo4j.tools.Neo4jDeletePathTest.xml:3" "dataSource/redis/$report.redis.RedisDeletePathTest.xml:2" "dataSource/redis/$report.redis.SignedRedisKeysTest.xml:2" "dataSource/relational/$report.relational.QueryBatchFailureTest.xml:3" "dataSource/relational/$report.relational.RelationalKeyLayoutTest.xml:6" "dataSource/vectordb/$report.vectordb.MilvusDeleteTest.xml:4" "jdbc/target/surefire-reports/TEST-OrderedSqlResultSetTest.xml:6"
+                  rm "$fs.KeyProjectionIT.xml" "$fs.KeyQueryIT.xml"
+                  python .github/scripts/test/run_bounded.py --timeout 480 --label row-keys-streaming --retry-downloads 2 -- mvn -B test -pl dataSource/filesystem -am -DreuseForks=false -DuseStreamExecutor=true -Dtest=KeyProjectionIT,KeyQueryIT -Dsurefire.failIfNoSpecifiedTests=false -P-format -q
+                  python .github/scripts/test/assert_test_reports.py "$fs.KeyProjectionIT.xml:26" "$fs.KeyQueryIT.xml:59"
+
+            # RBOTest loads ColumnPruningRule and with it FunctionManager, which connects to the metadata storage.
+            - name: Run ZooKeeper for the optimizer tests
+              uses: ./.github/actions/zookeeperRunner
+
+            # The pattern also picks up test classes that are added to this package later.
+            - name: Test the optimizer rules
+              timeout-minutes: 10
+              shell: bash
+              run: |
+                  python .github/scripts/test/run_bounded.py --timeout 540 --label optimizer-unit --retry-downloads 2 -- mvn -B test -DutTestEnv=true -pl optimizer -am "-Dtest=cn.edu.tsinghua.iginx.optimizer.*Test" -Dsurefire.failIfNoSpecifiedTests=false -P-format -q
+                  reports=optimizer/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.optimizer
+                  python .github/scripts/test/assert_test_reports.py "$reports.IteratorTest.xml:4" "$reports.OperandTest.xml:4" "$reports.RBOTest.xml:2"
             - uses: ./.github/actions/testDiagnostics
               if: failure() || cancelled()

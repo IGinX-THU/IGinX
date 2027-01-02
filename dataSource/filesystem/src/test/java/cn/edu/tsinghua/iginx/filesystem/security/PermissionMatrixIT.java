@@ -20,7 +20,8 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.sql.statement.StatementType;
 import cn.edu.tsinghua.iginx.thrift.*;
@@ -29,7 +30,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import org.apache.thrift.TBase;
-import org.junit.*;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /** Independent Appendix A fixtures: every cell is a real, semantically valid public request. */
 public class PermissionMatrixIT {
@@ -97,7 +101,7 @@ public class PermissionMatrixIT {
     for (String n : names.split(" ")) assertNull(m.put(n, EnumSet.of(a)));
   }
 
-  @BeforeClass
+  @BeforeAll
   public static void start() throws Exception {
     env = new SecurityTestEnvironment();
     node = env.node(0, secure("creator", "required"));
@@ -108,7 +112,7 @@ public class PermissionMatrixIT {
     storage = new StorageTestFixture(node);
   }
 
-  @AfterClass
+  @AfterAll
   public static void stop() throws Exception {
     if (env != null) env.close();
   }
@@ -229,7 +233,8 @@ public class PermissionMatrixIT {
         + node.admin.execute("SHOW RULES;").rules;
   }
 
-  @Test(timeout = 240000)
+  @Test
+  @Timeout(value = 240, threadMode = SEPARATE_THREAD)
   public void igt11_fiveRolesEverySqlStatement() throws Exception {
     Map<StatementType, Set<AuthType>> operations = sqlPermissions();
     assertEquals(34, operations.size());
@@ -245,9 +250,9 @@ public class PermissionMatrixIT {
           Status status = c.sql(statement).status;
           boolean allowed = role.getValue().containsAll(operation.getValue());
           assertEquals(
-              role.getKey() + " " + operation.getKey() + " " + statement + " " + status,
               allowed ? 200 : 101,
-              status.code);
+              status.code,
+              role.getKey() + " " + operation.getKey() + " " + statement + " " + status);
           if (!allowed) assertEquals(before, snapshot());
         }
       }
@@ -372,7 +377,8 @@ public class PermissionMatrixIT {
     }
   }
 
-  @Test(timeout = 240000)
+  @Test
+  @Timeout(value = 240, threadMode = SEPARATE_THREAD)
   public void igt11_fiveRolesEveryRpc() throws Exception {
     Map<String, Set<AuthType>> operations = rpcPermissions();
     Map<String, java.lang.reflect.Method> methods = new TreeMap<>();
@@ -392,9 +398,9 @@ public class PermissionMatrixIT {
           Status status = SqlSecurityAcceptanceIT.status(response);
           boolean allowed = role.getValue().containsAll(operations.get(method.getName()));
           assertEquals(
-              role.getKey() + " " + method.getName() + " " + status,
               allowed ? 200 : 101,
-              status.code);
+              status.code,
+              role.getKey() + " " + method.getName() + " " + status);
           if (!allowed) assertEquals(before, snapshot());
         }
   }

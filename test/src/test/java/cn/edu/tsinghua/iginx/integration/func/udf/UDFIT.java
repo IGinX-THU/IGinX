@@ -21,7 +21,7 @@ package cn.edu.tsinghua.iginx.integration.func.udf;
 
 import static cn.edu.tsinghua.iginx.integration.controller.Controller.SUPPORT_KEY;
 import static cn.edu.tsinghua.iginx.integration.controller.Controller.clearAllData;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
@@ -44,12 +44,13 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import org.apache.commons.lang3.RandomStringUtils;
-import org.junit.After;
-import org.junit.AfterClass;
-import org.junit.Assume;
-import org.junit.Before;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.opentest4j.TestAbortedException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pemja.core.PythonInterpreter;
@@ -104,7 +105,7 @@ public class UDFIT {
 
   private static UDFTestTools tool;
 
-  @BeforeClass
+  @BeforeAll
   public static void setUp() throws SessionException {
     ConfLoader conf = new ConfLoader(Controller.CONFIG_FILE);
     isScaling = conf.isScaling();
@@ -116,13 +117,13 @@ public class UDFIT {
     tool = new UDFTestTools(session);
   }
 
-  @AfterClass
+  @AfterAll
   public static void tearDown() throws SessionException {
     clearAllData(session);
     session.closeSession();
   }
 
-  @Before
+  @BeforeEach
   public void insertData() {
     long startKey = 0L;
     long endKey = 15000L;
@@ -169,12 +170,12 @@ public class UDFIT {
     Controller.after(session);
   }
 
-  @After
+  @AfterEach
   public void clearData() {
     Controller.clearData(session);
   }
 
-  @Before
+  @BeforeEach
   public void resetTaskToBeDropped() {
     if (taskToBeRemoved == null) {
       taskToBeRemoved = new ArrayList<>();
@@ -184,7 +185,7 @@ public class UDFIT {
   }
 
   // drop unwanted UDFs no matter what
-  @After
+  @AfterEach
   public void dropTasks() {
     tool.dropTasks(taskToBeRemoved);
     taskToBeRemoved.clear();
@@ -316,9 +317,9 @@ public class UDFIT {
     tool.execute(insert);
 
     String query =
-        "SELECT * FROM (SELECT cos(s1) AS cos_s1 FROM test) AS t1, (SELECT cos(s2) AS cos_s2 FROM test) AS t2 LIMIT 10;";
+        "SELECT * FROM (SELECT cos(s1) AS cos_s1 FROM test) AS t1 CROSS JOIN (SELECT cos(s2) AS cos_s2 FROM test) AS t2 LIMIT 10;";
     SessionExecuteSqlResult ret = tool.execute(query);
-    compareResult(4, ret.getPaths().size());
+    compareResult(2, ret.getPaths().size());
 
     List<Double> cosS1ExpectedValues =
         Arrays.asList(
@@ -346,15 +347,22 @@ public class UDFIT {
             0.7539022543433046);
 
     for (int i = 0; i < ret.getValues().size(); i++) {
-      compareResult(4, ret.getValues().get(i).size());
+      compareResult(2, ret.getValues().get(i).size());
       double expected = cosS1ExpectedValues.get(i);
       double actual = (double) ret.getValues().get(i).get(0);
       compareResult(expected, actual, delta);
 
       expected = cosS2ExpectedValues.get(i);
-      actual = (double) ret.getValues().get(i).get(2);
+      actual = (double) ret.getValues().get(i).get(1);
       compareResult(expected, actual, delta);
     }
+
+    // a comma lists the columns of both sources by key
+    query =
+        "SELECT * FROM (SELECT cos(s1) AS cos_s1 FROM test) AS t1, (SELECT cos(s2) AS cos_s2 FROM test) AS t2;";
+    ret = tool.execute(query);
+    compareResult(Arrays.asList("t1.cos_s1", "t2.cos_s2"), ret.getPaths());
+    compareResult(6, ret.getValues().size());
   }
 
   @Test
@@ -1500,8 +1508,8 @@ public class UDFIT {
   @Test
   public void tensorUDFTest() {
     boolean torchSupported = System.getenv().getOrDefault("TORCH_SUPPORTED", "true").equals("true");
-    Assume.assumeTrue(
-        "tensorUDFTest is skipped because pytorch is not supported(python>3.12).", torchSupported);
+    Assumptions.assumeTrue(
+        torchSupported, "tensorUDFTest is skipped because pytorch is not supported(python>3.12).");
     String name = "tensorTest";
     String filePath =
         String.join(
@@ -1651,9 +1659,10 @@ public class UDFIT {
         () -> {
           assertEquals(7, currentTimeout());
           try {
-            withTimeout(1, () -> Assume.assumeTrue("simulate a skipped timeout scenario", false));
+            withTimeout(
+                1, () -> Assumptions.assumeTrue(false, "simulate a skipped timeout scenario"));
             fail("Expected an assumption violation");
-          } catch (org.junit.AssumptionViolatedException expected) {
+          } catch (TestAbortedException expected) {
             assertEquals(7, currentTimeout());
           }
           AssertionError failure = new AssertionError("simulate a failed timeout scenario");
@@ -1675,8 +1684,8 @@ public class UDFIT {
   private void verifyTimeoutScenarios(String name) {
     checkTimeoutScenario(name, 1, "sleep", 3000);
     checkTimeoutScenario(name, 2, "event wait", 3000);
-    Assume.assumeFalse(
-        "Test skipped: Python >= 3.13, transformers is not supported.", pythonNewerThan313());
+    Assumptions.assumeFalse(
+        pythonNewerThan313(), "Test skipped: Python >= 3.13, transformers is not supported.");
     checkTimeoutScenario(name, 3, "model import", 10000);
   }
 
@@ -1689,6 +1698,6 @@ public class UDFIT {
     // The session may report only a generic execution error. Correlate with the server log.
     LOGGER.info("UDF {} returned after {} ms with {}", description, elapsed, failure.getMessage());
     assertTrue(failure.getMessage().contains("encounter error"));
-    assertTrue(description + " returned after " + elapsed + " ms", elapsed < limitMillis);
+    assertTrue(elapsed < limitMillis, description + " returned after " + elapsed + " ms");
   }
 }

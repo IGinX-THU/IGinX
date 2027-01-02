@@ -19,17 +19,19 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.task;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.engine.physical.task.visitor.TaskVisitor;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class PhysicalWaitTest {
-  @org.junit.BeforeClass
+  @org.junit.jupiter.api.BeforeAll
   public static void initializeIds() {
     cn.edu.tsinghua.iginx.utils.SnowFlakeUtils.init(0);
   }
@@ -39,7 +41,8 @@ public class PhysicalWaitTest {
         public void accept(TaskVisitor visitor) {}
       };
 
-  @Test(timeout = 3000)
+  @Test
+  @Timeout(value = 3, threadMode = SEPARATE_THREAD)
   public void interruptReportsCauseAndClosesLateResult() {
     Thread.currentThread().interrupt();
     try {
@@ -72,7 +75,8 @@ public class PhysicalWaitTest {
     assertNotNull(task.getResult().getException());
   }
 
-  @Test(timeout = 3000)
+  @Test
+  @Timeout(value = 3, threadMode = SEPARATE_THREAD)
   public void missingResultIsAnExplicitFailure() {
     task.setResult(null);
     assertNotNull(task.getResult().getException());

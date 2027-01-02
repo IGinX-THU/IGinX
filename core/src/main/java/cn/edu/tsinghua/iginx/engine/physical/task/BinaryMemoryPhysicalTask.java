@@ -67,15 +67,17 @@ public class BinaryMemoryPhysicalTask extends MemoryPhysicalTask {
       return new TaskExecuteResult(
           new PhysicalException("unexpected parent task execute result for " + this + ": null"));
     }
-    if (parentResultA.getException() != null) {
-      return parentResultA;
-    }
     TaskExecuteResult parentResultB = parentTaskB.getResult();
     if (parentResultB == null) {
       return new TaskExecuteResult(
           new PhysicalException("unexpected parent task execute result for " + this + ": null"));
     }
+    if (parentResultA.getException() != null) {
+      closeDiscarded(parentResultB.getRowStream());
+      return parentResultA;
+    }
     if (parentResultB.getException() != null) {
+      closeDiscarded(parentResultA.getRowStream());
       return parentResultB;
     }
     List<Operator> operators = getOperators();
@@ -84,6 +86,7 @@ public class BinaryMemoryPhysicalTask extends MemoryPhysicalTask {
     RowStream stream;
     OperatorMemoryExecutor executor =
         OperatorMemoryExecutorFactory.getInstance().getMemoryExecutor();
+    boolean succeeded = false;
     try {
       Operator op = operators.get(0);
       if (!OperatorType.isBinaryOperator(op.getType())) {
@@ -98,9 +101,15 @@ public class BinaryMemoryPhysicalTask extends MemoryPhysicalTask {
         }
         stream = executor.executeUnaryOperator((UnaryOperator) op, stream, getContext());
       }
+      succeeded = true;
     } catch (PhysicalException e) {
       LOGGER.error("encounter error when execute operator in memory: ", e);
       return new TaskExecuteResult(e);
+    } finally {
+      if (!succeeded) {
+        closeDiscarded(streamA);
+        closeDiscarded(streamB);
+      }
     }
     return new TaskExecuteResult(stream);
   }

@@ -61,7 +61,12 @@ public class RowTransformLazyStream extends UnaryLazyStream {
       if (nextRow == null) {
         nextRow = calculateNext();
       }
-      header = nextRow == null ? Header.EMPTY_HEADER : nextRow.getHeader();
+      if (nextRow != null) {
+        header = nextRow.getHeader();
+      } else {
+        header = RowUtils.getEmptyResultHeader(stream.getHeader(), functionCallList);
+        header = header == null ? Header.EMPTY_HEADER : header;
+      }
     }
     return header;
   }

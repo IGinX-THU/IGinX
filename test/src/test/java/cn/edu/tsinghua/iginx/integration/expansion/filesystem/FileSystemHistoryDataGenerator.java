@@ -62,6 +62,7 @@ public class FileSystemHistoryDataGenerator extends BaseHistoryDataGenerator {
     DEFAULT,
     PARQUET,
     ARROW,
+    TSFILE,
     MIXED;
 
     String structure() {
@@ -177,7 +178,8 @@ public class FileSystemHistoryDataGenerator extends BaseHistoryDataGenerator {
     for (int i = 1; i <= (layout == Layout.MIXED ? 2 : 1); i++) {
       Path unit = history.resolve("iginx_test000" + i);
       if (!Files.exists(unit)) continue;
-      String format = layout == Layout.ARROW || i == 2 ? "ARROW" : "PARQUET";
+      String format = i == 2 ? "ARROW" : "PARQUET";
+      if (layout == Layout.ARROW || layout == Layout.TSFILE) format = layout.name();
       try (Closeable shared =
               structure.newShared(ConfigFactory.parseString("db.storage.fileFormat=" + format));
           FileManager writer = structure.newWriter(unit, shared)) {

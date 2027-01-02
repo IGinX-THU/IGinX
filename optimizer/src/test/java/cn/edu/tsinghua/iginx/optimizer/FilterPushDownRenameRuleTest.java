@@ -19,9 +19,9 @@
  */
 package cn.edu.tsinghua.iginx.optimizer;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
@@ -53,7 +53,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class FilterPushDownRenameRuleTest {
 
@@ -112,6 +112,28 @@ public class FilterPushDownRenameRuleTest {
         (CaseWhenExpression) ((ExprFilter) select.getFilter()).getExpressionA();
     assertEquals("total > 10", actual.getConditions().get(0).toString());
     assertEquals("total", actual.getResults().get(0).getColumnName());
+  }
+
+  @Test
+  public void testColumnInCaseWhen() {
+    // case when u.k >= 1 then u.v else 0 end > 0
+    Expression caseWhen =
+        new CaseWhenExpression(
+            new ArrayList<>(
+                Collections.singletonList(new ValueFilter("u.k", Op.GE, new Value(1L)))),
+            new ArrayList<>(Collections.singletonList(new BaseExpression("u.v"))),
+            new ConstantExpression(0L),
+            "case");
+    Reorder root =
+        buildTree(greaterThan(caseWhen, 0L), Collections.singletonList(new Pair<>("a.*", "u.*")));
+
+    assertTrue(applyRule(root));
+    Rename rename = (Rename) ((OperatorSource) root.getSource()).getOperator();
+    Select select = (Select) ((OperatorSource) rename.getSource()).getOperator();
+    CaseWhenExpression actual =
+        (CaseWhenExpression) ((ExprFilter) select.getFilter()).getExpressionA();
+    assertEquals("a.k >= 1", actual.getConditions().get(0).toString());
+    assertEquals("a.v", actual.getResults().get(0).getColumnName());
   }
 
   @Test

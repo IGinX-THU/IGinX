@@ -170,13 +170,13 @@ jobs:
                   java: "8"
                   scope: base
             - uses: ./.github/actions/zookeeperRunner
-            - name: Run unchanged metadata tests with temporary Surefire version
+            - name: Run the metadata tests with a creator ACL
               shell: bash
               run: |
                   printf 'zookeeper.user=meta\nzookeeper.password=ci-metadata-only-012345678901\nzookeeper.acl=creator\n' > conf/security.properties
                   chmod 600 conf/security.properties
                   export IGINX_CONF="$PWD/conf/config.properties"
-                  python .github/scripts/test/run_bounded.py --timeout 1500 --label metadata-jupiter --retry-downloads 2 -- mvn -B -P'!format' -pl dependency,test -am test-compile org.apache.maven.plugins:maven-surefire-plugin:3.5.2:test -Dtest=IMetaManagerTest -Dsurefire.failIfNoSpecifiedTests=false
+                  python .github/scripts/test/run_bounded.py --timeout 1500 --label metadata-jupiter --retry-downloads 2 -- mvn -B -P'!format' -pl dependency,test -am test -Dtest=IMetaManagerTest -Dsurefire.failIfNoSpecifiedTests=false
                   python .github/scripts/test/assert_test_reports.py 'test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.mds.IMetaManagerTest.xml:1'
             - name: Archive test evidence
               if: always()

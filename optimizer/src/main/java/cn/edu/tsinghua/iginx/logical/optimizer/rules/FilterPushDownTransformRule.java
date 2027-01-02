@@ -82,11 +82,15 @@ public class FilterPushDownTransformRule extends Rule {
           }
         });
 
-    select.setFilter(new AndFilter(remainFilters));
     Select pushDownSelect =
         new Select(operator.getSource(), new AndFilter(pushDownFilters), select.getTagFilter());
     operator.setSource(new OperatorSource(pushDownSelect));
-    call.transformTo(operator);
+    if (remainFilters.isEmpty()) {
+      call.transformTo(operator);
+    } else {
+      select.setFilter(new AndFilter(remainFilters));
+      call.transformTo(select);
+    }
   }
 
   private List<FunctionCall> getFuncionCallList(AbstractUnaryOperator operator) {
@@ -196,7 +200,12 @@ public class FilterPushDownTransformRule extends Rule {
           public void visit(MultipleExpression expression) {}
 
           @Override
-          public void visit(CaseWhenExpression expression) {}
+          public void visit(CaseWhenExpression expression) {
+            // CaseWhenExpression.accept只访问ExprFilter类型的条件，其他条件在这里判断
+            for (Filter condition : expression.getConditions()) {
+              hasFunction[0] |= filterHasFunction(condition, functionCallList);
+            }
+          }
 
           @Override
           public void visit(KeyExpression expression) {}

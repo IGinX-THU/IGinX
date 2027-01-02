@@ -22,18 +22,24 @@ package cn.edu.tsinghua.iginx.filesystem.service.storage;
 import cn.edu.tsinghua.iginx.filesystem.service.AbstractServiceTest;
 import cn.edu.tsinghua.iginx.filesystem.service.Service;
 import cn.edu.tsinghua.iginx.filesystem.thrift.DataUnit;
+import com.google.common.io.MoreFiles;
+import com.google.common.io.RecursiveDeleteOption;
 import com.typesafe.config.Config;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
 
 public abstract class AbstractStorageServiceTest extends AbstractServiceTest {
 
+  private final Path root;
   private final StorageConfig config;
   private final DataUnit dataUnit;
 
   protected AbstractStorageServiceTest(String type, Config config) {
-    String root = Paths.get("target", "test", UUID.randomUUID().toString()).toString();
-    this.config = new StorageConfig(root, type, config);
+    this.root = Paths.get("target", "test", UUID.randomUUID().toString());
+    this.config = new StorageConfig(root.toString(), type, config);
     this.dataUnit = new DataUnit(false);
     this.dataUnit.setName("test0001");
   }
@@ -53,12 +59,16 @@ public abstract class AbstractStorageServiceTest extends AbstractServiceTest {
     return dataUnit;
   }
 
+  @AfterEach
   @Override
   public void tearDown() throws Exception {
     super.tearDown();
     if (service != null) {
       service.close();
       service = null;
+    }
+    if (Files.exists(root)) {
+      MoreFiles.deleteRecursively(root, RecursiveDeleteOption.ALLOW_INSECURE);
     }
   }
 }

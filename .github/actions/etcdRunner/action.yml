@@ -13,6 +13,10 @@ inputs:
         description: "to rerun the etcd"
         required: false
         default: "false"
+    port:
+        description: "etcd client port"
+        required: false
+        default: "2379"
 
 runs:
     using: "composite" # Mandatory parameter
@@ -28,6 +32,7 @@ runs:
               stop: false
               clean: false
               start: true
+              port: ${{ inputs.port }}
 
         - if: inputs.if-rerun=='true'
           name: ReRun etcd
@@ -36,6 +41,7 @@ runs:
               stop: false
               clean: false
               start: true
+              port: ${{ inputs.port }}
 
         - if: inputs.if-stop=='true'
           name: Stop etcd
@@ -44,3 +50,4 @@ runs:
               stop: true
               clean: true
               start: false
+              port: ${{ inputs.port }}

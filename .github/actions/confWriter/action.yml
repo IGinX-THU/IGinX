@@ -45,6 +45,10 @@ inputs:
         description: "zookeeper service port"
         required: false
         default: "2181"
+    etcd-port:
+        description: "etcd client port"
+        required: false
+        default: "2379"
     Close-Optimizer:
         description: "close all optimizer"
         required: false
@@ -180,6 +184,7 @@ runs:
                   s/^metaStorage=.*$/metaStorage=etcd/g
                   s/^zookeeperConnectionString=/#zookeeperConnectionString=/g
                   s/^#etcdEndpoints=/etcdEndpoints=/g
+                  s|^etcdEndpoints=http://localhost:[0-9]*|etcdEndpoints=http://localhost:${{ inputs.etcd-port }}|g
 
         - name: Hidden All IGinX StorageEngineList
           uses: ./.github/actions/edit
@@ -315,7 +320,7 @@ runs:
           with:
               paths: ${{ inputs.Root-Dir-Path }}/core/target/iginx-core-*/conf/config.properties
               statements: |
-                  s/#data.struct=FileLsm/#data.struct=FileLsm#data.config.db.storage.fileFormat=${{ env.IGINX_FS_HISTORY_FORMAT == 'ARROW' && 'ARROW' || 'PARQUET' }}/g
+                  s/#data.struct=FileLsm/#data.struct=FileLsm#data.config.db.storage.fileFormat=${{ env.IGINX_FS_HISTORY_FORMAT == 'MIXED' && 'PARQUET' || env.IGINX_FS_HISTORY_FORMAT }}/g
 
         - name: Set Read-Only
           uses: ./.github/actions/edit

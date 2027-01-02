@@ -21,11 +21,12 @@ package cn.edu.tsinghua.iginx.sql.statement.select;
 
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
-import cn.edu.tsinghua.iginx.utils.Pair;
+import cn.edu.tsinghua.iginx.sql.statement.select.subclause.KeyClause;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 
 public class BinarySelectStatement extends SelectStatement {
 
@@ -99,8 +100,42 @@ public class BinarySelectStatement extends SelectStatement {
   }
 
   @Override
-  public List<Pair<String, String>> getSubQueryAliasList(String alias) {
-    return leftQuery.getSubQueryAliasList(alias);
+  public Set<String> getSourceNames() {
+    return leftQuery.getSourceNames();
+  }
+
+  @Override
+  public boolean hasRowKey() {
+    return leftQuery.hasRowKey() && rightQuery.hasRowKey();
+  }
+
+  @Override
+  public boolean showsKey() {
+    return leftQuery.showsKey() && rightQuery.showsKey();
+  }
+
+  @Override
+  public void convertKeys(Supplier<String> names) {
+    leftQuery.convertKeys(names);
+    rightQuery.convertKeys(names);
+  }
+
+  @Override
+  public void setResultUse(KeyClause.ResultUse resultUse) {
+    // The operands are compared with each other even if only the number of rows matters
+    leftQuery.setResultUse(KeyClause.ResultUse.Columns);
+    rightQuery.setResultUse(KeyClause.ResultUse.Columns);
+  }
+
+  @Override
+  public void retainNullRows() {
+    leftQuery.retainNullRows();
+    rightQuery.retainNullRows();
+  }
+
+  @Override
+  public boolean isResultSorted() {
+    return true;
   }
 
   @Override

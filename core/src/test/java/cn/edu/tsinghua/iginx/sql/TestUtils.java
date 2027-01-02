@@ -19,6 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.sql;
 
+import cn.edu.tsinghua.iginx.engine.StatementBuilder;
 import cn.edu.tsinghua.iginx.engine.shared.operator.BinaryOperator;
 import cn.edu.tsinghua.iginx.engine.shared.operator.MultipleOperator;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
@@ -29,19 +30,11 @@ import cn.edu.tsinghua.iginx.engine.shared.source.OperatorSource;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
 import cn.edu.tsinghua.iginx.sql.statement.Statement;
-import org.antlr.v4.runtime.CharStreams;
-import org.antlr.v4.runtime.CommonTokenStream;
-import org.antlr.v4.runtime.tree.ParseTree;
 
 public class TestUtils {
 
   public static Statement buildStatement(String sql) {
-    SqlLexer lexer = new SqlLexer(CharStreams.fromString(sql));
-    CommonTokenStream tokens = new CommonTokenStream(lexer);
-    SqlParser parser = new SqlParser(tokens);
-    IginXSqlVisitor visitor = new IginXSqlVisitor();
-    ParseTree tree = parser.sqlStatement();
-    return visitor.visit(tree);
+    return new IginXSqlVisitor().visit(StatementBuilder.parse(sql));
   }
 
   public static void print(Operator root) {

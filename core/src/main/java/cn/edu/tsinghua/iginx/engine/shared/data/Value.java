@@ -183,6 +183,9 @@ public class Value {
   }
 
   public boolean isNull() {
+    if (dataType == null) {
+      return true;
+    }
     switch (dataType) {
       case INTEGER:
         return intV == null;

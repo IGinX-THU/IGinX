@@ -70,6 +70,6 @@ public class ParquetFormat implements FileFormat {
       }
     }
 
-    return new ParquetFormatReader(prefix, builder, footer);
+    return new ParquetFormatReader(prefix, builder, footer, path);
   }
 }

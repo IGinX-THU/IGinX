@@ -19,9 +19,9 @@
  */
 package cn.edu.tsinghua.iginx.statistics;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import cn.edu.tsinghua.iginx.sql.statement.CountPointsStatement;
@@ -30,8 +30,8 @@ import cn.edu.tsinghua.iginx.sql.statement.StatementType;
 import cn.edu.tsinghua.iginx.utils.SnowFlakeUtils;
 import java.lang.reflect.Field;
 import java.util.concurrent.TimeUnit;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 
 /**
  * A statistics record that fails to process (for example a failed SELECT, which has no result) used
@@ -40,7 +40,7 @@ import org.junit.Test;
  */
 public class StatisticsCollectorFailureTest {
 
-  @BeforeClass
+  @BeforeAll
   public static void initIds() {
     SnowFlakeUtils.init(0);
   }
@@ -63,7 +63,7 @@ public class StatisticsCollectorFailureTest {
     broadcast.start();
     broadcast.join(TimeUnit.SECONDS.toMillis(5));
     assertTrue(
-        "broadcastStatistics is blocked by a write lock never released", !broadcast.isAlive());
+        !broadcast.isAlive(), "broadcastStatistics is blocked by a write lock never released");
   }
 
   private interface IStatisticsCollectorStage {

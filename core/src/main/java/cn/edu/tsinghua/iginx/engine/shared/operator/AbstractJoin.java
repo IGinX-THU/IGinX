@@ -26,6 +26,9 @@ import java.util.List;
 
 public abstract class AbstractJoin extends AbstractBinaryOperator {
 
+  /** 右表的列与左表的列重名时，右表的列改用以此开头的名称 */
+  public static final String RENAMED_PREFIX = "&column@";
+
   private String prefixA;
 
   private String prefixB;

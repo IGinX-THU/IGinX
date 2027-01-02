@@ -19,8 +19,9 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNull;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailureException;
@@ -50,7 +51,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class InferHeaderTest {
 
@@ -102,9 +103,9 @@ public class InferHeaderTest {
 
     for (Expression expression : expressions) {
       assertEquals(
-          expression.getColumnName(),
           ExprUtils.calculateExpr(ROW, expression).getDataType(),
-          ExprUtils.inferType(HEADER, expression));
+          ExprUtils.inferType(HEADER, expression),
+          expression.getColumnName());
     }
   }
 
@@ -151,9 +152,11 @@ public class InferHeaderTest {
         HeaderUtils.inferGroupByHeader(header, groupBy).getFields());
   }
 
-  @Test(expected = PhysicalTaskExecuteFailureException.class)
-  public void testInferGroupByHeaderWithUnknownColumn() throws PhysicalException {
-    HeaderUtils.inferGroupByHeader(HEADER, groupBy(new BaseExpression("unknown")));
+  @Test
+  public void testInferGroupByHeaderWithUnknownColumn() {
+    assertThrows(
+        PhysicalTaskExecuteFailureException.class,
+        () -> HeaderUtils.inferGroupByHeader(HEADER, groupBy(new BaseExpression("unknown"))));
   }
 
   private static GroupBy groupBy(Expression... groupByExpressions) {

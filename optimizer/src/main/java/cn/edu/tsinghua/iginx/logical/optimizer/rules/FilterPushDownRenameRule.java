@@ -19,6 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.logical.optimizer.rules;
 
+import cn.edu.tsinghua.iginx.engine.logical.utils.LogicalFilterUtils;
 import cn.edu.tsinghua.iginx.engine.logical.utils.PathUtils;
 import cn.edu.tsinghua.iginx.engine.shared.expr.*;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
@@ -55,7 +56,10 @@ public class FilterPushDownRenameRule extends Rule {
     }
     Select select = (Select) call.getMatchedRoot();
     Rename rename = (Rename) ((OperatorSource) select.getSource()).getOperator();
-    if (!rename.preservesKey()) {
+    // A new name may stand for a column of one of several sources, known only at execution.
+    if (LogicalFilterUtils.getPathsFromFilter(select.getFilter()).stream()
+        .anyMatch(
+            path -> PathUtils.recoverRenamedPattern(rename.getAliasList(), path).size() != 1)) {
       return false;
     }
     Filter filter = replacePathByRenameMap(select.getFilter(), rename.getAliasList());

@@ -21,21 +21,21 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.Types;
-import org.junit.After;
-import org.junit.Assert;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 public class ResultMetadataTest {
 
   private ResultSet resultSet;
 
-  @Before
+  @BeforeEach
   public void before() {
     resultSet = TestUtils.buildMockResultSet();
   }
 
-  @After
+  @AfterEach
   public void after() {
     resultSet = null;
   }
@@ -43,30 +43,30 @@ public class ResultMetadataTest {
   @Test
   public void testMetaDataColumnName() throws SQLException {
     ResultSetMetaData metaData = resultSet.getMetaData();
-    Assert.assertEquals("key", metaData.getColumnName(1));
-    Assert.assertEquals("test.result.set.boolean", metaData.getColumnName(2));
-    Assert.assertEquals("test.result.set.int", metaData.getColumnName(3));
-    Assert.assertEquals("test.result.set.long", metaData.getColumnName(4));
-    Assert.assertEquals("test.result.set.float", metaData.getColumnName(5));
-    Assert.assertEquals("test.result.set.double", metaData.getColumnName(6));
-    Assert.assertEquals("test.result.set.string", metaData.getColumnName(7));
+    Assertions.assertEquals("key", metaData.getColumnName(1));
+    Assertions.assertEquals("test.result.set.boolean", metaData.getColumnName(2));
+    Assertions.assertEquals("test.result.set.int", metaData.getColumnName(3));
+    Assertions.assertEquals("test.result.set.long", metaData.getColumnName(4));
+    Assertions.assertEquals("test.result.set.float", metaData.getColumnName(5));
+    Assertions.assertEquals("test.result.set.double", metaData.getColumnName(6));
+    Assertions.assertEquals("test.result.set.string", metaData.getColumnName(7));
   }
 
   @Test
   public void testMetaDataColumnType() throws SQLException {
     ResultSetMetaData metaData = resultSet.getMetaData();
-    Assert.assertEquals(Types.TIMESTAMP, metaData.getColumnType(1));
-    Assert.assertEquals(Types.BOOLEAN, metaData.getColumnType(2));
-    Assert.assertEquals(Types.INTEGER, metaData.getColumnType(3));
-    Assert.assertEquals(Types.BIGINT, metaData.getColumnType(4));
-    Assert.assertEquals(Types.FLOAT, metaData.getColumnType(5));
-    Assert.assertEquals(Types.DOUBLE, metaData.getColumnType(6));
-    Assert.assertEquals(Types.VARCHAR, metaData.getColumnType(7));
+    Assertions.assertEquals(Types.TIMESTAMP, metaData.getColumnType(1));
+    Assertions.assertEquals(Types.BOOLEAN, metaData.getColumnType(2));
+    Assertions.assertEquals(Types.INTEGER, metaData.getColumnType(3));
+    Assertions.assertEquals(Types.BIGINT, metaData.getColumnType(4));
+    Assertions.assertEquals(Types.FLOAT, metaData.getColumnType(5));
+    Assertions.assertEquals(Types.DOUBLE, metaData.getColumnType(6));
+    Assertions.assertEquals(Types.VARCHAR, metaData.getColumnType(7));
   }
 
   @Test
   public void testMetaDataColumnCount() throws SQLException {
     ResultSetMetaData metaData = resultSet.getMetaData();
-    Assert.assertEquals(7, metaData.getColumnCount());
+    Assertions.assertEquals(7, metaData.getColumnCount());
   }
 }

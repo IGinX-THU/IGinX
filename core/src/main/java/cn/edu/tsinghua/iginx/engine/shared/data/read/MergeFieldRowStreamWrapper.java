@@ -28,47 +28,29 @@ public class MergeFieldRowStreamWrapper implements RowStream {
   private final Header header;
 
   public MergeFieldRowStreamWrapper(List<RowStream> rowStreams) throws PhysicalException {
-    List<Field> distFields = new ArrayList<>();
-
-    Map<String, Integer> indexMap = new HashMap<>();
-    for (int i = 0; i < rowStreams.size(); i++) {
-      RowStream rowStream = rowStreams.get(i);
-
-      Header header = rowStream.getHeader();
-      if (!header.hasKey()) {
+    List<Header> inputs = new ArrayList<>(rowStreams.size());
+    for (RowStream stream : rowStreams) {
+      Header input = stream.getHeader();
+      if (!input.hasKey()) {
         throw new IllegalArgumentException("The row stream must have a key");
       }
-      List<Field> fields = header.getFields();
-      int[] distIndexes = new int[fields.size()];
-      for (int index = 0; index < fields.size(); index++) {
-        Field field = fields.get(index);
-
-        if (!indexMap.containsKey(field.getName())) {
-          int newDistIndex = distFields.size();
-          indexMap.put(field.getName(), newDistIndex);
-          distIndexes[index] = newDistIndex;
-          distFields.add(field);
-          continue;
-        }
-
-        int distIndex = indexMap.get(field.getName());
-        Field distField = distFields.get(distIndex);
-        if (!field.getType().equals(distField.getType())) {
-          distIndexes[index] = -1;
-        } else {
-          distIndexes[index] = distIndex;
-        }
+      inputs.add(input);
+    }
+    header = inputs.isEmpty() ? Header.EMPTY_HEADER_WITH_KEY : Header.mergeFragments(inputs);
+    for (int i = 0; i < rowStreams.size(); i++) {
+      Header input = inputs.get(i);
+      int[] distIndexes = new int[input.getFieldSize()];
+      for (int index = 0; index < distIndexes.length; index++) {
+        distIndexes[index] = header.matchingIndex(input, index);
       }
 
-      Entry entry = new Entry(i, rowStream, distIndexes);
+      Entry entry = new Entry(i, rowStreams.get(i), distIndexes);
       if (entry.fetch()) {
         queue.add(entry);
       } else {
         entry.rowStream.close();
       }
     }
-
-    header = new Header(Field.KEY, distFields);
   }
 
   @Override

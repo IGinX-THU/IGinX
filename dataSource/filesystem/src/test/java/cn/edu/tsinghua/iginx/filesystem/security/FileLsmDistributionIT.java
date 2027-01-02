@@ -19,18 +19,21 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.security;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.thrift.ExecuteSqlResp;
 import cn.edu.tsinghua.iginx.utils.ByteUtils;
 import java.nio.file.*;
 import java.util.*;
 import java.util.stream.Stream;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /** Launch server JVMs exclusively from an unpacked distribution. */
 public class FileLsmDistributionIT {
-  @Test(timeout = 240000)
+  @Test
+  @Timeout(value = 240, threadMode = SEPARATE_THREAD)
   public void packagedDriverCanWriteReadAndResume() throws Exception {
     Path release =
         Paths.get(Objects.requireNonNull(System.getProperty("iginx.release.root")))

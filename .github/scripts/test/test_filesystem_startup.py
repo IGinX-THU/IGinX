@@ -41,7 +41,7 @@ class FileSystemStartupTest(unittest.TestCase):
             root = Path(temp)
             config = root / "core/target/iginx-core-1.0/conf/config.properties"
             config.parent.mkdir(parents=True)
-            for layout in ("DEFAULT", "PARQUET", "ARROW", "MIXED"):
+            for layout in ("DEFAULT", "PARQUET", "ARROW", "TSFILE", "MIXED"):
                 with self.subTest(layout=layout):
                     shutil.copyfile(ROOT / "conf/config.properties", config)
                     env = dict(os.environ, IGINX_FS_HISTORY_FORMAT=layout)
@@ -69,7 +69,7 @@ class FileSystemStartupTest(unittest.TestCase):
                         self.assertEqual([], formats)
                     else:
                         self.assertEqual(["data.config.db.storage.fileFormat=" +
-                                          ("ARROW" if layout == "ARROW" else "PARQUET")], formats)
+                                          ("PARQUET" if layout == "MIXED" else layout)], formats)
 
 
 if __name__ == "__main__":

@@ -19,25 +19,19 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream;
 
-import static cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils.isCanUseSetQuantifierFunction;
-
 import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.UnexpectedOperatorException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.OperatorMemoryExecutor;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.naive.NaiveOperatorMemoryExecutor;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils;
 import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
-import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
-import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
-import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
-import cn.edu.tsinghua.iginx.engine.shared.function.SetMappingFunction;
-import cn.edu.tsinghua.iginx.engine.shared.function.system.Max;
-import cn.edu.tsinghua.iginx.engine.shared.function.system.Min;
+import cn.edu.tsinghua.iginx.engine.shared.operator.AddKeyColumn;
 import cn.edu.tsinghua.iginx.engine.shared.operator.AddSchemaPrefix;
 import cn.edu.tsinghua.iginx.engine.shared.operator.AddSequence;
 import cn.edu.tsinghua.iginx.engine.shared.operator.BinaryOperator;
@@ -55,6 +49,8 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.MarkJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.OuterJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.PathUnion;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Project;
+import cn.edu.tsinghua.iginx.engine.shared.operator.ProjectKey;
+import cn.edu.tsinghua.iginx.engine.shared.operator.RemoveNullColumn;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Rename;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Reorder;
 import cn.edu.tsinghua.iginx.engine.shared.operator.RowTransform;
@@ -68,9 +64,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.ValueToSelectedPath;
 import cn.edu.tsinghua.iginx.engine.shared.source.ConstantSource;
 import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.Set;
 
 public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
@@ -86,7 +80,7 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
     RowStream result = null;
     switch (operator.getType()) {
       case Project:
-        result = executeProject((Project) operator, stream);
+        result = executeProject((Project) operator, stream, context);
         break;
       case Select:
         result = executeSelect((Select) operator, stream);
@@ -103,12 +97,6 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
       case RowTransform:
         result = executeRowTransform((RowTransform) operator, stream);
         break;
-      case SetTransform:
-        result = executeSetTransform((SetTransform) operator, stream);
-        break;
-      case MappingTransform:
-        result = executeMappingTransform((MappingTransform) operator, stream);
-        break;
       case Rename:
         result = executeRename((Rename) operator, stream);
         break;
@@ -122,13 +110,34 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
         result = executeGroupBy((GroupBy) operator, stream);
         break;
       case Distinct:
-        result = executeDistinct((Distinct) operator, stream);
+        result = executeDistinct((Distinct) operator, stream, context);
         break;
       case AddSequence:
         result = executeAddSequence((AddSequence) operator, stream);
         break;
+      case AddKeyColumn:
+        result = new AddKeyColumnLazyStream((AddKeyColumn) operator, stream);
+        break;
+      case ProjectKey:
+        result = new ProjectKeyLazyStream((ProjectKey) operator, stream);
+        break;
       case ValueToSelectedPath:
         result = executeValueToSelectedPath((ValueToSelectedPath) operator, stream);
+        break;
+      case RemoveNullColumn:
+        Set<String> namedColumns = ((RemoveNullColumn) operator).getNamedColumns();
+        if (stream.getHeader().getFieldSize() > 0
+            && stream.getHeader().getFields().stream()
+                .allMatch(field -> namedColumns.contains(field.getName()))) {
+          result = stream;
+          break;
+        }
+      case SetTransform:
+      case MappingTransform:
+        // The output depends on every row. Use the same blocking operator as Naive.
+        result =
+            NaiveOperatorMemoryExecutor.getInstance()
+                .executeUnaryOperator(operator, stream, context);
         break;
       default:
         throw new UnexpectedOperatorException("unknown unary operator: " + operator.getType());
@@ -137,10 +146,29 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
     return result;
   }
 
+  /** Whether the join needs all rows of its inputs, so that there is nothing to stream. */
+  private static boolean isBlockingJoin(BinaryOperator operator) {
+    switch (operator.getType()) {
+      case InnerJoin:
+        return ((InnerJoin) operator).isJoinByKey();
+      case OuterJoin:
+        return ((OuterJoin) operator).isJoinByKey();
+      case SingleJoin:
+      case MarkJoin:
+        return true;
+      default:
+        return false;
+    }
+  }
+
   @Override
   public RowStream executeBinaryOperator(
       BinaryOperator operator, RowStream streamA, RowStream streamB, RequestContext context)
       throws PhysicalException {
+    if (isBlockingJoin(operator)) {
+      return NaiveOperatorMemoryExecutor.getInstance()
+          .executeBinaryOperator(operator, streamA, streamB, context);
+    }
     RowStream result = null;
     switch (operator.getType()) {
       case Join:
@@ -154,12 +182,6 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
         break;
       case OuterJoin:
         result = executeOuterJoin((OuterJoin) operator, streamA, streamB);
-        break;
-      case SingleJoin:
-        result = executeSingleJoin((SingleJoin) operator, streamA, streamB);
-        break;
-      case MarkJoin:
-        result = executeMarkJoin((MarkJoin) operator, streamA, streamB);
         break;
       case PathUnion:
         result = executePathUnion((PathUnion) operator, streamA, streamB);
@@ -180,12 +202,16 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
     return result;
   }
 
-  private RowStream executeProject(Project project, RowStream stream) throws PhysicalException {
+  private RowStream executeProject(Project project, RowStream stream, RequestContext context)
+      throws PhysicalException {
     Source source = project.getSource();
     switch (source.getType()) {
       case Operator:
       case Empty:
-        return new ProjectLazyStream(project, stream);
+        return ValueRowLazyStream.filter(
+            new ProjectLazyStream(
+                project, StoredColumnLazyStream.complete(project, stream, context)),
+            project.getValueColumns());
       case Constant:
         ConstantSource constantSource = (ConstantSource) source;
         return new Table(RowUtils.buildConstRow(constantSource.getExpressionList()));
@@ -199,12 +225,7 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
     return new SelectLazyStream(select, stream);
   }
 
-  private RowStream executeSort(Sort sort, RowStream stream) throws PhysicalException {
-    RowTransform preRowTransform = HeaderUtils.checkSortHeader(stream.getHeader(), sort);
-    if (preRowTransform != null) {
-      stream = executeRowTransform(preRowTransform, stream);
-    }
-
+  private RowStream executeSort(Sort sort, RowStream stream) {
     return new SortLazyStream(sort, stream);
   }
 
@@ -221,48 +242,10 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
     return new DownsampleLazyStream(downsample, stream);
   }
 
-  private RowStream executeRowTransform(RowTransform rowTransform, RowStream stream) {
-    return new RowTransformLazyStream(rowTransform, stream);
-  }
-
-  private RowStream executeSetTransform(SetTransform setTransform, RowStream stream)
+  private RowStream executeRowTransform(RowTransform rowTransform, RowStream stream)
       throws PhysicalException {
-    List<FunctionCall> functionCallList = setTransform.getFunctionCallList();
-    Map<List<String>, RowStream> distinctStreamMap = new HashMap<>();
-    Map<List<String>, RowStream> rowTransformStreamMap = new HashMap<>();
-
-    for (FunctionCall functionCall : functionCallList) {
-      FunctionParams params = functionCall.getParams();
-      SetMappingFunction function = (SetMappingFunction) functionCall.getFunction();
-      RowStream input = stream;
-      // 如果参数是表达式,构造不同function对应的stream的Map
-      if (functionCall.isNeedPreRowTransform()) {
-        List<FunctionCall> list = FunctionUtils.getArithFunctionCalls(params.getExpressions());
-        RowTransform rowTransform = new RowTransform(EmptySource.EMPTY_SOURCE, list);
-        input = executeRowTransform(rowTransform, input);
-        rowTransformStreamMap.put(params.getPaths(), input);
-      }
-      // 如果有distinct,构造不同function对应的stream的Map
-      if (params.isDistinct()) {
-        if (!isCanUseSetQuantifierFunction(function.getIdentifier())) {
-          throw new IllegalArgumentException(
-              "function " + function.getIdentifier() + " can't use DISTINCT");
-        }
-        // min和max无需去重
-        if (!function.getIdentifier().equals(Max.MAX)
-            && !function.getIdentifier().equals(Min.MIN)) {
-          Distinct distinct = new Distinct(EmptySource.EMPTY_SOURCE, params.getPaths());
-          distinctStreamMap.put(params.getPaths(), executeDistinct(distinct, input));
-        }
-      }
-    }
-
-    return new SetTransformLazyStream(
-        setTransform, stream, rowTransformStreamMap, distinctStreamMap);
-  }
-
-  private RowStream executeMappingTransform(MappingTransform mappingTransform, RowStream stream) {
-    return new MappingTransformLazyStream(mappingTransform, stream);
+    return ValueRowLazyStream.filterOthers(
+        new RowTransformLazyStream(rowTransform, stream), rowTransform.getAuxiliaryColumns());
   }
 
   private RowStream executeRename(Rename rename, RowStream stream) {
@@ -287,9 +270,10 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
     return new GroupByLazyStream(groupBy, stream, inputHeader);
   }
 
-  private RowStream executeDistinct(Distinct distinct, RowStream stream) throws PhysicalException {
+  private RowStream executeDistinct(Distinct distinct, RowStream stream, RequestContext context)
+      throws PhysicalException {
     Project project = new Project(EmptySource.EMPTY_SOURCE, distinct.getPatterns(), null);
-    stream = executeProject(project, stream);
+    stream = executeProject(project, stream, context);
     return new DistinctLazyStream(stream);
   }
 
@@ -377,51 +361,6 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
   private RowStream executeSortedMergeOuterJoin(
       OuterJoin outerJoin, RowStream streamA, RowStream streamB) throws PhysicalException {
     return new SortedMergeOuterJoinLazyStream(outerJoin, streamA, streamB);
-  }
-
-  private RowStream executeSingleJoin(SingleJoin singleJoin, RowStream streamA, RowStream streamB)
-      throws PhysicalException {
-    switch (singleJoin.getJoinAlgType()) {
-      case NestedLoopJoin:
-        return executeNestedLoopMarkJoin(singleJoin, streamA, streamB);
-      case HashJoin:
-        return executeHashMarkJoin(singleJoin, streamA, streamB);
-      default:
-        throw new PhysicalException(
-            "Unsupported single join algorithm type: " + singleJoin.getJoinAlgType());
-    }
-  }
-
-  private RowStream executeNestedLoopMarkJoin(
-      SingleJoin singleJoin, RowStream streamA, RowStream streamB) {
-    return new NestedLoopSingleJoinLazyStream(singleJoin, streamA, streamB);
-  }
-
-  private RowStream executeHashMarkJoin(
-      SingleJoin singleJoin, RowStream streamA, RowStream streamB) {
-    return new HashSingleJoinLazyStream(singleJoin, streamA, streamB);
-  }
-
-  private RowStream executeMarkJoin(MarkJoin markJoin, RowStream streamA, RowStream streamB)
-      throws PhysicalException {
-    switch (markJoin.getJoinAlgType()) {
-      case NestedLoopJoin:
-        return executeNestedLoopMarkJoin(markJoin, streamA, streamB);
-      case HashJoin:
-        return executeHashMarkJoin(markJoin, streamA, streamB);
-      default:
-        throw new PhysicalException(
-            "Unsupported mark join algorithm type: " + markJoin.getJoinAlgType());
-    }
-  }
-
-  private RowStream executeNestedLoopMarkJoin(
-      MarkJoin markJoin, RowStream streamA, RowStream streamB) {
-    return new NestedLoopMarkJoinLazyStream(markJoin, streamA, streamB);
-  }
-
-  private RowStream executeHashMarkJoin(MarkJoin markJoin, RowStream streamA, RowStream streamB) {
-    return new HashMarkJoinLazyStream(markJoin, streamA, streamB);
   }
 
   private RowStream executePathUnion(PathUnion union, RowStream streamA, RowStream streamB) {

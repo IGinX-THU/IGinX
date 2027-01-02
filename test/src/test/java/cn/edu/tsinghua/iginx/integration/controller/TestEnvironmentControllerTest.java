@@ -19,25 +19,25 @@
  */
 package cn.edu.tsinghua.iginx.integration.controller;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import org.junit.Rule;
-import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class TestEnvironmentControllerTest {
-  @Rule public final TemporaryFolder folder = new TemporaryFolder();
+  @TempDir Path folder;
 
   private final TestEnvironmentController controller = new TestEnvironmentController();
 
   @Test
   public void rejectsInvalidPlansBeforeWriting() {
-    File plan = new File(folder.getRoot(), "tasks.txt");
+    File plan = folder.resolve("tasks.txt").toFile();
     assertThrows(
         IllegalArgumentException.class, () -> controller.setTestTasks(null, plan.getPath()));
     for (List<String> tasks :
@@ -56,7 +56,6 @@ public class TestEnvironmentControllerTest {
     assertThrows(
         IOException.class,
         () ->
-            controller.setTestTasks(
-                Collections.singletonList("SQLSessionIT"), folder.getRoot().getPath()));
+            controller.setTestTasks(Collections.singletonList("SQLSessionIT"), folder.toString()));
   }
 }

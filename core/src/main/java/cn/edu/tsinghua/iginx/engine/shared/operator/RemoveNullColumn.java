@@ -21,21 +21,35 @@ package cn.edu.tsinghua.iginx.engine.shared.operator;
 
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
+import java.util.Collections;
+import java.util.Set;
 
 public class RemoveNullColumn extends AbstractUnaryOperator {
 
+  /** The columns that the query names, which remain even if they have no value. */
+  private final Set<String> namedColumns;
+
   public RemoveNullColumn(Source source) {
+    this(source, Collections.emptySet());
+  }
+
+  public RemoveNullColumn(Source source, Set<String> namedColumns) {
     super(OperatorType.RemoveNullColumn, source);
+    this.namedColumns = namedColumns;
+  }
+
+  public Set<String> getNamedColumns() {
+    return namedColumns;
   }
 
   @Override
   public Operator copy() {
-    return new RemoveNullColumn(getSource().copy());
+    return copyWithSource(getSource().copy());
   }
 
   @Override
   public UnaryOperator copyWithSource(Source source) {
-    return new RemoveNullColumn(source);
+    return new RemoveNullColumn(source, namedColumns);
   }
 
   @Override
@@ -48,6 +62,8 @@ public class RemoveNullColumn extends AbstractUnaryOperator {
     if (this == object) {
       return true;
     }
-    return object != null && getClass() == object.getClass();
+    return object != null
+        && getClass() == object.getClass()
+        && namedColumns.equals(((RemoveNullColumn) object).namedColumns);
   }
 }

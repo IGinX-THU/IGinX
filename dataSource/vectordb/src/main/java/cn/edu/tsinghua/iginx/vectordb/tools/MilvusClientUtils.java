@@ -19,6 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.vectordb.tools;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
 import static cn.edu.tsinghua.iginx.vectordb.tools.Constants.*;
 import static cn.edu.tsinghua.iginx.vectordb.tools.Constants.MILVUS_VECTOR_FIELD_NAME;
 import static cn.edu.tsinghua.iginx.vectordb.tools.DataTransformer.objToDeterminedType;
@@ -131,7 +132,7 @@ public class MilvusClientUtils {
             == io.milvus.v2.common.DataType.VarChar) {
           filter = resp.getPrimaryFieldName() + ">=''";
         } else {
-          filter = resp.getPrimaryFieldName() + ">=0";
+          filter = resp.getPrimaryFieldName() + ">=" + KEY_MIN_VAL;
         }
         QueryResp queryResp =
             client.query(
@@ -443,11 +444,11 @@ public class MilvusClientUtils {
   public static void dropDatabase(MilvusClientV2 client, String databaseName) {
     try {
       useDatabase(client, databaseName);
-    } catch (InterruptedException | UnsupportedEncodingException e) {
-      return;
-    } catch (IllegalArgumentException e) {
-      LOGGER.error("Database " + databaseName + " does not exist.");
-      return;
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("Interrupted while selecting " + databaseName, e);
+    } catch (UnsupportedEncodingException e) {
+      throw new IllegalArgumentException("Cannot encode database name " + databaseName, e);
     }
     List<String> collections = client.listCollections().getCollectionNames();
     for (String collectionName : collections) {
@@ -460,7 +461,7 @@ public class MilvusClientUtils {
   public static boolean dropCollection(
       MilvusClientV2 client, String databaseName, String collectionName, Set<String> fields)
       throws UnsupportedEncodingException, InterruptedException {
-    client.useDatabase(databaseName);
+    client.useDatabase(NameUtils.escape(databaseName));
 
     if (!client.hasCollection(
         HasCollectionReq.builder().collectionName(NameUtils.escape(collectionName)).build())) {
@@ -541,12 +542,6 @@ public class MilvusClientUtils {
     return newPatterns;
   }
 
-  public static Map<String, Set<String>> determinePaths(
-      MilvusClientV2 client, List<String> paths, TagFilter tagFilter, PathSystem pathSystem)
-      throws UnsupportedEncodingException {
-    return determinePaths(client, paths, tagFilter, false, pathSystem);
-  }
-
   public static long deleteByRange(
       MilvusClientV2 client,
       String databaseName,
@@ -557,9 +552,8 @@ public class MilvusClientUtils {
     client.useDatabase(NameUtils.escape(databaseName));
     if (!client.hasCollection(
         HasCollectionReq.builder().collectionName(NameUtils.escape(collectionName)).build())) {
-      LOGGER.error(
-          "Collection being deleted " + databaseName + " " + collectionName + " does not exist.");
-      return 0;
+      throw new IllegalStateException(
+          "Missing Milvus deletion target " + databaseName + "." + collectionName);
     }
     DeleteResp delete =
         client.delete(
@@ -659,7 +653,6 @@ public class MilvusClientUtils {
     if (withBinaryField) {
       fieldsEscaped.add(MILVUS_DATA_BIN_FIELD_NAME);
     }
-    List<Pair<Long, Long>> keyRanges = FilterUtils.keyRangesFrom(filter);
     String expr;
     Map<String, DataType> pathToDataType = new HashMap<>();
 
@@ -679,23 +672,13 @@ public class MilvusClientUtils {
             topK);
 
     if (pathToMap == null) {
-      if (isDummy(databaseName) || keyRanges == null || keyRanges.size() < 1) {
-        if (describeCollectionResp != null
-            && describeCollectionResp.getCollectionSchema().getField(primaryFieldName).getDataType()
-                == io.milvus.v2.common.DataType.VarChar) {
-          expr = primaryFieldName + ">=''";
-        } else {
-          expr = primaryFieldName + ">=0";
-        }
+      if (describeCollectionResp != null
+          && describeCollectionResp.getCollectionSchema().getField(primaryFieldName).getDataType()
+              == io.milvus.v2.common.DataType.VarChar) {
+        // String IDs are hashed into row keys by the client.
+        expr = primaryFieldName + ">=''";
       } else {
-        if (!FilterUtils.filterContainsType(
-            Arrays.asList(FilterType.Value, FilterType.Path), filter)) {
-          expr =
-              new FilterTransformer(primaryFieldName)
-                  .toString(FilterUtils.expandFilter(filter, primaryFieldName));
-        } else {
-          expr = primaryFieldName + ">=0";
-        }
+        expr = FilterUtils.numericKeyFilter(primaryFieldName, filter);
       }
 
       QueryIteratorReq.QueryIteratorReqBuilder queryIteratorReqBuilder =
@@ -780,9 +763,18 @@ public class MilvusClientUtils {
                 continue;
               }
               FloatVec queryVector = new FloatVec(JsonUtils.stringToArray(value));
+              String keyFilter =
+                  describeCollectionResp
+                              .getCollectionSchema()
+                              .getField(primaryFieldName)
+                              .getDataType()
+                          == io.milvus.v2.common.DataType.VarChar
+                      ? ""
+                      : FilterUtils.numericKeyFilter(primaryFieldName, filter);
               SearchReq searchReq =
                   SearchReq.builder()
                       .collectionName(collectionNameEscaped)
+                      .filter(keyFilter)
                       .data(Collections.singletonList(queryVector))
                       .outputFields(fieldsEscaped)
                       .topK(topK)

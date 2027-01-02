@@ -40,6 +40,23 @@ public class StoragePhysicalTask extends AbstractPhysicalTask {
   private String storageUnit;
   private long storage;
   private boolean dummyStorageUnit;
+  // a write that its master storage unit already holds, on its way to a replica storage unit
+  private boolean replica;
+  private final long createdNanos = System.nanoTime();
+
+  /** When the task came into being: for a replica write, after its master had taken the write. */
+  public long getCreatedNanos() {
+    return createdNanos;
+  }
+
+  public boolean isReplica() {
+    return replica;
+  }
+
+  public void setReplica(boolean replica) {
+    this.replica = replica;
+  }
+
   private final java.util.Set<String> failedReadUnits = new java.util.HashSet<>();
 
   public void recordReadFailure(String unit) {
@@ -92,8 +109,6 @@ public class StoragePhysicalTask extends AbstractPhysicalTask {
             if (!Constants.KEY.equals(((Join) operator).getJoinBy())) return null;
             break;
           case Rename:
-            if (!((Rename) operator).preservesKey()) return null;
-            break;
           case Project:
           case PathUnion:
           case AddSchemaPrefix:

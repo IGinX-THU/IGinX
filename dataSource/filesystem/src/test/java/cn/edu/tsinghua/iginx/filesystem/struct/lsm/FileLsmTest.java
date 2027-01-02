@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.struct.lsm;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
@@ -33,22 +34,20 @@ import cn.edu.tsinghua.iginx.thrift.*;
 import com.typesafe.config.ConfigFactory;
 import java.io.*;
 import java.nio.file.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
-import org.junit.*;
-import org.junit.rules.TemporaryFolder;
-import org.junit.runner.RunWith;
-import org.junit.runners.Parameterized;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.TestTemplate;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 
-@RunWith(Parameterized.class)
+@ExtendWith(EachFormat.class)
 public class FileLsmTest {
-  @Parameterized.Parameters(name = "{0}")
-  public static Object[] formats() {
-    return FileLsmConfig.Format.values();
-  }
-
-  @Rule public TemporaryFolder dir = new TemporaryFolder();
+  @TempDir Path dir;
   private final FileLsmConfig config;
   private Path unit;
   private static final DataTarget ALL = new DataTarget(null, null, null);
@@ -57,9 +56,9 @@ public class FileLsmTest {
     config = new FileLsmConfig(ConfigFactory.parseString("db.storage.fileFormat=" + format));
   }
 
-  @Before
+  @BeforeEach
   public void setup() {
-    unit = dir.getRoot().toPath().resolve("iginx_a");
+    unit = dir.resolve("iginx_a");
   }
 
   private OneTierDB open() throws IOException {
@@ -91,7 +90,7 @@ public class FileLsmTest {
     return result;
   }
 
-  @Test
+  @TestTemplate
   public void deleteAfterEvictionReopenAndRemount() throws Exception {
     try (OneTierDB db = open()) {
       db.insert(data(10L, 20L, 30L, 40L));
@@ -114,7 +113,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void sparseOverwriteCountProjectionAndSnapshot() throws Exception {
     try (OneTierDB db = open()) {
       db.insert(data(1L, 2L, 3L));
@@ -153,7 +152,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void sparseGroupsAndOverlappingUpdatesKeepOlderCells() throws Exception {
     try (OneTierDB db = open()) {
       List<Long> keys = new ArrayList<>();
@@ -192,7 +191,67 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
+  public void everyTypeSurvivesFlushMergeAndReopen() throws Exception {
+    // More than ten columns, so that positional column names do not sort by position.
+    DataType[] kinds = {
+      DataType.BOOLEAN,
+      DataType.INTEGER,
+      DataType.LONG,
+      DataType.FLOAT,
+      DataType.DOUBLE,
+      DataType.BINARY
+    };
+    Object[][] samples = {
+      {true, false},
+      {Integer.MIN_VALUE, Integer.MAX_VALUE},
+      {Long.MIN_VALUE, Long.MAX_VALUE},
+      {Float.NaN, -0F},
+      {Double.NEGATIVE_INFINITY, Double.NaN},
+      {new byte[0], new byte[] {(byte) 255, 0}}
+    };
+    List<String> paths = new ArrayList<>();
+    List<DataType> types = new ArrayList<>();
+    for (int i = 0; i < 12; i++) {
+      paths.add(String.format("t.v%02d", i));
+      types.add(kinds[i % 6]);
+    }
+    Map<Long, Object[]> expected = new TreeMap<>();
+    try (OneTierDB db = open()) {
+      for (int batch = 0; batch < 9; batch++) {
+        List<Long> keys = new ArrayList<>();
+        List<Object[]> rows = new ArrayList<>();
+        for (long key = batch * 5; key < batch * 5 + 10; key++) {
+          Object[] row = new Object[12];
+          for (int i = 0; i < row.length; i++)
+            if ((key + i + batch) % 3 != 0) row[i] = samples[i % 6][(int) (key + batch) % 2];
+          keys.add(key);
+          rows.add(row);
+          Object[] merged = expected.computeIfAbsent(key, k -> new Object[12]);
+          for (int i = 0; i < row.length; i++) if (row[i] != null) merged[i] = row[i];
+        }
+        db.insert(DataViewGenerator.genRowDataView(paths, null, types, keys, rows));
+      }
+    }
+    try (OneTierDB db = open();
+        RowStream rows = db.query(ALL, null)) {
+      Header header = rows.getHeader();
+      for (Map.Entry<Long, Object[]> entry : expected.entrySet()) {
+        Row row = rows.next();
+        assertEquals((long) entry.getKey(), row.getKey());
+        for (int i = 0; i < 12; i++) {
+          int column = header.indexOf(new Field(paths.get(i), types.get(i)));
+          Object value = row.getValue(column);
+          if (value instanceof byte[])
+            assertArrayEquals((byte[]) entry.getValue()[i], (byte[]) value);
+          else assertEquals(entry.getValue()[i], value);
+        }
+      }
+      assertFalse(rows.hasNext());
+    }
+  }
+
+  @TestTemplate
   public void partialWideScanCannotPublishIncompleteOrMaskedProjections() throws Exception {
     DataTarget single = new DataTarget(null, Collections.singletonList("a.x"), null);
     try (OneTierDB db = open()) {
@@ -211,7 +270,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void bufferedIndexPinsSurviveDeleteAndLaterWrites() throws Exception {
     FileLsmConfig buffered =
         new FileLsmConfig(
@@ -237,7 +296,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void countUsesNonNullCellsInDisjointSegmentsAndMergesSharedEndpoints() throws Exception {
     try (OneTierDB db = open()) {
       db.insert(data(10L, 11L));
@@ -274,7 +333,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void reopenVerifiesSameLengthCorruptionEvenWithRestoredTimestamp() throws Exception {
     try (OneTierDB db = open()) {
       db.insert(data(1L, 2L));
@@ -300,7 +359,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void tinyRunsShareOneDirectoryAndDrainAfterTheThreshold() throws Exception {
     try (OneTierDB db = open()) {
       for (long i = 0; i < 16; i++) db.insert(data(i));
@@ -318,7 +377,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void projectionRespectsOpenAndDisjointBoundsAcrossCacheHits() throws Exception {
     try (OneTierDB db = open()) {
       db.insert(data(-3L, 1L, 2L, 3L, 4L, 5L));
@@ -335,10 +394,10 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void failuresDoNotAcknowledgeOrDiscardWrites() throws Exception {
     for (ManifestStore.Stage point : ManifestStore.Stage.values()) {
-      unit = dir.getRoot().toPath().resolve("iginx_" + point);
+      unit = dir.resolve("iginx_" + point);
       AtomicBoolean fail = new AtomicBoolean(true);
       OneTierDB db =
           new OneTierDB(
@@ -362,7 +421,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void idleCheckpointAndMemoryDelete() throws Exception {
     FileLsmConfig async =
         new FileLsmConfig(
@@ -384,12 +443,12 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void corruptAndLegacyUnitsAreRejected() throws Exception {
     Files.createDirectories(unit.resolve("tables"));
     assertThrows(IOException.class, this::open);
     assertFalse(Files.exists(unit.resolve("LAYOUT")));
-    unit = dir.getRoot().toPath().resolve("iginx_b");
+    unit = dir.resolve("iginx_b");
     try (OneTierDB db = open()) {
       db.insert(data(1L));
     }
@@ -398,7 +457,7 @@ public class FileLsmTest {
     assertThrows(IOException.class, () -> new FileLsmReadOnlyManager(unit));
   }
 
-  @Test
+  @TestTemplate
   public void compactionKeepsPinnedSegmentsAndWriterOwnership() throws Exception {
     try (OneTierDB db = open()) {
       assertThrows(IOException.class, this::open);
@@ -429,7 +488,8 @@ public class FileLsmTest {
     }
   }
 
-  @Test(timeout = 30000)
+  @TestTemplate
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void flushAndCloseWithConcurrentSnapshot() throws Exception {
     FileLsmConfig buffered =
         new FileLsmConfig(
@@ -489,7 +549,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void failedDeleteLeavesPriorGenerationReadable() throws Exception {
     AtomicBoolean fault = new AtomicBoolean(false);
     try (OneTierDB db =
@@ -521,7 +581,7 @@ public class FileLsmTest {
         Collections.singletonList(new Object[] {value}));
   }
 
-  @Test
+  @TestTemplate
   public void recoveryKeepsBothGenerationsAndUnrelatedFiles() throws Exception {
     try (OneTierDB db = open()) {
       db.insert(data(1L));
@@ -536,7 +596,7 @@ public class FileLsmTest {
     prior.removeAll(current.files());
     assertEquals(1, prior.size());
     Path previousData = unit.resolve(prior.iterator().next());
-    String suffix = config.format == FileLsmConfig.Format.ARROW ? ".arrow" : ".parquet";
+    String suffix = "." + config.format.extension;
     Path orphan =
         Files.copy(
             data,
@@ -557,7 +617,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void snapshotStaysPinnedAcrossWriterReopen() throws Exception {
     RowStream pinned;
     try (OneTierDB db = open()) {
@@ -575,7 +635,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void parallelOpenRejectsCorruptSegmentAndReleasesWriter() throws Exception {
     try (OneTierDB db = open()) {
       for (long i = 0; i < 8; i++) db.insert(data(i));
@@ -593,7 +653,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void rangeDeletesClipToPhysicalSegmentWithoutFillingHolesAcrossRequests()
       throws Exception {
     try (OneTierDB db = open()) {
@@ -621,7 +681,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void adjacentRunsKeepShuffledKeysDisjointAndOverwritesOrdered() throws Exception {
     List<Long> expected = new ArrayList<>();
     for (long k = 0; k < 64; k++) expected.add(k);
@@ -640,7 +700,7 @@ public class FileLsmTest {
         assertArrayEquals(new Object[] {64L, 64L}, rows.next().getValues());
       }
     }
-    unit = dir.getRoot().toPath().resolve("iginx_overlap");
+    unit = dir.resolve("iginx_overlap");
     try (OneTierDB db = open()) {
       for (long k = 0; k < 48; k++) db.insert(series(k % 3, k));
     }
@@ -655,7 +715,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void boundedCloseConsolidatesFragmentedMicroBatchesWithoutDroppingPrevious()
       throws Exception {
     try (OneTierDB db = open()) {
@@ -670,7 +730,7 @@ public class FileLsmTest {
     for (String ref : old.files()) assertTrue(Files.isRegularFile(unit.resolve(ref)));
   }
 
-  @Test
+  @TestTemplate
   public void sparseDeletesCountOnlyFreshCellsAcrossOverlappingRequests() throws Exception {
     try (OneTierDB db = open()) {
       db.insert(
@@ -715,7 +775,7 @@ public class FileLsmTest {
     }
   }
 
-  @Test
+  @TestTemplate
   public void closeDoesNotFoldIndependentColumnsOrRewriteIdleUnits() throws Exception {
     try (OneTierDB db = open()) {
       for (long k = 0; k < 8; k++)
@@ -736,7 +796,8 @@ public class FileLsmTest {
     assertArrayEquals(encoded, Files.readAllBytes(unit.resolve("MANIFEST")));
   }
 
-  @Test(timeout = 120000)
+  @TestTemplate
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void boundedCloseDrainsMicroBatchesQueuedBehindFirstMerge() throws Exception {
     CountDownLatch started = new CountDownLatch(1), resume = new CountDownLatch(1);
     try (OneTierDB db =
@@ -774,6 +835,213 @@ public class FileLsmTest {
         assertEquals(k, row.getValues()[0]);
       }
       assertFalse(rows.hasNext());
+    }
+  }
+
+  /** Holds one commit at a time, so that other inserts queue behind it in a known order. */
+  private final class BlockedCommit implements Closeable {
+    final Semaphore reached = new Semaphore(0), resume = new Semaphore(0);
+    volatile Thread committer;
+    final AtomicBoolean armed = new AtomicBoolean(true), fail = new AtomicBoolean();
+    final ExecutorService clients = Executors.newCachedThreadPool();
+    final OneTierDB db;
+    final List<Thread> threads = new CopyOnWriteArrayList<>();
+
+    BlockedCommit() throws IOException {
+      db =
+          new OneTierDB(
+              unit,
+              config,
+              stage -> {
+                if (stage != ManifestStore.Stage.WRITE) return;
+                if (armed.compareAndSet(true, false)) {
+                  committer = Thread.currentThread();
+                  reached.release();
+                  try {
+                    if (!resume.tryAcquire(30, TimeUnit.SECONDS))
+                      throw new IOException("Not resumed");
+                  } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new InterruptedIOException("cancelled");
+                  }
+                }
+                if (fail.get()) throw new IOException("injected");
+              });
+    }
+
+    Future<?> first(DataView data) throws Exception {
+      Future<?> result = submit(data);
+      assertTrue(reached.tryAcquire(20, TimeUnit.SECONDS));
+      return result;
+    }
+
+    /** Returns once the insert waits for the running commit, so arrival order is fixed. */
+    Future<?> queued(DataView data) throws Exception {
+      int before = threads.size();
+      Future<?> result = submit(data);
+      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+      while (threads.size() == before || threads.get(before).getState() != Thread.State.WAITING) {
+        assertTrue(System.nanoTime() < deadline, "Insert did not queue");
+        Thread.sleep(1);
+      }
+      return result;
+    }
+
+    private Future<?> submit(DataView data) {
+      return clients.submit(
+          () -> {
+            threads.add(Thread.currentThread());
+            db.insert(data);
+            return null;
+          });
+    }
+
+    @Override
+    public void close() throws IOException {
+      resume.release();
+      clients.shutdownNow();
+      db.close();
+    }
+  }
+
+  private static Throwable failure(Future<?> insert) throws Exception {
+    return assertThrows(ExecutionException.class, () -> insert.get(30, TimeUnit.SECONDS))
+        .getCause();
+  }
+
+  @TestTemplate
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
+  public void concurrentInsertsShareOneCommitInArrivalOrder() throws Exception {
+    try (BlockedCommit blocked = new BlockedCommit()) {
+      List<Future<?>> inserts = new ArrayList<>();
+      inserts.add(blocked.first(series(0, 0)));
+      for (long k = 1; k < 9; k++) inserts.add(blocked.queued(series(k, k)));
+      // The last writer of a key wins, exactly as if the inserts had committed one by one.
+      inserts.add(blocked.queued(series(1, 100)));
+      blocked.resume.release();
+      for (Future<?> insert : inserts) insert.get(30, TimeUnit.SECONDS);
+      // Everything above is acknowledged, so it is committed before the writer closes.
+      Manifest m = new ManifestStore(unit, stage -> {}).open(null);
+      assertEquals(2, m.segments.size());
+      assertEquals(9, m.segments.get(0).rows + m.segments.get(1).rows);
+    }
+    try (OneTierDB db = open();
+        RowStream rows = db.query(ALL, null)) {
+      for (long k = 0; k < 9; k++) {
+        Row row = rows.next();
+        assertEquals(k, row.getKey());
+        assertEquals(k == 1 ? 100L : k, row.getValues()[0]);
+      }
+      assertFalse(rows.hasNext());
+    }
+  }
+
+  @TestTemplate
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
+  public void rejectedInsertDoesNotFailTheCommitItShares() throws Exception {
+    DataView conflict =
+        DataViewGenerator.genRowDataView(
+            Collections.singletonList("series"),
+            null,
+            Collections.singletonList(DataType.BINARY),
+            Collections.singletonList(2L),
+            Collections.singletonList(new Object[] {new byte[] {1}}));
+    try (BlockedCommit blocked = new BlockedCommit()) {
+      Future<?> first = blocked.first(series(0, 0));
+      Future<?> before = blocked.queued(series(1, 1));
+      Future<?> rejected = blocked.queued(conflict);
+      Future<?> after = blocked.queued(series(3, 3));
+      blocked.resume.release();
+      for (Future<?> insert : Arrays.asList(first, before, after)) insert.get(30, TimeUnit.SECONDS);
+      assertTrue(failure(rejected).getMessage().contains("Type conflict"));
+    }
+    try (OneTierDB db = open()) {
+      assertEquals(Arrays.asList(0L, 1L, 3L), keys(db.query(ALL, null)));
+    }
+  }
+
+  @TestTemplate
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
+  public void failedSharedCommitIsReportedToEveryCallerAndKeepsTheRows() throws Exception {
+    try (BlockedCommit blocked = new BlockedCommit()) {
+      blocked.fail.set(true);
+      List<Future<?>> inserts = new ArrayList<>();
+      inserts.add(blocked.first(series(0, 0)));
+      for (long k = 1; k < 4; k++) inserts.add(blocked.queued(series(k, k)));
+      blocked.resume.release();
+      for (Future<?> insert : inserts) assertTrue(failure(insert) instanceof IOException);
+      assertTrue(new ManifestStore(unit, stage -> {}).open(null).segments.isEmpty());
+      blocked.fail.set(false);
+      blocked.db.insert(series(9, 9));
+    }
+    try (OneTierDB db = open()) {
+      List<Long> stored = keys(db.query(ALL, null));
+      // The first commit failed with key 0 in memory. Later callers failed before being applied.
+      assertEquals(Arrays.asList(0L, 9L), stored);
+    }
+  }
+
+  @TestTemplate
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
+  public void cancellingTheCommittingThreadDoesNotFailTheOthers() throws Exception {
+    try (BlockedCommit blocked = new BlockedCommit()) {
+      Future<?> cancelled = blocked.first(series(0, 0));
+      Future<?> second = blocked.queued(series(1, 1));
+      Future<?> third = blocked.queued(series(2, 2));
+      blocked.threads.get(0).interrupt();
+      assertTrue(failure(cancelled) instanceof IOException);
+      second.get(30, TimeUnit.SECONDS);
+      third.get(30, TimeUnit.SECONDS);
+    }
+    try (OneTierDB db = open()) {
+      // As before, rows of a cancelled insert stay in memory and the next writer commits them.
+      assertEquals(Arrays.asList(0L, 1L, 2L), keys(db.query(ALL, null)));
+    }
+  }
+
+  @TestTemplate
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
+  public void cancellingTheThreadThatCommitsForOthersHandsTheirRowsOver() throws Exception {
+    try (BlockedCommit blocked = new BlockedCommit()) {
+      Future<?> first = blocked.first(series(0, 0));
+      List<Future<?>> others = new ArrayList<>();
+      for (long k = 1; k < 6; k++) others.add(blocked.queued(series(k, k)));
+      // Hold the shared commit as well, then cancel whichever caller runs it.
+      blocked.armed.set(true);
+      blocked.resume.release();
+      first.get(30, TimeUnit.SECONDS);
+      assertTrue(blocked.reached.tryAcquire(20, TimeUnit.SECONDS));
+      blocked.committer.interrupt();
+      int cancelled = 0;
+      for (Future<?> insert : others) {
+        try {
+          insert.get(30, TimeUnit.SECONDS);
+        } catch (ExecutionException e) {
+          cancelled++;
+        }
+      }
+      assertEquals(1, cancelled);
+    }
+    try (OneTierDB db = open()) {
+      assertEquals(Arrays.asList(0L, 1L, 2L, 3L, 4L, 5L), keys(db.query(ALL, null)));
+    }
+  }
+
+  @TestTemplate
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
+  public void queuedInsertCanBeWithdrawnBeforeItsCommitStarts() throws Exception {
+    try (BlockedCommit blocked = new BlockedCommit()) {
+      Future<?> first = blocked.first(series(0, 0));
+      Future<?> withdrawn = blocked.queued(series(1, 1));
+      Future<?> kept = blocked.queued(series(2, 2));
+      blocked.threads.get(1).interrupt();
+      assertTrue(failure(withdrawn) instanceof InterruptedIOException);
+      blocked.resume.release();
+      first.get(30, TimeUnit.SECONDS);
+      kept.get(30, TimeUnit.SECONDS);
+    }
+    try (OneTierDB db = open()) {
+      assertEquals(Arrays.asList(0L, 2L), keys(db.query(ALL, null)));
     }
   }
 }

@@ -66,6 +66,8 @@ public enum OperatorType {
   GroupBy,
   Distinct,
   AddSequence,
+  AddKeyColumn,
+  ProjectKey,
   RemoveNullColumn,
   ProjectWaitingForPath,
   ValueToSelectedPath;

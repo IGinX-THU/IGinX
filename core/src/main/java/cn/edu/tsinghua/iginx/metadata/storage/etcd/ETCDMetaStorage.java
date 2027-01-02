@@ -766,6 +766,208 @@ public class ETCDMetaStorage implements IMetaStorage {
     }
   }
 
+  // The record of a repair is /repair/unit/<unit>, an acknowledgement /repair/unit/<unit>.<iginx>.
+  // Not under /unit: the storage units are loaded and watched by that prefix, and a key that
+  // only begins like it would be taken for one of them.
+  // Both are bound to a lease that the iginx running the repair keeps alive, so they go when it
+  // does, as the ephemeral nodes of ZooKeeper do. The member list is no help here: with etcd an
+  // iginx never leaves it.
+  private static final String STORAGE_UNIT_REPAIR_NODE_PREFIX = "/repair/unit/";
+
+  private static final String STORAGE_UNIT_REPAIR_LOCK_NODE = "/lock/unit-repair";
+
+  private static final long STORAGE_UNIT_REPAIR_LEASE_SECONDS = 20;
+
+  private long repairLease = -1L;
+
+  private io.etcd.jetcd.support.CloseableClient repairLeaseKeeper;
+
+  /** The lease of the repairs this node runs; a new one if the last one ran out. */
+  private synchronized long repairLease() throws ExecutionException, InterruptedException {
+    Lease leases = client.getLeaseClient();
+    if (repairLease != -1L
+        && leases.timeToLive(repairLease, io.etcd.jetcd.options.LeaseOption.DEFAULT).get().getTTl()
+            > 0) {
+      return repairLease;
+    }
+    if (repairLeaseKeeper != null) {
+      repairLeaseKeeper.close();
+    }
+    repairLease = leases.grant(STORAGE_UNIT_REPAIR_LEASE_SECONDS).get().getID();
+    repairLeaseKeeper =
+        leases.keepAlive(
+            repairLease,
+            new StreamObserver<LeaseKeepAliveResponse>() {
+              @Override
+              public void onNext(LeaseKeepAliveResponse response) {}
+
+              @Override
+              public void onError(Throwable throwable) {
+                LOGGER.warn("cannot keep the lease of the replica repairs alive: ", throwable);
+              }
+
+              @Override
+              public void onCompleted() {}
+            });
+    return repairLease;
+  }
+
+  @Override
+  public boolean beginStorageUnitRepair(String storageUnitId, long iginxId)
+      throws MetaStorageException {
+    try (StorageMutex units = new StorageMutex(STORAGE_UNIT_REPAIR_LOCK_NODE)) {
+      ByteSequence key =
+          ByteSequence.from((STORAGE_UNIT_REPAIR_NODE_PREFIX + storageUnitId).getBytes());
+      if (!client.getKVClient().get(key).get().getKvs().isEmpty()) {
+        return false;
+      }
+      client
+          .getKVClient()
+          .put(
+              key,
+              ByteSequence.from(JsonUtils.toJson(iginxId)),
+              PutOption.newBuilder().withLeaseId(repairLease()).build())
+          .get();
+      return true;
+    } catch (ExecutionException | InterruptedException e) {
+      throw new MetaStorageException(e);
+    }
+  }
+
+  @Override
+  public void ackStorageUnitRepair(String storageUnitId, long iginxId) throws MetaStorageException {
+    try {
+      String record = STORAGE_UNIT_REPAIR_NODE_PREFIX + storageUnitId;
+      List<KeyValue> kvs =
+          client.getKVClient().get(ByteSequence.from(record.getBytes())).get().getKvs();
+      if (kvs.isEmpty()) {
+        return; // the repair is over
+      }
+      // It names the record it answers and goes with it: the next repair of the unit gets no
+      // acknowledgement that was given to this one.
+      client
+          .getKVClient()
+          .put(
+              ByteSequence.from((record + "." + iginxId).getBytes()),
+              ByteSequence.from(Long.toString(kvs.get(0).getCreateRevision()).getBytes()),
+              PutOption.newBuilder().withLeaseId(kvs.get(0).getLease()).build())
+          .get();
+    } catch (ExecutionException | InterruptedException e) {
+      throw new MetaStorageException(e);
+    }
+  }
+
+  @Override
+  public Pair<Long, Set<Long>> getStorageUnitRepair(String storageUnitId)
+      throws MetaStorageException {
+    try {
+      String record = STORAGE_UNIT_REPAIR_NODE_PREFIX + storageUnitId;
+      ByteSequence prefix = ByteSequence.from(record.getBytes());
+      Long initiator = null;
+      String attempt = null;
+      Map<Long, String> answers = new HashMap<>();
+      for (KeyValue kv :
+          client
+              .getKVClient()
+              .get(prefix, GetOption.newBuilder().withPrefix(prefix).build())
+              .get()
+              .getKvs()) {
+        String key = kv.getKey().toString(StandardCharsets.UTF_8);
+        if (key.equals(record)) {
+          initiator = JsonUtils.fromJson(kv.getValue().getBytes(), Long.class);
+          attempt = Long.toString(kv.getCreateRevision());
+        } else if (key.startsWith(record + ".")) {
+          answers.put(
+              Long.parseLong(key.substring(record.length() + 1)),
+              kv.getValue().toString(StandardCharsets.UTF_8));
+        }
+      }
+      if (initiator == null) {
+        return null;
+      }
+      Set<Long> acknowledged = new HashSet<>();
+      for (Map.Entry<Long, String> answer : answers.entrySet()) {
+        if (answer.getValue().equals(attempt)) {
+          acknowledged.add(answer.getKey());
+        }
+      }
+      return new Pair<>(initiator, acknowledged);
+    } catch (ExecutionException | InterruptedException e) {
+      throw new MetaStorageException(e);
+    }
+  }
+
+  @Override
+  public Set<String> listStorageUnitRepairs() throws MetaStorageException {
+    try {
+      ByteSequence prefix = ByteSequence.from(STORAGE_UNIT_REPAIR_NODE_PREFIX.getBytes());
+      Set<String> units = new HashSet<>();
+      for (KeyValue kv :
+          client
+              .getKVClient()
+              .get(prefix, GetOption.newBuilder().withPrefix(prefix).build())
+              .get()
+              .getKvs()) {
+        String name =
+            kv.getKey()
+                .toString(StandardCharsets.UTF_8)
+                .substring(STORAGE_UNIT_REPAIR_NODE_PREFIX.length());
+        if (name.indexOf('.') < 0) {
+          units.add(name);
+        }
+      }
+      return units;
+    } catch (ExecutionException | InterruptedException e) {
+      throw new MetaStorageException(e);
+    }
+  }
+
+  @Override
+  public void endStorageUnitRepair(String storageUnitId) throws MetaStorageException {
+    try {
+      String record = STORAGE_UNIT_REPAIR_NODE_PREFIX + storageUnitId;
+      client.getKVClient().delete(ByteSequence.from(record.getBytes())).get();
+      ByteSequence acks = ByteSequence.from((record + ".").getBytes());
+      client
+          .getKVClient()
+          .delete(acks, io.etcd.jetcd.options.DeleteOption.newBuilder().withPrefix(acks).build())
+          .get();
+    } catch (ExecutionException | InterruptedException e) {
+      throw new MetaStorageException(e);
+    }
+  }
+
+  @Override
+  public void removeStorageConnection(long iginxId, long storageEngineId)
+      throws MetaStorageException {
+    try (StorageMutex connections = new StorageMutex(STORAGE_CONNECTION_LOCK_NODE)) {
+      ByteSequence key =
+          ByteSequence.from(
+              generateID(STORAGE_CONNECTION_NODE_PREFIX, IGINX_NODE_LENGTH, iginxId).getBytes());
+      KV kv = client.getKVClient();
+      GetResponse response = kv.get(key).get();
+      if (response.getKvs().isEmpty()) {
+        return;
+      }
+      KeyValue record = response.getKvs().get(0);
+      long[] ids = JsonUtils.fromJson(record.getValue().getBytes(), long[].class);
+      if (!StorageConnectionIds.contains(ids, storageEngineId)) {
+        return;
+      }
+      long[] remaining = StorageConnectionIds.without(ids, storageEngineId);
+      if (remaining.length == 0) kv.delete(key).get();
+      else
+        kv.put(
+                key,
+                ByteSequence.from(JsonUtils.toJson(remaining)),
+                PutOption.newBuilder().withLeaseId(record.getLease()).build())
+            .get();
+    } catch (ExecutionException | InterruptedException e) {
+      LOGGER.error("got error when remove storage connection: ", e);
+      throw new MetaStorageException(e);
+    }
+  }
+
   @Override
   public void registerStorageChangeHook(StorageChangeHook hook) {
     this.storageChangeHook = hook;
@@ -793,6 +995,30 @@ public class ETCDMetaStorage implements IMetaStorage {
       throw new MetaStorageException("release iginx connection error: ", e);
     } finally {
       iginxConnectionLock.unlock();
+    }
+  }
+
+  @Override
+  public void updateAchievableIginx(IginxMeta iginx, Set<Long> reachable)
+      throws MetaStorageException {
+    try {
+      lockIginxConnection();
+      long[] ids = reachable.stream().mapToLong(Long::longValue).sorted().toArray();
+      this.client
+          .getKVClient()
+          .put(
+              ByteSequence.from(
+                  generateID(IGINX_CONNECTION_NODE_PREFIX, IGINX_NODE_LENGTH, iginx.getId())
+                      .getBytes()),
+              ByteSequence.from(JsonUtils.toJson(ids)))
+          .get();
+    } catch (ExecutionException | InterruptedException e) {
+      LOGGER.error("got error when update achievable iginx: ", e);
+      throw new MetaStorageException(e);
+    } finally {
+      if (iginxConnectionLease != -1) {
+        releaseIginxConnection();
+      }
     }
   }
 
@@ -1037,6 +1263,29 @@ public class ETCDMetaStorage implements IMetaStorage {
   }
 
   @Override
+  public boolean changeStorageUnitState(
+      String storageUnitId, Set<StorageUnitState> from, StorageUnitState to)
+      throws MetaStorageException {
+    ByteSequence key = ByteSequence.from((STORAGE_UNIT_NODE_PREFIX + storageUnitId).getBytes());
+    try {
+      GetResponse response = client.getKVClient().get(key).get();
+      if (response.getKvs().isEmpty()) {
+        return false;
+      }
+      StorageUnitMeta stored =
+          JsonUtils.fromJson(response.getKvs().get(0).getValue().getBytes(), StorageUnitMeta.class);
+      if (stored == null || !from.contains(stored.state())) {
+        return false;
+      }
+      stored.setState(to);
+      client.getKVClient().put(key, ByteSequence.from(JsonUtils.toJson(stored))).get();
+      return true;
+    } catch (InterruptedException | ExecutionException e) {
+      throw new MetaStorageException("change state of storage unit error: ", e);
+    }
+  }
+
+  @Override
   public void releaseStorageUnit() throws MetaStorageException {
     try {
       client.getLockClient().unlock(ByteSequence.from(STORAGE_UNIT_LOCK_NODE.getBytes())).get();
@@ -1085,7 +1334,10 @@ public class ETCDMetaStorage implements IMetaStorage {
     try {
       fragmentLeaseLock.lock();
       fragmentLease = client.getLeaseClient().grant(MAX_LOCK_TIME).get().getID();
-      client.getLockClient().lock(ByteSequence.from(FRAGMENT_LOCK_NODE.getBytes()), fragmentLease);
+      client
+          .getLockClient()
+          .lock(ByteSequence.from(FRAGMENT_LOCK_NODE.getBytes()), fragmentLease)
+          .get();
     } catch (Exception e) {
       fragmentLeaseLock.unlock();
       throw new MetaStorageException("acquire fragment mutex error: ", e);
@@ -1161,9 +1413,9 @@ public class ETCDMetaStorage implements IMetaStorage {
                       }));
       return fragmentsMap;
     } catch (ExecutionException | InterruptedException e) {
-      LOGGER.error("got error when get fragments by columnName and keyInterval: ", e);
+      if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+      throw new IllegalStateException("Cannot restore evicted fragment metadata from etcd", e);
     }
-    return new HashMap<>();
   }
 
   @Override
@@ -1796,7 +2048,11 @@ public class ETCDMetaStorage implements IMetaStorage {
     GetResponse response =
         client
             .getKVClient()
-            .get(ByteSequence.from(STATISTICS_FRAGMENT_POINTS_PREFIX.getBytes()))
+            .get(
+                ByteSequence.from(STATISTICS_FRAGMENT_POINTS_PREFIX.getBytes()),
+                GetOption.newBuilder()
+                    .withPrefix(ByteSequence.from(STATISTICS_FRAGMENT_POINTS_PREFIX.getBytes()))
+                    .build())
             .get();
     Map<String, List<KeyValue>> timeSeriesRangeListMap = new HashMap<>();
     for (KeyValue kv : response.getKvs()) {
@@ -2481,6 +2737,11 @@ public class ETCDMetaStorage implements IMetaStorage {
 
   @Override
   public long getMaxActiveEndKeyStatistics() throws MetaStorageException {
+    return getMaxActiveEndKeyStatisticsOrDefault(0L);
+  }
+
+  @Override
+  public long getMaxActiveEndKeyStatisticsOrDefault(long absent) throws MetaStorageException {
     try {
       // etcd keys are byte strings, not a ZooKeeper parent/child listing.
       GetResponse response =
@@ -2490,7 +2751,7 @@ public class ETCDMetaStorage implements IMetaStorage {
                   ByteSequence.from(
                       MAX_ACTIVE_END_TIME_STATISTICS_NODE.getBytes(StandardCharsets.UTF_8)))
               .get();
-      if (response.getKvs().isEmpty()) return 0L;
+      if (response.getKvs().isEmpty()) return absent;
       return JsonUtils.fromJson(response.getKvs().get(0).getValue().getBytes(), Long.class);
     } catch (Exception e) {
       throw new MetaStorageException("encounter error when get max active end time: ", e);

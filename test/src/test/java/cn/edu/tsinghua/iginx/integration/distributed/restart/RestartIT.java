@@ -19,10 +19,10 @@
  */
 package cn.edu.tsinghua.iginx.integration.distributed.restart;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.session.Session;
@@ -31,7 +31,7 @@ import cn.edu.tsinghua.iginx.thrift.StorageEngineInfo;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -152,11 +152,7 @@ public class RestartIT {
 
       // filesystem6669未启动，数据写入失败
       insert = "insert into a(key, m) values (3, 1000);";
-      testInsert(
-          session6888,
-          insert,
-          false,
-          "some sub-task execute failure, details: Insert task failed for unconnected storage: 2");
+      testInsert(session6888, insert, false, "Insert task failed for unconnected storage: 2");
 
       expected =
           "ResultSets:\n"
@@ -223,11 +219,7 @@ public class RestartIT {
 
       // filesystem6668未启动，数据写入失败
       insert = "insert into z(key, g) values (4, 40);";
-      testInsert(
-          session6889,
-          insert,
-          false,
-          "some sub-task execute failure, details: Insert task failed for unconnected storage: 0");
+      testInsert(session6889, insert, false, "Insert task failed for unconnected storage: 0");
 
       expected =
           "ResultSets:\n"

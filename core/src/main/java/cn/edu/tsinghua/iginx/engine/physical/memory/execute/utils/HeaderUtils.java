@@ -24,7 +24,6 @@ import static cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUti
 import static cn.edu.tsinghua.iginx.sql.SQLConstant.DOT;
 import static cn.edu.tsinghua.iginx.thrift.DataType.BOOLEAN;
 
-import cn.edu.tsinghua.iginx.constant.GlobalConstant;
 import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailureException;
@@ -33,7 +32,6 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
-import cn.edu.tsinghua.iginx.engine.shared.expr.KeyExpression;
 import cn.edu.tsinghua.iginx.engine.shared.function.Function;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
@@ -43,9 +41,9 @@ import cn.edu.tsinghua.iginx.engine.shared.function.SetMappingFunction;
 import cn.edu.tsinghua.iginx.engine.shared.function.manager.FunctionManager;
 import cn.edu.tsinghua.iginx.engine.shared.operator.GroupBy;
 import cn.edu.tsinghua.iginx.engine.shared.operator.RowTransform;
-import cn.edu.tsinghua.iginx.engine.shared.operator.Sort;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
 import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
+import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.ArrayList;
@@ -56,6 +54,29 @@ import java.util.Objects;
 import java.util.Set;
 
 public class HeaderUtils {
+
+  public static boolean checkFragmentOverlap(Header left, Header right) throws PhysicalException {
+    boolean overlap = false;
+    for (Field field : left.getFields()) {
+      Field other = right.getFieldByName(field.getFullName());
+      if (other == null) {
+        continue;
+      }
+      if (field.getRole() == other.getRole()
+          && field.getType() != other.getType()
+          && right.indexOf(field) < 0) {
+        throw new PhysicalException(
+            "path "
+                + field.getFullName()
+                + " has two different types: "
+                + field.getType()
+                + ", "
+                + other.getType());
+      }
+      overlap = true;
+    }
+    return overlap;
+  }
 
   public static Header constructNewHead(Header header, String markColumn) {
     List<Field> fields = new ArrayList<>(header.getFields());
@@ -85,11 +106,11 @@ public class HeaderUtils {
       Header headerA, Header headerB, String prefixA, String prefixB) {
     List<Field> fields = new ArrayList<>();
     if (headerA.hasKey() && prefixA != null) {
-      fields.add(new Field(prefixA + "." + GlobalConstant.KEY_NAME, DataType.LONG));
+      fields.add(Field.sourceKey(prefixA));
     }
     fields.addAll(headerA.getFields());
     if (headerB.hasKey() && prefixB != null) {
-      fields.add(new Field(prefixB + "." + GlobalConstant.KEY_NAME, DataType.LONG));
+      fields.add(Field.sourceKey(prefixB));
     }
     fields.addAll(headerB.getFields());
     return new Header(fields);
@@ -99,11 +120,11 @@ public class HeaderUtils {
       Header headerA, Header headerB, String prefixA, String prefixB, List<String> extraJoinPaths) {
     List<Field> fields = new ArrayList<>();
     if (headerA.hasKey()) {
-      fields.add(new Field(prefixA + "." + GlobalConstant.KEY_NAME, DataType.LONG));
+      fields.add(Field.sourceKey(prefixA));
     }
     fields.addAll(headerA.getFields());
     if (headerB.hasKey()) {
-      fields.add(new Field(prefixB + "." + GlobalConstant.KEY_NAME, DataType.LONG));
+      fields.add(Field.sourceKey(prefixB));
     }
     headerB
         .getFields()
@@ -126,7 +147,7 @@ public class HeaderUtils {
       List<String> extraJoinPaths) {
     List<Field> fields = new ArrayList<>();
     if (headerA.hasKey() && prefixA != null) {
-      fields.add(new Field(prefixA + DOT + GlobalConstant.KEY_NAME, DataType.LONG));
+      fields.add(Field.sourceKey(prefixA));
     }
 
     if (cutRight) {
@@ -151,7 +172,7 @@ public class HeaderUtils {
     }
 
     if (headerB.hasKey() && prefixB != null) {
-      fields.add(new Field(prefixB + DOT + GlobalConstant.KEY_NAME, DataType.LONG));
+      fields.add(Field.sourceKey(prefixB));
     }
 
     if (cutRight) {
@@ -191,12 +212,12 @@ public class HeaderUtils {
 
     List<Field> fields = new ArrayList<>();
     if (headerA.hasKey()) {
-      fields.add(new Field(prefixA + "." + GlobalConstant.KEY_NAME, DataType.LONG));
+      fields.add(Field.sourceKey(prefixA));
     }
     if (cutRight) {
       fields.addAll(fieldsA);
       if (headerB.hasKey()) {
-        fields.add(new Field(prefixB + "." + GlobalConstant.KEY_NAME, DataType.LONG));
+        fields.add(Field.sourceKey(prefixB));
       }
       int i = 0;
       flag:
@@ -222,7 +243,7 @@ public class HeaderUtils {
         fields.add(fieldA);
       }
       if (headerB.hasKey()) {
-        fields.add(new Field(prefixB + "." + GlobalConstant.KEY_NAME, DataType.LONG));
+        fields.add(Field.sourceKey(prefixB));
       }
       fields.addAll(fieldsB);
     }
@@ -318,13 +339,25 @@ public class HeaderUtils {
     // 检查是否同时有或没有key列
     if (headerA.hasKey() ^ headerB.hasKey()) {
       throw new InvalidOperatorParameterException(
-          "Row stream to be union, except or intersect must have key or have not key at the same time.");
+          "Row stream to be union, except or intersect must have key or have not key at the same time. "
+              + "Select KEY explicitly or convert it to an ordinary column.");
     }
 
     // 检查fields数量是否相等
     if (headerA.getFieldSize() != headerB.getFieldSize()) {
       throw new InvalidOperatorParameterException(
           "Row stream to be union, except or intersect must have the same number of fields.");
+    }
+
+    // 检查key列的位置是否相同
+    List<ColumnRole> rolesA = headerA.getColumnRoles();
+    List<ColumnRole> rolesB = headerB.getColumnRoles();
+    for (int i = 0; i < Math.max(rolesA.size(), rolesB.size()); i++) {
+      if ((i < rolesA.size() && rolesA.get(i) == ColumnRole.ROW_KEY)
+          != (i < rolesB.size() && rolesB.get(i) == ColumnRole.ROW_KEY)) {
+        throw new InvalidOperatorParameterException(
+            "The set operands disagree on the row key at column " + (i + 1) + ".");
+      }
     }
 
     // 没有key列时，fields不能为空
@@ -425,27 +458,6 @@ public class HeaderUtils {
     if (type != null) {
       fields.add(new Field(expression.getColumnName(), type));
     }
-  }
-
-  public static RowTransform checkSortHeader(Header header, Sort sort) {
-    List<Expression> sortExpressions = new ArrayList<>(sort.getSortByExpressions());
-    if (sortExpressions.get(0) instanceof KeyExpression) {
-      sortExpressions.remove(0);
-    }
-    Set<Expression> appendExpressions = new HashSet<>();
-    for (Expression sortExpr : sortExpressions) {
-      String exprName = sortExpr.getColumnName();
-      boolean found =
-          header.getFields().stream().anyMatch(field -> field.getName().equals(exprName));
-      if (!found) {
-        appendExpressions.add(sortExpr);
-      }
-    }
-
-    if (appendExpressions.isEmpty()) {
-      return null;
-    }
-    return appendArithExpressions(header, new ArrayList<>(appendExpressions));
   }
 
   private static RowTransform appendArithExpressions(Header header, List<Expression> expressions) {

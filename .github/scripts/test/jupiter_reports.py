@@ -4,6 +4,17 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 REFERENCE = Path(__file__).with_name("jupiter-baseline.json")
+# JUnit 5 classes that joined this job after the baseline.
+ADDED = ("FileTreeConfigTest", "FileTreeParquetDummyTest", "StorageEngineClassLoaderTest",
+         "HostUtilsTest", "FormatUtilsTest")
+
+
+def jupiter_classes(reference=None):
+    """The classes to run now that all tests use JUnit 5; includes replaced ones, which must be gone."""
+    reference = reference or json.loads(REFERENCE.read_text(encoding="utf-8"))
+    replaced = reference.get("replaced", {})
+    methods = [*reference["result"]["methods"], *reference["required_current"], *replaced, *replaced.values()]
+    return sorted({method.split("#")[0].rsplit(".", 1)[1] for method in methods} | set(ADDED))
 
 
 def clear_reports(root):

@@ -19,6 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.metadata;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
 import static cn.edu.tsinghua.iginx.metadata.utils.IdUtils.generateDummyStorageUnitId;
 import static cn.edu.tsinghua.iginx.metadata.utils.ReshardStatus.EXECUTING;
 import static cn.edu.tsinghua.iginx.metadata.utils.ReshardStatus.NON_RESHARDING;
@@ -30,7 +31,6 @@ import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.conf.Constants;
 import cn.edu.tsinghua.iginx.engine.physical.storage.StorageManager;
-import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.metadata.cache.DefaultMetaCache;
 import cn.edu.tsinghua.iginx.metadata.cache.IMetaCache;
 import cn.edu.tsinghua.iginx.metadata.entity.*;
@@ -44,7 +44,6 @@ import cn.edu.tsinghua.iginx.metadata.utils.ReshardStatus;
 import cn.edu.tsinghua.iginx.monitor.HotSpotMonitor;
 import cn.edu.tsinghua.iginx.monitor.RequestsMonitor;
 import cn.edu.tsinghua.iginx.policy.simple.ColumnCalDO;
-import cn.edu.tsinghua.iginx.session.Session;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
 import cn.edu.tsinghua.iginx.thrift.AuthType;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
@@ -53,6 +52,7 @@ import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.utils.SnowFlakeUtils;
 import cn.edu.tsinghua.iginx.utils.StringUtils;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
@@ -71,10 +71,13 @@ public class DefaultMetaManager implements IMetaManager {
   private final List<StorageEngineChangeHook> storageEngineChangeHooks;
   private final List<StorageUnitHook> storageUnitHooks;
   private final RemoteMetaChanges remoteChanges;
-  private long id;
+  private IginxMembership membership;
 
-  // 当前活跃的最大的结束时间
-  private AtomicLong maxActiveEndKey = new AtomicLong(-1L);
+  private PeerProbe peers;
+  private volatile long id;
+
+  // Exclusive upper bound of notified writes. Migration padding is applied only when requested.
+  private final AtomicLong maxActiveEndKey = new AtomicLong(Long.MIN_VALUE);
   private AtomicInteger maxActiveEndKeyStatisticsCounter = new AtomicInteger(0);
 
   // 重分片状态
@@ -152,10 +155,10 @@ public class DefaultMetaManager implements IMetaManager {
   private void initMaxActiveEndKeyStatistics() throws MetaStorageException {
     storage.registerMaxActiveEndKeyStatisticsChangeHook(
         (endKey) -> {
-          if (endKey <= 0L) {
+          if (endKey == Long.MIN_VALUE) {
             return;
           }
-          updateMaxActiveEndKey(endKey);
+          maxActiveEndKey.accumulateAndGet(endKey, Math::max);
           int updatedCounter = maxActiveEndKeyStatisticsCounter.incrementAndGet();
           LOGGER.info(
               "iginx node {} increment max active end key statistics counter {}",
@@ -170,9 +173,7 @@ public class DefaultMetaManager implements IMetaManager {
           try {
             reshardStatus = status;
             if (reshardStatus.equals(EXECUTING)) {
-              storage.lockMaxActiveEndKeyStatistics();
-              storage.addOrUpdateMaxActiveEndKeyStatistics(maxActiveEndKey.get());
-              storage.releaseMaxActiveEndKeyStatistics();
+              persistMaxActiveEndKey();
 
               storage.lockReshardCounter();
               storage.incrementReshardCounter();
@@ -225,51 +226,23 @@ public class DefaultMetaManager implements IMetaManager {
   }
 
   private void initIginx() throws MetaStorageException {
+    peers = new PeerProbe((int) IginxMembership.ANSWER_MILLIS);
+    membership =
+        new IginxMembership(
+            cache,
+            storage,
+            () -> id,
+            peers,
+            this::publishStorageConnections,
+            config.getRetryCount());
     storage.registerIginxChangeHook(
-        (id, iginx) -> {
+        (changed, iginx) -> {
           if (iginx == null) {
-            cache.removeIginx(id);
-          } else {
-            cache.addIginx(iginx);
-            if (iginx.getIp().equals(config.getIp()) && iginx.getPort() == config.getPort()) {
-              return;
-            }
-            // 尝试与新进来的 iginx 建立连接
-            Session session = new Session(iginx.iginxMetaInfo());
-            int MAX_RETRY_COUNT = config.getRetryCount();
-            int count = 0;
-            while (count < MAX_RETRY_COUNT) {
-              try {
-                session.openSession();
-                LOGGER.info(
-                    "connect to iginx(id = {} ,ip = {} , port = {}), retry times = {}",
-                    iginx.getId(),
-                    iginx.getIp(),
-                    iginx.getPort(),
-                    count);
-                cache
-                    .getIginxConnectivity()
-                    .computeIfAbsent(getIginxId(), k -> new HashSet<>())
-                    .add(iginx.getId());
-                session.closeSession();
-                break;
-              } catch (SessionException e) {
-                LOGGER.info(
-                    "open session of iginx(id = {} ,ip = {} , port = {}) failed, because: ",
-                    iginx.getId(),
-                    iginx.getIp(),
-                    iginx.getPort(),
-                    e);
-                count++;
-                try {
-                  Thread.sleep(3000);
-                } catch (InterruptedException ex) {
-                  LOGGER.error("encounter error when connect to other iginx: ", e);
-                }
-              }
-            }
+            peers.forget(changed);
           }
+          membership.onChange(changed, iginx);
         });
+    storage.registerSessionRecoveryHook(membership::sessionRestored);
     for (IginxMeta iginx : storage.loadIginx().values()) {
       cache.addIginx(iginx);
     }
@@ -277,8 +250,14 @@ public class DefaultMetaManager implements IMetaManager {
     iginx = storage.registerIginx(iginx);
     id = iginx.getId();
     SnowFlakeUtils.init(id);
-    storage.refreshAchievableIginx(iginx);
+    // The listener would add this node as well, but only once the event arrives.
+    cache.addIginx(iginx);
+    // Each peer is given a limited time to answer. This used to be storage.refreshAchievableIginx,
+    // which waited for every peer without limit while holding the lock of the member list: one
+    // peer that accepted the connection and did not answer kept this node from starting.
+    membership.probeAtStart();
     cache.refreshIginxConnectivity(storage.refreshClusterIginxConnectivity());
+    membership.start();
   }
 
   private void initStorageEngine() throws MetaStorageException {
@@ -324,7 +303,7 @@ public class DefaultMetaManager implements IMetaManager {
     try {
       storage.registerPolicy(getIginxId(), num);
       // 从元数据管理器取写入的最大时间戳
-      maxActiveEndKey.set(storage.getMaxActiveEndKeyStatistics());
+      maxActiveEndKey.set(storage.getMaxActiveEndKeyStatisticsOrDefault(Long.MIN_VALUE));
     } catch (Exception e) {
       LOGGER.error("unexpected error: ", e);
     }
@@ -554,23 +533,151 @@ public class DefaultMetaManager implements IMetaManager {
   }
 
   @Override
+  public boolean removeStorageConnection(long storageEngineId) {
+    synchronized (connectionUpdates) {
+      if (!isStorageEngineInConnection(storageEngineId)) {
+        return false;
+      }
+      try {
+        storage.removeStorageConnection(id, storageEngineId);
+        cache.updateStorageConnections(storage.refreshClusterStorageConnections());
+        LOGGER.warn("IGinX {} lost its connection to storage engine {}", id, storageEngineId);
+        return true;
+      } catch (MetaStorageException e) {
+        LOGGER.error("Failed to remove storage connection {} of IGinX {}", storageEngineId, id, e);
+        return false;
+      }
+    }
+  }
+
+  @Override
+  public boolean markReplicaStale(String storageUnitId) {
+    if (!changeReplicaState(
+        storageUnitId,
+        EnumSet.of(StorageUnitState.SYNCED, StorageUnitState.REPAIRING),
+        StorageUnitState.STALE)) {
+      return false;
+    }
+    LOGGER.warn(
+        "replica storage unit {} missed a write: it is STALE until it is repaired", storageUnitId);
+    return true;
+  }
+
+  /**
+   * Changes the state of a replica storage unit if it is one of {@code from}, here and for every
+   * other node. The check is made on the stored state, under the storage unit lock: this node may
+   * not have seen the latest change of another one yet.
+   */
+  @Override
+  public boolean changeReplicaState(
+      String storageUnitId, Set<StorageUnitState> from, StorageUnitState to) {
+    StorageUnitMeta unit = cache.getStorageUnit(storageUnitId);
+    if (unit == null || unit.isMaster() || unit.isDummy()) {
+      return false;
+    }
+    // The usual case of a replica that keeps missing writes: no access to the storage at all.
+    if (to == StorageUnitState.STALE && unit.state() == StorageUnitState.STALE) {
+      return false;
+    }
+    try {
+      storage.lockStorageUnit();
+      try {
+        if (!storage.changeStorageUnitState(storageUnitId, from, to)) {
+          return false;
+        }
+      } finally {
+        storage.releaseStorageUnit();
+      }
+    } catch (MetaStorageException e) {
+      LOGGER.error("cannot set storage unit {} to {}: ", storageUnitId, to, e);
+      return false;
+    }
+    unit.setState(to);
+    LOGGER.info("replica storage unit {} is {} now", storageUnitId, to);
+    for (StorageUnitHook hook : storageUnitHooks) {
+      hook.onChange(unit, unit);
+    }
+    return true;
+  }
+
+  @Override
+  public boolean beginReplicaRepair(String storageUnitId) {
+    try {
+      return storage.beginStorageUnitRepair(storageUnitId, id);
+    } catch (MetaStorageException e) {
+      LOGGER.error("cannot begin the repair of storage unit {}: ", storageUnitId, e);
+      return false;
+    }
+  }
+
+  @Override
+  public void ackReplicaRepair(String storageUnitId) {
+    try {
+      storage.ackStorageUnitRepair(storageUnitId, id);
+    } catch (MetaStorageException e) {
+      LOGGER.error("cannot acknowledge the repair of storage unit {}: ", storageUnitId, e);
+    }
+  }
+
+  @Override
+  public Pair<Long, Set<Long>> getReplicaRepair(String storageUnitId) {
+    try {
+      return storage.getStorageUnitRepair(storageUnitId);
+    } catch (MetaStorageException e) {
+      LOGGER.error("cannot read the repair of storage unit {}: ", storageUnitId, e);
+      return null;
+    }
+  }
+
+  @Override
+  public Set<String> listReplicaRepairs() {
+    try {
+      return storage.listStorageUnitRepairs();
+    } catch (MetaStorageException e) {
+      LOGGER.error("cannot list the repairs of storage units: ", e);
+      return Collections.emptySet();
+    }
+  }
+
+  @Override
+  public void endReplicaRepair(String storageUnitId) {
+    try {
+      storage.endStorageUnitRepair(storageUnitId);
+    } catch (MetaStorageException e) {
+      LOGGER.error("cannot end the repair of storage unit {}: ", storageUnitId, e);
+    }
+  }
+
+  @Override
   public Map<Long, Set<Long>> getStorageConnections() {
     return new HashMap<>(cache.getStorageConnections());
   }
 
   @Override
   public List<FragmentMeta> getFragments() {
-    return cache.getFragments();
+    List<FragmentMeta> fragments = cache.getFragments();
+    if (cache.getFragmentMinKey() == KEY_MIN_VAL) {
+      return fragments;
+    }
+    return getFragmentMapByColumnsInterval(new ColumnsInterval(null, null)).values().stream()
+        .flatMap(List::stream)
+        .collect(Collectors.toList());
   }
 
   @Override
   public List<FragmentMeta> getFragmentsByStorageUnit(String storageUnitId) {
-    return cache.getFragmentListByStorageUnitId(storageUnitId);
+    if (cache.getFragmentMinKey() == KEY_MIN_VAL) {
+      return cache.getFragmentListByStorageUnitId(storageUnitId);
+    }
+    return getFragments().stream()
+        .filter(f -> storageUnitId.equals(f.getMasterStorageUnitId()))
+        .sorted(Comparator.comparingLong(f -> f.getKeyInterval().getStartKey()))
+        .collect(Collectors.toList());
   }
 
   @Override
   public Pair<ColumnsInterval, KeyInterval> getBoundaryOfStorageUnit(String storageUnitId) {
-    List<FragmentMeta> fragmentMetaList = cache.getFragmentListByStorageUnitId(storageUnitId);
+    List<FragmentMeta> fragmentMetaList = getFragmentsByStorageUnit(storageUnitId);
 
     String startPath = fragmentMetaList.get(0).getColumnsInterval().getStartColumn();
     String endPath = fragmentMetaList.get(0).getColumnsInterval().getEndColumn();
@@ -608,30 +715,13 @@ public class DefaultMetaManager implements IMetaManager {
   @Override
   public Map<ColumnsInterval, List<FragmentMeta>> getFragmentMapByColumnsInterval(
       ColumnsInterval columnsInterval, boolean withDummyFragment) {
-    Map<ColumnsInterval, List<FragmentMeta>> fragmentsMap;
-    if (cache.enableFragmentCacheControl() && cache.getFragmentMinKey() > 0L) { // 最老的分片被逐出去了
-      KeyInterval beforeKeyInterval = new KeyInterval(0L, cache.getFragmentMinKey());
-      fragmentsMap =
-          storage.getFragmentMapByColumnsIntervalAndKeyInterval(columnsInterval, beforeKeyInterval);
-      updateStorageUnitReference(fragmentsMap);
-      Map<ColumnsInterval, List<FragmentMeta>> recentFragmentsMap =
-          cache.getFragmentMapByColumnsInterval(columnsInterval);
-      for (ColumnsInterval ts : recentFragmentsMap.keySet()) {
-        List<FragmentMeta> fragments = recentFragmentsMap.get(ts);
-        if (fragmentsMap.containsKey(ts)) {
-          fragmentsMap.get(ts).addAll(fragments);
-        } else {
-          recentFragmentsMap.put(ts, fragments);
-        }
-      }
-    } else {
-      fragmentsMap = cache.getFragmentMapByColumnsInterval(columnsInterval);
-    }
+    Map<ColumnsInterval, List<FragmentMeta>> fragments =
+        cache.getFragmentMapByColumnsInterval(columnsInterval);
+    restoreHistory(fragments, columnsInterval, KeyInterval.getDefaultKeyInterval());
     if (withDummyFragment) {
-      List<FragmentMeta> fragmentList = cache.getDummyFragmentsByColumnsInterval(columnsInterval);
-      mergeToFragmentMap(fragmentsMap, fragmentList);
+      mergeToFragmentMap(fragments, cache.getDummyFragmentsByColumnsInterval(columnsInterval));
     }
-    return fragmentsMap;
+    return fragments;
   }
 
   @Override
@@ -665,34 +755,41 @@ public class DefaultMetaManager implements IMetaManager {
   @Override
   public Map<ColumnsInterval, List<FragmentMeta>> getFragmentMapByColumnsIntervalAndKeyInterval(
       ColumnsInterval columnsInterval, KeyInterval keyInterval, boolean withDummyFragment) {
-    Map<ColumnsInterval, List<FragmentMeta>> fragmentsMap;
-    if (cache.enableFragmentCacheControl()
-        && keyInterval.getStartKey() < cache.getFragmentMinKey()) {
-      KeyInterval beforeKeyInterval =
-          new KeyInterval(keyInterval.getStartKey(), cache.getFragmentMinKey());
-      fragmentsMap =
-          storage.getFragmentMapByColumnsIntervalAndKeyInterval(columnsInterval, beforeKeyInterval);
-      updateStorageUnitReference(fragmentsMap);
-      Map<ColumnsInterval, List<FragmentMeta>> recentFragmentsMap =
-          cache.getFragmentMapByColumnsIntervalAndKeyInterval(columnsInterval, keyInterval);
-      for (ColumnsInterval ts : recentFragmentsMap.keySet()) {
-        List<FragmentMeta> fragments = recentFragmentsMap.get(ts);
-        if (fragmentsMap.containsKey(ts)) {
-          fragmentsMap.get(ts).addAll(fragments);
-        } else {
-          recentFragmentsMap.put(ts, fragments);
-        }
-      }
-    } else {
-      fragmentsMap =
-          cache.getFragmentMapByColumnsIntervalAndKeyInterval(columnsInterval, keyInterval);
-    }
+    Map<ColumnsInterval, List<FragmentMeta>> fragmentsMap =
+        cache.getFragmentMapByColumnsIntervalAndKeyInterval(columnsInterval, keyInterval);
+    restoreHistory(fragmentsMap, columnsInterval, keyInterval);
     if (withDummyFragment) {
       List<FragmentMeta> fragmentList =
           cache.getDummyFragmentsByColumnsIntervalAndKeyInterval(columnsInterval, keyInterval);
       mergeToFragmentMap(fragmentsMap, fragmentList);
     }
     return fragmentsMap;
+  }
+
+  private void restoreHistory(
+      Map<ColumnsInterval, List<FragmentMeta>> fragmentsMap,
+      ColumnsInterval columnsInterval,
+      KeyInterval keyInterval) {
+    // Read the watermark after taking the snapshot: a concurrent eviction can cause overlap,
+    // but never a gap. Other column partitions may also span the watermark.
+    long cutoff = cache.getFragmentMinKey();
+    if (cutoff > KEY_MIN_VAL && keyInterval.getStartKey() < cutoff) {
+      KeyInterval history =
+          new KeyInterval(keyInterval.getStartKey(), Math.min(keyInterval.getEndKey(), cutoff));
+      Map<ColumnsInterval, List<FragmentMeta>> older =
+          storage.getFragmentMapByColumnsIntervalAndKeyInterval(columnsInterval, history);
+      updateStorageUnitReference(older);
+      older.forEach(
+          (columns, list) -> fragmentsMap.merge(columns, list, DefaultMetaManager::mergeHistory));
+    }
+  }
+
+  static List<FragmentMeta> mergeHistory(List<FragmentMeta> recent, List<FragmentMeta> history) {
+    // The metadata identity within a column interval is its start key, even after a split.
+    Map<Long, FragmentMeta> ordered = new TreeMap<>();
+    recent.forEach(f -> ordered.put(f.getKeyInterval().getStartKey(), f));
+    history.forEach(f -> ordered.put(f.getKeyInterval().getStartKey(), f));
+    return new ArrayList<>(ordered.values());
   }
 
   private void mergeToFragmentMap(
@@ -718,15 +815,7 @@ public class DefaultMetaManager implements IMetaManager {
 
   @Override
   public List<FragmentMeta> getFragmentListByColumnName(String colName) {
-    if (cache.enableFragmentCacheControl() && cache.getFragmentMinKey() > 0L) {
-      KeyInterval beforeKeyInterval = new KeyInterval(0L, cache.getFragmentMinKey());
-      List<FragmentMeta> fragments =
-          storage.getFragmentListByColumnNameAndKeyInterval(colName, beforeKeyInterval);
-      updateStorageUnitReference(fragments);
-      fragments.addAll(cache.getFragmentListByColumnName(colName));
-      return fragments;
-    }
-    return cache.getFragmentListByColumnName(colName);
+    return getFragmentListByColumnNameAndKeyInterval(colName, KeyInterval.getDefaultKeyInterval());
   }
 
   @Override
@@ -737,17 +826,12 @@ public class DefaultMetaManager implements IMetaManager {
   @Override
   public List<FragmentMeta> getFragmentListByColumnNameAndKeyInterval(
       String colName, KeyInterval keyInterval) {
-    if (cache.enableFragmentCacheControl()
-        && keyInterval.getStartKey() < cache.getFragmentMinKey()) {
-      KeyInterval beforeKeyInterval =
-          new KeyInterval(keyInterval.getStartKey(), cache.getFragmentMinKey());
-      List<FragmentMeta> fragments =
-          storage.getFragmentListByColumnNameAndKeyInterval(colName, beforeKeyInterval);
-      updateStorageUnitReference(fragments);
-      fragments.addAll(cache.getFragmentListByColumnNameAndKeyInterval(colName, keyInterval));
-      return fragments;
-    }
-    return cache.getFragmentListByColumnNameAndKeyInterval(colName, keyInterval);
+    return getFragmentMapByColumnsIntervalAndKeyInterval(
+            new ColumnsInterval(colName, colName), keyInterval)
+        .values().stream()
+        .flatMap(List::stream)
+        .sorted(Comparator.comparingLong(f -> f.getKeyInterval().getStartKey()))
+        .collect(Collectors.toList());
   }
 
   @Override
@@ -980,12 +1064,9 @@ public class DefaultMetaManager implements IMetaManager {
     // 检查空间边界是否完备
     for (long startKey : fragmentsByStartKey.keySet()) {
       List<FragmentMeta> fragmentList = fragmentsByStartKey.get(startKey);
-      long endKey = -1;
+      long endKey = fragmentList.get(0).getKeyInterval().getEndKey();
       Map<String, Integer> borders = new HashMap<>();
       for (FragmentMeta fragment : fragmentList) {
-        if (endKey == -1) {
-          endKey = fragment.getKeyInterval().getEndKey();
-        }
         if (endKey != fragment.getKeyInterval().getEndKey()) {
           LOGGER.error("fragments which have the same start key should also have the same end key");
           return;
@@ -1009,10 +1090,10 @@ public class DefaultMetaManager implements IMetaManager {
       keyBorders.put(startKey, keyBorders.getOrDefault(startKey, 0) - 1);
       keyBorders.put(endKey, keyBorders.getOrDefault(endKey, 0) + 1);
     }
-    boolean seeZeroKey = false, seeMaxKey = false;
+    boolean seeMinKey = false, seeMaxKey = false;
     for (long key : keyBorders.keySet()) {
-      if (key == 0) {
-        seeZeroKey = true;
+      if (key == KEY_MIN_VAL) {
+        seeMinKey = true;
         if (keyBorders.get(key) != -1) {
           LOGGER.error("initial fragments should be completion");
           return;
@@ -1032,21 +1113,18 @@ public class DefaultMetaManager implements IMetaManager {
         return;
       }
     }
-    if (!seeZeroKey || !seeMaxKey) {
+    if (!seeMinKey || !seeMaxKey) {
       LOGGER.error("initial fragments should be completion");
     }
   }
 
   private void checkFragmentCompletion(List<FragmentMeta> fragments) {
-    long startKey = -1;
+    long startKey = fragments.get(0).getKeyInterval().getStartKey();
     Map<String, Integer> borders = new HashMap<>();
     for (FragmentMeta fragment : fragments) {
       if (fragment.getKeyInterval().getEndKey() != Long.MAX_VALUE) {
         LOGGER.error("end key for new fragment should be Long.MAX_VALUE");
         return;
-      }
-      if (startKey == -1) {
-        startKey = fragment.getKeyInterval().getStartKey();
       }
       if (startKey != fragment.getKeyInterval().getStartKey()) {
         LOGGER.error("new fragments created at the same key should have the same start key");
@@ -1087,6 +1165,11 @@ public class DefaultMetaManager implements IMetaManager {
       Map<String, StorageUnitMeta> globalStorageUnits = storage.loadStorageUnit();
       if (globalStorageUnits != null && !globalStorageUnits.isEmpty()) { // 服务器上已经有人创建过了，本地只需要加载
         Map<ColumnsInterval, List<FragmentMeta>> globalFragmentMap = storage.loadFragment();
+        try {
+          SignedFragmentCoverage.complete(storage, globalFragmentMap);
+        } catch (MetaStorageException e) {
+          throw new IllegalStateException("Cannot initialize signed fragment coverage", e);
+        }
         newStorageUnits.addAll(globalStorageUnits.values());
         newStorageUnits.sort(Comparator.comparing(StorageUnitMeta::getId));
         LOGGER.warn("server has created storage unit, just need to load.");
@@ -1613,23 +1696,49 @@ public class DefaultMetaManager implements IMetaManager {
 
   @Override
   public void updateMaxActiveEndKey(long endKey) {
-    maxActiveEndKey.getAndUpdate(
-        e -> Math.max(e, endKey + config.getReshardFragmentTimeMargin() * 1000));
+    if (endKey == Long.MIN_VALUE) {
+      return;
+    }
+    maxActiveEndKey.accumulateAndGet(endKey == Long.MAX_VALUE ? endKey : endKey + 1, Math::max);
+  }
+
+  @Override
+  public long getMaxActiveKey() {
+    long end = maxActiveEndKey.get();
+    return end == Long.MIN_VALUE ? end : end - 1;
   }
 
   @Override
   public long getMaxActiveEndKey() {
-    return maxActiveEndKey.get();
+    long end = maxActiveEndKey.get();
+    if (end == Long.MIN_VALUE) {
+      return end;
+    }
+    long margin = TimeUnit.SECONDS.toMillis(Math.max(0, config.getReshardFragmentTimeMargin()));
+    long extra = Math.max(0, margin - 1); // Already one past the greatest observed key.
+    return end > Long.MAX_VALUE - extra ? Long.MAX_VALUE : end + extra;
   }
 
   @Override
   public void submitMaxActiveEndKey() {
     try {
-      storage.lockMaxActiveEndKeyStatistics();
-      storage.addOrUpdateMaxActiveEndKeyStatistics(maxActiveEndKey.get());
-      storage.releaseMaxActiveEndKeyStatistics();
+      persistMaxActiveEndKey();
     } catch (MetaStorageException e) {
       LOGGER.error("encounter error when submitting max active key: ", e);
+    }
+  }
+
+  private void persistMaxActiveEndKey() throws MetaStorageException {
+    if (maxActiveEndKey.get() == Long.MIN_VALUE) {
+      return;
+    }
+    storage.lockMaxActiveEndKeyStatistics();
+    try {
+      long published = storage.getMaxActiveEndKeyStatisticsOrDefault(Long.MIN_VALUE);
+      storage.addOrUpdateMaxActiveEndKeyStatistics(
+          maxActiveEndKey.accumulateAndGet(published, Math::max));
+    } finally {
+      storage.releaseMaxActiveEndKeyStatistics();
     }
   }
 }

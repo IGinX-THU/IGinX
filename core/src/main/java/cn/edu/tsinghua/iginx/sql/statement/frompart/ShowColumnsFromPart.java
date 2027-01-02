@@ -66,6 +66,11 @@ public class ShowColumnsFromPart implements FromPart {
   }
 
   @Override
+  public boolean hasRowKey() {
+    return false;
+  }
+
+  @Override
   public boolean hasSinglePrefix() {
     return !alias.isEmpty();
   }

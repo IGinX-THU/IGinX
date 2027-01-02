@@ -181,8 +181,7 @@ public abstract class Compaction {
       if (!storageUnitId.equals(targetStorageUnit.getId())) {
         // 删除原分片节点数据
         Delete delete =
-            new Delete(
-                new FragmentSource(fragmentMeta), new ArrayList<>(), new ArrayList<>(), null);
+            Delete.dropColumns(new FragmentSource(fragmentMeta), Collections.emptyList(), null);
         physicalEngine.execute(new RequestContext(), delete);
       }
     }
