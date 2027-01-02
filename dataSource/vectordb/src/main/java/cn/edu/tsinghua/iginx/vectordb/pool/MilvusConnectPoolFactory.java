@@ -93,7 +93,7 @@ public class MilvusConnectPoolFactory implements PooledObjectFactory<MilvusClien
       ConnectConfig config = configBuilder.build();
       config.setConnectTimeoutMs(DEFAULT_MILVUS_CONNECT_TIMEOUT);
       config.setRpcDeadlineMs(DEFAULT_MILVUS_TIMEOUT);
-      MilvusClientV2 client = new MilvusClientV2(config);
+      MilvusClientV2 client = new PooledMilvusClient(config);
       if (client != null) {
         return new DefaultPooledObject<>(client);
       }
