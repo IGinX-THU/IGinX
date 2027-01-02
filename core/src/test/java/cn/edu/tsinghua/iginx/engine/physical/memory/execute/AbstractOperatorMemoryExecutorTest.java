@@ -79,6 +79,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.KeyFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.OrFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.ValueFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.JoinAlgType;
@@ -90,7 +91,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 
 public abstract class AbstractOperatorMemoryExecutorTest {
@@ -2800,5 +2804,149 @@ public abstract class AbstractOperatorMemoryExecutorTest {
     assertTrue(stream.hasNext());
     assertEquals(3, stream.next().getKey());
     assertFalse(stream.hasNext());
+  }
+
+  /** 计划中选择了哈希连接时，结果也必须与条件的写法无关 */
+  @Test
+  public void hashJoinKeepsRowsForAnyFormOfTheCondition() throws PhysicalException {
+    Filter equal = new PathFilter("a.a", Op.E, "b.a");
+    Filter less = new PathFilter("a.b", Op.L, "b.c");
+    // a.a = b.a 且 a.b < b.c：(1,1)-(1,3)、(2,2)-(2,3)
+    List<String> both = Arrays.asList("1,1,1,3", "2,2,2,3");
+    checkInnerJoin(new AndFilter(Arrays.asList(equal, less)), both);
+    checkInnerJoin(new AndFilter(Arrays.asList(less, equal)), both);
+    checkInnerJoin(
+        new AndFilter(
+            Arrays.asList(
+                new OrFilter(Arrays.asList(less, new PathFilter("a.b", Op.E, "b.c"))), equal)),
+        both);
+    // 等值条件只涉及一张表，没有可用的哈希键
+    Filter oneTable = new PathFilter("a.a", Op.E, "a.b");
+    checkInnerJoin(
+        new AndFilter(Arrays.asList(oneTable, less)),
+        Arrays.asList("1,1,1,3", "1,1,2,3", "2,2,1,3", "2,2,2,3"));
+    checkInnerJoin(new AndFilter(Arrays.asList(oneTable, less, equal)), both);
+  }
+
+  private void checkInnerJoin(Filter filter, List<String> expected) throws PhysicalException {
+    Table[] tables = conditionTables();
+    InnerJoin join =
+        new InnerJoin(
+            EmptySource.EMPTY_SOURCE,
+            EmptySource.EMPTY_SOURCE,
+            "a",
+            "b",
+            filter,
+            Collections.emptyList(),
+            false,
+            JoinAlgType.HashJoin);
+    assertEquals(
+        expected,
+        sortedRows(getExecutor().executeBinaryOperator(join, tables[0], tables[1], null)),
+        "" + filter);
+  }
+
+  @Test
+  public void outerJoinOnOneTableKeepsUnmatchedRows() throws PhysicalException {
+    Filter oneTable = new PathFilter("a.a", Op.E, "a.b");
+    Filter less = new PathFilter("a.b", Op.L, "b.c");
+    Filter filter = new AndFilter(Arrays.asList(oneTable, less));
+    List<String> matched = Arrays.asList("1,1,1,3", "1,1,2,3", "2,2,1,3", "2,2,2,3");
+    Map<OuterJoinType, String[]> unmatched = new LinkedHashMap<>();
+    unmatched.put(OuterJoinType.LEFT, new String[] {"3,1,null,null"});
+    unmatched.put(OuterJoinType.RIGHT, new String[] {"null,null,4,0"});
+    unmatched.put(OuterJoinType.FULL, new String[] {"3,1,null,null", "null,null,4,0"});
+    for (Map.Entry<OuterJoinType, String[]> entry : unmatched.entrySet()) {
+      Table[] tables = conditionTables();
+      OuterJoin join =
+          new OuterJoin(
+              EmptySource.EMPTY_SOURCE,
+              EmptySource.EMPTY_SOURCE,
+              "a",
+              "b",
+              entry.getKey(),
+              filter,
+              Collections.emptyList(),
+              false,
+              JoinAlgType.HashJoin);
+      List<String> expected = new ArrayList<>(matched);
+      expected.addAll(Arrays.asList(entry.getValue()));
+      assertEquals(
+          expected,
+          sortedRows(getExecutor().executeBinaryOperator(join, tables[0], tables[1], null)),
+          "" + entry.getKey());
+    }
+  }
+
+  @Test
+  public void markAndSingleJoinOnOneTable() throws PhysicalException {
+    Filter filter =
+        new AndFilter(
+            Arrays.asList(new PathFilter("a.a", Op.E, "a.b"), new PathFilter("a.b", Op.G, "b.c")));
+    Table[] tables = conditionTables();
+    MarkJoin markJoin =
+        new MarkJoin(
+            EmptySource.EMPTY_SOURCE,
+            EmptySource.EMPTY_SOURCE,
+            filter,
+            "&mark",
+            false,
+            JoinAlgType.HashJoin);
+    assertEquals(
+        Arrays.asList("1,1,true", "2,2,true", "3,1,false"),
+        sortedRows(getExecutor().executeBinaryOperator(markJoin, tables[0], tables[1], null)));
+
+    tables = conditionTables();
+    SingleJoin singleJoin =
+        new SingleJoin(
+            EmptySource.EMPTY_SOURCE, EmptySource.EMPTY_SOURCE, filter, JoinAlgType.HashJoin);
+    assertEquals(
+        Arrays.asList("1,1,4,0", "2,2,4,0", "3,1,null,null"),
+        sortedRows(getExecutor().executeBinaryOperator(singleJoin, tables[0], tables[1], null)));
+  }
+
+  /** 条件中的列不存在时仍然报错，不能当作没有匹配的行 */
+  @Test
+  public void hashJoinOnUnknownColumnFails() {
+    Table[] tables = conditionTables();
+    InnerJoin join =
+        new InnerJoin(
+            EmptySource.EMPTY_SOURCE,
+            EmptySource.EMPTY_SOURCE,
+            "a",
+            "b",
+            new PathFilter("a.a", Op.E, "b.unknown"),
+            Collections.emptyList(),
+            false,
+            JoinAlgType.HashJoin);
+    assertThrows(
+        PhysicalException.class,
+        () -> sortedRows(getExecutor().executeBinaryOperator(join, tables[0], tables[1], null)));
+  }
+
+  private Table[] conditionTables() {
+    Table tableA =
+        generateTableFromValues(
+            false,
+            Arrays.asList(new Field("a.a", DataType.LONG), new Field("a.b", DataType.LONG)),
+            Arrays.asList(Arrays.asList(1L, 1L), Arrays.asList(2L, 2L), Arrays.asList(3L, 1L)));
+    Table tableB =
+        generateTableFromValues(
+            false,
+            Arrays.asList(new Field("b.a", DataType.LONG), new Field("b.c", DataType.LONG)),
+            Arrays.asList(Arrays.asList(1L, 3L), Arrays.asList(2L, 3L), Arrays.asList(4L, 0L)));
+    return new Table[] {tableA, tableB};
+  }
+
+  private static List<String> sortedRows(RowStream stream) throws PhysicalException {
+    List<String> rows = new ArrayList<>();
+    while (stream.hasNext()) {
+      rows.add(
+          Arrays.stream(stream.next().getValues())
+              .map(String::valueOf)
+              .collect(Collectors.joining(",")));
+    }
+    Collections.sort(rows);
+    return rows;
   }
 }
