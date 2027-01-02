@@ -120,21 +120,48 @@ public class StringUtils {
     return path;
   }
 
+  /**
+   * 判断列名是否匹配模式。模式里只有 * 是通配符，代表任意长度的任意字符，结果与 {@link #toRegexExpr} 的正则相同。
+   *
+   * <p>每次查询都要对每个列和每个模式调用一次，所以直接比较字符串，不编译正则，也不创建对象。
+   */
   public static boolean match(String string, String iginxPattern) {
-    return toColumnMatcher(iginxPattern).test(string);
+    int first = iginxPattern.indexOf('*');
+    if (first < 0) {
+      return iginxPattern.equals(string);
+    }
+    if (iginxPattern.length() == 1) {
+      return true;
+    }
+    // 第一个 * 之前和最后一个 * 之后的部分位置固定，[from, to) 是它们之间的部分
+    int last = iginxPattern.lastIndexOf('*');
+    int from = first;
+    int to = string.length() - (iginxPattern.length() - last - 1);
+    if (from > to
+        || !string.regionMatches(0, iginxPattern, 0, first)
+        || !string.regionMatches(to, iginxPattern, last + 1, string.length() - to)) {
+      return false;
+    }
+    // 相邻两个 * 之间的部分依次取最靠前的位置
+    for (int star = first; star < last; ) {
+      int next = iginxPattern.indexOf('*', star + 1);
+      int length = next - star - 1;
+      while (from + length <= to && !string.regionMatches(from, iginxPattern, star + 1, length)) {
+        from++;
+      }
+      from += length;
+      if (from > to) {
+        return false;
+      }
+      star = next;
+    }
+    return true;
   }
 
   public static Predicate<String> toColumnMatcher(String iginxPattern) {
     Objects.requireNonNull(iginxPattern);
 
-    if (iginxPattern.equals("*")) {
-      return s -> true;
-    }
-    if (!iginxPattern.contains("*")) {
-      return iginxPattern::equals;
-    }
-    Pattern pattern = Pattern.compile(toRegexExpr(iginxPattern), Pattern.DOTALL);
-    return s -> pattern.matcher(s).matches();
+    return s -> match(s, iginxPattern);
   }
 
   public static String toRegexExpr(String iginxPattern) {

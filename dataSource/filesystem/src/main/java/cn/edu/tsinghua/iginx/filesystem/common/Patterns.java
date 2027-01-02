@@ -21,9 +21,13 @@ package cn.edu.tsinghua.iginx.filesystem.common;
 
 import cn.edu.tsinghua.iginx.utils.StringUtils;
 import com.google.common.base.Strings;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 
@@ -91,6 +95,33 @@ public class Patterns {
       return true;
     }
     return patterns.stream().anyMatch(pattern -> match(pattern, name));
+  }
+
+  /** Like {@link #match(Collection, String)}, for many names against the same patterns. */
+  public static Predicate<String> matcher(@Nullable Collection<String> patterns) {
+    if (Patterns.isAll(patterns)) {
+      return name -> true;
+    }
+    Set<String> names = new HashSet<>();
+    List<String> wildcards = new ArrayList<>();
+    for (String pattern : patterns) {
+      if (isWildcard(pattern)) {
+        wildcards.add(pattern);
+      } else {
+        names.add(pattern);
+      }
+    }
+    return name -> {
+      if (names.contains(name)) {
+        return true;
+      }
+      for (String wildcard : wildcards) {
+        if (match(wildcard, name)) {
+          return true;
+        }
+      }
+      return false;
+    };
   }
 
   public static boolean match(String patterns, String name) {
