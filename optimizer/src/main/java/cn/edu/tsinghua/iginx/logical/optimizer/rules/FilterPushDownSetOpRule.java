@@ -19,15 +19,18 @@
  */
 package cn.edu.tsinghua.iginx.logical.optimizer.rules;
 
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.ExprUtils;
 import cn.edu.tsinghua.iginx.engine.shared.Constants;
+import cn.edu.tsinghua.iginx.engine.shared.expr.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
+import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.engine.shared.source.OperatorSource;
+import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import cn.edu.tsinghua.iginx.logical.optimizer.core.RuleCall;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import com.google.auto.service.AutoService;
 import java.util.*;
-import java.util.stream.IntStream;
 
 @AutoService(Rule.class)
 public class FilterPushDownSetOpRule extends Rule {
@@ -35,8 +38,9 @@ public class FilterPushDownSetOpRule extends Rule {
   static final Set<Class> validSetOps =
       new HashSet<>(Arrays.asList(Union.class, Intersect.class, Except.class));
 
-  // 部分情况下Select只能超集下推，这时候需要记录该Select有没有超集下推过，如果有，下次就不能再下推了
-  static final Map<AbstractBinaryOperator, Set<Select>> selectMap = new HashMap<>();
+  // 部分情况下Select只能下推到左侧，原位置的Select要保留，这时需要记录该Select，避免重复下推。使用弱引用，查询结束后可以被回收
+  private static final Set<Select> remainedSelects =
+      Collections.newSetFromMap(Collections.synchronizedMap(new WeakHashMap<>()));
 
   public FilterPushDownSetOpRule() {
     /*
@@ -53,14 +57,11 @@ public class FilterPushDownSetOpRule extends Rule {
 
   @Override
   public boolean matches(RuleCall call) {
-    // 如果节点是SetOp, 且该Select没有被下推过（即不在selectMap中），那么可以进行下推
+    // 如果节点是SetOp, 且该Select没有被下推过（即不在remainedSelects中），那么可以进行下推
     Select select = (Select) call.getMatchedRoot();
     AbstractBinaryOperator operator =
         (AbstractBinaryOperator) ((OperatorSource) select.getSource()).getOperator();
-    if (!selectMap.containsKey(operator)) {
-      selectMap.put(operator, new HashSet<>());
-    }
-    return validSetOps.contains(operator.getClass()) && !selectMap.get(operator).contains(select);
+    return validSetOps.contains(operator.getClass()) && !remainedSelects.contains(select);
   }
 
   @Override
@@ -70,42 +71,25 @@ public class FilterPushDownSetOpRule extends Rule {
         (AbstractBinaryOperator) ((OperatorSource) select.getSource()).getOperator();
     Pair<List<String>, List<String>> order = getSetOpOrder(setOp);
 
-    if (order.k.size() == order.v.size()
-        && IntStream.range(0, order.k.size())
-            .allMatch(i -> order.k.get(i).equals(order.v.get(i)))) {
-      // 如果左右输入的Order相同，那么直接将Filter下推到SetOp的两侧
-      Select leftSelect =
-          new Select(setOp.getSourceA(), select.getFilter().copy(), select.getTagFilter().copy());
-      Select rightSelect =
-          new Select(setOp.getSourceB(), select.getFilter().copy(), select.getTagFilter().copy());
-      setOp.setSourceA(new OperatorSource(leftSelect));
-      setOp.setSourceB(new OperatorSource(rightSelect));
-      call.transformTo(setOp);
-    } else if (order.k.size() == order.v.size()
-        && order.k.stream().noneMatch(path -> path.contains(Constants.ALL_PATH))
-        && order.v.stream().noneMatch(path -> path.contains(Constants.ALL_PATH))) {
-      // 如果不相同，但是左右两侧的order长度相同且不包含通配符*，那可以将Filter下推到左侧，然后将Filter经过order转换后下推到右侧
-      Map<String, String> pathMap = new HashMap<>();
-      IntStream.range(0, order.k.size()).forEach(i -> pathMap.put(order.k.get(i), order.v.get(i)));
+    // SetOp的结果使用左侧的列名，所以Filter总是可以原样下推到左侧
+    Filter rightFilter = getRightFilter(select.getFilter(), order.k, order.v);
+    setOp.setSourceA(
+        new OperatorSource(createSelect(setOp.getSourceA(), select.getFilter().copy(), select)));
 
-      Select leftSelect =
-          new Select(setOp.getSourceA(), select.getFilter().copy(), select.getTagFilter().copy());
-      Select rightSelect =
-          new Select(
-              setOp.getSourceB(),
-              replaceFilterPath(select.getFilter().copy(), pathMap),
-              select.getTagFilter().copy());
-      setOp.setSourceA(new OperatorSource(leftSelect));
-      setOp.setSourceB(new OperatorSource(rightSelect));
+    if (rightFilter != null) {
+      setOp.setSourceB(new OperatorSource(createSelect(setOp.getSourceB(), rightFilter, select)));
       call.transformTo(setOp);
     } else {
-      // 如果左右两侧order不同且也带有通配符*，那么无法将filter下推到右侧，只能将filter下推到左侧，并且filter要保留一个在原位置
-      Select leftSelect =
-          new Select(setOp.getSourceA(), select.getFilter().copy(), select.getTagFilter().copy());
-      setOp.setSourceA(new OperatorSource(leftSelect));
-      selectMap.get(setOp).add(select);
-      call.transformTo(setOp);
+      // 无法得到右侧对应的Filter，右侧的行还没有过滤，因此原位置的Select必须保留
+      remainedSelects.add(select);
+      call.transformTo(select);
     }
+  }
+
+  private static Select createSelect(Source source, Filter filter, Select origin) {
+    // 没有指定tag条件时，tagFilter为null
+    TagFilter tagFilter = origin.getTagFilter();
+    return new Select(source, filter, tagFilter == null ? null : tagFilter.copy());
   }
 
   /**
@@ -127,7 +111,41 @@ public class FilterPushDownSetOpRule extends Rule {
     }
   }
 
-  private Filter replaceFilterPath(Filter filter, Map<String, String> pathMap) {
+  /**
+   * SetOp的左右两侧按位置对应，将使用左侧列名的Filter转换为使用右侧列名的Filter
+   *
+   * @return 转换后的Filter，如果无法确定Filter中的列对应右侧的哪一列，返回null
+   */
+  private static Filter getRightFilter(
+      Filter filter, List<String> leftOrder, List<String> rightOrder) {
+    // 含有通配符时，即使左右两侧的Order相同，实际的列名也可能不同，例如select * from a union select * from b
+    if (leftOrder.size() != rightOrder.size()
+        || leftOrder.stream().anyMatch(path -> path.contains(Constants.ALL_PATH))
+        || rightOrder.stream().anyMatch(path -> path.contains(Constants.ALL_PATH))) {
+      return null;
+    }
+
+    Map<String, String> pathMap = new HashMap<>();
+    Set<String> ambiguousPaths = new HashSet<>();
+    for (int i = 0; i < leftOrder.size(); i++) {
+      String previous = pathMap.put(leftOrder.get(i), rightOrder.get(i));
+      if (previous != null && !previous.equals(rightOrder.get(i))) {
+        ambiguousPaths.add(leftOrder.get(i));
+      }
+    }
+    pathMap.keySet().removeAll(ambiguousPaths);
+
+    Filter rightFilter = filter.copy();
+    return replaceFilterPath(rightFilter, pathMap) ? rightFilter : null;
+  }
+
+  /**
+   * 按照pathMap替换Filter中的路径
+   *
+   * @return 是否所有的路径都替换成功
+   */
+  private static boolean replaceFilterPath(Filter filter, Map<String, String> pathMap) {
+    boolean[] replaced = {true};
     filter.accept(
         new FilterVisitor() {
           @Override
@@ -144,28 +162,66 @@ public class FilterPushDownSetOpRule extends Rule {
 
           @Override
           public void visit(ValueFilter filter) {
-            filter.setPath(pathMap.getOrDefault(pathMap.get(filter.getPath()), filter.getPath()));
+            filter.setPath(replacePath(filter.getPath()));
           }
 
           @Override
           public void visit(PathFilter filter) {
-            filter.setPathA(
-                pathMap.getOrDefault(pathMap.get(filter.getPathA()), filter.getPathA()));
-            filter.setPathB(
-                pathMap.getOrDefault(pathMap.get(filter.getPathB()), filter.getPathB()));
+            filter.setPathA(replacePath(filter.getPathA()));
+            filter.setPathB(replacePath(filter.getPathB()));
           }
 
           @Override
           public void visit(BoolFilter filter) {}
 
           @Override
-          public void visit(ExprFilter filter) {}
+          public void visit(ExprFilter filter) {
+            filter.setExpressionA(replaceExpression(filter.getExpressionA()));
+            filter.setExpressionB(replaceExpression(filter.getExpressionB()));
+          }
 
           @Override
           public void visit(InFilter filter) {
-            filter.setPath(pathMap.getOrDefault(pathMap.get(filter.getPath()), filter.getPath()));
+            filter.setPath(replacePath(filter.getPath()));
+          }
+
+          private String replacePath(String path) {
+            replaced[0] &= pathMap.containsKey(path);
+            return pathMap.getOrDefault(path, path);
+          }
+
+          private Expression replaceExpression(Expression expression) {
+            if (!isReplaceable(expression)
+                || !pathMap.keySet().containsAll(ExprUtils.getPathFromExpr(expression))) {
+              replaced[0] = false;
+              return expression;
+            }
+            return ExprUtils.replacePaths(expression, pathMap);
           }
         });
-    return filter;
+    return replaced[0];
+  }
+
+  /** 只有算术表达式中的路径能够全部被替换，函数和CASE WHEN等表达式不能保证 */
+  private static boolean isReplaceable(Expression expression) {
+    switch (expression.getType()) {
+      case Base:
+      case Constant:
+      case Key:
+        return true;
+      case Bracket:
+        return isReplaceable(((BracketExpression) expression).getExpression());
+      case Unary:
+        return isReplaceable(((UnaryExpression) expression).getExpression());
+      case Binary:
+        BinaryExpression binary = (BinaryExpression) expression;
+        return isReplaceable(binary.getLeftExpression())
+            && isReplaceable(binary.getRightExpression());
+      case Multiple:
+        return ((MultipleExpression) expression)
+            .getChildren().stream().allMatch(FilterPushDownSetOpRule::isReplaceable);
+      default:
+        return false;
+    }
   }
 }
