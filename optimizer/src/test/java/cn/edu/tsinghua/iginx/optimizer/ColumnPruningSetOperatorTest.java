@@ -21,6 +21,7 @@ package cn.edu.tsinghua.iginx.optimizer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import cn.edu.tsinghua.iginx.engine.shared.operator.Distinct;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Except;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Intersect;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
@@ -113,6 +114,28 @@ public class ColumnPruningSetOperatorTest {
     prune(union, "a.v");
     assertOrders(union, columns("a.k", "a.v"), columns("b.k", "b.w"));
     // SetOperator用不到的列仍然不读取
+    assertScans(columns("a.k", "a.v"), columns("b.k", "b.w"));
+  }
+
+  @Test
+  public void testColumnsOfDistinctAreNotPruned() {
+    // select v from (select distinct k, v from a)，去重比较的是(k, v)
+    prune(new Distinct(sourceA(), columns("a.k", "a.v")), "a.v");
+    assertEquals(columns("a.k", "a.v"), scanA.getPatterns());
+  }
+
+  @Test
+  public void testUnionAllOfDistinctKeepsColumnsOfDistinct() {
+    // select v from (select distinct k, v from a union all select distinct k, w from b)
+    Union union =
+        new Union(
+            new OperatorSource(new Distinct(sourceA(), columns("a.k", "a.v"))),
+            new OperatorSource(new Distinct(sourceB(), columns("b.k", "b.w"))),
+            columns("a.k", "a.v"),
+            columns("b.k", "b.w"),
+            false);
+    prune(union, "a.v");
+    assertOrders(union, columns("a.v"), columns("b.w"));
     assertScans(columns("a.k", "a.v"), columns("b.k", "b.w"));
   }
 
