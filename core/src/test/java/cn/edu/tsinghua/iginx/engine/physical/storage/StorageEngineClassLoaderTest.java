@@ -19,13 +19,13 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.storage;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.Assert.assertThrows;
 
-import org.junit.jupiter.api.Test;
+import org.junit.Test;
 
-class StorageEngineClassLoaderTest {
+public class StorageEngineClassLoaderTest {
   @Test
-  void testNotFound() {
+  public void testNotFound() {
     assertThrows(
         ClassNotFoundException.class,
         () -> {
