@@ -22,31 +22,35 @@ package cn.edu.tsinghua.iginx.sql.statement.select;
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.sql.statement.DataStatement;
 import cn.edu.tsinghua.iginx.sql.statement.StatementType;
+import cn.edu.tsinghua.iginx.sql.statement.select.subclause.KeyClause;
 import cn.edu.tsinghua.iginx.sql.statement.select.subclause.LimitClause;
 import cn.edu.tsinghua.iginx.sql.statement.select.subclause.OrderByClause;
-import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 
 public abstract class SelectStatement extends DataStatement {
 
   public static int markJoinCount = 0;
   public static int caseWhenCount = 0;
-  public static int keyCount = 0;
   public static int sequenceCount = 0;
   protected SelectStatementType selectStatementType;
   protected boolean needLogicalExplain = false;
   protected boolean needPhysicalExplain = false;
   protected final boolean isSubQuery;
   private List<CommonTableExpression> cteList;
+  private boolean retainAllNullColumns;
 
   protected List<String> freeVariables;
 
   protected LimitClause limitClause;
 
   protected OrderByClause orderByClause;
+
+  /** ORDER BY and LIMIT after the brackets around a query that has its own ones. */
+  private final List<OuterClauses> outerClauses = new ArrayList<>();
 
   public SelectStatement(boolean isSubQuery) {
     this.statementType = StatementType.SELECT;
@@ -76,6 +80,15 @@ public abstract class SelectStatement extends DataStatement {
     this.needPhysicalExplain = needPhysicalExplain;
   }
 
+  /** Whether the result keeps the selected columns that have no value in any row. */
+  public boolean isRetainAllNullColumns() {
+    return retainAllNullColumns;
+  }
+
+  public void setRetainAllNullColumns(boolean retainAllNullColumns) {
+    this.retainAllNullColumns = retainAllNullColumns;
+  }
+
   public boolean isSubQuery() {
     return isSubQuery;
   }
@@ -95,7 +108,7 @@ public abstract class SelectStatement extends DataStatement {
   }
 
   public void setOrderByExpr(Expression orderByExpr) {
-    this.orderByClause.setOrderByExpr(orderByExpr);
+    getLastOrderByClause().setOrderByExpr(orderByExpr);
   }
 
   public List<Boolean> getAscendingList() {
@@ -103,7 +116,7 @@ public abstract class SelectStatement extends DataStatement {
   }
 
   public void setAscending(boolean ascending) {
-    this.orderByClause.setAscendingList(ascending);
+    getLastOrderByClause().setAscendingList(ascending);
   }
 
   public long getLimit() {
@@ -111,7 +124,7 @@ public abstract class SelectStatement extends DataStatement {
   }
 
   public void setLimit(int limit) {
-    this.limitClause.setLimit(limit);
+    getLastLimitClause().setLimit(limit);
   }
 
   public long getOffset() {
@@ -119,7 +132,39 @@ public abstract class SelectStatement extends DataStatement {
   }
 
   public void setOffset(int offset) {
-    this.limitClause.setOffset(offset);
+    getLastLimitClause().setOffset(offset);
+  }
+
+  public boolean hasLimit() {
+    return getLimit() != Integer.MAX_VALUE || getOffset() != 0;
+  }
+
+  /** Add the clauses after the brackets instead of changing those inside of them. */
+  public void closeBrackets() {
+    if (!getOrderByExpressions().isEmpty() || hasLimit()) {
+      outerClauses.add(new OuterClauses());
+    }
+  }
+
+  public List<OuterClauses> getOuterClauses() {
+    return outerClauses;
+  }
+
+  /** Whether ORDER BY works on the columns of the result instead of those of the sources. */
+  public boolean isResultSorted() {
+    return !outerClauses.isEmpty();
+  }
+
+  private OrderByClause getLastOrderByClause() {
+    return outerClauses.isEmpty()
+        ? orderByClause
+        : outerClauses.get(outerClauses.size() - 1).orderByClause;
+  }
+
+  private LimitClause getLastLimitClause() {
+    return outerClauses.isEmpty()
+        ? limitClause
+        : outerClauses.get(outerClauses.size() - 1).limitClause;
   }
 
   public List<CommonTableExpression> getCteList() {
@@ -134,20 +179,48 @@ public abstract class SelectStatement extends DataStatement {
     return freeVariables;
   }
 
-  public void addFreeVariable(String freeVariable) {
-    if (freeVariables == null) {
-      this.freeVariables = new ArrayList<>();
-    }
-    this.freeVariables.add(freeVariable);
-  }
-
   public abstract List<String> calculatePrefixSet();
 
   public abstract void initFreeVariables();
 
-  public abstract List<Pair<String, String>> getSubQueryAliasList(String alias);
+  /** The names that the columns of this query start with, one for every source that has a name. */
+  public abstract Set<String> getSourceNames();
 
   public abstract boolean isSimpleQuery();
+
+  /** Whether every row of the result has a row key. */
+  public abstract boolean hasRowKey();
+
+  /** Whether the row key is a part of the result where the query names it. */
+  public abstract boolean showsKey();
+
+  /**
+   * Let the result contain the row key that the query names as an ordinary column.
+   *
+   * @param names provides the names of these columns
+   */
+  public abstract void convertKeys(Supplier<String> names);
+
+  /** Say what the query around this subquery reads of its result. */
+  public abstract void setResultUse(KeyClause.ResultUse resultUse);
+
+  /** Let rows without any selected value be a part of the result, because it is compared. */
+  public abstract void retainNullRows();
+
+  public static class OuterClauses {
+
+    private final OrderByClause orderByClause = new OrderByClause();
+
+    private final LimitClause limitClause = new LimitClause();
+
+    public OrderByClause getOrderByClause() {
+      return orderByClause;
+    }
+
+    public LimitClause getLimitClause() {
+      return limitClause;
+    }
+  }
 
   public enum SelectStatementType {
     UNARY,

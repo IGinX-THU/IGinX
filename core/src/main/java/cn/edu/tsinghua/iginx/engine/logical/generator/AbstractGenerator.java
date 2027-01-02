@@ -20,6 +20,7 @@
 package cn.edu.tsinghua.iginx.engine.logical.generator;
 
 import cn.edu.tsinghua.iginx.engine.logical.optimizer.Optimizer;
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
 import cn.edu.tsinghua.iginx.sql.statement.Statement;
@@ -53,7 +54,7 @@ public abstract class AbstractGenerator implements LogicalGenerator {
   }
 
   @Override
-  public Operator generate(RequestContext ctx) {
+  public Operator generate(RequestContext ctx) throws PhysicalException {
     Statement statement = ctx.getStatement();
     if (statement == null) return null;
     if (statement.getType() != typeMap.get(type)) return null;
@@ -66,5 +67,5 @@ public abstract class AbstractGenerator implements LogicalGenerator {
     return root;
   }
 
-  protected abstract Operator generateRoot(Statement statement);
+  protected abstract Operator generateRoot(Statement statement) throws PhysicalException;
 }

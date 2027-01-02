@@ -49,8 +49,7 @@ public class ReorderLazyStream extends UnaryLazyStream {
     if (this.header == null) {
       Header header = stream.getHeader();
       this.reorderMap = new HashMap<>();
-      Header.ReorderedHeaderWrapped res =
-          header.reorderedHeaderWrapped(reorder.getPatterns(), reorder.getIsPyUDF());
+      Header.ReorderedHeaderWrapped res = reorder.reorder(header);
       this.header = res.getHeader();
       this.reorderMap = res.getReorderMap();
     }

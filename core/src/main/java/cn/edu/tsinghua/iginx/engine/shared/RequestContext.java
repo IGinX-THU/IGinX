@@ -88,7 +88,10 @@ public class RequestContext {
 
   private boolean isRemoteSession;
 
-  private String warningMsg;
+  /** Starts the warning of a read that was served by a replica known to have missed writes. */
+  public static final String STALE_REPLICA = "STALE_REPLICA";
+
+  private volatile String warningMsg;
 
   private void init() {
     this.id = SnowFlakeUtils.getInstance().nextId();
@@ -150,8 +153,21 @@ public class RequestContext {
     this.endTime = System.currentTimeMillis();
   }
 
-  public void setWarningMsg(String warningMsg) {
-    this.warningMsg = warningMsg;
+  /** Adds a warning to the answer. Warnings accumulate: one never replaces another. */
+  public synchronized void setWarningMsg(String warningMsg) {
+    if (warningMsg == null || warningMsg.isEmpty()) {
+      return;
+    }
+    String current = this.warningMsg;
+    if (current == null || current.isEmpty()) {
+      this.warningMsg = warningMsg;
+    } else if (!current.contains(warningMsg)) {
+      // what a caller must not miss comes first
+      this.warningMsg =
+          warningMsg.startsWith(STALE_REPLICA)
+              ? warningMsg + " " + current
+              : current + " " + warningMsg;
+    }
   }
 
   public String getWarningMsg() {

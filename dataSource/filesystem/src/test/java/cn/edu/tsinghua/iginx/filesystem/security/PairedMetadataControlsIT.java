@@ -21,17 +21,20 @@ package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.EtcdClusterAuthIT.*;
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.thrift.AuthType;
 import io.etcd.jetcd.Client;
 import java.util.*;
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.zookeeper.KeeperException;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class PairedMetadataControlsIT {
-  @Test(timeout = 120000)
+  @Test
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void anonymousMetadataReadWriteDeleteAndRootCreation() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment();
         PairedControlReport report = new PairedControlReport("metadata")) {
@@ -230,10 +233,10 @@ public class PairedMetadataControlsIT {
   static void assertAuthFailure(Exception error) {
     io.grpc.Status status = io.grpc.Status.fromThrowable(error);
     assertTrue(
-        error.toString(),
         status.getCode() == io.grpc.Status.Code.PERMISSION_DENIED
             || status.getCode() == io.grpc.Status.Code.UNAUTHENTICATED
             || (status.getCode() == io.grpc.Status.Code.INVALID_ARGUMENT
-                && "etcdserver: user name is empty".equals(status.getDescription())));
+                && "etcdserver: user name is empty".equals(status.getDescription())),
+        error.toString());
   }
 }

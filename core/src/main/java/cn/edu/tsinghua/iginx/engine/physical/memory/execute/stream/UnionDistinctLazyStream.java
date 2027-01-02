@@ -20,23 +20,19 @@
 package cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream;
 
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils.checkHeadersComparable;
+import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.getSetHash;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.isValueEqualRow;
-import static cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUtils.getHash;
+import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.needTypeCastInSet;
 
-import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
-import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
-import cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUtils;
-import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
-import java.util.Objects;
 
 public class UnionDistinctLazyStream extends BinaryLazyStream {
 
@@ -62,17 +58,8 @@ public class UnionDistinctLazyStream extends BinaryLazyStream {
     // 检查输入两表的header是否可比较
     checkHeadersComparable(streamA.getHeader(), streamB.getHeader());
 
-    if (streamA.getHeader().getFields().isEmpty() || streamB.getHeader().getFields().isEmpty()) {
-      throw new InvalidOperatorParameterException(
-          "row stream to be union must have non-empty fields");
-    }
-
     // 检查是否需要类型转换
-    DataType dataTypeA = streamA.getHeader().getField(0).getType();
-    DataType dataTypeB = streamB.getHeader().getField(0).getType();
-    if (ValueUtils.isNumericType(dataTypeA) && ValueUtils.isNumericType(dataTypeB)) {
-      this.needTypeCast = true;
-    }
+    this.needTypeCast = needTypeCastInSet(streamA.getHeader(), streamB.getHeader());
 
     this.header = streamA.getHeader();
     this.hasKey = header.hasKey();
@@ -109,15 +96,7 @@ public class UnionDistinctLazyStream extends BinaryLazyStream {
     }
 
     int hash;
-    if (hasKey) {
-      hash = Objects.hash(row.getKey());
-    } else {
-      Value value = row.getAsValue(0);
-      if (value.isNull()) {
-        return;
-      }
-      hash = getHash(value, needTypeCast);
-    }
+    hash = getSetHash(row, hasKey, needTypeCast);
 
     List<Row> rowsExist = hashMap.computeIfAbsent(hash, k -> new ArrayList<>());
     // 去重

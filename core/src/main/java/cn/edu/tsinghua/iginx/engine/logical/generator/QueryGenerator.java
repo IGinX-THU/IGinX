@@ -25,7 +25,10 @@ import cn.edu.tsinghua.iginx.engine.logical.optimizer.LogicalOptimizerManager;
 import cn.edu.tsinghua.iginx.engine.logical.utils.MetaUtils;
 import cn.edu.tsinghua.iginx.engine.logical.utils.OperatorUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.ExprUtils;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
+import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
+import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.FromValueExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.FuncExpression;
@@ -65,11 +68,17 @@ import cn.edu.tsinghua.iginx.sql.statement.select.BinarySelectStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.SelectStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement.QueryType;
+import cn.edu.tsinghua.iginx.sql.statement.select.subclause.KeyClause;
+import cn.edu.tsinghua.iginx.sql.statement.select.subclause.LimitClause;
+import cn.edu.tsinghua.iginx.sql.statement.select.subclause.OrderByClause;
+import cn.edu.tsinghua.iginx.sql.utils.ExpressionUtils;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.utils.SortUtils;
+import cn.edu.tsinghua.iginx.utils.StringUtils;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -111,17 +120,45 @@ public class QueryGenerator extends AbstractGenerator {
         .forEach(
             cte -> {
               Operator root = generateRoot(cte.getStatement());
-              root = new Rename(new OperatorSource(root), cte.getAliasList());
+              root = rename(root, cte.getAliasList(), cte.getReferences());
               cte.setRoot(root);
             });
+
+    // The result leaves out the columns behind a wildcard that have no value.
+    if (selectStatement instanceof UnarySelectStatement
+        && !selectStatement.isRetainAllNullColumns()) {
+      ((UnarySelectStatement) selectStatement).setCompleteWildcards(false);
+    }
 
     // 计算语句的操作符树
     Operator root = generateRoot(selectStatement);
 
-    // 去除最终结果的空列
-    root = new RemoveNullColumn(new OperatorSource(root));
-
-    return root;
+    if (root == null || selectStatement.isRetainAllNullColumns()) {
+      return root;
+    }
+    UnarySelectStatement select = selectStatement.getFirstUnarySelectStatement();
+    // The select list names a column unless a wildcard is involved.
+    List<Expression> named =
+        select.getFromParts().isEmpty()
+            ? Collections.emptyList()
+            : select.getExpressions().stream()
+                .filter(
+                    expression ->
+                        ExprUtils.getPathFromExpr(expression).stream()
+                            .noneMatch(StringUtils::isPattern))
+                .collect(Collectors.toList());
+    boolean usesKey =
+        selectStatement.showsKey() || (selectStatement == select && select.getKeyClause().isUsed());
+    if (usesKey && named.size() == select.getExpressions().size()) {
+      return root;
+    }
+    Set<String> namedColumns =
+        named.stream()
+            .map(
+                expression ->
+                    expression.hasAlias() ? expression.getAlias() : expression.getColumnName())
+            .collect(Collectors.toSet());
+    return new RemoveNullColumn(new OperatorSource(root), namedColumns);
   }
 
   private Operator generateRoot(SelectStatement selectStatement) {
@@ -159,6 +196,8 @@ public class QueryGenerator extends AbstractGenerator {
 
     root = buildLimit(selectStatement, root);
 
+    root = buildOuterClauses(selectStatement, root);
+
     return root;
   }
 
@@ -193,9 +232,18 @@ public class QueryGenerator extends AbstractGenerator {
     }
     checkSubQueryHasFreeVariables(selectStatement);
 
+    boolean isKeyFiltered = isKeyFiltered(selectStatement);
+    if (isKeyFiltered) {
+      root = buildAddKeyColumn(selectStatement, root);
+    }
+
     root = buildWhereSubQuery(selectStatement, root);
 
     root = buildValueFilter(selectStatement, root);
+
+    if (!isKeyFiltered) {
+      root = buildAddKeyColumn(selectStatement, root);
+    }
 
     root = buildSelectSubQuery(selectStatement, root);
 
@@ -226,6 +274,10 @@ public class QueryGenerator extends AbstractGenerator {
     root = buildReorder(selectStatement, root);
 
     root = buildRename(selectStatement, root);
+
+    root = buildProjectKey(selectStatement, root);
+
+    root = buildOuterClauses(selectStatement, root);
 
     root = buildValueToMeta(selectStatement, root);
 
@@ -392,10 +444,15 @@ public class QueryGenerator extends AbstractGenerator {
       default:
         throw new RuntimeException("Unknown FromPart type: " + fromPart.getType());
     }
-    if (fromPart.hasAlias()) {
-      root = new Rename(new OperatorSource(root), fromPart.getAliasList());
+    if (fromPart.isRenamed()) {
+      root = rename(root, fromPart.getAliasList(), fromPart.getReferences());
     }
     return root;
+  }
+
+  private static Operator rename(
+      Operator root, List<Pair<String, String>> aliasList, Map<String, String> references) {
+    return new Rename(new OperatorSource(root), aliasList, new ArrayList<>(), references);
   }
 
   /**
@@ -439,13 +496,18 @@ public class QueryGenerator extends AbstractGenerator {
                   PathFromPart pathFromPart = (PathFromPart) fromPart;
                   List<String> pathList;
                   List<String> pathSet = new ArrayList<>(selectStatement.getPathSet());
-                  if (pathSet.stream().anyMatch(path -> path.endsWith("*"))) {
+                  if (pathSet.stream()
+                      .anyMatch(path -> path.startsWith("*") || path.endsWith("*"))) {
                     pathList = Collections.singletonList(pathFromPart.getOriginPrefix() + ".*");
                   } else {
                     pathList =
                         pathSet.stream()
                             .filter(path -> path.startsWith(pathFromPart.getOriginPrefix() + "."))
                             .collect(Collectors.toList());
+                  }
+                  if (pathList.isEmpty()) {
+                    // 没有用到该部分的任何列，但它的行仍参与连接
+                    pathList = Collections.singletonList(pathFromPart.getOriginPrefix() + ".*");
                   }
                   root = filterAndMergeFragments(selectStatement, pathList);
                   break;
@@ -466,12 +528,14 @@ public class QueryGenerator extends AbstractGenerator {
                 default:
                   throw new RuntimeException("Unknown FromPart type: " + fromPart.getType());
               }
-              if (fromPart.hasAlias()) {
-                root = new Rename(new OperatorSource(root), fromPart.getAliasList());
+              if (fromPart.isRenamed()) {
+                root = rename(root, fromPart.getAliasList(), fromPart.getReferences());
               }
               joinList.add(root);
             });
     // 2. merge by declare
+    List<String> keyColumns = selectStatement.getKeyClause().getSourceColumns();
+    int keyCount = 0;
     Operator left = joinList.get(0);
     String prefixA = selectStatement.getFromPart(0).getPrefix();
     for (int i = 1; i < joinList.size(); i++) {
@@ -484,6 +548,14 @@ public class QueryGenerator extends AbstractGenerator {
       List<String> joinColumns = joinCondition.getJoinColumns();
       boolean isNaturalJoin = JoinType.isNaturalJoin(joinCondition.getJoinType());
       boolean isJoinByKey = joinCondition.isJoinByKey();
+
+      if (!isJoinByKey && !keyColumns.isEmpty()) {
+        // KEY是每个来源各自的行键
+        if (keyCount == 0) {
+          left = addKeyColumn(left, keyColumns.get(keyCount++), selectStatement, 0, i);
+        }
+        right = addKeyColumn(right, keyColumns.get(keyCount++), selectStatement, i, i + 1);
+      }
 
       if (!joinColumns.isEmpty() || isNaturalJoin) {
         if (prefixA == null || prefixB == null) {
@@ -580,7 +652,7 @@ public class QueryGenerator extends AbstractGenerator {
    * @return 添加了Limit操作符的根节点；如果没有LIMIT子句，返回原根节点
    */
   private static Operator buildLimit(SelectStatement selectStatement, Operator root) {
-    if (selectStatement.getLimit() == Integer.MAX_VALUE && selectStatement.getOffset() == 0) {
+    if (!selectStatement.hasLimit()) {
       return root;
     }
     return new Limit(
@@ -623,12 +695,111 @@ public class QueryGenerator extends AbstractGenerator {
     selectStatement
         .getBaseExpressionList()
         .forEach(expression -> selectedPath.add(expression.getPathName()));
+    if (!selectStatement.hasValueToSelectedPath()) {
+      // 排序用到的列可能没有被选中
+      ExpressionUtils.getBaseExpressionList(selectStatement.getOrderByExpressions(), false).stream()
+          .map(BaseExpression::getPathName)
+          .filter(path -> selectedPath.stream().noneMatch(p -> StringUtils.match(path, p)))
+          .collect(Collectors.toList())
+          .forEach(selectedPath::add);
+    }
 
-    return new Project(
-        new OperatorSource(root),
-        new ArrayList<>(selectedPath),
-        selectStatement.getTagFilter(),
-        selectStatement.hasValueToSelectedPath());
+    Project project =
+        new Project(
+            new OperatorSource(root),
+            new ArrayList<>(selectedPath),
+            selectStatement.getTagFilter(),
+            selectStatement.hasValueToSelectedPath());
+    if (!selectStatement.hasValueToSelectedPath()) {
+      project.setStoredColumns(getStoredColumns(selectStatement, selectedPath));
+      List<String> valueColumns = getValueColumns(selectStatement);
+      if (!selectStatement.needRowTransform() && readsOtherColumns(selectStatement, valueColumns)) {
+        project.setValueColumns(valueColumns);
+      }
+    }
+    return project;
+  }
+
+  /** The names in the storage engines of the columns, or patterns, that a query reads directly. */
+  private static Map<String, String> getStoredColumns(
+      UnarySelectStatement selectStatement, Set<String> columns) {
+    Map<String, String> storedColumns = new HashMap<>();
+    // USING merges the columns that it names, so that one of them is missing on purpose
+    Set<String> merged = new HashSet<>();
+    for (FromPart fromPart : selectStatement.getFromParts()) {
+      JoinCondition joinCondition = fromPart.getJoinCondition();
+      if (joinCondition != null) {
+        if (JoinType.isNaturalJoin(joinCondition.getJoinType())) {
+          return storedColumns;
+        }
+        merged.addAll(joinCondition.getJoinColumns());
+      }
+    }
+    for (FromPart fromPart : selectStatement.getFromParts()) {
+      if (!(fromPart instanceof PathFromPart)) {
+        continue;
+      }
+      String prefix = fromPart.getPrefix();
+      for (String column : columns) {
+        if (KeyClause.isInternal(column)
+            || (StringUtils.isPattern(column)
+                && (!merged.isEmpty() || !selectStatement.isCompleteWildcards()))
+            || (column.startsWith(prefix + ".")
+                && merged.contains(column.substring(prefix.length() + 1)))) {
+          continue;
+        }
+        if (column.equals(Constants.ALL_PATH)) {
+          storedColumns.put(
+              prefix + Constants.ALL_PATH_SUFFIX,
+              fromPart.getOriginPrefix() + Constants.ALL_PATH_SUFFIX);
+        } else if (column.startsWith(prefix + ".")) {
+          storedColumns.put(column, fromPart.getOriginPrefix() + column.substring(prefix.length()));
+        }
+      }
+    }
+    return storedColumns;
+  }
+
+  /** The columns in which a row needs a value, empty if all rows belong to the result. */
+  private static List<String> getValueColumns(UnarySelectStatement selectStatement) {
+    if (selectStatement.getQueryType() != QueryType.SimpleQuery
+        || selectStatement.hasValueToSelectedPath()
+        || selectStatement.isRetainNullRows()
+        || selectStatement.retainsAllNullRows()) {
+      return Collections.emptyList();
+    }
+    return selectStatement.getExpressions().stream()
+        .filter(
+            expression ->
+                expression.hasAlias()
+                    || !selectStatement.getKeyClause().isKeyColumn(expression.getColumnName()))
+        .map(Expression::getColumnName)
+        .collect(Collectors.toList());
+  }
+
+  /** Whether a row can be there only because of columns that are not selected. */
+  private static boolean readsOtherColumns(
+      UnarySelectStatement selectStatement, List<String> selected) {
+    List<String> columns =
+        new ArrayList<>(FilterUtils.getAllPathsFromFilter(selectStatement.getFilter()));
+    columns.addAll(ExprUtils.getPathFromExprList(selectStatement.getOrderByExpressions()));
+    selectStatement
+        .getWhereSubQueryParts()
+        .forEach(part -> columns.addAll(part.getFreeVariables()));
+    selectStatement.getFromParts().stream()
+        .filter(part -> !(part instanceof PathFromPart))
+        .forEach(part -> columns.addAll(part.getPatterns()));
+    Set<String> names = new HashSet<>(selected);
+    return columns.stream()
+        .filter(column -> !KeyClause.isInternal(column) && !column.startsWith(MarkJoin.MARK_PREFIX))
+        .anyMatch(
+            column ->
+                !names.contains(column)
+                    && selected.stream()
+                        .noneMatch(
+                            pattern ->
+                                StringUtils.isPattern(pattern)
+                                    && StringUtils.match(column, pattern)));
   }
 
   /**
@@ -675,13 +846,6 @@ public class QueryGenerator extends AbstractGenerator {
     }
     List<FunctionCall> functionCallList =
         getFunctionCallList(selectStatement, MappingType.SetMapping);
-    // HAVING子句可以使用SELECT子句中没有的聚合函数，它们的结果列会在Reorder中去掉
-    // HAVING条件引用了同一个表达式，这里复制一份，避免优化规则修改表达式时互相影响
-    List<FuncExpression> havingOnlyFunctions =
-        selectStatement.getHavingOnlyFuncExprList().stream()
-            .map(expression -> (FuncExpression) ExprUtils.copy(expression))
-            .collect(Collectors.toList());
-    functionCallList.addAll(getFunctionCallList(havingOnlyFunctions));
     return new GroupBy(
         new OperatorSource(root), selectStatement.getGroupByExpressions(), functionCallList);
   }
@@ -699,12 +863,19 @@ public class QueryGenerator extends AbstractGenerator {
     }
     List<FunctionCall> functionCallList =
         getFunctionCallList(selectStatement, MappingType.SetMapping);
-    return new Downsample(
-        new OperatorSource(root),
-        selectStatement.getPrecision(),
-        selectStatement.getSlideDistance(),
-        functionCallList,
-        new KeyRange(selectStatement.getStartKey(), selectStatement.getEndKey()));
+    root =
+        new Downsample(
+            new OperatorSource(root),
+            selectStatement.getPrecision(),
+            selectStatement.getSlideDistance(),
+            functionCallList,
+            new KeyRange(selectStatement.getStartKey(), selectStatement.getEndKey()),
+            selectStatement.isImplicitDownsampleInterval());
+    String windowColumn = selectStatement.getKeyClause().getWindowColumn();
+    return windowColumn == null
+        ? root
+        : new AddKeyColumn(
+            new OperatorSource(root), windowColumn, Collections.singletonList(Constants.ALL_PATH));
   }
 
   /**
@@ -731,6 +902,39 @@ public class QueryGenerator extends AbstractGenerator {
     return root;
   }
 
+  /** The names of the columns that such a function returns do not tell which call they are from. */
+  private static boolean hasUDFWithArgs(UnarySelectStatement selectStatement) {
+    return selectStatement.getExpressions().stream()
+        .anyMatch(
+            expression -> {
+              if (!(expression instanceof FuncExpression)) {
+                return false;
+              }
+              FuncExpression funcExpression = ((FuncExpression) expression);
+              return funcExpression.isPyUDF()
+                  && (!funcExpression.getArgs().isEmpty() || !funcExpression.getKvargs().isEmpty());
+            });
+  }
+
+  /** Names like "n.v + 1" look like columns of "n.*", but they are not. */
+  private static Set<String> getColumnsWithoutWildcard(List<Expression> expressions) {
+    List<Expression> wildcards =
+        expressions.stream()
+            .filter(expression -> StringUtils.isPattern(expression.getColumnName()))
+            .collect(Collectors.toList());
+    if (wildcards.isEmpty()) {
+      return Collections.emptySet();
+    }
+    return expressions.stream()
+        .filter(
+            expression ->
+                !wildcards.contains(expression)
+                    && wildcards.stream()
+                        .noneMatch(wildcard -> ExpressionUtils.covers(wildcard, expression)))
+        .map(Expression::getColumnName)
+        .collect(Collectors.toSet());
+  }
+
   /**
    * 根据SelectStatement构建查询树的Reorder操作符
    *
@@ -739,13 +943,9 @@ public class QueryGenerator extends AbstractGenerator {
    * @return 添加了Reorder操作符的根节点
    */
   private static Operator buildReorder(UnarySelectStatement selectStatement, Operator root) {
-    boolean hasUDFWithArgs =
-        selectStatement.getExpressions().stream().anyMatch(QueryGenerator::isUDFWithArgs);
-    boolean hasHavingOnlyFunc = !selectStatement.getHavingOnlyFuncExprList().isEmpty();
-
     if (selectStatement.isLastFirst()) {
       root = new Reorder(new OperatorSource(root), Arrays.asList("path", "value"));
-    } else if (hasUDFWithArgs && !hasHavingOnlyFunc) {
+    } else if (hasUDFWithArgs(selectStatement)) {
       root = new Reorder(new OperatorSource(root), new ArrayList<>(Collections.singletonList("*")));
     } else {
       List<String> order = new ArrayList<>();
@@ -762,27 +962,19 @@ public class QueryGenerator extends AbstractGenerator {
                 } else {
                   isPyUDF.add(false);
                 }
-                // 带参数的UDF的结果列名中没有参数，只能按函数名匹配
-                String colName =
-                    isUDFWithArgs(expression)
-                        ? ((FuncExpression) expression).getFuncName() + "(*)"
-                        : expression.getColumnName();
+                String colName = expression.getColumnName();
                 order.add(colName);
               });
-      root =
+      Reorder reorder =
           new Reorder(
               new OperatorSource(root), order, isPyUDF, selectStatement.hasValueToSelectedPath());
+      reorder.setExcluded(getColumnsWithoutWildcard(selectStatement.getExpressions()));
+      // AS may still give the columns different names
+      reorder.setUnique(
+          selectStatement.hasUniqueColumns() && selectStatement.getSelectAliasList().isEmpty());
+      root = reorder;
     }
     return root;
-  }
-
-  private static boolean isUDFWithArgs(Expression expression) {
-    if (!(expression instanceof FuncExpression)) {
-      return false;
-    }
-    FuncExpression funcExpression = (FuncExpression) expression;
-    return funcExpression.isPyUDF()
-        && (!funcExpression.getArgs().isEmpty() || !funcExpression.getKvargs().isEmpty());
   }
 
   /**
@@ -795,9 +987,101 @@ public class QueryGenerator extends AbstractGenerator {
   private static Operator buildRename(UnarySelectStatement selectStatement, Operator root) {
     List<Pair<String, String>> aliasList = selectStatement.getSelectAliasList();
     if (!aliasList.isEmpty()) {
-      root = new Rename(new OperatorSource(root), aliasList);
+      Rename rename = new Rename(new OperatorSource(root), aliasList);
+      rename.setUnique(selectStatement.hasUniqueColumns() && !hasUDFWithArgs(selectStatement));
+      root = rename;
     }
     return root;
+  }
+
+  /** Sort and limit the result by the clauses after the brackets around the query. */
+  private static Operator buildOuterClauses(SelectStatement selectStatement, Operator root) {
+    for (SelectStatement.OuterClauses clauses : selectStatement.getOuterClauses()) {
+      OrderByClause orderBy = clauses.getOrderByClause();
+      if (!orderBy.getOrderByExpressions().isEmpty()) {
+        root =
+            new Sort(
+                new OperatorSource(root),
+                orderBy.getOrderByExpressions(),
+                orderBy.getAscendingList().stream()
+                    .map(ascending -> ascending ? Sort.SortType.ASC : Sort.SortType.DESC)
+                    .collect(Collectors.toList()));
+      }
+      LimitClause limit = clauses.getLimitClause();
+      if (limit.getLimit() != Integer.MAX_VALUE || limit.getOffset() != 0) {
+        root = new Limit(new OperatorSource(root), limit.getLimit(), limit.getOffset());
+      }
+    }
+    return root;
+  }
+
+  /** Whether the condition needs the column with the row key, or an outer query moves it. */
+  private static boolean isKeyFiltered(UnarySelectStatement selectStatement) {
+    String column = selectStatement.getKeyClause().getInputColumn();
+    if (column == null) {
+      return false;
+    }
+    return !selectStatement.getWhereSubQueryParts().isEmpty()
+        || (selectStatement.getFreeVariables() != null
+            && !selectStatement.getFreeVariables().isEmpty())
+        || FilterUtils.getAllPathsFromFilter(selectStatement.getFilter()).contains(column);
+  }
+
+  /** 将from部分中[start, end)这些来源的行键加为一列 */
+  private static Operator addKeyColumn(
+      Operator root, String column, UnarySelectStatement selectStatement, int start, int end) {
+    List<String> patterns =
+        selectStatement.getFromParts().subList(start, end).stream()
+            .flatMap(part -> part.getPatterns().stream())
+            .collect(Collectors.toList());
+    return new AddKeyColumn(new OperatorSource(root), column, patterns);
+  }
+
+  /** Add the column that the expressions of the query read the row key from, if there are any. */
+  private static Operator buildAddKeyColumn(UnarySelectStatement selectStatement, Operator root) {
+    String column = selectStatement.getKeyClause().getInputColumn();
+    if (column == null) {
+      return root;
+    }
+    return new AddKeyColumn(
+        new OperatorSource(root),
+        column,
+        selectStatement.retainsAllNullRows()
+            ? Collections.singletonList(Constants.ALL_PATH)
+            : new ArrayList<>(selectStatement.getPathSet()));
+  }
+
+  /** Decide on the row key of the result if the query uses the row key. */
+  private static Operator buildProjectKey(UnarySelectStatement selectStatement, Operator root) {
+    KeyClause keyClause = selectStatement.getKeyClause();
+    if (keyClause.getResultUse() == KeyClause.ResultUse.Columns
+        && keyClause.getReplacementColumn() != null) {
+      return new ProjectKey(
+          new OperatorSource(root),
+          ProjectKey.KeyType.Checked,
+          keyClause.getReplacementColumn(),
+          true);
+    }
+    if (!keyClause.isUsed() || keyClause.getResultUse() != KeyClause.ResultUse.RowKey) {
+      return root;
+    }
+    String selected =
+        keyClause.getWindowColumn() != null
+            ? keyClause.getWindowColumn()
+            : keyClause.getInputColumn();
+    ProjectKey.KeyType type;
+    String keyColumn = null;
+    if (keyClause.getReplacementColumn() != null) {
+      type = ProjectKey.KeyType.Replaced;
+      keyColumn = keyClause.getReplacementColumn();
+    } else if (selectStatement.showsKey()) {
+      type = ProjectKey.KeyType.Selected;
+      keyColumn = selected;
+    } else {
+      type = selectStatement.selectsKey() ? ProjectKey.KeyType.None : ProjectKey.KeyType.Unchanged;
+    }
+    return new ProjectKey(
+        new OperatorSource(root), type, keyColumn, selectStatement.retainsAllNullRows());
   }
 
   /**
@@ -865,11 +1149,33 @@ public class QueryGenerator extends AbstractGenerator {
     if (!selectStatement.needRowTransform()) {
       return root;
     }
-    List<FunctionCall> functionCallList =
-        FunctionUtils.getFunctionCalls(selectStatement.getExpressions());
-    root = new RowTransform(new OperatorSource(root), functionCallList);
+    List<Expression> expressions = selectStatement.getExpressions();
+    if (!selectStatement.isDistinct()) {
+      // ORDER BY may use columns that the query does not select.
+      Set<String> selected =
+          expressions.stream().map(Expression::getColumnName).collect(Collectors.toSet());
+      for (Expression orderBy : selectStatement.getOrderByExpressions()) {
+        if (selected.contains(orderBy.getColumnName())) {
+          continue;
+        }
+        ExpressionUtils.getBaseExpressionList(Collections.singletonList(orderBy), false).stream()
+            .filter(
+                column -> expressions.stream().noneMatch(e -> ExpressionUtils.covers(e, column)))
+            .filter(column -> selected.add(column.getColumnName()))
+            .forEach(expressions::add);
+      }
+    }
+    List<FunctionCall> functionCallList = FunctionUtils.getFunctionCalls(expressions);
+    RowTransform rowTransform = new RowTransform(new OperatorSource(root), functionCallList);
+    List<String> valueColumns = getValueColumns(selectStatement);
+    if (!valueColumns.isEmpty()) {
+      Set<String> auxiliaryColumns =
+          expressions.stream().map(Expression::getColumnName).collect(Collectors.toSet());
+      valueColumns.forEach(auxiliaryColumns::remove);
+      rowTransform.setAuxiliaryColumns(auxiliaryColumns);
+    }
 
-    return root;
+    return rowTransform;
   }
 
   /**
@@ -912,28 +1218,8 @@ public class QueryGenerator extends AbstractGenerator {
     if (selectStatement.getSelectSubQueryParts().isEmpty()) {
       return root;
     }
-    int sizeSelectSubQuery = selectStatement.getSelectSubQueryParts().size();
-    List<SubQueryFromPart> selectSubQueryParts = selectStatement.getSelectSubQueryParts();
-    for (int i = 0; i < sizeSelectSubQuery; i++) {
-      if (selectSubQueryParts.get(i).getJoinCondition().getJoinType() == JoinType.SingleJoin) {
-        Operator right = generateRoot(selectSubQueryParts.get(i).getSubQuery());
-
-        Filter filter = selectSubQueryParts.get(i).getJoinCondition().getFilter();
-        JoinAlgType joinAlgType = JoinAlgType.chooseJoinAlg(filter);
-
-        root =
-            new SingleJoin(
-                new OperatorSource(root), new OperatorSource(right), filter, joinAlgType);
-        root =
-            detectAndTranslateCorrelatedVariables(
-                selectSubQueryParts.get(i).getFreeVariables(),
-                selectStatement,
-                selectStatement.getFromParts().size(),
-                root);
-      }
-    }
-
-    return root;
+    return buildJoinOperatorFromSubQueries(
+        selectStatement, root, selectStatement.getSelectSubQueryParts());
   }
 
   /**
@@ -1038,12 +1324,9 @@ public class QueryGenerator extends AbstractGenerator {
   /** 获取对应类型的FunctionCall */
   private static List<FunctionCall> getFunctionCallList(
       UnarySelectStatement selectStatement, MappingType mappingType) {
-    return getFunctionCallList(selectStatement.getTargetTypeFuncExprList(mappingType));
-  }
-
-  private static List<FunctionCall> getFunctionCallList(List<FuncExpression> expressions) {
     List<FunctionCall> functionCallList = new ArrayList<>();
-    expressions.forEach(
+    List<FuncExpression> target = selectStatement.getTargetTypeFuncExprList(mappingType);
+    target.forEach(
         expression -> {
           Function function = functionManager.getFunction(expression.getFuncName());
           FunctionParams params = getFunctionParams(expression.getFuncName(), expression);
@@ -1054,13 +1337,16 @@ public class QueryGenerator extends AbstractGenerator {
 
   /** 从Expression中获取params */
   private static FunctionParams getFunctionParams(String functionName, FuncExpression expression) {
-    return FunctionUtils.isCanUseSetQuantifierFunction(functionName)
-        ? new FunctionParams(
-            expression.getExpressions(),
-            expression.getArgs(),
-            expression.getKvargs(),
-            expression.isDistinct())
-        : new FunctionParams(
-            expression.getExpressions(), expression.getArgs(), expression.getKvargs());
+    FunctionParams params =
+        FunctionUtils.isCanUseSetQuantifierFunction(functionName)
+            ? new FunctionParams(
+                expression.getExpressions(),
+                expression.getArgs(),
+                expression.getKvargs(),
+                expression.isDistinct())
+            : new FunctionParams(
+                expression.getExpressions(), expression.getArgs(), expression.getKvargs());
+    params.setExact(expression.isExact());
+    return params;
   }
 }

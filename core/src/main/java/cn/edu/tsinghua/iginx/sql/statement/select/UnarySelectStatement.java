@@ -19,12 +19,9 @@
  */
 package cn.edu.tsinghua.iginx.sql.statement.select;
 
-import static cn.edu.tsinghua.iginx.sql.SQLConstant.DOT;
-import static cn.edu.tsinghua.iginx.sql.SQLConstant.L_PARENTHESES;
-import static cn.edu.tsinghua.iginx.sql.SQLConstant.R_PARENTHESES;
-
 import cn.edu.tsinghua.iginx.engine.logical.utils.OperatorUtils;
 import cn.edu.tsinghua.iginx.engine.logical.utils.PathUtils;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.ExprUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
 import cn.edu.tsinghua.iginx.engine.shared.expr.*;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
@@ -42,6 +39,7 @@ import cn.edu.tsinghua.iginx.sql.statement.frompart.FromPart;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.FromPartType;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.PathFromPart;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.SubQueryFromPart;
+import cn.edu.tsinghua.iginx.sql.statement.frompart.join.JoinCondition;
 import cn.edu.tsinghua.iginx.sql.statement.select.subclause.*;
 import cn.edu.tsinghua.iginx.sql.utils.ExpressionUtils;
 import cn.edu.tsinghua.iginx.thrift.AggregateType;
@@ -51,9 +49,11 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 public class UnarySelectStatement extends SelectStatement {
 
@@ -62,6 +62,11 @@ public class UnarySelectStatement extends SelectStatement {
   private final WhereClause whereClause;
   private final GroupByClause groupByClause;
   private final HavingClause havingClause;
+  private final KeyClause keyClause;
+  private boolean implicitDownsampleInterval;
+  private boolean retainsNullRows;
+  private boolean completesWildcards = true;
+  private boolean hasUniqueColumns;
 
   public UnarySelectStatement() {
     this(false);
@@ -76,6 +81,7 @@ public class UnarySelectStatement extends SelectStatement {
     this.whereClause = new WhereClause();
     this.groupByClause = new GroupByClause();
     this.havingClause = new HavingClause();
+    this.keyClause = new KeyClause();
   }
 
   // simple query
@@ -172,6 +178,135 @@ public class UnarySelectStatement extends SelectStatement {
     setHasValueFilter(true);
   }
 
+  public KeyClause getKeyClause() {
+    return keyClause;
+  }
+
+  /** Whether the select list contains the row key itself, not only as a part of an expression. */
+  public boolean selectsKey() {
+    return getExpressions().stream()
+        .anyMatch(expression -> keyClause.isKeyColumn(expression.getColumnName()));
+  }
+
+  @Override
+  public boolean showsKey() {
+    return getExpressions().stream()
+        .anyMatch(
+            expression ->
+                !expression.hasAlias() && keyClause.isKeyColumn(expression.getColumnName()));
+  }
+
+  @Override
+  public void convertKeys(Supplier<String> names) {
+    getExpressions().stream()
+        .filter(expression -> keyClause.isKeyColumn(expression.getColumnName()))
+        .filter(expression -> !expression.hasAlias())
+        .forEach(expression -> expression.setAlias(names.get()));
+  }
+
+  @Override
+  public void setResultUse(KeyClause.ResultUse resultUse) {
+    keyClause.setResultUse(resultUse);
+  }
+
+  @Override
+  public void retainNullRows() {
+    retainsNullRows = true;
+  }
+
+  public boolean isRetainNullRows() {
+    return retainsNullRows;
+  }
+
+  /**
+   * Whether the columns behind a wildcard are there even if they have no value, because another
+   * query may name them.
+   */
+  public boolean isCompleteWildcards() {
+    return completesWildcards;
+  }
+
+  public void setCompleteWildcards(boolean completeWildcards) {
+    this.completesWildcards = completeWildcards;
+  }
+
+  /** Whether the columns of the result must have different names. */
+  public boolean hasUniqueColumns() {
+    return hasUniqueColumns;
+  }
+
+  public void setHasUniqueColumns(boolean hasUniqueColumns) {
+    this.hasUniqueColumns = hasUniqueColumns;
+  }
+
+  /** Whether the rows that the query reads have a row key. */
+  public boolean isKeyed() {
+    return getKeyCount() == 1;
+  }
+
+  /** How many row keys a joined row has, or 0 if one of the sources has none. */
+  public int getKeyCount() {
+    int count = getFromParts().isEmpty() ? 0 : 1;
+    for (FromPart part : getFromParts()) {
+      if (!part.hasRowKey()) {
+        return 0;
+      }
+      JoinCondition joinCondition = part.getJoinCondition();
+      if (joinCondition != null && !joinCondition.isJoinByKey()) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  @Override
+  public boolean hasRowKey() {
+    if (keyClause.getReplacementColumn() != null || showsKey()) {
+      return true;
+    }
+    if (selectsKey() || isDistinct() || hasGroupBy()) {
+      return false;
+    }
+    if (hasDownsample() || hasValueToSelectedPath()) {
+      return true;
+    }
+    return getQueryType() == QueryType.SimpleQuery && isKeyed();
+  }
+
+  /**
+   * Whether a row belongs to the result even if all of its values are null. A stored row without
+   * any of the columns that the select list reads does not, unless something is computed from its
+   * key.
+   */
+  public boolean retainsAllNullRows() {
+    boolean hasValue = false;
+    for (Expression expression : getExpressions()) {
+      if (expression.getType() != Expression.ExpressionType.Base) {
+        MappingType type = ExpressionUtils.getExprMappingType(expression);
+        List<String> paths = ExprUtils.getPathFromExpr(expression);
+        if (type == MappingType.SetMapping
+            || type == MappingType.Mapping
+            || paths.stream().anyMatch(keyClause::isKeyColumn)) {
+          return true;
+        }
+        hasValue |= !paths.isEmpty();
+        continue;
+      }
+      boolean key = keyClause.isKeyColumn(expression.getColumnName());
+      hasValue |= !key || expression.hasAlias();
+      if (!key
+          && expression.hasAlias()
+          && expression.getAlias().equals(keyClause.getReplacementColumn())) {
+        return true;
+      }
+    }
+    return !hasValue
+        || hasJoinParts()
+        || hasGroupBy()
+        || hasDownsample()
+        || !getSelectSubQueryParts().isEmpty();
+  }
+
   public boolean isDistinct() {
     return selectClause.isDistinct();
   }
@@ -194,6 +329,14 @@ public class UnarySelectStatement extends SelectStatement {
 
   public void setHasDownsample(boolean hasDownsample) {
     this.groupByClause.setHasDownsample(hasDownsample);
+  }
+
+  public boolean isImplicitDownsampleInterval() {
+    return implicitDownsampleInterval;
+  }
+
+  public void setImplicitDownsampleInterval(boolean implicitDownsampleInterval) {
+    this.implicitDownsampleInterval = implicitDownsampleInterval;
   }
 
   public boolean hasGroupBy() {
@@ -230,39 +373,6 @@ public class UnarySelectStatement extends SelectStatement {
 
   public List<FuncExpression> getTargetTypeFuncExprList(MappingType mappingType) {
     return selectClause.getTargetTypeFuncExprList(mappingType);
-  }
-
-  /**
-   * 获取只在HAVING子句中出现的聚合函数。GroupBy需要计算它们，但它们不在查询结果中
-   *
-   * @return 函数列表，按结果列名去重
-   */
-  public List<FuncExpression> getHavingOnlyFuncExprList() {
-    List<FuncExpression> selected = getTargetTypeFuncExprList(MappingType.SetMapping);
-    Set<String> columnNames = new HashSet<>();
-    List<FuncExpression> ret = new ArrayList<>();
-    for (FuncExpression expression :
-        havingClause.getTargetTypeFuncExprList(MappingType.SetMapping)) {
-      if (selected.stream().noneMatch(e -> coversFunction(e, expression))
-          && columnNames.add(expression.getColumnName())) {
-        ret.add(expression);
-      }
-    }
-    return ret;
-  }
-
-  /** 判断selected的结果列是否包含expression的结果列，selected可以带通配符，如count(a.*)包含count(a.v) */
-  private static boolean coversFunction(FuncExpression selected, FuncExpression expression) {
-    if (selected.getColumnName().equals(expression.getColumnName())) {
-      return true;
-    }
-    // sum(a.*)的列名能匹配sum(a.v × 2)，但结果列不包含它，因此还要求参数都是列
-    return StringUtils.match(expression.getColumnName(), selected.getColumnName())
-        && selected.isDistinct() == expression.isDistinct()
-        && selected.getArgs().equals(expression.getArgs())
-        && selected.getKvargs().equals(expression.getKvargs())
-        && selected.getExpressions().size() == expression.getExpressions().size()
-        && expression.getExpressions().stream().allMatch(e -> e instanceof BaseExpression);
   }
 
   public List<BaseExpression> getBaseExpressionList() {
@@ -353,10 +463,6 @@ public class UnarySelectStatement extends SelectStatement {
 
   public List<SubQueryFromPart> getHavingSubQueryParts() {
     return havingClause.getHavingSubQueryParts();
-  }
-
-  public void addHavingExpression(Expression expression) {
-    havingClause.addExpression(expression);
   }
 
   public void addHavingSubQueryPart(SubQueryFromPart havingSubQueryPart) {
@@ -450,6 +556,11 @@ public class UnarySelectStatement extends SelectStatement {
     return this;
   }
 
+  /** Compute a function for HAVING or ORDER BY without returning it. */
+  public void addHiddenFunction(FuncExpression function) {
+    selectClause.addHiddenFunction(function);
+  }
+
   public void addSelectClauseExpression(Expression expression) {
     selectClause.addExpression(expression);
   }
@@ -471,33 +582,18 @@ public class UnarySelectStatement extends SelectStatement {
   }
 
   @Override
-  public List<Pair<String, String>> getSubQueryAliasList(String alias) {
-    List<Pair<String, String>> aliasList = new ArrayList<>();
-    getExpressions()
-        .forEach(
-            expression -> {
-              if (expression.hasAlias()) {
-                aliasList.add(
-                    new Pair<>(expression.getAlias(), alias + DOT + expression.getAlias()));
-              } else {
-                if (expression.getType().equals(Expression.ExpressionType.Binary)
-                    || expression.getType().equals(Expression.ExpressionType.Unary)) {
-                  aliasList.add(
-                      new Pair<>(
-                          expression.getColumnName(),
-                          alias
-                              + DOT
-                              + L_PARENTHESES
-                              + expression.getColumnName()
-                              + R_PARENTHESES));
-                } else {
-                  aliasList.add(
-                      new Pair<>(
-                          expression.getColumnName(), alias + DOT + expression.getColumnName()));
-                }
-              }
-            });
-    return aliasList;
+  public Set<String> getSourceNames() {
+    Set<String> names = new LinkedHashSet<>();
+    for (FromPart part : getFromParts()) {
+      if (part instanceof SubQueryFromPart && !part.hasAlias()) {
+        names.addAll(((SubQueryFromPart) part).getSubQuery().getSourceNames());
+      } else if (part.getType() != FromPartType.ShowColumns
+          && !StringUtils.isPattern(part.getPrefix())) {
+        // FROM us.* reads several sources, so its columns keep their full names.
+        names.add(part.getPrefix());
+      }
+    }
+    return names;
   }
 
   public boolean needRowTransform() {
@@ -597,14 +693,13 @@ public class UnarySelectStatement extends SelectStatement {
               toBeRemove.add(variable);
             }
           }
+          for (FuncExpression function : getTargetTypeFuncExprList(MappingType.SetMapping)) {
+            if (variable.equals(function.getColumnName())) {
+              toBeRemove.add(variable);
+            }
+          }
         });
     toBeRemove.forEach(set::remove);
-
-    // HAVING子句中聚合函数的结果列由当前查询的GroupBy计算
-    for (FuncExpression expression :
-        havingClause.getTargetTypeFuncExprList(MappingType.SetMapping)) {
-      set.remove(expression.getColumnName());
-    }
 
     freeVariables = new ArrayList<>(set);
   }
@@ -620,9 +715,13 @@ public class UnarySelectStatement extends SelectStatement {
     if (path.startsWith(MarkJoin.MARK_PREFIX)) {
       return true;
     }
+    if (KeyClause.isInternal(path)) {
+      return keyClause.contains(path);
+    }
     for (int i = 0; i < endIndexOfFromPart; i++) {
       for (String pattern : getFromParts().get(i).getPatterns()) {
         if (StringUtils.match(path, pattern)) {
+          getFromParts().get(i).checkColumn(path);
           return true;
         }
       }
@@ -659,12 +758,19 @@ public class UnarySelectStatement extends SelectStatement {
   }
 
   public String getOriginPath(String path) {
-    if (path.equals("*") || path.startsWith(MarkJoin.MARK_PREFIX)) {
+    if (KeyClause.isInternal(path)) {
+      return null;
+    }
+    if (path.startsWith("*") || path.startsWith(MarkJoin.MARK_PREFIX)) {
       return path;
     }
     for (FromPart fromPart : getFromParts()) {
+      fromPart.checkColumn(path);
       for (String pattern : fromPart.getPatterns()) {
         if (StringUtils.match(path, pattern)) {
+          if (fromPart instanceof SubQueryFromPart && fromPart.isRenamed()) {
+            return PathUtils.recoverRenamedPattern(fromPart.getAliasList(), path).get(0);
+          }
           if (fromPart.hasAlias()) {
             if (!path.startsWith(fromPart.getPrefix())) {
               throw new RuntimeException(
@@ -701,7 +807,12 @@ public class UnarySelectStatement extends SelectStatement {
 
     boolean isAllExprNeedNoPath =
         getExpressions().stream().allMatch(UnarySelectStatement::isNeedNoPath);
-    if (isAllExprNeedNoPath) {
+    // columns of subqueries do not tell which rows there are
+    boolean isAllFromSubQueries =
+        !getSelectSubQueryParts().isEmpty() && selectClause.getPathSet().isEmpty();
+    if (isAllExprNeedNoPath
+        || isAllFromSubQueries
+        || (keyClause.getInputColumn() != null && retainsAllNullRows())) {
       fromClause
           .getFromParts()
           .forEach(
@@ -714,7 +825,9 @@ public class UnarySelectStatement extends SelectStatement {
 
     Set<MappingType> typeList = new HashSet<>();
     for (Expression expression : getExpressions()) {
-      typeList.add(ExpressionUtils.getExprMappingType(expression));
+      if (!expression.getColumnName().equals(keyClause.getWindowColumn())) {
+        typeList.add(ExpressionUtils.getExprMappingType(expression));
+      }
     }
     typeList.remove(null);
 
@@ -722,7 +835,6 @@ public class UnarySelectStatement extends SelectStatement {
       if (typeList.contains(MappingType.Mapping)) {
         throw new SQLParserException("Group by can not use SetToSet functions.");
       }
-      checkHavingFunctions();
       setQueryType(QueryType.GroupByQuery);
       return;
     }
@@ -762,37 +874,10 @@ public class UnarySelectStatement extends SelectStatement {
     }
   }
 
-  /** 检查HAVING子句中的函数能否由GroupBy计算，不能则抛出异常 */
-  private void checkHavingFunctions() {
-    if (!havingClause.getTargetTypeFuncExprList(MappingType.Mapping).isEmpty()) {
-      throw new SQLParserException("Having can not use SetToSet functions.");
-    }
-    for (FuncExpression expression :
-        havingClause.getTargetTypeFuncExprList(MappingType.SetMapping)) {
-      ExpressionUtils.getExprMappingType(expression); // 检查参数中是否嵌套了聚合函数
-      // 带通配符的函数会得到多列，无法作为一个值参与比较
-      if (expression.getColumnName().contains("*")) {
-        throw new SQLParserException(
-            String.format(
-                "Function '%s' with wildcard can not be compared in HAVING clause.",
-                expression.getColumnName()));
-      }
-    }
-    // Reorder按列名去掉只在HAVING子句中出现的函数，如果SELECT子句中的通配符能匹配它，就无法去掉
-    for (FuncExpression expression : getHavingOnlyFuncExprList()) {
-      for (FuncExpression selected : getTargetTypeFuncExprList(MappingType.SetMapping)) {
-        if (StringUtils.match(expression.getColumnName(), selected.getColumnName())) {
-          throw new SQLParserException(
-              String.format(
-                  "Function '%s' in HAVING clause conflicts with '%s' in SELECT clause.",
-                  expression.getColumnName(), selected.getColumnName()));
-        }
-      }
-    }
-  }
-
   private static boolean isNeedNoPath(Expression expression) {
-    if (expression instanceof KeyExpression || expression instanceof SequenceExpression) {
+    if (expression instanceof SequenceExpression
+        || (expression instanceof BaseExpression
+            && KeyClause.isInternal(expression.getColumnName()))) {
       return true;
     }
     return ExpressionUtils.isConstantArithmeticExpr(expression);

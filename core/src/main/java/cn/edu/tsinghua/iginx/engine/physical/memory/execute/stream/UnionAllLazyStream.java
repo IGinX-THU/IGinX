@@ -21,7 +21,6 @@ package cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream;
 
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils.checkHeadersComparable;
 
-import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
@@ -47,11 +46,6 @@ public class UnionAllLazyStream extends BinaryLazyStream {
   private void initialize() throws PhysicalException {
     // 检查输入两表的header是否可比较
     checkHeadersComparable(streamA.getHeader(), streamB.getHeader());
-
-    if (streamA.getHeader().getFields().isEmpty() || streamB.getHeader().getFields().isEmpty()) {
-      throw new InvalidOperatorParameterException(
-          "row stream to be union must have non-empty fields");
-    }
 
     this.header = streamA.getHeader();
     this.hasKey = header.hasKey();

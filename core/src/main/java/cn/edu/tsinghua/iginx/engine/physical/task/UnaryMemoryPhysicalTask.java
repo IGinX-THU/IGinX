@@ -76,6 +76,7 @@ public class UnaryMemoryPhysicalTask extends MemoryPhysicalTask {
     List<Operator> operators = getOperators();
     OperatorMemoryExecutor executor =
         OperatorMemoryExecutorFactory.getInstance().getMemoryExecutor();
+    boolean succeeded = false;
     try {
       for (Operator op : operators) {
         if (!OperatorType.isUnaryOperator(op.getType())) {
@@ -83,9 +84,14 @@ public class UnaryMemoryPhysicalTask extends MemoryPhysicalTask {
         }
         stream = executor.executeUnaryOperator((UnaryOperator) op, stream, getContext());
       }
+      succeeded = true;
     } catch (PhysicalException e) {
       LOGGER.error("encounter error when execute operator in memory: ", e);
       return new TaskExecuteResult(e);
+    } finally {
+      if (!succeeded) {
+        closeDiscarded(stream);
+      }
     }
     return new TaskExecuteResult(stream);
   }

@@ -38,6 +38,11 @@ public interface DatabaseStrategy {
    */
   Connection initConnection() throws StorageInitializationException;
 
+  /** Whether quoted column names differing only in case collide in this database. */
+  default boolean foldsColumnCase(Connection connection) throws SQLException {
+    return !connection.getMetaData().supportsMixedCaseQuotedIdentifiers();
+  }
+
   /**
    * 获取数据库连接
    *

@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.relational.tools;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
@@ -35,7 +35,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.ValueFilter;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Set;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class BinaryShadowUtilsTest {
 
@@ -86,8 +86,8 @@ public class BinaryShadowUtilsTest {
     };
     for (Filter filter : filters) {
       Filter result = BinaryShadowUtils.pushDownFilter(filter, SHADOWED);
-      assertEquals(filter.toString(), FilterType.Bool, result.getType());
-      assertTrue(filter.toString(), ((BoolFilter) result).isTrue());
+      assertEquals(FilterType.Bool, result.getType(), filter.toString());
+      assertTrue(((BoolFilter) result).isTrue(), filter.toString());
     }
   }
 

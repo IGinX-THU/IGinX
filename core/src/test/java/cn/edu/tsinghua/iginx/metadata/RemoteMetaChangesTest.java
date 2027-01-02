@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.metadata;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.metadata.cache.DefaultMetaCache;
 import cn.edu.tsinghua.iginx.metadata.cache.IMetaCache;
@@ -42,8 +43,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.stream.Collectors;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /**
  * Node 0 applies what node 1 wrote while resharding: new storage units, the end of the latest
@@ -66,7 +68,7 @@ public class RemoteMetaChangesTest {
 
   private FragmentMeta initialFragment;
 
-  @Before
+  @BeforeEach
   public void setUp() throws Exception {
     Constructor<DefaultMetaCache> constructor = DefaultMetaCache.class.getDeclaredConstructor();
     constructor.setAccessible(true);
@@ -380,7 +382,8 @@ public class RemoteMetaChangesTest {
   }
 
   /** Storage units and fragments are delivered by different threads. */
-  @Test(timeout = 60000)
+  @Test
+  @Timeout(value = 60, threadMode = SEPARATE_THREAD)
   public void unitsAndFragmentsDeliveredConcurrentlyAreAppliedConsistently() throws Exception {
     ExecutorService threads = Executors.newFixedThreadPool(3);
     try {
@@ -414,5 +417,34 @@ public class RemoteMetaChangesTest {
     } finally {
       threads.shutdownNow();
     }
+  }
+  /** The state of a replica is taken over in place, for the units this node created as well. */
+  @Test
+  public void stateOfAKnownReplicaIsTakenOver() {
+    StorageUnitMeta master = cache.getStorageUnit("unit0000000000");
+    StorageUnitMeta replica = new StorageUnitMeta("unit0000000001", 1, "unit0000000000", false);
+    replica.setCreatedBy(LOCAL);
+    master.addReplica(replica);
+    cache.addStorageUnit(replica);
+    cache.getStorageEngine(1).addStorageUnit(replica);
+
+    StorageUnitMeta stale = copy(replica);
+    stale.setInitialStorageUnit(true);
+    stale.setState(cn.edu.tsinghua.iginx.metadata.entity.StorageUnitState.STALE);
+    deliver(stale);
+    // the same object: the fragment reaches it through its master
+    assertSame(replica, cache.getStorageUnit("unit0000000001"));
+    assertSame(replica, initialFragment.getMasterStorageUnit().getReplicas().get(0));
+    assertEquals(cn.edu.tsinghua.iginx.metadata.entity.StorageUnitState.STALE, replica.state());
+    assertEquals(Collections.singletonList("changed unit0000000001"), unitHookCalls);
+
+    deliver(stale); // delivered twice: nothing more happens
+    assertEquals(1, unitHookCalls.size());
+
+    StorageUnitMeta repaired = copy(replica);
+    repaired.setInitialStorageUnit(true);
+    deliver(repaired);
+    assertEquals(cn.edu.tsinghua.iginx.metadata.entity.StorageUnitState.SYNCED, replica.state());
+    assertEquals(2, unitHookCalls.size());
   }
 }

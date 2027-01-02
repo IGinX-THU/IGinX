@@ -131,6 +131,12 @@ public class Config {
 
   private int maxCachedPhysicalTaskPerStorage = 500;
 
+  // 副本所在的存储引擎连不上时是否拒绝写入；否则主副本写成功即成功，缺写的副本记为 STALE
+  private boolean rejectWriteOnReplicaUnreachable = false;
+
+  // 主副本不可达且只剩缺写（STALE）的副本时是否读它（应答带警告）；否则报错
+  private boolean allowReadStaleReplica = true;
+
   private double cachedTimeseriesProb = 0.01;
 
   private int retryCount = 10;
@@ -628,6 +634,22 @@ public class Config {
 
   public void setPhysicalTaskThreadPoolSizePerStorage(int physicalTaskThreadPoolSizePerStorage) {
     this.physicalTaskThreadPoolSizePerStorage = physicalTaskThreadPoolSizePerStorage;
+  }
+
+  public boolean isRejectWriteOnReplicaUnreachable() {
+    return rejectWriteOnReplicaUnreachable;
+  }
+
+  public void setRejectWriteOnReplicaUnreachable(boolean rejectWriteOnReplicaUnreachable) {
+    this.rejectWriteOnReplicaUnreachable = rejectWriteOnReplicaUnreachable;
+  }
+
+  public boolean isAllowReadStaleReplica() {
+    return allowReadStaleReplica;
+  }
+
+  public void setAllowReadStaleReplica(boolean allowReadStaleReplica) {
+    this.allowReadStaleReplica = allowReadStaleReplica;
   }
 
   public int getMaxCachedPhysicalTaskPerStorage() {

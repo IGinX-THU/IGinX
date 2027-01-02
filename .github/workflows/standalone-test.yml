@@ -105,7 +105,7 @@ jobs:
             - name: Run UDF path test
               shell: bash -el {0}
               run: |
-                  python .github/scripts/test/run_bounded.py --timeout 900 --label UDFPathIT --retry-downloads 2 -- mvn test -q -Dtest=UDFPathIT -DfailIfNoTests=false -P-format
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label UDFPathIT --retry-downloads 2 -- mvn test -q -Dtest=UDFPathIT -Dsurefire.failIfNoSpecifiedTests=false -P-format
 
             # two steps:
             # 1. test relative path
@@ -113,8 +113,8 @@ jobs:
             - name: Run Transform Job tests
               shell: bash -el {0}
               run: |
-                  python .github/scripts/test/run_bounded.py --timeout 900 --label TransformJobPathIT --retry-downloads 2 -- mvn test -q -Dtest=TransformJobPathIT -DfailIfNoTests=false -P-format
-                  python .github/scripts/test/run_bounded.py --timeout 900 --label TransformJobRestartIT-prepare --retry-downloads 2 -- mvn test -q -Dtest=TransformJobRestartIT#prepare -DfailIfNoTests=false -P-format
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label TransformJobPathIT --retry-downloads 2 -- mvn test -q -Dtest=TransformJobPathIT -Dsurefire.failIfNoSpecifiedTests=false -P-format
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label TransformJobRestartIT-prepare --retry-downloads 2 -- mvn test -q -Dtest=TransformJobRestartIT#prepare -Dsurefire.failIfNoSpecifiedTests=false -P-format
 
             - name: Stop IGinX
               uses: ./.github/actions/iginxRunner
@@ -129,7 +129,7 @@ jobs:
             - name: Verify Transform Job
               shell: bash -el {0}
               run: |
-                  python .github/scripts/test/run_bounded.py --timeout 900 --label TransformJobRestartIT-verifyJobExists --retry-downloads 2 -- mvn test -q -Dtest=TransformJobRestartIT#verifyJobExists -DfailIfNoTests=false -P-format
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label TransformJobRestartIT-verifyJobExists --retry-downloads 2 -- mvn test -q -Dtest=TransformJobRestartIT#verifyJobExists -Dsurefire.failIfNoSpecifiedTests=false -P-format
 
             - name: Show IGinX log
               if: always()
@@ -153,7 +153,7 @@ jobs:
                   METADATA_STORAGE: ${{ matrix.metadata }}
               run: |
                   chmod +x "${GITHUB_WORKSPACE}/.github/scripts/test/test_union.sh"
-                  python .github/scripts/test/run_bounded.py --timeout ${{ matrix.DB-name == 'VectorDB' && runner.os == 'Windows' && 7200 || 5400 }} --label Controller --retry-downloads 2 -- mvn test -q -Dtest=Controller -DfailIfNoTests=false -P-format
+                  python .github/scripts/test/run_bounded.py --timeout ${{ matrix.DB-name == 'VectorDB' && runner.os == 'Windows' && 7200 || 5400 }} --label Controller --retry-downloads 2 -- mvn test -q -Dtest=Controller -Dsurefire.failIfNoSpecifiedTests=false -P-format
 
             - name: Show IGinX log
               if: always()

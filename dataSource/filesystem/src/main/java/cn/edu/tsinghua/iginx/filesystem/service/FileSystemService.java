@@ -46,7 +46,8 @@ public class FileSystemService implements Service {
   public FileSystemService(InetSocketAddress address, FileSystemConfig config)
       throws FileSystemException {
     if (config.isServe()) {
-      this.service = new StorageService(config.getData(), config.getDummy());
+      StorageService initial = new StorageService(config.getData(), config.getDummy());
+      this.service = config.getData() == null ? new ReadOnlyMount(initial) : initial;
       Server temp = null;
       try {
         temp = new Server(address, this.service);
@@ -60,6 +61,11 @@ public class FileSystemService implements Service {
       this.service = new RemoteService(address, config.getClient());
       this.server = null;
     }
+  }
+
+  public boolean replaceReadOnly(Service candidate, java.util.function.BooleanSupplier publish) {
+    return service instanceof ReadOnlyMount
+        && ((ReadOnlyMount) service).replace(candidate, publish);
   }
 
   @Override

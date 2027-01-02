@@ -19,14 +19,14 @@
  */
 package cn.edu.tsinghua.iginx.transform;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import cn.edu.tsinghua.iginx.utils.JobFromYAML;
 import cn.edu.tsinghua.iginx.utils.TaskFromYAML;
 import cn.edu.tsinghua.iginx.utils.YAMLReader;
 import java.io.FileNotFoundException;
 import java.util.List;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

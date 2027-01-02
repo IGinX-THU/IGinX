@@ -31,7 +31,10 @@ import java.text.ParseException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import org.junit.*;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -41,14 +44,14 @@ public class TPCHOldIT {
 
   protected final Session session = new Session("127.0.0.1", 6888);
 
-  @Before
+  @BeforeEach
   public void setUp() throws SessionException, IOException, ParseException {
     session.openSession();
     session.executeSql("CLEAR DATA;");
     TPCHUtils.insert(session);
   }
 
-  @After
+  @AfterEach
   public void tearDown() throws SessionException {
     session.executeSql("CLEAR DATA;");
     session.closeSession();
@@ -83,7 +86,7 @@ public class TPCHOldIT {
     if (iterationTimes > MAX_REPETITIONS_NUM) {
       LOGGER.error(
           "Repeatedly executed query more than {} times, test failed.", MAX_REPETITIONS_NUM);
-      Assert.fail();
+      Assertions.fail();
     }
 
     TPCHUtils.showRules(session);
@@ -110,7 +113,7 @@ public class TPCHOldIT {
             queryId,
             oldTimeCosts.get(queryId).size(),
             newTimeCosts.get(queryId).size());
-        Assert.fail();
+        Assertions.fail();
       }
 
       // 与主分支运行结果进行比较
@@ -124,7 +127,7 @@ public class TPCHOldIT {
               MAX_REPETITIONS_NUM,
               oldTimeCostMedian,
               newTimeCostMedian);
-          Assert.fail();
+          Assertions.fail();
         }
         failedQueryIds.add(queryId);
         continue;
@@ -164,7 +167,7 @@ public class TPCHOldIT {
       bufferedWriter.write("ok");
     } catch (IOException e) {
       LOGGER.error("Write to file {} fail. Caused by:", TPCHUtils.STATUS_PATH, e);
-      Assert.fail();
+      Assertions.fail();
     }
   }
 }

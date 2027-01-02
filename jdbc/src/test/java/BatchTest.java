@@ -17,14 +17,16 @@
  * along with this program; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
 import cn.edu.tsinghua.iginx.jdbc.IginXStatement;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import org.junit.Assert;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 
 public class BatchTest {
 
@@ -45,28 +47,36 @@ public class BatchTest {
     for (String sql : sqlList) {
       statement.addBatch(sql);
     }
-    Assert.assertEquals(sqlList, statement.getBatchSQLList());
+    Assertions.assertEquals(sqlList, statement.getBatchSQLList());
 
     statement.clearBatch();
-    Assert.assertEquals(Collections.emptyList(), statement.getBatchSQLList());
+    Assertions.assertEquals(Collections.emptyList(), statement.getBatchSQLList());
     statement.close();
   }
 
   /* Batch query is not supported. */
 
-  @Test(expected = SQLException.class)
+  @Test
   public void testBatchWithSelect() throws SQLException {
-    IginXStatement statement = new IginXStatement(null, null);
-    String sql = "SELECT a FROM test.batch WHERE a < 10;";
-    statement.addBatch(sql);
-    statement.close();
+    assertThrows(
+        SQLException.class,
+        () -> {
+          IginXStatement statement = new IginXStatement(null, null);
+          String sql = "SELECT a FROM test.batch WHERE a < 10;";
+          statement.addBatch(sql);
+          statement.close();
+        });
   }
 
-  @Test(expected = SQLException.class)
+  @Test
   public void testBatchWithShow() throws SQLException {
-    IginXStatement statement = new IginXStatement(null, null);
-    String sql = "SHOW REPLICATION;";
-    statement.addBatch(sql);
-    statement.close();
+    assertThrows(
+        SQLException.class,
+        () -> {
+          IginXStatement statement = new IginXStatement(null, null);
+          String sql = "SHOW REPLICATION;";
+          statement.addBatch(sql);
+          statement.close();
+        });
   }
 }

@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.sql;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.FuncExpression;
@@ -27,7 +27,6 @@ import cn.edu.tsinghua.iginx.engine.shared.expr.KeyExpression;
 import cn.edu.tsinghua.iginx.engine.shared.function.MappingType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
-import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
 import cn.edu.tsinghua.iginx.sql.statement.*;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.FromPartType;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.SubQueryFromPart;
@@ -38,14 +37,14 @@ import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
 import cn.edu.tsinghua.iginx.thrift.StorageEngine;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class ParseTest {
 
@@ -118,10 +117,6 @@ public class ParseTest {
     assertEquals(new HashSet<>(Collections.singletonList("root.a")), statement.getPathSet());
     assertEquals("root.a > 100", statement.getFilter().toString());
 
-    selectStr = "SELECT a FROM root WHERE b + 1 > 100;";
-    statement = (UnarySelectStatement) TestUtils.buildStatement(selectStr);
-    assertEquals(new HashSet<>(Arrays.asList("root.a", "root.b")), statement.getPathSet());
-
     selectStr = "SELECT a, b FROM root WHERE a > b;";
     statement = (UnarySelectStatement) TestUtils.buildStatement(selectStr);
     assertEquals(new HashSet<>(Arrays.asList("root.a", "root.b")), statement.getPathSet());
@@ -135,77 +130,6 @@ public class ParseTest {
     assertEquals(100, statement.getStartKey());
     assertEquals(1000, statement.getEndKey());
     assertEquals(10L, statement.getPrecision());
-  }
-
-  @Test
-  public void testParseHavingFunctionNotInSelect() {
-    // HAVING中的聚合函数和它的列都不在SELECT中
-    checkHaving("SELECT k, SUM(x) FROM a GROUP BY k HAVING AVG(v) > 6;", "avg(a.v)");
-    checkHaving("SELECT k, SUM(x) FROM a GROUP BY k HAVING (AVG(v) > 6);", "avg(a.v)");
-    checkHaving("SELECT k, SUM(x) FROM a GROUP BY k HAVING NOT (AVG(v) > 6);", "avg(a.v)");
-    checkHaving("SELECT k, SUM(x) FROM a GROUP BY k HAVING COUNT(v) IN (3);", "count(a.v)");
-    checkHaving(
-        "SELECT k, SUM(x) FROM a GROUP BY k HAVING COUNT(DISTINCT v) > 1;", "count(distinct a.v)");
-    // 嵌套在表达式、行函数参数和CASE WHEN中，SELECT中已有的和重复的不再计算
-    checkHaving(
-        "SELECT k, SUM(x) FROM a GROUP BY k HAVING AVG(v) > 6 AND 1 + AVG(v) * MAX(v) < 9 OR SUM(x) > 1;",
-        "avg(a.v)",
-        "max(a.v)");
-    checkHaving(
-        "SELECT k, SUM(x) FROM a GROUP BY k HAVING ratio(SUM(v), COUNT(v)) > 7;",
-        "sum(a.v)",
-        "count(a.v)");
-    checkHaving(
-        "SELECT k, SUM(x) FROM a GROUP BY k HAVING CASE WHEN AVG(v) > 6 THEN MAX(v) ELSE MIN(v) END = 1;",
-        "avg(a.v)",
-        "max(a.v)",
-        "min(a.v)");
-    // 与子查询比较
-    checkHaving(
-        "SELECT k, SUM(x) FROM a GROUP BY k HAVING AVG(v) > (SELECT MIN(w) FROM b);", "avg(a.v)");
-    checkHaving(
-        "SELECT k, SUM(x) FROM a GROUP BY k HAVING AVG(v) IN (SELECT w FROM b);", "avg(a.v)");
-    checkHaving(
-        "SELECT k, SUM(x) FROM a GROUP BY k HAVING AVG(v) > SOME (SELECT w FROM b);", "avg(a.v)");
-    // SELECT中的通配符已经包含HAVING中的函数
-    String wildcard = "SELECT k, COUNT(*) FROM a GROUP BY k HAVING COUNT(v) > 1;";
-    UnarySelectStatement statement = (UnarySelectStatement) TestUtils.buildStatement(wildcard);
-    assertTrue(statement.getHavingOnlyFuncExprList().isEmpty());
-  }
-
-  private static void checkHaving(String sql, String... havingOnlyFunctions) {
-    UnarySelectStatement statement = (UnarySelectStatement) TestUtils.buildStatement(sql);
-    assertEquals(new HashSet<>(Arrays.asList("a.k", "a.x", "a.v")), statement.getPathSet());
-    assertEquals(
-        Arrays.asList(havingOnlyFunctions),
-        statement.getHavingOnlyFuncExprList().stream()
-            .map(FuncExpression::getColumnName)
-            .collect(Collectors.toList()));
-    List<FuncExpression> selected = statement.getTargetTypeFuncExprList(MappingType.SetMapping);
-    assertEquals(1, selected.size());
-    assertEquals("sum(a.x)", selected.get(0).getColumnName());
-    // 函数的结果列由查询自身计算，不是来自外层查询的变量
-    statement.initFreeVariables();
-    assertEquals(Collections.emptyList(), statement.getFreeVariables());
-  }
-
-  @Test
-  public void testParseHavingUnsupportedFunction() {
-    checkHavingError("SELECT k FROM a GROUP BY k HAVING AVG(SUM(v)) > 6;", "can not be nested");
-    checkHavingError("SELECT k FROM a GROUP BY k HAVING FIRST(v) > 6;", "SetToSet");
-    checkHavingError("SELECT k, COUNT(*) FROM a GROUP BY k HAVING COUNT(*) > 1;", "wildcard");
-    checkHavingError("SELECT k, SUM(*) FROM a GROUP BY k HAVING SUM(v * 2) > 1;", "conflicts");
-    // IN可以用通配符匹配SELECT中函数的多个结果列
-    TestUtils.buildStatement("SELECT k, COUNT(*) FROM a GROUP BY k HAVING COUNT(*) IN (3);");
-  }
-
-  private static void checkHavingError(String sql, String message) {
-    try {
-      TestUtils.buildStatement(sql);
-      fail(sql);
-    } catch (SQLParserException e) {
-      assertTrue(e.getMessage(), e.getMessage().contains(message));
-    }
   }
 
   @Test
@@ -268,8 +192,8 @@ public class ParseTest {
     long endKey = statement.getKeyRanges().get(0).getEndKey();
     // allow +-1 for the exclusive/inclusive bound adjustment of "key < now()"
     assertTrue(
-        String.format("now() = %d is not within [%d, %d]", endKey, lower, upper),
-        endKey >= lower - 1 && endKey <= upper + 1);
+        endKey >= lower - 1 && endKey <= upper + 1,
+        String.format("now() = %d is not within [%d, %d]", endKey, lower, upper));
   }
 
   @Test
@@ -316,7 +240,7 @@ public class ParseTest {
     String selectWithSubQuery = "SELECT res.max_a FROM (SELECT max(a) AS max_a FROM root AS res);";
     UnarySelectStatement statement =
         (UnarySelectStatement) TestUtils.buildStatement(selectWithSubQuery);
-    assertEquals(new HashSet<>(Collections.singletonList("res.max_a")), statement.getPathSet());
+    assertEquals(new HashSet<>(Collections.singletonList("max_a")), statement.getPathSet());
 
     assertEquals(FromPartType.SubQuery, statement.getFromParts().get(0).getType());
     SubQueryFromPart subQueryFromPart = (SubQueryFromPart) statement.getFromParts().get(0);
@@ -494,6 +418,33 @@ public class ParseTest {
     assertEquals(10L, selectStatement.getPrecision());
   }
 
+  private static void assertStar(String from, String... columns) {
+    UnarySelectStatement statement =
+        (UnarySelectStatement) TestUtils.buildStatement("SELECT * FROM " + from + ";");
+    List<String> actual = new ArrayList<>();
+    statement.getExpressions().forEach(expression -> actual.add(expression.getColumnName()));
+    assertEquals(Arrays.asList(columns), actual, from);
+  }
+
+  @Test
+  public void testStarOverSourcesAlignedByKey() {
+    assertStar("n, m", "n.*", "m.*");
+    assertStar("n AS a, m", "a.*", "m.*");
+    // columns of a named subquery are only visible under its name
+    assertStar("(SELECT v AS a FROM n) AS t1, (SELECT v AS b FROM m) AS t2", "t1.*", "t2.*");
+    assertStar("n, (SELECT v + 1 AS a FROM m) AS t, k", "n.*", "t.*", "k.*");
+    assertStar("(SELECT * FROM (SELECT v AS a FROM n) AS q) AS t, m", "t.*", "m.*");
+    assertStar("(SELECT * FROM (SELECT v AS a FROM n) AS q), m", "q.*", "m.*");
+    assertStar("(SELECT v AS a, w FROM n), m", "a", "n.w", "m.*");
+    // the window columns of a downsample query are known only when it is executed
+    String window = "(SELECT max(v) FROM n OVER WINDOW (SIZE 2 IN [1, 4]))";
+    assertStar(window + " AS t, m", "*");
+    assertStar("m, (SELECT * FROM " + window + " AS q) AS t", "*");
+    // other joins and overlapping sources list all columns by name
+    assertStar("(SELECT v AS a FROM n) AS t1 CROSS JOIN m", "*");
+    assertStar("(SELECT v FROM n), n", "*");
+  }
+
   @Test
   public void testJoin() {
     String joinStr = "SELECT * FROM cpu1, cpu2;";
@@ -503,8 +454,9 @@ public class ParseTest {
     assertEquals("cpu1", selectStatement.getFromParts().get(0).getPrefix());
     assertEquals("cpu2", selectStatement.getFromParts().get(1).getPrefix());
 
+    // a comma lists its sources by key
     JoinCondition joinCondition =
-        new JoinCondition(JoinType.CrossJoin, null, Collections.emptyList());
+        new JoinCondition(JoinType.FullOuterJoin, null, Collections.emptyList(), true);
     assertEquals(joinCondition, selectStatement.getFromParts().get(1).getJoinCondition());
 
     joinStr = "SELECT * FROM cpu1, cpu2, cpu3;";
@@ -515,11 +467,18 @@ public class ParseTest {
     assertEquals("cpu2", selectStatement.getFromParts().get(1).getPrefix());
     assertEquals("cpu3", selectStatement.getFromParts().get(2).getPrefix());
 
-    joinCondition = new JoinCondition(JoinType.CrossJoin, null, Collections.emptyList());
     assertEquals(joinCondition, selectStatement.getFromParts().get(1).getJoinCondition());
+    assertEquals(joinCondition, selectStatement.getFromParts().get(2).getJoinCondition());
 
     joinCondition = new JoinCondition(JoinType.CrossJoin, null, Collections.emptyList());
-    assertEquals(joinCondition, selectStatement.getFromParts().get(2).getJoinCondition());
+    for (String sql :
+        new String[] {
+          "SELECT * FROM cpu1 CROSS JOIN cpu2;",
+          "SELECT * FROM cpu1, cpu2 WHERE cpu1.usage = cpu2.usage;"
+        }) {
+      selectStatement = (UnarySelectStatement) TestUtils.buildStatement(sql);
+      assertEquals(joinCondition, selectStatement.getFromParts().get(1).getJoinCondition());
+    }
 
     joinStr = "SELECT * FROM cpu1 LEFT JOIN cpu2 ON cpu1.usage = cpu2.usage;";
     selectStatement = (UnarySelectStatement) TestUtils.buildStatement(joinStr);

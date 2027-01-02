@@ -20,7 +20,8 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.thrift.ExecuteSqlReq;
 import java.net.*;
@@ -28,10 +29,12 @@ import java.nio.file.*;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class StartupScriptIT {
-  @Test(timeout = 150000)
+  @Test
+  @Timeout(value = 150, threadMode = SEPARATE_THREAD)
   public void igt62_invalidThenCorrectedConfigurationThroughRealScript() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       SecurityTestEnvironment.Node node = env.node(0, null);
@@ -51,10 +54,10 @@ public class StartupScriptIT {
                   PosixFilePermission.GROUP_READ,
                   PosixFilePermission.OTHERS_READ));
         node.process = node.launch(node.script("start_iginx"), "bad-script");
-        assertTrue(node.logs(), node.process.waitFor(30, TimeUnit.SECONDS));
-        assertNotEquals(node.logs(), 0, node.process.exitValue());
+        assertTrue(node.process.waitFor(30, TimeUnit.SECONDS), node.logs());
+        assertNotEquals(0, node.process.exitValue(), node.logs());
         assertTrue(
-            node.logs(), node.logs().contains(i == 2 ? "must not be readable" : "reserved."));
+            node.logs().contains(i == 2 ? "must not be readable" : "reserved."), node.logs());
         assertFalse(node.logs().contains(SECRET));
         try (Socket socket = new Socket()) {
           try {

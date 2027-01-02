@@ -29,8 +29,11 @@ import cn.edu.tsinghua.iginx.sql.statement.StatementType;
 import cn.edu.tsinghua.iginx.thrift.SqlType;
 import java.util.HashMap;
 import java.util.Map;
+import org.antlr.v4.runtime.BailErrorStrategy;
 import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.atn.PredictionMode;
+import org.antlr.v4.runtime.misc.ParseCancellationException;
 import org.antlr.v4.runtime.tree.ParseTree;
 
 public class StatementBuilder {
@@ -83,20 +86,40 @@ public class StatementBuilder {
   }
 
   public void buildFromSQL(RequestContext ctx) {
-    String sql = ctx.getSql();
+    ParseTree tree = parse(ctx.getSql());
+    IginXSqlVisitor visitor = new IginXSqlVisitor();
+    Statement statement = visitor.visit(tree);
+    ctx.setStatement(statement);
+    ctx.setSqlType(typeMap.get(statement.getType()));
+  }
+
+  /**
+   * Parses in two stages: fast SLL prediction first, full LL prediction only if SLL fails. When SLL
+   * succeeds its tree is the same as the LL one, so the slow stage only runs for invalid SQL, whose
+   * error it reports, and for the rare input that needs full context.
+   */
+  public static ParseTree parse(String sql) {
+    try {
+      SqlParser parser = newParser(sql);
+      parser.removeErrorListeners();
+      parser.setErrorHandler(new BailErrorStrategy());
+      parser.getInterpreter().setPredictionMode(PredictionMode.SLL);
+      return parser.sqlStatement();
+    } catch (ParseCancellationException e) {
+      // Start over with a new lexer rather than resetting the parser: after a lexical error the old
+      // lexer resumes behind the bad characters, so "SELECT a FROM t; '" would be accepted.
+      return newParser(sql).sqlStatement();
+    }
+  }
+
+  private static SqlParser newParser(String sql) {
     SqlLexer lexer = new SqlLexer(CharStreams.fromString(sql));
     lexer.removeErrorListeners();
     lexer.addErrorListener(SQLParseError.INSTANCE);
 
-    CommonTokenStream tokens = new CommonTokenStream(lexer);
-    SqlParser parser = new SqlParser(tokens);
+    SqlParser parser = new SqlParser(new CommonTokenStream(lexer));
     parser.removeErrorListeners();
     parser.addErrorListener(SQLParseError.INSTANCE);
-
-    IginXSqlVisitor visitor = new IginXSqlVisitor();
-    ParseTree tree = parser.sqlStatement();
-    Statement statement = visitor.visit(tree);
-    ctx.setStatement(statement);
-    ctx.setSqlType(typeMap.get(statement.getType()));
+    return parser;
   }
 }

@@ -335,14 +335,20 @@ public class ConstantPropagationRule extends Rule {
         BinaryExpression binaryExpr = (BinaryExpression) expr;
         Expression exprA = binaryExpr.getLeftExpression();
         Expression exprB = binaryExpr.getRightExpression();
-        return new BinaryExpression(
-            replacePathInExpr(exprA, path, value),
-            replacePathInExpr(exprB, path, value),
-            binaryExpr.getOp());
+        BinaryExpression newBinary =
+            new BinaryExpression(
+                replacePathInExpr(exprA, path, value),
+                replacePathInExpr(exprB, path, value),
+                binaryExpr.getOp());
+        newBinary.setExact(binaryExpr.isExact());
+        return newBinary;
       case Unary:
         UnaryExpression unaryExpr = (UnaryExpression) expr;
-        return new UnaryExpression(
-            unaryExpr.getOperator(), replacePathInExpr(unaryExpr.getExpression(), path, value));
+        UnaryExpression newUnary =
+            new UnaryExpression(
+                unaryExpr.getOperator(), replacePathInExpr(unaryExpr.getExpression(), path, value));
+        newUnary.setExact(unaryExpr.isExact());
+        return newUnary;
       case Bracket:
         BracketExpression bracketExpr = (BracketExpression) expr;
         return new BracketExpression(replacePathInExpr(bracketExpr.getExpression(), path, value));

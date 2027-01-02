@@ -17,14 +17,14 @@
  * along with this program; if not, write to the Free Software Foundation,
  * Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
  */
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import cn.edu.tsinghua.iginx.jdbc.Config;
 import cn.edu.tsinghua.iginx.jdbc.IginXConnectionParams;
 import cn.edu.tsinghua.iginx.jdbc.IginxUrlException;
 import cn.edu.tsinghua.iginx.jdbc.Utils;
 import java.util.Properties;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class ConnectionParamsTest {
 

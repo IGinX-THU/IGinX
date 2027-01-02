@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.security;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.filesystem.service.rpc.InternalAuth;
 import cn.edu.tsinghua.iginx.filesystem.thrift.*;
@@ -36,11 +37,15 @@ import java.util.concurrent.TimeUnit;
 import org.apache.thrift.protocol.TBinaryProtocol;
 import org.apache.thrift.transport.TSocket;
 import org.apache.zookeeper.server.*;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /** Three independent JVMs exercise real metadata watches, RPCs and asynchronous replicas. */
 public class ClusterSecurityIT {
   private static final String SECRET = "cluster-it-only-secret-1234567890";
+
+  @RegisterExtension public ServerFolder temp = new ServerFolder();
 
   private static int port() throws IOException {
     try (ServerSocket socket = new ServerSocket(0)) {
@@ -49,12 +54,13 @@ public class ClusterSecurityIT {
   }
 
   private static void ok(Status status) {
-    assertEquals(status.toString(), RpcUtils.SUCCESS.code, status.code);
+    assertEquals(RpcUtils.SUCCESS.code, status.code, status.toString());
   }
 
-  @Test(timeout = 180000)
+  @Test
+  @Timeout(value = 180, threadMode = SEPARATE_THREAD)
   public void replicasAndRevocationAcrossThreeNodes() throws Exception {
-    Path home = Files.createTempDirectory("iginx-security-cluster-");
+    Path home = temp.getRoot();
     ZooKeeperServer zk =
         new ZooKeeperServer(home.resolve("snap").toFile(), home.resolve("log").toFile(), 2000);
     ServerCnxnFactory factory =
@@ -74,11 +80,11 @@ public class ClusterSecurityIT {
                   new ExecuteSqlReq(node.root, "INSERT INTO early (key, a) VALUES (1, 1);"));
           assertNotEquals(RpcUtils.SUCCESS.code, response.getStatus().code);
           assertTrue(
-              response.getStatus().toString(),
               response
                   .getStatus()
                   .getMessage()
-                  .contains("not enough storage engines for replication"));
+                  .contains("not enough storage engines for replication"),
+              response.getStatus().toString());
         }
       }
       Node first = nodes.get(0);
@@ -116,7 +122,7 @@ public class ClusterSecurityIT {
         if (revoked) break;
         Thread.sleep(20);
       } while (System.nanoTime() < deadline);
-      assertTrue("All nodes must revoke within five seconds", revoked);
+      assertTrue(revoked, "All nodes must revoke within five seconds");
       for (Node node : nodes) {
         ok(node.client.getReplicaNum(new GetReplicaNumReq(node.root)).getStatus());
         node.login("cluster_reader", "changed");
@@ -146,19 +152,20 @@ public class ClusterSecurityIT {
         if (copies >= 2) break;
         Thread.sleep(30);
       } while (System.nanoTime() < deadline);
-      assertTrue("Accepted write must reach two independent engines", copies >= 2);
+      assertTrue(copies >= 2, "Accepted write must reach two independent engines");
       first.stop();
       first.config.setProperty("replicaNum", "0");
       first.writeConfig();
       first.start();
       assertEquals(
-          "Restart must retain persisted replica count",
           2,
-          first.client.getReplicaNum(new GetReplicaNumReq(first.root)).getReplicaNum());
+          first.client.getReplicaNum(new GetReplicaNumReq(first.root)).getReplicaNum(),
+          "Restart must retain persisted replica count");
     } finally {
       for (Node node : nodes) node.stop();
       factory.shutdown();
       zk.shutdown();
+      zk.getZKDatabase().close(); // shutdown() leaves the transaction log open
     }
   }
 
@@ -243,7 +250,7 @@ public class ClusterSecurityIT {
               .start();
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
       while (System.nanoTime() < deadline) {
-        assertTrue("Node exited; log: " + directory.resolve("node.log"), process.isAlive());
+        if (!process.isAlive()) fail("Node exited:\n" + log());
         socket = new TSocket("127.0.0.1", rpc, 1000);
         try {
           socket.open();
@@ -253,17 +260,27 @@ public class ClusterSecurityIT {
           Thread.sleep(100);
         }
       }
-      assertTrue("Node not listening; log: " + directory.resolve("node.log"), socket.isOpen());
+      if (!socket.isOpen()) fail("Node not listening:\n" + log());
       socket.setTimeout(15000);
       client = new IService.Client(new TBinaryProtocol(socket));
       root = login("root", "root");
+    }
+
+    /** The log is deleted with the directory, so failures report its content. */
+    String log() throws IOException {
+      return new String(Files.readAllBytes(directory.resolve("node.log")), StandardCharsets.UTF_8);
     }
 
     long login(String name, String password) throws Exception {
       long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
       OpenSessionResp response;
       do {
-        response = client.openSession(new OpenSessionReq().setUsername(name).setPassword(password));
+        response =
+            client.openSession(
+                new OpenSessionReq()
+                    .setProtocolVersion(rpcConstants.PROTOCOL_VERSION)
+                    .setUsername(name)
+                    .setPassword(password));
         if (response.getSessionId() != 0) {
           ok(response.getStatus());
           return response.getSessionId();
@@ -294,7 +311,10 @@ public class ClusterSecurityIT {
       if (socket != null) socket.close();
       if (process != null) {
         process.destroy();
-        if (!process.waitFor(5, TimeUnit.SECONDS)) process.destroyForcibly();
+        if (!process.waitFor(5, TimeUnit.SECONDS)) {
+          process.destroyForcibly();
+          assertTrue(process.waitFor(5, TimeUnit.SECONDS));
+        }
       }
     }
   }

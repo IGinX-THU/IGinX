@@ -21,7 +21,7 @@ package cn.edu.tsinghua.iginx.integration.func.sql;
 
 import static cn.edu.tsinghua.iginx.integration.controller.Controller.SUPPORT_KEY;
 import static cn.edu.tsinghua.iginx.integration.controller.Controller.clearAllData;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.integration.controller.Controller;
@@ -35,7 +35,11 @@ import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.*;
 import org.apache.commons.lang3.RandomStringUtils;
-import org.junit.*;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -106,7 +110,7 @@ public class SQLSessionIT {
     this.isOptimizerOpen = rules.contains("FilterPushDownRule|    ON|");
   }
 
-  @BeforeClass
+  @BeforeAll
   public static void setUp() throws SessionException {
     dummyNoData = true;
     if (isForSession) {
@@ -144,13 +148,13 @@ public class SQLSessionIT {
     executor.open();
   }
 
-  @AfterClass
+  @AfterAll
   public static void tearDown() throws SessionException {
     clearAllData(session);
     executor.close();
   }
 
-  @Before
+  @BeforeEach
   public void insertData() {
     generateData(startKey, endKey);
     Controller.after(session);
@@ -248,7 +252,7 @@ public class SQLSessionIT {
     return timeCost;
   }
 
-  @After
+  @AfterEach
   public void clearData() {
     String clearData = "CLEAR DATA;";
     executor.execute(clearData);
@@ -2658,6 +2662,33 @@ public class SQLSessionIT {
     executor.executeAndCompare(queryOverDeleteRange, expected);
   }
 
+  @Test
+  public void testDeleteKeyNotEqual() {
+    if (!isAbleToDelete && isScaling) {
+      return;
+    }
+    executor.execute("INSERT INTO del(key, s1, s2) VALUES (104, 1, 4), (105, 2, 5), (106, 3, 6);");
+    String query = "SELECT s1, s2 FROM del ORDER BY KEY;";
+    String header =
+        "ResultSets:\n"
+            + "+---+------+------+\n"
+            + "|key|del.s1|del.s2|\n"
+            + "+---+------+------+\n";
+    String footer = "+---+------+------+\nTotal line number = 3\n";
+    String before =
+        header + "|104|     1|     4|\n|105|     2|     5|\n|106|     3|     6|\n" + footer;
+    executor.executeAndCompare(query, before);
+    String delete = "DELETE FROM del.s1 WHERE KEY != 105;";
+    if (!isAbleToDelete) {
+      assertDeleteRejected(delete);
+      executor.executeAndCompare(query, before);
+      return;
+    }
+    executor.execute(delete);
+    executor.executeAndCompare(
+        query, header + "|104|  null|     4|\n|105|     2|     5|\n|106|  null|     6|\n" + footer);
+  }
+
   /** Engines that cannot delete arbitrary columns must reject such deletions without data loss. */
   @Test
   public void testRejectUnsupportedDelete() {
@@ -3183,22 +3214,22 @@ public class SQLSessionIT {
     String query = "select * from test1 join test2 on test1.a = test2.a;";
     String expected =
         "ResultSets:\n"
-            + "+-------+-------+-------+-------+---------+-------+-------+-------+-------+---------+\n"
-            + "|test1.a|test1.b|test1.c|test1.d|test1.key|test2.a|test2.b|test2.c|test2.d|test2.key|\n"
-            + "+-------+-------+-------+-------+---------+-------+-------+-------+-------+---------+\n"
-            + "|      3|      2|    3.1|   val1|        1|      3|      2|    3.1|   val1|        1|\n"
-            + "|      3|      2|    3.1|   val1|        1|      3|      2|    2.1|   val2|        4|\n"
-            + "|      1|      3|    2.1|   val2|        2|      1|      3|    2.1|   val2|        2|\n"
-            + "|      1|      3|    2.1|   val2|        2|      1|      2|    3.1|   val1|        5|\n"
-            + "|      2|      2|    1.1|   val5|        3|      2|      2|    1.1|   val5|        3|\n"
-            + "|      2|      2|    1.1|   val5|        3|      2|      2|    5.1|   val3|        6|\n"
-            + "|      3|      2|    2.1|   val2|        4|      3|      2|    3.1|   val1|        1|\n"
-            + "|      3|      2|    2.1|   val2|        4|      3|      2|    2.1|   val2|        4|\n"
-            + "|      1|      2|    3.1|   val1|        5|      1|      3|    2.1|   val2|        2|\n"
-            + "|      1|      2|    3.1|   val1|        5|      1|      2|    3.1|   val1|        5|\n"
-            + "|      2|      2|    5.1|   val3|        6|      2|      2|    1.1|   val5|        3|\n"
-            + "|      2|      2|    5.1|   val3|        6|      2|      2|    5.1|   val3|        6|\n"
-            + "+-------+-------+-------+-------+---------+-------+-------+-------+-------+---------+\n"
+            + "+-------+-------+-------+-------+-------+-------+-------+-------+\n"
+            + "|test1.a|test1.b|test1.c|test1.d|test2.a|test2.b|test2.c|test2.d|\n"
+            + "+-------+-------+-------+-------+-------+-------+-------+-------+\n"
+            + "|      3|      2|    3.1|   val1|      3|      2|    3.1|   val1|\n"
+            + "|      3|      2|    3.1|   val1|      3|      2|    2.1|   val2|\n"
+            + "|      1|      3|    2.1|   val2|      1|      3|    2.1|   val2|\n"
+            + "|      1|      3|    2.1|   val2|      1|      2|    3.1|   val1|\n"
+            + "|      2|      2|    1.1|   val5|      2|      2|    1.1|   val5|\n"
+            + "|      2|      2|    1.1|   val5|      2|      2|    5.1|   val3|\n"
+            + "|      3|      2|    2.1|   val2|      3|      2|    3.1|   val1|\n"
+            + "|      3|      2|    2.1|   val2|      3|      2|    2.1|   val2|\n"
+            + "|      1|      2|    3.1|   val1|      1|      3|    2.1|   val2|\n"
+            + "|      1|      2|    3.1|   val1|      1|      2|    3.1|   val1|\n"
+            + "|      2|      2|    5.1|   val3|      2|      2|    1.1|   val5|\n"
+            + "|      2|      2|    5.1|   val3|      2|      2|    5.1|   val3|\n"
+            + "+-------+-------+-------+-------+-------+-------+-------+-------+\n"
             + "Total line number = 12\n";
     executor.executeAndCompare(query, expected);
 
@@ -3295,184 +3326,184 @@ public class SQLSessionIT {
     String statement = "select * from test.a join test.b on test.a.a = test.b.a;";
     String expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.b|test.b.key|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|       3|     3.1|         2|       3|     3.1|         2|\n"
-            + "|       5|     5.1|         3|       5|     5.1|         4|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.b.b|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       3|     3.1|       3|     3.1|\n"
+            + "|       5|     5.1|       5|     5.1|\n"
+            + "+--------+--------+--------+--------+\n"
             + "Total line number = 2\n";
     executor.executeAndCompare(statement, expected);
 
     statement = "select * from test.a inner join test.b on test.a.a = test.b.a;";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.b|test.b.key|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|       3|     3.1|         2|       3|     3.1|         2|\n"
-            + "|       5|     5.1|         3|       5|     5.1|         4|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.b.b|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       3|     3.1|       3|     3.1|\n"
+            + "|       5|     5.1|       5|     5.1|\n"
+            + "+--------+--------+--------+--------+\n"
             + "Total line number = 2\n";
     executor.executeAndCompare(statement, expected);
 
     statement = "select * from test.a left join test.b on test.a.a = test.b.a;";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.b|test.b.key|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|       3|     3.1|         2|       3|     3.1|         2|\n"
-            + "|       5|     5.1|         3|       5|     5.1|         4|\n"
-            + "|       1|     1.1|         1|    null|    null|      null|\n"
-            + "|       7|     7.1|         4|    null|    null|      null|\n"
-            + "|       9|     9.1|         5|    null|    null|      null|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.b.b|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       3|     3.1|       3|     3.1|\n"
+            + "|       5|     5.1|       5|     5.1|\n"
+            + "|       1|     1.1|    null|    null|\n"
+            + "|       7|     7.1|    null|    null|\n"
+            + "|       9|     9.1|    null|    null|\n"
+            + "+--------+--------+--------+--------+\n"
             + "Total line number = 5\n";
     executor.executeAndCompare(statement, expected);
 
     statement = "select * from test.a left join test.b using a;";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.b|test.b.key|\n"
-            + "+--------+--------+----------+--------+----------+\n"
-            + "|       3|     3.1|         2|     3.1|         2|\n"
-            + "|       5|     5.1|         3|     5.1|         4|\n"
-            + "|       1|     1.1|         1|    null|      null|\n"
-            + "|       7|     7.1|         4|    null|      null|\n"
-            + "|       9|     9.1|         5|    null|      null|\n"
-            + "+--------+--------+----------+--------+----------+\n"
+            + "+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.b|\n"
+            + "+--------+--------+--------+\n"
+            + "|       3|     3.1|     3.1|\n"
+            + "|       5|     5.1|     5.1|\n"
+            + "|       1|     1.1|    null|\n"
+            + "|       7|     7.1|    null|\n"
+            + "|       9|     9.1|    null|\n"
+            + "+--------+--------+--------+\n"
             + "Total line number = 5\n";
     executor.executeAndCompare(statement, expected);
 
     statement = "select * from test.a right join test.b on test.a.a = test.b.a;";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.b|test.b.key|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|       3|     3.1|         2|       3|     3.1|         2|\n"
-            + "|       5|     5.1|         3|       5|     5.1|         4|\n"
-            + "|    null|    null|      null|       2|     2.1|         1|\n"
-            + "|    null|    null|      null|       4|     4.1|         3|\n"
-            + "|    null|    null|      null|       6|     6.1|         5|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.b.b|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       3|     3.1|       3|     3.1|\n"
+            + "|       5|     5.1|       5|     5.1|\n"
+            + "|    null|    null|       2|     2.1|\n"
+            + "|    null|    null|       4|     4.1|\n"
+            + "|    null|    null|       6|     6.1|\n"
+            + "+--------+--------+--------+--------+\n"
             + "Total line number = 5\n";
     executor.executeAndCompare(statement, expected);
 
     statement = "select * from test.a right join test.b using a;";
     expected =
         "ResultSets:\n"
-            + "+--------+----------+--------+--------+----------+\n"
-            + "|test.a.b|test.a.key|test.b.a|test.b.b|test.b.key|\n"
-            + "+--------+----------+--------+--------+----------+\n"
-            + "|     3.1|         2|       3|     3.1|         2|\n"
-            + "|     5.1|         3|       5|     5.1|         4|\n"
-            + "|    null|      null|       2|     2.1|         1|\n"
-            + "|    null|      null|       4|     4.1|         3|\n"
-            + "|    null|      null|       6|     6.1|         5|\n"
-            + "+--------+----------+--------+--------+----------+\n"
+            + "+--------+--------+--------+\n"
+            + "|test.a.b|test.b.a|test.b.b|\n"
+            + "+--------+--------+--------+\n"
+            + "|     3.1|       3|     3.1|\n"
+            + "|     5.1|       5|     5.1|\n"
+            + "|    null|       2|     2.1|\n"
+            + "|    null|       4|     4.1|\n"
+            + "|    null|       6|     6.1|\n"
+            + "+--------+--------+--------+\n"
             + "Total line number = 5\n";
     executor.executeAndCompare(statement, expected);
 
     statement = "select * from test.a full join test.b on test.a.a = test.b.a;";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.b|test.b.key|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|       3|     3.1|         2|       3|     3.1|         2|\n"
-            + "|       5|     5.1|         3|       5|     5.1|         4|\n"
-            + "|       1|     1.1|         1|    null|    null|      null|\n"
-            + "|       7|     7.1|         4|    null|    null|      null|\n"
-            + "|       9|     9.1|         5|    null|    null|      null|\n"
-            + "|    null|    null|      null|       2|     2.1|         1|\n"
-            + "|    null|    null|      null|       4|     4.1|         3|\n"
-            + "|    null|    null|      null|       6|     6.1|         5|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.b.b|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       3|     3.1|       3|     3.1|\n"
+            + "|       5|     5.1|       5|     5.1|\n"
+            + "|       1|     1.1|    null|    null|\n"
+            + "|       7|     7.1|    null|    null|\n"
+            + "|       9|     9.1|    null|    null|\n"
+            + "|    null|    null|       2|     2.1|\n"
+            + "|    null|    null|       4|     4.1|\n"
+            + "|    null|    null|       6|     6.1|\n"
+            + "+--------+--------+--------+--------+\n"
             + "Total line number = 8\n";
     executor.executeAndCompare(statement, expected);
 
-    statement = "select * from test.a, test.b;";
+    statement = "select * from test.a cross join test.b;";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.b|test.b.key|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|       1|     1.1|         1|       2|     2.1|         1|\n"
-            + "|       1|     1.1|         1|       3|     3.1|         2|\n"
-            + "|       1|     1.1|         1|       4|     4.1|         3|\n"
-            + "|       1|     1.1|         1|       5|     5.1|         4|\n"
-            + "|       1|     1.1|         1|       6|     6.1|         5|\n"
-            + "|       3|     3.1|         2|       2|     2.1|         1|\n"
-            + "|       3|     3.1|         2|       3|     3.1|         2|\n"
-            + "|       3|     3.1|         2|       4|     4.1|         3|\n"
-            + "|       3|     3.1|         2|       5|     5.1|         4|\n"
-            + "|       3|     3.1|         2|       6|     6.1|         5|\n"
-            + "|       5|     5.1|         3|       2|     2.1|         1|\n"
-            + "|       5|     5.1|         3|       3|     3.1|         2|\n"
-            + "|       5|     5.1|         3|       4|     4.1|         3|\n"
-            + "|       5|     5.1|         3|       5|     5.1|         4|\n"
-            + "|       5|     5.1|         3|       6|     6.1|         5|\n"
-            + "|       7|     7.1|         4|       2|     2.1|         1|\n"
-            + "|       7|     7.1|         4|       3|     3.1|         2|\n"
-            + "|       7|     7.1|         4|       4|     4.1|         3|\n"
-            + "|       7|     7.1|         4|       5|     5.1|         4|\n"
-            + "|       7|     7.1|         4|       6|     6.1|         5|\n"
-            + "|       9|     9.1|         5|       2|     2.1|         1|\n"
-            + "|       9|     9.1|         5|       3|     3.1|         2|\n"
-            + "|       9|     9.1|         5|       4|     4.1|         3|\n"
-            + "|       9|     9.1|         5|       5|     5.1|         4|\n"
-            + "|       9|     9.1|         5|       6|     6.1|         5|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.b.b|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       1|     1.1|       2|     2.1|\n"
+            + "|       1|     1.1|       3|     3.1|\n"
+            + "|       1|     1.1|       4|     4.1|\n"
+            + "|       1|     1.1|       5|     5.1|\n"
+            + "|       1|     1.1|       6|     6.1|\n"
+            + "|       3|     3.1|       2|     2.1|\n"
+            + "|       3|     3.1|       3|     3.1|\n"
+            + "|       3|     3.1|       4|     4.1|\n"
+            + "|       3|     3.1|       5|     5.1|\n"
+            + "|       3|     3.1|       6|     6.1|\n"
+            + "|       5|     5.1|       2|     2.1|\n"
+            + "|       5|     5.1|       3|     3.1|\n"
+            + "|       5|     5.1|       4|     4.1|\n"
+            + "|       5|     5.1|       5|     5.1|\n"
+            + "|       5|     5.1|       6|     6.1|\n"
+            + "|       7|     7.1|       2|     2.1|\n"
+            + "|       7|     7.1|       3|     3.1|\n"
+            + "|       7|     7.1|       4|     4.1|\n"
+            + "|       7|     7.1|       5|     5.1|\n"
+            + "|       7|     7.1|       6|     6.1|\n"
+            + "|       9|     9.1|       2|     2.1|\n"
+            + "|       9|     9.1|       3|     3.1|\n"
+            + "|       9|     9.1|       4|     4.1|\n"
+            + "|       9|     9.1|       5|     5.1|\n"
+            + "|       9|     9.1|       6|     6.1|\n"
+            + "+--------+--------+--------+--------+\n"
             + "Total line number = 25\n";
     executor.executeAndCompare(statement, expected);
 
     statement = "select * from test.a, test.b where test.a.a = test.b.a;";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.b|test.b.key|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|       3|     3.1|         2|       3|     3.1|         2|\n"
-            + "|       5|     5.1|         3|       5|     5.1|         4|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.b.b|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       3|     3.1|       3|     3.1|\n"
+            + "|       5|     5.1|       5|     5.1|\n"
+            + "+--------+--------+--------+--------+\n"
             + "Total line number = 2\n";
     executor.executeAndCompare(statement, expected);
 
     statement = "select * from test.a cross join test.b;";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.b|test.b.key|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|       1|     1.1|         1|       2|     2.1|         1|\n"
-            + "|       1|     1.1|         1|       3|     3.1|         2|\n"
-            + "|       1|     1.1|         1|       4|     4.1|         3|\n"
-            + "|       1|     1.1|         1|       5|     5.1|         4|\n"
-            + "|       1|     1.1|         1|       6|     6.1|         5|\n"
-            + "|       3|     3.1|         2|       2|     2.1|         1|\n"
-            + "|       3|     3.1|         2|       3|     3.1|         2|\n"
-            + "|       3|     3.1|         2|       4|     4.1|         3|\n"
-            + "|       3|     3.1|         2|       5|     5.1|         4|\n"
-            + "|       3|     3.1|         2|       6|     6.1|         5|\n"
-            + "|       5|     5.1|         3|       2|     2.1|         1|\n"
-            + "|       5|     5.1|         3|       3|     3.1|         2|\n"
-            + "|       5|     5.1|         3|       4|     4.1|         3|\n"
-            + "|       5|     5.1|         3|       5|     5.1|         4|\n"
-            + "|       5|     5.1|         3|       6|     6.1|         5|\n"
-            + "|       7|     7.1|         4|       2|     2.1|         1|\n"
-            + "|       7|     7.1|         4|       3|     3.1|         2|\n"
-            + "|       7|     7.1|         4|       4|     4.1|         3|\n"
-            + "|       7|     7.1|         4|       5|     5.1|         4|\n"
-            + "|       7|     7.1|         4|       6|     6.1|         5|\n"
-            + "|       9|     9.1|         5|       2|     2.1|         1|\n"
-            + "|       9|     9.1|         5|       3|     3.1|         2|\n"
-            + "|       9|     9.1|         5|       4|     4.1|         3|\n"
-            + "|       9|     9.1|         5|       5|     5.1|         4|\n"
-            + "|       9|     9.1|         5|       6|     6.1|         5|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.b.b|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       1|     1.1|       2|     2.1|\n"
+            + "|       1|     1.1|       3|     3.1|\n"
+            + "|       1|     1.1|       4|     4.1|\n"
+            + "|       1|     1.1|       5|     5.1|\n"
+            + "|       1|     1.1|       6|     6.1|\n"
+            + "|       3|     3.1|       2|     2.1|\n"
+            + "|       3|     3.1|       3|     3.1|\n"
+            + "|       3|     3.1|       4|     4.1|\n"
+            + "|       3|     3.1|       5|     5.1|\n"
+            + "|       3|     3.1|       6|     6.1|\n"
+            + "|       5|     5.1|       2|     2.1|\n"
+            + "|       5|     5.1|       3|     3.1|\n"
+            + "|       5|     5.1|       4|     4.1|\n"
+            + "|       5|     5.1|       5|     5.1|\n"
+            + "|       5|     5.1|       6|     6.1|\n"
+            + "|       7|     7.1|       2|     2.1|\n"
+            + "|       7|     7.1|       3|     3.1|\n"
+            + "|       7|     7.1|       4|     4.1|\n"
+            + "|       7|     7.1|       5|     5.1|\n"
+            + "|       7|     7.1|       6|     6.1|\n"
+            + "|       9|     9.1|       2|     2.1|\n"
+            + "|       9|     9.1|       3|     3.1|\n"
+            + "|       9|     9.1|       4|     4.1|\n"
+            + "|       9|     9.1|       5|     5.1|\n"
+            + "|       9|     9.1|       6|     6.1|\n"
+            + "+--------+--------+--------+--------+\n"
             + "Total line number = 25\n";
     executor.executeAndCompare(statement, expected);
   }
@@ -3569,6 +3600,207 @@ public class SQLSessionIT {
     executor.executeAndCompare(statement, expected);
   }
 
+  /** 行键可以是负数；名为key的普通列用反引号引用，与行键互不影响 */
+  @Test
+  public void testNegativeRowKeyAndColumnNamedKey() {
+    executor.execute("insert into test(key, `key`, v) values (-5, 50, 1), (0, 10, 2), (7, 30, 3);");
+
+    String statement = "select * from test;";
+    String expected =
+        "ResultSets:\n"
+            + "+---+--------+------+\n"
+            + "|key|test.key|test.v|\n"
+            + "+---+--------+------+\n"
+            + "| -5|      50|     1|\n"
+            + "|  0|      10|     2|\n"
+            + "|  7|      30|     3|\n"
+            + "+---+--------+------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select v from test where key < 0;";
+    expected =
+        "ResultSets:\n"
+            + "+---+------+\n"
+            + "|key|test.v|\n"
+            + "+---+------+\n"
+            + "| -5|     1|\n"
+            + "+---+------+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select v from test where `key` > 20;";
+    expected =
+        "ResultSets:\n"
+            + "+---+------+\n"
+            + "|key|test.v|\n"
+            + "+---+------+\n"
+            + "| -5|     1|\n"
+            + "|  7|     3|\n"
+            + "+---+------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select `key`, key from test order by `key`;";
+    expected =
+        "ResultSets:\n"
+            + "+--------+---+\n"
+            + "|test.key|key|\n"
+            + "+--------+---+\n"
+            + "|      10|  0|\n"
+            + "|      30|  7|\n"
+            + "|      50| -5|\n"
+            + "+--------+---+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select sum(`key`) from test where key <= 0;";
+    expected =
+        "ResultSets:\n"
+            + "+-------------+\n"
+            + "|sum(test.key)|\n"
+            + "+-------------+\n"
+            + "|           60|\n"
+            + "+-------------+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(statement, expected);
+  }
+
+  /** FROM中的逗号按主键对齐各来源；查询自己关联了来源，或来源没有主键时，仍是笛卡尔积 */
+  @Test
+  public void testCommaAlignsSourcesByKey() {
+    String insert = "insert into test(key, n.v, n.w) values (1, 1, 9), (2, 2, 3), (3, 3, 5);";
+    executor.execute(insert);
+    insert = "insert into test(key, m.v, m.w) values (1, 1, 7), (2, 2, 8), (5, 3, 9);";
+    executor.execute(insert);
+
+    String statement = "select * from test.n, test.m;";
+    String expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+--------+--------+\n"
+            + "|key|test.n.v|test.n.w|test.m.v|test.m.w|\n"
+            + "+---+--------+--------+--------+--------+\n"
+            + "|  1|       1|       9|       1|       7|\n"
+            + "|  2|       2|       3|       2|       8|\n"
+            + "|  3|       3|       5|    null|    null|\n"
+            + "|  5|    null|    null|       3|       9|\n"
+            + "+---+--------+--------+--------+--------+\n"
+            + "Total line number = 4\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select test.m.v, test.n.w from test.n, test.m;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.m.v|test.n.w|\n"
+            + "+---+--------+--------+\n"
+            + "|  1|       1|       9|\n"
+            + "|  2|       2|       3|\n"
+            + "|  3|    null|       5|\n"
+            + "|  5|       3|    null|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 4\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select * from test.n, test.m where test.n.v > 1;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+--------+--------+\n"
+            + "|key|test.n.v|test.n.w|test.m.v|test.m.w|\n"
+            + "+---+--------+--------+--------+--------+\n"
+            + "|  2|       2|       3|       2|       8|\n"
+            + "|  3|       3|       5|    null|    null|\n"
+            + "+---+--------+--------+--------+--------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select * from test.n, (select v from test.m where test.m.w > 7);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+--------+\n"
+            + "|key|test.n.v|test.n.w|test.m.v|\n"
+            + "+---+--------+--------+--------+\n"
+            + "|  1|       1|       9|    null|\n"
+            + "|  2|       2|       3|       2|\n"
+            + "|  3|       3|       5|    null|\n"
+            + "|  5|    null|    null|       3|\n"
+            + "+---+--------+--------+--------+\n"
+            + "Total line number = 4\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "select * from (select v as a from test.n) as t1, (select v as b from test.m) as t2;";
+    expected =
+        "ResultSets:\n"
+            + "+---+----+----+\n"
+            + "|key|t1.a|t2.b|\n"
+            + "+---+----+----+\n"
+            + "|  1|   1|   1|\n"
+            + "|  2|   2|   2|\n"
+            + "|  3|   3|null|\n"
+            + "|  5|null|   3|\n"
+            + "+---+----+----+\n"
+            + "Total line number = 4\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select * from test.n, (select v + 1 as a from test.m) as t;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+----+\n"
+            + "|key|test.n.v|test.n.w| t.a|\n"
+            + "+---+--------+--------+----+\n"
+            + "|  1|       1|       9|   2|\n"
+            + "|  2|       2|       3|   3|\n"
+            + "|  3|       3|       5|null|\n"
+            + "|  5|    null|    null|   4|\n"
+            + "+---+--------+--------+----+\n"
+            + "Total line number = 4\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select * from test.n, test.m where test.n.v = test.m.v;";
+    expected =
+        "ResultSets:\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.m.v|test.m.w|test.n.v|test.n.w|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       1|       7|       1|       9|\n"
+            + "|       2|       8|       2|       3|\n"
+            + "|       3|       9|       3|       5|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select test.n.v, x from test.n, (select max(w) as x from test.m);";
+    expected =
+        "ResultSets:\n"
+            + "+--------+-+\n"
+            + "|test.n.v|x|\n"
+            + "+--------+-+\n"
+            + "|       1|9|\n"
+            + "|       2|9|\n"
+            + "|       3|9|\n"
+            + "+--------+-+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "select * from (select v from test.n) as a cross join (select v from test.m where test.m.v < 3) as b;";
+    expected =
+        "ResultSets:\n"
+            + "+---+---+\n"
+            + "|a.v|b.v|\n"
+            + "+---+---+\n"
+            + "|  1|  1|\n"
+            + "|  1|  2|\n"
+            + "|  2|  1|\n"
+            + "|  2|  2|\n"
+            + "|  3|  1|\n"
+            + "|  3|  2|\n"
+            + "+---+---+\n"
+            + "Total line number = 6\n";
+    executor.executeAndCompare(statement, expected);
+  }
+
   @Test
   public void testMultiJoin() {
     String insert =
@@ -3602,12 +3834,12 @@ public class SQLSessionIT {
         "select * from test.a join test.b on test.a.a = test.b.a join test.c on test.b.b = test.c.a;";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+--------+----------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.b|test.b.key|test.c.a|test.c.b|test.c.key|\n"
-            + "+--------+--------+----------+--------+--------+----------+--------+--------+----------+\n"
-            + "|       3|     3.1|         2|       3|     bbb|         2|     bbb|   false|         4|\n"
-            + "|       5|     5.1|         3|       5|     ddd|         4|     ddd|    true|         1|\n"
-            + "+--------+--------+----------+--------+--------+----------+--------+--------+----------+\n"
+            + "+--------+--------+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.b.b|test.c.a|test.c.b|\n"
+            + "+--------+--------+--------+--------+--------+--------+\n"
+            + "|       3|     3.1|       3|     bbb|     bbb|   false|\n"
+            + "|       5|     5.1|       5|     ddd|     ddd|    true|\n"
+            + "+--------+--------+--------+--------+--------+--------+\n"
             + "Total line number = 2\n";
     executor.executeAndCompare(statement, expected);
 
@@ -3615,30 +3847,30 @@ public class SQLSessionIT {
         "select * from test.a, test.b, test.c where test.a.a = test.b.a and test.b.b = test.c.a;";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+--------+----------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.b|test.b.key|test.c.a|test.c.b|test.c.key|\n"
-            + "+--------+--------+----------+--------+--------+----------+--------+--------+----------+\n"
-            + "|       3|     3.1|         2|       3|     bbb|         2|     bbb|   false|         4|\n"
-            + "|       5|     5.1|         3|       5|     ddd|         4|     ddd|    true|         1|\n"
-            + "+--------+--------+----------+--------+--------+----------+--------+--------+----------+\n"
+            + "+--------+--------+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.b.b|test.c.a|test.c.b|\n"
+            + "+--------+--------+--------+--------+--------+--------+\n"
+            + "|       3|     3.1|       3|     bbb|     bbb|   false|\n"
+            + "|       5|     5.1|       5|     ddd|     ddd|    true|\n"
+            + "+--------+--------+--------+--------+--------+--------+\n"
             + "Total line number = 2\n";
     executor.executeAndCompare(statement, expected);
 
     statement = "select * from test.a full join test.b on test.a.a = test.b.a;";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.b|test.b.key|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|       3|     3.1|         2|       3|     bbb|         2|\n"
-            + "|       5|     5.1|         3|       5|     ddd|         4|\n"
-            + "|       1|     1.1|         1|    null|    null|      null|\n"
-            + "|       7|     7.1|         4|    null|    null|      null|\n"
-            + "|       9|     9.1|         5|    null|    null|      null|\n"
-            + "|    null|    null|      null|       2|     aaa|         1|\n"
-            + "|    null|    null|      null|       4|     ccc|         3|\n"
-            + "|    null|    null|      null|       6|     eee|         5|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.b.b|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       3|     3.1|       3|     bbb|\n"
+            + "|       5|     5.1|       5|     ddd|\n"
+            + "|       1|     1.1|    null|    null|\n"
+            + "|       7|     7.1|    null|    null|\n"
+            + "|       9|     9.1|    null|    null|\n"
+            + "|    null|    null|       2|     aaa|\n"
+            + "|    null|    null|       4|     ccc|\n"
+            + "|    null|    null|       6|     eee|\n"
+            + "+--------+--------+--------+--------+\n"
             + "Total line number = 8\n";
     executor.executeAndCompare(statement, expected);
 
@@ -3646,18 +3878,18 @@ public class SQLSessionIT {
         "select * from test.a full join test.b on test.a.a = test.b.a full join test.c on test.b.b = test.c.a;";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+--------+----------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.b|test.b.key|test.c.a|test.c.b|test.c.key|\n"
-            + "+--------+--------+----------+--------+--------+----------+--------+--------+----------+\n"
-            + "|       3|     3.1|         2|       3|     bbb|         2|     bbb|   false|         4|\n"
-            + "|       5|     5.1|         3|       5|     ddd|         4|     ddd|    true|         1|\n"
-            + "|    null|    null|      null|       2|     aaa|         1|     aaa|    true|         3|\n"
-            + "|    null|    null|      null|       4|     ccc|         3|     ccc|    true|         5|\n"
-            + "|    null|    null|      null|       6|     eee|         5|     eee|   false|         2|\n"
-            + "|       1|     1.1|         1|    null|    null|      null|    null|    null|      null|\n"
-            + "|       7|     7.1|         4|    null|    null|      null|    null|    null|      null|\n"
-            + "|       9|     9.1|         5|    null|    null|      null|    null|    null|      null|\n"
-            + "+--------+--------+----------+--------+--------+----------+--------+--------+----------+\n"
+            + "+--------+--------+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.b.b|test.c.a|test.c.b|\n"
+            + "+--------+--------+--------+--------+--------+--------+\n"
+            + "|       3|     3.1|       3|     bbb|     bbb|   false|\n"
+            + "|       5|     5.1|       5|     ddd|     ddd|    true|\n"
+            + "|    null|    null|       2|     aaa|     aaa|    true|\n"
+            + "|    null|    null|       4|     ccc|     ccc|    true|\n"
+            + "|    null|    null|       6|     eee|     eee|   false|\n"
+            + "|       1|     1.1|    null|    null|    null|    null|\n"
+            + "|       7|     7.1|    null|    null|    null|    null|\n"
+            + "|       9|     9.1|    null|    null|    null|    null|\n"
+            + "+--------+--------+--------+--------+--------+--------+\n"
             + "Total line number = 8\n";
     executor.executeAndCompare(statement, expected);
   }
@@ -3962,20 +4194,20 @@ public class SQLSessionIT {
         "SELECT * FROM (SELECT s1, s2 FROM us.d1 WHERE us.d1.s1 >= 1000 AND us.d1.s1 < 1010) AS rename_result_set;";
     expected =
         "ResultSets:\n"
-            + "+----+--------------------------+--------------------------+\n"
-            + "| key|rename_result_set.us.d1.s1|rename_result_set.us.d1.s2|\n"
-            + "+----+--------------------------+--------------------------+\n"
-            + "|1000|                      1000|                      1001|\n"
-            + "|1001|                      1001|                      1002|\n"
-            + "|1002|                      1002|                      1003|\n"
-            + "|1003|                      1003|                      1004|\n"
-            + "|1004|                      1004|                      1005|\n"
-            + "|1005|                      1005|                      1006|\n"
-            + "|1006|                      1006|                      1007|\n"
-            + "|1007|                      1007|                      1008|\n"
-            + "|1008|                      1008|                      1009|\n"
-            + "|1009|                      1009|                      1010|\n"
-            + "+----+--------------------------+--------------------------+\n"
+            + "+----+--------------------+--------------------+\n"
+            + "| key|rename_result_set.s1|rename_result_set.s2|\n"
+            + "+----+--------------------+--------------------+\n"
+            + "|1000|                1000|                1001|\n"
+            + "|1001|                1001|                1002|\n"
+            + "|1002|                1002|                1003|\n"
+            + "|1003|                1003|                1004|\n"
+            + "|1004|                1004|                1005|\n"
+            + "|1005|                1005|                1006|\n"
+            + "|1006|                1006|                1007|\n"
+            + "|1007|                1007|                1008|\n"
+            + "|1008|                1008|                1009|\n"
+            + "|1009|                1009|                1010|\n"
+            + "+----+--------------------+--------------------+\n"
             + "Total line number = 10\n";
     executor.executeAndCompare(statement, expected);
 
@@ -4027,20 +4259,20 @@ public class SQLSessionIT {
         "SELECT * FROM (SELECT s1 AS rename_series, s2 FROM us.d1 WHERE us.d1.s1 >= 1000 AND us.d1.s1 < 1010) AS rename_result_set;";
     expected =
         "ResultSets:\n"
-            + "+----+-------------------------------+--------------------------+\n"
-            + "| key|rename_result_set.rename_series|rename_result_set.us.d1.s2|\n"
-            + "+----+-------------------------------+--------------------------+\n"
-            + "|1000|                           1000|                      1001|\n"
-            + "|1001|                           1001|                      1002|\n"
-            + "|1002|                           1002|                      1003|\n"
-            + "|1003|                           1003|                      1004|\n"
-            + "|1004|                           1004|                      1005|\n"
-            + "|1005|                           1005|                      1006|\n"
-            + "|1006|                           1006|                      1007|\n"
-            + "|1007|                           1007|                      1008|\n"
-            + "|1008|                           1008|                      1009|\n"
-            + "|1009|                           1009|                      1010|\n"
-            + "+----+-------------------------------+--------------------------+\n"
+            + "+----+-------------------------------+--------------------+\n"
+            + "| key|rename_result_set.rename_series|rename_result_set.s2|\n"
+            + "+----+-------------------------------+--------------------+\n"
+            + "|1000|                           1000|                1001|\n"
+            + "|1001|                           1001|                1002|\n"
+            + "|1002|                           1002|                1003|\n"
+            + "|1003|                           1003|                1004|\n"
+            + "|1004|                           1004|                1005|\n"
+            + "|1005|                           1005|                1006|\n"
+            + "|1006|                           1006|                1007|\n"
+            + "|1007|                           1007|                1008|\n"
+            + "|1008|                           1008|                1009|\n"
+            + "|1009|                           1009|                1010|\n"
+            + "+----+-------------------------------+--------------------+\n"
             + "Total line number = 10\n";
     executor.executeAndCompare(statement, expected);
 
@@ -4048,40 +4280,46 @@ public class SQLSessionIT {
         "SELECT rename_result_set.* FROM (SELECT s1 AS rename_series, s2 FROM us.d1 WHERE us.d1.s1 >= 1000 AND us.d1.s1 < 1010) AS rename_result_set;";
     expected =
         "ResultSets:\n"
-            + "+----+-------------------------------+--------------------------+\n"
-            + "| key|rename_result_set.rename_series|rename_result_set.us.d1.s2|\n"
-            + "+----+-------------------------------+--------------------------+\n"
-            + "|1000|                           1000|                      1001|\n"
-            + "|1001|                           1001|                      1002|\n"
-            + "|1002|                           1002|                      1003|\n"
-            + "|1003|                           1003|                      1004|\n"
-            + "|1004|                           1004|                      1005|\n"
-            + "|1005|                           1005|                      1006|\n"
-            + "|1006|                           1006|                      1007|\n"
-            + "|1007|                           1007|                      1008|\n"
-            + "|1008|                           1008|                      1009|\n"
-            + "|1009|                           1009|                      1010|\n"
-            + "+----+-------------------------------+--------------------------+\n"
+            + "+----+-------------------------------+--------------------+\n"
+            + "| key|rename_result_set.rename_series|rename_result_set.s2|\n"
+            + "+----+-------------------------------+--------------------+\n"
+            + "|1000|                           1000|                1001|\n"
+            + "|1001|                           1001|                1002|\n"
+            + "|1002|                           1002|                1003|\n"
+            + "|1003|                           1003|                1004|\n"
+            + "|1004|                           1004|                1005|\n"
+            + "|1005|                           1005|                1006|\n"
+            + "|1006|                           1006|                1007|\n"
+            + "|1007|                           1007|                1008|\n"
+            + "|1008|                           1008|                1009|\n"
+            + "|1009|                           1009|                1010|\n"
+            + "+----+-------------------------------+--------------------+\n"
             + "Total line number = 10\n";
     executor.executeAndCompare(statement, expected);
 
     statement =
-        "SELECT * FROM (SELECT s1 AS s FROM us.d1 WHERE key < 2), (SELECT s2 AS s FROM us.d1 WHERE key < 2);";
+        "SELECT * FROM (SELECT s1 AS s FROM us.d1 WHERE key < 2) CROSS JOIN (SELECT s2 AS s FROM us.d1 WHERE key < 2);";
+    executor.executeAndCompareErrMsg(
+        statement,
+        "The select list has more than one column 'us.d1.s'. Give them different names with AS.");
+
+    statement =
+        "SELECT * FROM (SELECT s1 AS s FROM us.d1 WHERE key < 2) AS a CROSS JOIN (SELECT s2 AS s FROM us.d1 WHERE key < 2) AS b;";
     expected =
         "ResultSets:\n"
-            + "+-+-+---------+---------+\n"
-            + "|s|s|us.d1.key|us.d1.key|\n"
-            + "+-+-+---------+---------+\n"
-            + "|0|1|        0|        0|\n"
-            + "|0|2|        0|        1|\n"
-            + "|1|1|        1|        0|\n"
-            + "|1|2|        1|        1|\n"
-            + "+-+-+---------+---------+\n"
+            + "+---+---+\n"
+            + "|a.s|b.s|\n"
+            + "+---+---+\n"
+            + "|  0|  1|\n"
+            + "|  0|  2|\n"
+            + "|  1|  1|\n"
+            + "|  1|  2|\n"
+            + "+---+---+\n"
             + "Total line number = 4\n";
     executor.executeAndCompare(statement, expected);
 
     statement =
-        "SELECT s FROM (SELECT s1 AS s FROM us.d1 WHERE key < 2), (SELECT s2 AS s FROM us.d1 WHERE key < 2);";
+        "SELECT s FROM (SELECT s1 AS s FROM us.d1 WHERE key < 2) CROSS JOIN (SELECT s2 AS s FROM us.d1 WHERE key < 2);";
     executor.executeAndCompareErrMsg(statement, "Column 's' is ambiguous.");
 
     // duplicate columns
@@ -4537,6 +4775,177 @@ public class SQLSessionIT {
   }
 
   @Test
+  public void testSubQueryAliasReplacesTheNameOfTheSource() {
+    executor.execute("insert into test(key, n.v, n.w) values (1, 1, 9), (2, 2, 3), (3, 3, 5);");
+    executor.execute("insert into test(key, m.v, m.w) values (1, 1, 7), (2, 2, 8), (5, 3, 9);");
+
+    String statement;
+    String expected;
+    statement = "select * from (select v, w from test.n) as p where p.v > 1;";
+    expected =
+        "ResultSets:\n"
+            + "+---+---+---+\n"
+            + "|key|p.v|p.w|\n"
+            + "+---+---+---+\n"
+            + "|  2|  2|  3|\n"
+            + "|  3|  3|  5|\n"
+            + "+---+---+---+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select p.v, max(p.w) from (select * from test.n) as p group by p.v order by p.v;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+\n"
+            + "|p.v|max(p.w)|\n"
+            + "+---+--------+\n"
+            + "|  1|       9|\n"
+            + "|  2|       3|\n"
+            + "|  3|       5|\n"
+            + "+---+--------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "select * from (select * from (select v from test.n) as p) as q;";
+    expected =
+        "ResultSets:\n"
+            + "+---+---+\n"
+            + "|key|q.v|\n"
+            + "+---+---+\n"
+            + "|  1|  1|\n"
+            + "|  2|  2|\n"
+            + "|  3|  3|\n"
+            + "+---+---+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "with p as (select v from test.n) select v from p where v < 3;";
+    expected =
+        "ResultSets:\n"
+            + "+---+---+\n"
+            + "|key|p.v|\n"
+            + "+---+---+\n"
+            + "|  1|  1|\n"
+            + "|  2|  2|\n"
+            + "+---+---+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    // without an alias the columns keep the name of their source
+    statement = "select * from (select v from test.n);";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+\n"
+            + "|key|test.n.v|\n"
+            + "+---+--------+\n"
+            + "|  1|       1|\n"
+            + "|  2|       2|\n"
+            + "|  3|       3|\n"
+            + "+---+--------+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    // columns with the same name are only a problem for a query that selects or refers to them
+    statement =
+        "select p.w from (select test.n.v, test.n.w, test.m.v from test.n join test.m on test.n.v = test.m.v) as p;";
+    expected =
+        "ResultSets:\n"
+            + "+---+\n"
+            + "|p.w|\n"
+            + "+---+\n"
+            + "|  9|\n"
+            + "|  3|\n"
+            + "|  5|\n"
+            + "+---+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare(statement, expected);
+
+    executor.executeAndCompareErrMsg(
+        "select * from (select test.n.v, test.m.v from test.n join test.m on test.n.v = test.m.v) as p;",
+        "The select list has more than one column 'p.v'. Give them different names with AS.");
+    executor.executeAndCompareErrMsg(
+        "select p.v from (select test.n.v, test.m.v from test.n join test.m on test.n.v = test.m.v) as p;",
+        "Column 'p.v' is ambiguous. Give the columns of the subquery different names with AS.");
+    executor.executeAndCompareErrMsg(
+        "select max(p.v) from (select * from test.n join test.m on test.n.v = test.m.v) as p;",
+        "Column 'p.v' is ambiguous. Give the columns of the subquery different names with AS.");
+
+    // the name of the source is no longer part of the name of a column
+    executor.executeAndCompareErrMsg(
+        "select p.test.n.v from (select v from test.n) as p;",
+        "Column 'p.test.n.v' does not exist. The alias 'p' replaces the name of the source, use"
+            + " 'p.v' instead.");
+    executor.executeAndCompareErrMsg(
+        "select p.v from (select * from test.n) as p where p.test.n.v > 1;",
+        "Column 'p.test.n.v' does not exist. The alias 'p' replaces the name of the source, use"
+            + " 'p.v' instead.");
+    executor.executeAndCompareErrMsg(
+        "select p.v from (select v from test.n) as p where exists (select * from test.m where test.m.v = p.test.n.v);",
+        "Column 'p.test.n.v' does not exist. The alias 'p' replaces the name of the source, use"
+            + " 'p.v' instead.");
+    executor.executeAndCompareErrMsg(
+        "with p as (select v from test.n) select x.test.n.v from p as x, p as y;",
+        "Column 'x.test.n.v' does not exist. The alias 'x' replaces the name of the source, use"
+            + " 'x.v' instead.");
+  }
+
+  @Test
+  public void testUnnamedSubQueriesWithTheSameAlias() {
+    executor.execute("INSERT INTO test.n(key, v, w) VALUES (1, 1, 10), (2, 2, 20);");
+    executor.execute("INSERT INTO test.m(key, v, w) VALUES (1, 2, 30), (2, 3, 40);");
+    String from =
+        " FROM (SELECT v AS s, w AS x FROM test.n) CROSS JOIN (SELECT v AS s, w AS y FROM test.m)";
+
+    // the names of the sources tell the columns apart
+    String statement = "SELECT *" + from + " ORDER BY test.n.s, test.m.s;";
+    String expected =
+        "ResultSets:\n"
+            + "+--------+--------+--+--+\n"
+            + "|test.m.s|test.n.s| x| y|\n"
+            + "+--------+--------+--+--+\n"
+            + "|       2|       1|10|30|\n"
+            + "|       3|       1|10|40|\n"
+            + "|       2|       2|20|30|\n"
+            + "|       3|       2|20|40|\n"
+            + "+--------+--------+--+--+\n"
+            + "Total line number = 4\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "SELECT y, test.n.s + 1 AS z" + from + " WHERE test.m.s = test.n.s;";
+    expected =
+        "ResultSets:\n"
+            + "+--+-+\n"
+            + "| y|z|\n"
+            + "+--+-+\n"
+            + "|30|3|\n"
+            + "+--+-+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT * FROM (SELECT v AS s FROM test.n) JOIN (SELECT v AS s, w FROM test.m) USING s;";
+    expected =
+        "ResultSets:\n"
+            + "+--------+--------+\n"
+            + "|test.m.w|test.n.s|\n"
+            + "+--------+--------+\n"
+            + "|      30|       2|\n"
+            + "+--------+--------+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(statement, expected);
+
+    for (String query :
+        new String[] {
+          "SELECT s" + from + ";",
+          "SELECT *" + from + " WHERE s > 1;",
+          "SELECT *" + from + " ORDER BY s;",
+          "SELECT COUNT(x)" + from + " GROUP BY s;"
+        }) {
+      executor.executeAndCompareErrMsg(query, "Column 's' is ambiguous.");
+    }
+  }
+
+  @Test
   public void testFromSubQuery() {
     String insert = "INSERT INTO test(key, a.a, a.b) VALUES (1, 1, 1.1), (2, 3, 3.1), (3, 7, 7.1);";
     executor.execute(insert);
@@ -4547,95 +4956,96 @@ public class SQLSessionIT {
         "INSERT INTO test(key, c.a, c.b) VALUES (2, \"eee\", 1), (3, \"aaa\", 2), (4, \"bbb\", 3);";
     executor.execute(insert);
 
-    String statement = "SELECT * FROM test.a, (SELECT * FROM test.b);";
+    String statement = "SELECT * FROM test.a CROSS JOIN (SELECT * FROM test.b);";
     String expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.b|test.b.key|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|       1|     1.1|         1|       2|     aaa|         1|\n"
-            + "|       1|     1.1|         1|       4|     ccc|         3|\n"
-            + "|       1|     1.1|         1|       6|     eee|         5|\n"
-            + "|       3|     3.1|         2|       2|     aaa|         1|\n"
-            + "|       3|     3.1|         2|       4|     ccc|         3|\n"
-            + "|       3|     3.1|         2|       6|     eee|         5|\n"
-            + "|       7|     7.1|         3|       2|     aaa|         1|\n"
-            + "|       7|     7.1|         3|       4|     ccc|         3|\n"
-            + "|       7|     7.1|         3|       6|     eee|         5|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.b.b|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       1|     1.1|       2|     aaa|\n"
+            + "|       1|     1.1|       4|     ccc|\n"
+            + "|       1|     1.1|       6|     eee|\n"
+            + "|       3|     3.1|       2|     aaa|\n"
+            + "|       3|     3.1|       4|     ccc|\n"
+            + "|       3|     3.1|       6|     eee|\n"
+            + "|       7|     7.1|       2|     aaa|\n"
+            + "|       7|     7.1|       4|     ccc|\n"
+            + "|       7|     7.1|       6|     eee|\n"
+            + "+--------+--------+--------+--------+\n"
             + "Total line number = 9\n";
     executor.executeAndCompare(statement, expected);
 
     // self join
-    statement = "SELECT * FROM test.a AS sub1, test.a AS sub2;";
+    statement = "SELECT * FROM test.a AS sub1 CROSS JOIN test.a AS sub2;";
     expected =
         "ResultSets:\n"
-            + "+------+------+--------+------+------+--------+\n"
-            + "|sub1.a|sub1.b|sub1.key|sub2.a|sub2.b|sub2.key|\n"
-            + "+------+------+--------+------+------+--------+\n"
-            + "|     1|   1.1|       1|     1|   1.1|       1|\n"
-            + "|     1|   1.1|       1|     3|   3.1|       2|\n"
-            + "|     1|   1.1|       1|     7|   7.1|       3|\n"
-            + "|     3|   3.1|       2|     1|   1.1|       1|\n"
-            + "|     3|   3.1|       2|     3|   3.1|       2|\n"
-            + "|     3|   3.1|       2|     7|   7.1|       3|\n"
-            + "|     7|   7.1|       3|     1|   1.1|       1|\n"
-            + "|     7|   7.1|       3|     3|   3.1|       2|\n"
-            + "|     7|   7.1|       3|     7|   7.1|       3|\n"
-            + "+------+------+--------+------+------+--------+\n"
-            + "Total line number = 9\n";
-    executor.executeAndCompare(statement, expected);
-
-    statement = "SELECT * FROM (SELECT * FROM test.a) AS sub1, (SELECT * FROM test.a) AS sub2;";
-    expected =
-        "ResultSets:\n"
-            + "+--------+-------------+-------------+--------+-------------+-------------+\n"
-            + "|sub1.key|sub1.test.a.a|sub1.test.a.b|sub2.key|sub2.test.a.a|sub2.test.a.b|\n"
-            + "+--------+-------------+-------------+--------+-------------+-------------+\n"
-            + "|       1|            1|          1.1|       1|            1|          1.1|\n"
-            + "|       1|            1|          1.1|       2|            3|          3.1|\n"
-            + "|       1|            1|          1.1|       3|            7|          7.1|\n"
-            + "|       2|            3|          3.1|       1|            1|          1.1|\n"
-            + "|       2|            3|          3.1|       2|            3|          3.1|\n"
-            + "|       2|            3|          3.1|       3|            7|          7.1|\n"
-            + "|       3|            7|          7.1|       1|            1|          1.1|\n"
-            + "|       3|            7|          7.1|       2|            3|          3.1|\n"
-            + "|       3|            7|          7.1|       3|            7|          7.1|\n"
-            + "+--------+-------------+-------------+--------+-------------+-------------+\n"
-            + "Total line number = 9\n";
-    executor.executeAndCompare(statement, expected);
-
-    statement = "SELECT * FROM (SELECT * FROM test.b), test.a;";
-    expected =
-        "ResultSets:\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.b|test.b.key|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|       1|     1.1|         1|       2|     aaa|         1|\n"
-            + "|       3|     3.1|         2|       2|     aaa|         1|\n"
-            + "|       7|     7.1|         3|       2|     aaa|         1|\n"
-            + "|       1|     1.1|         1|       4|     ccc|         3|\n"
-            + "|       3|     3.1|         2|       4|     ccc|         3|\n"
-            + "|       7|     7.1|         3|       4|     ccc|         3|\n"
-            + "|       1|     1.1|         1|       6|     eee|         5|\n"
-            + "|       3|     3.1|         2|       6|     eee|         5|\n"
-            + "|       7|     7.1|         3|       6|     eee|         5|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
+            + "+------+------+------+------+\n"
+            + "|sub1.a|sub1.b|sub2.a|sub2.b|\n"
+            + "+------+------+------+------+\n"
+            + "|     1|   1.1|     1|   1.1|\n"
+            + "|     1|   1.1|     3|   3.1|\n"
+            + "|     1|   1.1|     7|   7.1|\n"
+            + "|     3|   3.1|     1|   1.1|\n"
+            + "|     3|   3.1|     3|   3.1|\n"
+            + "|     3|   3.1|     7|   7.1|\n"
+            + "|     7|   7.1|     1|   1.1|\n"
+            + "|     7|   7.1|     3|   3.1|\n"
+            + "|     7|   7.1|     7|   7.1|\n"
+            + "+------+------+------+------+\n"
             + "Total line number = 9\n";
     executor.executeAndCompare(statement, expected);
 
     statement =
-        "SELECT * FROM test.a, (SELECT * FROM test.b WHERE test.b.a < 6) WHERE test.a.a > 1;";
+        "SELECT * FROM (SELECT * FROM test.a) AS sub1 CROSS JOIN (SELECT * FROM test.a) AS sub2;";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.b|test.b.key|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|       3|     3.1|         2|       2|     aaa|         1|\n"
-            + "|       3|     3.1|         2|       4|     ccc|         3|\n"
-            + "|       7|     7.1|         3|       2|     aaa|         1|\n"
-            + "|       7|     7.1|         3|       4|     ccc|         3|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
+            + "+------+------+------+------+\n"
+            + "|sub1.a|sub1.b|sub2.a|sub2.b|\n"
+            + "+------+------+------+------+\n"
+            + "|     1|   1.1|     1|   1.1|\n"
+            + "|     1|   1.1|     3|   3.1|\n"
+            + "|     1|   1.1|     7|   7.1|\n"
+            + "|     3|   3.1|     1|   1.1|\n"
+            + "|     3|   3.1|     3|   3.1|\n"
+            + "|     3|   3.1|     7|   7.1|\n"
+            + "|     7|   7.1|     1|   1.1|\n"
+            + "|     7|   7.1|     3|   3.1|\n"
+            + "|     7|   7.1|     7|   7.1|\n"
+            + "+------+------+------+------+\n"
+            + "Total line number = 9\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "SELECT * FROM (SELECT * FROM test.b) CROSS JOIN test.a;";
+    expected =
+        "ResultSets:\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.b.b|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       1|     1.1|       2|     aaa|\n"
+            + "|       3|     3.1|       2|     aaa|\n"
+            + "|       7|     7.1|       2|     aaa|\n"
+            + "|       1|     1.1|       4|     ccc|\n"
+            + "|       3|     3.1|       4|     ccc|\n"
+            + "|       7|     7.1|       4|     ccc|\n"
+            + "|       1|     1.1|       6|     eee|\n"
+            + "|       3|     3.1|       6|     eee|\n"
+            + "|       7|     7.1|       6|     eee|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "Total line number = 9\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "SELECT * FROM test.a CROSS JOIN (SELECT * FROM test.b WHERE test.b.a < 6) WHERE test.a.a > 1;";
+    expected =
+        "ResultSets:\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.b.b|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       3|     3.1|       2|     aaa|\n"
+            + "|       3|     3.1|       4|     ccc|\n"
+            + "|       7|     7.1|       2|     aaa|\n"
+            + "|       7|     7.1|       4|     ccc|\n"
+            + "+--------+--------+--------+--------+\n"
             + "Total line number = 4\n";
     executor.executeAndCompare(statement, expected);
 
@@ -4643,14 +5053,14 @@ public class SQLSessionIT {
         "SELECT * FROM test.a, (SELECT * FROM test.b WHERE test.b.a < test.a.a) WHERE test.a.a > 1;";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.b|test.b.key|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|       3|     3.1|         2|       2|     aaa|         1|\n"
-            + "|       7|     7.1|         3|       2|     aaa|         1|\n"
-            + "|       7|     7.1|         3|       4|     ccc|         3|\n"
-            + "|       7|     7.1|         3|       6|     eee|         5|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.b.b|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       3|     3.1|       2|     aaa|\n"
+            + "|       7|     7.1|       2|     aaa|\n"
+            + "|       7|     7.1|       4|     ccc|\n"
+            + "|       7|     7.1|       6|     eee|\n"
+            + "+--------+--------+--------+--------+\n"
             + "Total line number = 4\n";
     executor.executeAndCompare(statement, expected);
 
@@ -4658,30 +5068,30 @@ public class SQLSessionIT {
         "SELECT * FROM test.a, (SELECT * FROM test.b WHERE test.b.a < test.a.a AND test.b.a < 6) WHERE test.a.a > 1;";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.b|test.b.key|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
-            + "|       3|     3.1|         2|       2|     aaa|         1|\n"
-            + "|       7|     7.1|         3|       2|     aaa|         1|\n"
-            + "|       7|     7.1|         3|       4|     ccc|         3|\n"
-            + "+--------+--------+----------+--------+--------+----------+\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.b.b|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       3|     3.1|       2|     aaa|\n"
+            + "|       7|     7.1|       2|     aaa|\n"
+            + "|       7|     7.1|       4|     ccc|\n"
+            + "+--------+--------+--------+--------+\n"
             + "Total line number = 3\n";
     executor.executeAndCompare(statement, expected);
 
     statement =
-        "SELECT * FROM test.a, (SELECT a FROM test.b WHERE test.b.a < 6), (SELECT b FROM test.c WHERE test.c.b = 2);";
+        "SELECT * FROM test.a CROSS JOIN (SELECT a FROM test.b WHERE test.b.a < 6) CROSS JOIN (SELECT b FROM test.c WHERE test.c.b = 2);";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+----------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.key|test.c.b|test.c.key|\n"
-            + "+--------+--------+----------+--------+----------+--------+----------+\n"
-            + "|       1|     1.1|         1|       2|         1|       2|         3|\n"
-            + "|       1|     1.1|         1|       4|         3|       2|         3|\n"
-            + "|       3|     3.1|         2|       2|         1|       2|         3|\n"
-            + "|       3|     3.1|         2|       4|         3|       2|         3|\n"
-            + "|       7|     7.1|         3|       2|         1|       2|         3|\n"
-            + "|       7|     7.1|         3|       4|         3|       2|         3|\n"
-            + "+--------+--------+----------+--------+----------+--------+----------+\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.c.b|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       1|     1.1|       2|       2|\n"
+            + "|       1|     1.1|       4|       2|\n"
+            + "|       3|     3.1|       2|       2|\n"
+            + "|       3|     3.1|       4|       2|\n"
+            + "|       7|     7.1|       2|       2|\n"
+            + "|       7|     7.1|       4|       2|\n"
+            + "+--------+--------+--------+--------+\n"
             + "Total line number = 6\n";
     executor.executeAndCompare(statement, expected);
 
@@ -4689,13 +5099,13 @@ public class SQLSessionIT {
         "SELECT * FROM test.a, (SELECT * FROM (SELECT a FROM test.b WHERE test.b.a < 6 AND test.b.a < test.a.a), (SELECT b FROM test.c WHERE test.c.b = 1)) AS sub;";
     expected =
         "ResultSets:\n"
-            + "+------------+--------------+------------+--------------+--------+--------+----------+\n"
-            + "|sub.test.b.a|sub.test.b.key|sub.test.c.b|sub.test.c.key|test.a.a|test.a.b|test.a.key|\n"
-            + "+------------+--------------+------------+--------------+--------+--------+----------+\n"
-            + "|           2|             1|           1|             2|       3|     3.1|         2|\n"
-            + "|           2|             1|           1|             2|       7|     7.1|         3|\n"
-            + "|           4|             3|           1|             2|       7|     7.1|         3|\n"
-            + "+------------+--------------+------------+--------------+--------+--------+----------+\n"
+            + "+-----+-----+--------+--------+\n"
+            + "|sub.a|sub.b|test.a.a|test.a.b|\n"
+            + "+-----+-----+--------+--------+\n"
+            + "|    2|    1|       3|     3.1|\n"
+            + "|    2|    1|       7|     7.1|\n"
+            + "|    4|    1|       7|     7.1|\n"
+            + "+-----+-----+--------+--------+\n"
             + "Total line number = 3\n";
     executor.executeAndCompare(statement, expected);
 
@@ -4703,33 +5113,33 @@ public class SQLSessionIT {
         "SELECT * FROM test.a, (SELECT * FROM (SELECT a FROM test.b WHERE test.b.a < 6 AND test.b.a < test.a.a), (SELECT b FROM test.c WHERE test.c.b < test.a.a));";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+----------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.key|test.c.b|test.c.key|\n"
-            + "+--------+--------+----------+--------+----------+--------+----------+\n"
-            + "|       3|     3.1|         2|       2|         1|       1|         2|\n"
-            + "|       3|     3.1|         2|       2|         1|       2|         3|\n"
-            + "|       7|     7.1|         3|       2|         1|       1|         2|\n"
-            + "|       7|     7.1|         3|       2|         1|       2|         3|\n"
-            + "|       7|     7.1|         3|       2|         1|       3|         4|\n"
-            + "|       7|     7.1|         3|       4|         3|       1|         2|\n"
-            + "|       7|     7.1|         3|       4|         3|       2|         3|\n"
-            + "|       7|     7.1|         3|       4|         3|       3|         4|\n"
-            + "+--------+--------+----------+--------+----------+--------+----------+\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.c.b|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       3|     3.1|       2|       1|\n"
+            + "|       3|     3.1|       2|       2|\n"
+            + "|       7|     7.1|       2|       1|\n"
+            + "|       7|     7.1|       2|       2|\n"
+            + "|       7|     7.1|       2|       3|\n"
+            + "|       7|     7.1|       4|       1|\n"
+            + "|       7|     7.1|       4|       2|\n"
+            + "|       7|     7.1|       4|       3|\n"
+            + "+--------+--------+--------+--------+\n"
             + "Total line number = 8\n";
     executor.executeAndCompare(statement, expected);
 
     statement = "SELECT * FROM test.a INNER JOIN (SELECT a FROM test.b) ON test.a.a < test.b.a;";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.key|\n"
-            + "+--------+--------+----------+--------+----------+\n"
-            + "|       1|     1.1|         1|       2|         1|\n"
-            + "|       1|     1.1|         1|       4|         3|\n"
-            + "|       1|     1.1|         1|       6|         5|\n"
-            + "|       3|     3.1|         2|       4|         3|\n"
-            + "|       3|     3.1|         2|       6|         5|\n"
-            + "+--------+--------+----------+--------+----------+\n"
+            + "+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|\n"
+            + "+--------+--------+--------+\n"
+            + "|       1|     1.1|       2|\n"
+            + "|       1|     1.1|       4|\n"
+            + "|       1|     1.1|       6|\n"
+            + "|       3|     3.1|       4|\n"
+            + "|       3|     3.1|       6|\n"
+            + "+--------+--------+--------+\n"
             + "Total line number = 5\n";
     executor.executeAndCompare(statement, expected);
 
@@ -4737,33 +5147,33 @@ public class SQLSessionIT {
         "SELECT * FROM test.a LEFT OUTER JOIN (SELECT a FROM test.b) ON test.a.a < test.b.a;";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+----------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.key|test.b.a|test.b.key|\n"
-            + "+--------+--------+----------+--------+----------+\n"
-            + "|       1|     1.1|         1|       2|         1|\n"
-            + "|       1|     1.1|         1|       4|         3|\n"
-            + "|       1|     1.1|         1|       6|         5|\n"
-            + "|       3|     3.1|         2|       4|         3|\n"
-            + "|       3|     3.1|         2|       6|         5|\n"
-            + "|       7|     7.1|         3|    null|      null|\n"
-            + "+--------+--------+----------+--------+----------+\n"
+            + "+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|\n"
+            + "+--------+--------+--------+\n"
+            + "|       1|     1.1|       2|\n"
+            + "|       1|     1.1|       4|\n"
+            + "|       1|     1.1|       6|\n"
+            + "|       3|     3.1|       4|\n"
+            + "|       3|     3.1|       6|\n"
+            + "|       7|     7.1|    null|\n"
+            + "+--------+--------+--------+\n"
             + "Total line number = 6\n";
     executor.executeAndCompare(statement, expected);
 
     statement =
-        "SELECT * FROM test.a, (SELECT * FROM (SELECT a FROM test.b WHERE test.b.a < 6), (SELECT b FROM test.c WHERE test.c.b = 1)) AS sub;";
+        "SELECT * FROM test.a CROSS JOIN (SELECT * FROM (SELECT a FROM test.b WHERE test.b.a < 6) CROSS JOIN (SELECT b FROM test.c WHERE test.c.b = 1)) AS sub;";
     expected =
         "ResultSets:\n"
-            + "+------------+--------------+------------+--------------+--------+--------+----------+\n"
-            + "|sub.test.b.a|sub.test.b.key|sub.test.c.b|sub.test.c.key|test.a.a|test.a.b|test.a.key|\n"
-            + "+------------+--------------+------------+--------------+--------+--------+----------+\n"
-            + "|           2|             1|           1|             2|       1|     1.1|         1|\n"
-            + "|           4|             3|           1|             2|       1|     1.1|         1|\n"
-            + "|           2|             1|           1|             2|       3|     3.1|         2|\n"
-            + "|           4|             3|           1|             2|       3|     3.1|         2|\n"
-            + "|           2|             1|           1|             2|       7|     7.1|         3|\n"
-            + "|           4|             3|           1|             2|       7|     7.1|         3|\n"
-            + "+------------+--------------+------------+--------------+--------+--------+----------+\n"
+            + "+-----+-----+--------+--------+\n"
+            + "|sub.a|sub.b|test.a.a|test.a.b|\n"
+            + "+-----+-----+--------+--------+\n"
+            + "|    2|    1|       1|     1.1|\n"
+            + "|    4|    1|       1|     1.1|\n"
+            + "|    2|    1|       3|     3.1|\n"
+            + "|    4|    1|       3|     3.1|\n"
+            + "|    2|    1|       7|     7.1|\n"
+            + "|    4|    1|       7|     7.1|\n"
+            + "+-----+-----+--------+--------+\n"
             + "Total line number = 6\n";
     executor.executeAndCompare(statement, expected);
 
@@ -5434,14 +5844,14 @@ public class SQLSessionIT {
     String statement = "SELECT test.* FROM test.a JOIN test.c ON test.a.d = test.c.d;";
     String expected =
         "ResultSets:\n"
-            + "+--------+--------+--------+--------+----------+--------+--------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.c|test.a.d|test.a.key|test.c.a|test.c.b|test.c.c|test.c.d|test.c.key|\n"
-            + "+--------+--------+--------+--------+----------+--------+--------+--------+--------+----------+\n"
-            + "|       3|       2|     3.1|    val1|         1|       3|       2|     3.1|    val1|         1|\n"
-            + "|       1|       3|     2.1|    val2|         2|       1|       3|     2.1|    val2|         2|\n"
-            + "|       1|       2|     3.1|    val1|         5|       3|       2|     3.1|    val1|         1|\n"
-            + "|       2|       2|     5.1|    val3|         6|       2|       2|     1.1|    val3|         3|\n"
-            + "+--------+--------+--------+--------+----------+--------+--------+--------+--------+----------+\n"
+            + "+--------+--------+--------+--------+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.a.c|test.a.d|test.c.a|test.c.b|test.c.c|test.c.d|\n"
+            + "+--------+--------+--------+--------+--------+--------+--------+--------+\n"
+            + "|       3|       2|     3.1|    val1|       3|       2|     3.1|    val1|\n"
+            + "|       1|       3|     2.1|    val2|       1|       3|     2.1|    val2|\n"
+            + "|       1|       2|     3.1|    val1|       3|       2|     3.1|    val1|\n"
+            + "|       2|       2|     5.1|    val3|       2|       2|     1.1|    val3|\n"
+            + "+--------+--------+--------+--------+--------+--------+--------+--------+\n"
             + "Total line number = 4\n";
     executor.executeAndCompare(statement, expected);
 
@@ -5449,12 +5859,12 @@ public class SQLSessionIT {
         "SELECT test.* FROM test.a JOIN test.c ON test.a.d = test.c.d WHERE EXISTS (SELECT * FROM test.b WHERE test.b.d = \"val4\") OR test.a.d = \"val1\";";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+--------+--------+----------+--------+--------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.c|test.a.d|test.a.key|test.c.a|test.c.b|test.c.c|test.c.d|test.c.key|\n"
-            + "+--------+--------+--------+--------+----------+--------+--------+--------+--------+----------+\n"
-            + "|       3|       2|     3.1|    val1|         1|       3|       2|     3.1|    val1|         1|\n"
-            + "|       1|       2|     3.1|    val1|         5|       3|       2|     3.1|    val1|         1|\n"
-            + "+--------+--------+--------+--------+----------+--------+--------+--------+--------+----------+\n"
+            + "+--------+--------+--------+--------+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.a.c|test.a.d|test.c.a|test.c.b|test.c.c|test.c.d|\n"
+            + "+--------+--------+--------+--------+--------+--------+--------+--------+\n"
+            + "|       3|       2|     3.1|    val1|       3|       2|     3.1|    val1|\n"
+            + "|       1|       2|     3.1|    val1|       3|       2|     3.1|    val1|\n"
+            + "+--------+--------+--------+--------+--------+--------+--------+--------+\n"
             + "Total line number = 2\n";
     executor.executeAndCompare(statement, expected);
 
@@ -5462,14 +5872,14 @@ public class SQLSessionIT {
         "SELECT test.* FROM test.a JOIN test.c ON test.a.d = test.c.d WHERE test.a.d IN (SELECT d FROM test.b);";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+--------+--------+----------+--------+--------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.c|test.a.d|test.a.key|test.c.a|test.c.b|test.c.c|test.c.d|test.c.key|\n"
-            + "+--------+--------+--------+--------+----------+--------+--------+--------+--------+----------+\n"
-            + "|       3|       2|     3.1|    val1|         1|       3|       2|     3.1|    val1|         1|\n"
-            + "|       1|       3|     2.1|    val2|         2|       1|       3|     2.1|    val2|         2|\n"
-            + "|       1|       2|     3.1|    val1|         5|       3|       2|     3.1|    val1|         1|\n"
-            + "|       2|       2|     5.1|    val3|         6|       2|       2|     1.1|    val3|         3|\n"
-            + "+--------+--------+--------+--------+----------+--------+--------+--------+--------+----------+\n"
+            + "+--------+--------+--------+--------+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.a.c|test.a.d|test.c.a|test.c.b|test.c.c|test.c.d|\n"
+            + "+--------+--------+--------+--------+--------+--------+--------+--------+\n"
+            + "|       3|       2|     3.1|    val1|       3|       2|     3.1|    val1|\n"
+            + "|       1|       3|     2.1|    val2|       1|       3|     2.1|    val2|\n"
+            + "|       1|       2|     3.1|    val1|       3|       2|     3.1|    val1|\n"
+            + "|       2|       2|     5.1|    val3|       2|       2|     1.1|    val3|\n"
+            + "+--------+--------+--------+--------+--------+--------+--------+--------+\n"
             + "Total line number = 4\n";
     executor.executeAndCompare(statement, expected);
 
@@ -5477,12 +5887,12 @@ public class SQLSessionIT {
         "SELECT test.* FROM test.a JOIN test.c ON test.a.d = test.c.d WHERE test.a.a < (SELECT AVG(a) FROM test.b);";
     expected =
         "ResultSets:\n"
-            + "+--------+--------+--------+--------+----------+--------+--------+--------+--------+----------+\n"
-            + "|test.a.a|test.a.b|test.a.c|test.a.d|test.a.key|test.c.a|test.c.b|test.c.c|test.c.d|test.c.key|\n"
-            + "+--------+--------+--------+--------+----------+--------+--------+--------+--------+----------+\n"
-            + "|       1|       3|     2.1|    val2|         2|       1|       3|     2.1|    val2|         2|\n"
-            + "|       1|       2|     3.1|    val1|         5|       3|       2|     3.1|    val1|         1|\n"
-            + "+--------+--------+--------+--------+----------+--------+--------+--------+--------+----------+\n"
+            + "+--------+--------+--------+--------+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.a.c|test.a.d|test.c.a|test.c.b|test.c.c|test.c.d|\n"
+            + "+--------+--------+--------+--------+--------+--------+--------+--------+\n"
+            + "|       1|       3|     2.1|    val2|       1|       3|     2.1|    val2|\n"
+            + "|       1|       2|     3.1|    val1|       3|       2|     3.1|    val1|\n"
+            + "+--------+--------+--------+--------+--------+--------+--------+--------+\n"
             + "Total line number = 2\n";
     executor.executeAndCompare(statement, expected);
   }
@@ -6755,9 +7165,6 @@ public class SQLSessionIT {
     errClause = "DELETE FROM us.d1.s1 WHERE key > 105 AND key < 115 AND s1 < 10;";
     executor.executeAndCompareErrMsg(errClause, "delete clause can not use value or path filter.");
 
-    errClause = "DELETE FROM us.d1.s1 WHERE key != 105;";
-    executor.executeAndCompareErrMsg(errClause, "Not support [!=] in delete clause.");
-
     errClause = "SELECT s1 FROM us.d1 OVER WINDOW (size 100 IN (0, 1000));";
     executor.executeAndCompareErrMsg(
         errClause, "Downsample clause cannot be used without aggregate function.");
@@ -7328,7 +7735,9 @@ public class SQLSessionIT {
                 "username",
                 "initialReconnectInterval",
                 "maxReconnectInterval",
-                "reconnectBackoffMultiplier"));
+                "reconnectBackoffMultiplier",
+                "rejectWriteOnReplicaUnreachable",
+                "allowReadStaleReplica"));
 
     assertEquals(expectedConfigNames, configs.keySet());
   }
@@ -7641,7 +8050,7 @@ public class SQLSessionIT {
             + "Total line number = 1\n";
     executor.executeAndCompare(statement, expected);
 
-    statement = "select 1, 2+19, 4*2 as eight from test.a, test.b;";
+    statement = "select 1, 2+19, 4*2 as eight from test.a cross join test.b;";
     expected =
         "ResultSets:\n"
             + "+-+------+-----+\n"
@@ -7856,7 +8265,7 @@ public class SQLSessionIT {
             + "Total line number = 3\n";
     executor.executeAndCompare(statement, expected);
 
-    statement = "select sequence() as key, test.a.b, test.b.b from test.a, test.b;";
+    statement = "select sequence() as key, test.a.b, test.b.b from test.a cross join test.b;";
     expected =
         "ResultSets:\n"
             + "+---+--------+--------+\n"
@@ -7873,7 +8282,7 @@ public class SQLSessionIT {
     executor.executeAndCompare(statement, expected);
 
     statement =
-        "select sequence() as key, test.a.b, sum(test.b.b) from (select test.a.b, test.b.b from test.a, test.b) group by test.a.b;";
+        "select sequence() as key, test.a.b, sum(test.b.b) from (select test.a.b, test.b.b from test.a cross join test.b) group by test.a.b;";
     expected =
         "ResultSets:\n"
             + "+---+--------+-------------+\n"
@@ -7886,7 +8295,7 @@ public class SQLSessionIT {
     executor.executeAndCompare(statement, expected);
 
     statement =
-        "select sequence(1, 2) as key, test.a.b, sum(test.b.b) from (select test.a.b, test.b.b from test.a, test.b) group by test.a.b order by test.a.b;";
+        "select sequence(1, 2) as key, test.a.b, sum(test.b.b) from (select test.a.b, test.b.b from test.a cross join test.b) group by test.a.b order by test.a.b;";
     expected =
         "ResultSets:\n"
             + "+---+--------+-------------+\n"
@@ -7934,13 +8343,13 @@ public class SQLSessionIT {
     statement = "select a, b, key as eee, key as key from test;";
     expected =
         "ResultSets:\n"
-            + "+---+------+------+---+\n"
-            + "|key|test.a|test.b|eee|\n"
-            + "+---+------+------+---+\n"
-            + "|  0|     1|   1.1|  0|\n"
-            + "|  1|     3|   3.1|  1|\n"
-            + "|  2|     3|   3.1|  2|\n"
-            + "+---+------+------+---+\n"
+            + "+------+------+---+---+\n"
+            + "|test.a|test.b|eee|key|\n"
+            + "+------+------+---+---+\n"
+            + "|     1|   1.1|  0|  0|\n"
+            + "|     3|   3.1|  1|  1|\n"
+            + "|     3|   3.1|  2|  2|\n"
+            + "+------+------+---+---+\n"
             + "Total line number = 3\n";
     executor.executeAndCompare(statement, expected);
 

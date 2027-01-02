@@ -25,10 +25,18 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 
 public class RowTransform extends AbstractUnaryOperator {
 
   private final List<FunctionCall> functionCallList;
+
+  /**
+   * A row without any value is not part of the result, no matter what is in these columns. A
+   * function may name its columns in any way, so the others are not known. Null keeps all rows.
+   */
+  private Set<String> auxiliaryColumns = null;
 
   public RowTransform(Source source, List<FunctionCall> functionCallList) {
     super(OperatorType.RowTransform, source);
@@ -49,14 +57,24 @@ public class RowTransform extends AbstractUnaryOperator {
     return functionCallList;
   }
 
+  public Set<String> getAuxiliaryColumns() {
+    return auxiliaryColumns;
+  }
+
+  public void setAuxiliaryColumns(Set<String> auxiliaryColumns) {
+    this.auxiliaryColumns = auxiliaryColumns;
+  }
+
   @Override
   public Operator copy() {
-    return new RowTransform(getSource().copy(), new ArrayList<>(functionCallList));
+    return copyWithSource(getSource().copy());
   }
 
   @Override
   public UnaryOperator copyWithSource(Source source) {
-    return new RowTransform(source, new ArrayList<>(functionCallList));
+    RowTransform rowTransform = new RowTransform(source, new ArrayList<>(functionCallList));
+    rowTransform.setAuxiliaryColumns(auxiliaryColumns);
+    return rowTransform;
   }
 
   public String getInfo() {
@@ -81,6 +99,7 @@ public class RowTransform extends AbstractUnaryOperator {
       return false;
     }
     RowTransform that = (RowTransform) object;
-    return functionCallList.equals(that.functionCallList);
+    return functionCallList.equals(that.functionCallList)
+        && Objects.equals(auxiliaryColumns, that.auxiliaryColumns);
   }
 }

@@ -25,6 +25,7 @@ import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.integration.expansion.BaseCapacityExpansionIT;
 import cn.edu.tsinghua.iginx.integration.expansion.utils.SQLTestTools;
 import java.util.HashMap;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -183,6 +184,7 @@ public class RedisCapacityExpansionIT extends BaseCapacityExpansionIT {
 
   // redis中，所有dummy数据都识别为BINARY
   @Override
+  @Test
   public void testShowColumns() {
     String statement = "SHOW COLUMNS mn.*;";
     String expected =

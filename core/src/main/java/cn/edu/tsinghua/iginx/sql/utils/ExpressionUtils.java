@@ -19,12 +19,10 @@
  */
 package cn.edu.tsinghua.iginx.sql.utils;
 
-import cn.edu.tsinghua.iginx.engine.logical.utils.LogicalFilterUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.ExprUtils;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BinaryExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BracketExpression;
-import cn.edu.tsinghua.iginx.engine.shared.expr.CaseWhenExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.FuncExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.MultipleExpression;
@@ -32,15 +30,54 @@ import cn.edu.tsinghua.iginx.engine.shared.expr.Operator;
 import cn.edu.tsinghua.iginx.engine.shared.expr.UnaryExpression;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
 import cn.edu.tsinghua.iginx.engine.shared.function.MappingType;
-import cn.edu.tsinghua.iginx.engine.shared.operator.filter.ExprFilter;
-import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
+import cn.edu.tsinghua.iginx.sql.statement.select.subclause.KeyClause;
+import cn.edu.tsinghua.iginx.utils.StringUtils;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
 public class ExpressionUtils {
+
+  public static boolean isWildcard(Expression expression) {
+    return expression.getType() == Expression.ExpressionType.Base
+        && StringUtils.isPattern(expression.getColumnName());
+  }
+
+  /** Whether the wildcard in an expression also stands for the column of another expression. */
+  public static boolean covers(Expression wildcard, Expression expression) {
+    if (wildcard.getType() != expression.getType()) {
+      return false;
+    }
+    if (wildcard.getType() == Expression.ExpressionType.Base) {
+      String column = expression.getColumnName();
+      return isWildcard(wildcard)
+          && !wildcard.equalExceptAlias(expression)
+          && !KeyClause.isInternal(column)
+          && StringUtils.match(column, wildcard.getColumnName());
+    }
+    if (wildcard.getType() != Expression.ExpressionType.Function) {
+      return false;
+    }
+    FuncExpression function = (FuncExpression) wildcard;
+    FuncExpression other = (FuncExpression) expression;
+    if (!function.hasSameFunction(other)
+        || function.getExpressions().size() != other.getExpressions().size()) {
+      return false;
+    }
+    boolean covers = false;
+    for (int i = 0; i < function.getExpressions().size(); i++) {
+      Expression parameter = function.getExpressions().get(i);
+      Expression otherParameter = other.getExpressions().get(i);
+      if (covers(parameter, otherParameter)) {
+        covers = true;
+      } else if (!parameter.equalExceptAlias(otherParameter)) {
+        return false;
+      }
+    }
+    return covers;
+  }
 
   public static boolean isConstantArithmeticExpr(Expression expression) {
     switch (expression.getType()) {
@@ -103,74 +140,6 @@ public class ExpressionUtils {
       baseExpressionList.add(new BaseExpression(path));
     }
     return baseExpressionList;
-  }
-
-  /**
-   * 从expression中获取给定映射类型的函数，包括嵌套在表达式、函数参数和CASE WHEN中的函数
-   *
-   * @param expression 给定Expression
-   * @param mappingType 函数映射类型
-   * @return 映射类型为mappingType的函数列表，不再查找这些函数的参数
-   */
-  public static List<FuncExpression> getFuncExpressionList(
-      Expression expression, MappingType mappingType) {
-    List<FuncExpression> ret = new ArrayList<>();
-    switch (expression.getType()) {
-      case Unary:
-        UnaryExpression unaryExpr = (UnaryExpression) expression;
-        ret.addAll(getFuncExpressionList(unaryExpr.getExpression(), mappingType));
-        break;
-      case Bracket:
-        BracketExpression bracketExpr = (BracketExpression) expression;
-        ret.addAll(getFuncExpressionList(bracketExpr.getExpression(), mappingType));
-        break;
-      case Binary:
-        BinaryExpression binaryExpr = (BinaryExpression) expression;
-        ret.addAll(getFuncExpressionList(binaryExpr.getLeftExpression(), mappingType));
-        ret.addAll(getFuncExpressionList(binaryExpr.getRightExpression(), mappingType));
-        break;
-      case Multiple:
-        MultipleExpression multipleExpr = (MultipleExpression) expression;
-        for (Expression child : multipleExpr.getChildren()) {
-          ret.addAll(getFuncExpressionList(child, mappingType));
-        }
-        break;
-      case Function:
-        FuncExpression funcExpr = (FuncExpression) expression;
-        if (FunctionUtils.getFunctionMappingType(funcExpr.getFuncName()) == mappingType) {
-          ret.add(funcExpr);
-        } else {
-          for (Expression param : funcExpr.getExpressions()) {
-            ret.addAll(getFuncExpressionList(param, mappingType));
-          }
-        }
-        break;
-      case CaseWhen:
-        CaseWhenExpression caseWhenExpr = (CaseWhenExpression) expression;
-        for (Filter condition : caseWhenExpr.getConditions()) {
-          for (ExprFilter exprFilter : LogicalFilterUtils.getExprFilters(condition)) {
-            ret.addAll(getFuncExpressionList(exprFilter.getExpressionA(), mappingType));
-            ret.addAll(getFuncExpressionList(exprFilter.getExpressionB(), mappingType));
-          }
-        }
-        for (Expression result : caseWhenExpr.getResults()) {
-          ret.addAll(getFuncExpressionList(result, mappingType));
-        }
-        if (caseWhenExpr.getResultElse() != null) {
-          ret.addAll(getFuncExpressionList(caseWhenExpr.getResultElse(), mappingType));
-        }
-        break;
-      case Base:
-      case Constant:
-      case Key:
-      case Sequence:
-      case FromValue:
-        break;
-      default:
-        throw new IllegalArgumentException(
-            String.format("Unknown expr type: %s", expression.getType()));
-    }
-    return ret;
   }
 
   /**
