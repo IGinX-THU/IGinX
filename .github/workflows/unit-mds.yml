@@ -39,10 +39,10 @@ jobs:
             - name: Run ZooKeeper
               uses: ./.github/actions/zookeeperRunner
             - name: Run test for meta manager
-              run: python .github/scripts/test/run_bounded.py --timeout 900 --label meta-manager --retry-downloads 2 -- mvn test -q -Dtest=IMetaManagerTest -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 900 --label meta-manager --retry-downloads 2 -- mvn test -q -Dtest=IMetaManagerTest "-Dsurefire.failIfNoSpecifiedTests=false" -P-format
 
             - name: Run test for sync protocol
-              run: python .github/scripts/test/run_bounded.py --timeout 900 --label zookeeper-sync --retry-downloads 2 -- mvn test -q -Dtest=ZooKeeperSyncProtocolTest -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 900 --label zookeeper-sync --retry-downloads 2 -- mvn test -q -Dtest=ZooKeeperSyncProtocolTest "-Dsurefire.failIfNoSpecifiedTests=false" -P-format
 
             - uses: codecov/codecov-action@v7
               with:
@@ -76,15 +76,25 @@ jobs:
               uses: ./.github/actions/etcdRunner
 
             - name: Run test for meta manager
-              run: python .github/scripts/test/run_bounded.py --timeout 900 --label meta-manager --retry-downloads 2 -- mvn test -q -Dtest=IMetaManagerTest -DfailIfNoTests=false -P-format
+              run: python .github/scripts/test/run_bounded.py --timeout 900 --label meta-manager --retry-downloads 2 -- mvn test -q -Dtest=IMetaManagerTest "-Dsurefire.failIfNoSpecifiedTests=false" -P-format
 
             - name: Run test for sync protocol
               timeout-minutes: 16
               shell: bash
               run: |
                   python -c "from pathlib import Path; Path('test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.mds.ETCDSyncProtocolTest.xml').unlink(missing_ok=True)"
-                  python .github/scripts/test/run_bounded.py --timeout 900 --label etcd-sync --retry-downloads 2 -- mvn test -q -Dtest=ETCDSyncProtocolTest -DfailIfNoTests=false -P-format
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label etcd-sync --retry-downloads 2 -- mvn test -q -Dtest=ETCDSyncProtocolTest "-Dsurefire.failIfNoSpecifiedTests=false" -P-format
                   python .github/scripts/test/assert_test_reports.py "test/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.integration.mds.ETCDSyncProtocolTest.xml:6"
+
+            # The state of a replica and the record of its repair, against the etcd of this job.
+            # It is named *IT and needs an etcd, so the unit test job does not run it.
+            - name: Run test for replica state on etcd
+              timeout-minutes: 16
+              shell: bash
+              run: |
+                  python -c "from pathlib import Path; Path('core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.metadata.storage.etcd.ETCDReplicaStateIT.xml').unlink(missing_ok=True)"
+                  python .github/scripts/test/run_bounded.py --timeout 900 --label etcd-replica-state --retry-downloads 2 -- mvn test -q -Dtest=ETCDReplicaStateIT -Diginx.test.etcd.endpoint=http://127.0.0.1:2379 "-Dsurefire.failIfNoSpecifiedTests=false" -P-format
+                  python .github/scripts/test/assert_test_reports.py "core/target/surefire-reports/TEST-cn.edu.tsinghua.iginx.metadata.storage.etcd.ETCDReplicaStateIT.xml:6"
 
             - name: Archive sync protocol evidence
               if: always()

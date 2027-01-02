@@ -146,7 +146,7 @@ SELECT * FROM val ORDER BY bool DESC, bin DESC;
 
 -- join
 WITH p(v) AS (SELECT l FROM num WHERE key < 100)
-SELECT * FROM p AS l, p as r;
+SELECT * FROM p AS l CROSS JOIN p as r;
 
 WITH p(v) AS (SELECT l FROM num WHERE key < 100)
 SELECT * FROM p AS x, p as y where x.v = y.v AND x.v > 10;

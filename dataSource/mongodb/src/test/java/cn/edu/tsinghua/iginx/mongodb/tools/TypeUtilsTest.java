@@ -19,14 +19,14 @@
  */
 package cn.edu.tsinghua.iginx.mongodb.tools;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.nio.charset.StandardCharsets;
 import org.bson.BsonBinary;
 import org.bson.BsonBinarySubType;
 import org.bson.BsonValue;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class TypeUtilsTest {
 

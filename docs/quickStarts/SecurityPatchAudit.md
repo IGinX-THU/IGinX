@@ -53,7 +53,7 @@ IGT-31 的元数据断连/重连场景按文档规定继续使用 ZooKeeper；�
 
 上述修复不删除用例、不接受跳过、不改变安全状态预期、不延长撤销阈值；新提交仍须重新打开 PR 触发原完整矩阵及安全验收，不能继承旧提交的绿色状态。
 
-本地原版复测还触发既有 FileSystem 同步刷写通知竞态：反复 CLEAR DATA 后的夹具 INSERT 等待超时。仅这组配对权限环境显式采用仓库 `conf/config.properties` 的 `data.config.write.buffer.timeout=1s`，前后两阶段一致，仍对每次操作立即真实读回；这组证据不用于声明崩溃持久性。当前 `PermissionMatrixIT` 仍保留同步模式，`MemTableQueueNotificationTest` 的两项确定性竞态回归继续作为必需测试；不把超时当作对照成功，也不将修复后的存储类混入原版。
+本地原版复测还触发既有 FileSystem 同步刷写通知竞态：反复 CLEAR DATA 后的夹具 INSERT 等待超时。仅这组配对权限环境显式使用 1 秒写缓冲，仍对每次操作立即真实读回：原版服务端只有 LegacyParquet，设置 `data.config.write.buffer.timeout=1s`；当前服务端只有 FileLsm，设置 `data.config.db.memtable.timeout=1s`。这组证据不用于声明崩溃持久性。当前 `PermissionMatrixIT` 仍保留同步模式。该竞态所在的 `MemTableQueue` 已随 LegacyParquet 删除，原必需测试 `MemTableQueueNotificationTest` 由 `FileLsmReliabilityTest` 接替，覆盖 FileLsm 的并发读写、刷盘中断与后台合并；不把超时当作对照成功，也不将修复后的存储类混入原版。
 
 ## 核查依据
 

@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.integration.mds;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.metadata.sync.proposal.ProposalListener;
 import cn.edu.tsinghua.iginx.metadata.sync.proposal.SyncProposal;
@@ -36,7 +37,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -45,7 +47,8 @@ public abstract class SyncProtocolTest {
 
   protected abstract SyncProtocol newSyncProtocol(String category);
 
-  @Test(timeout = 300000)
+  @Test
+  @Timeout(value = 300, threadMode = SEPARATE_THREAD)
   public void testSingleNodeSingleDecision() throws Exception {
     String category = RandomUtils.randomString(10);
     String key = RandomUtils.randomString(5);
@@ -93,7 +96,6 @@ public abstract class SyncProtocolTest {
 
       SyncProposal proposal = new SyncProposal(id, initialContent);
       assertTrue(
-          "start proposal failure",
           protocol.startProposal(
               key,
               proposal,
@@ -116,15 +118,17 @@ public abstract class SyncProtocolTest {
 
                 @Override
                 public void end(String key) {}
-              }));
+              }),
+          "start proposal failure");
 
-      assertTrue("Decision was not delivered", latch.await(30, TimeUnit.SECONDS));
+      assertTrue(latch.await(30, TimeUnit.SECONDS), "Decision was not delivered");
     } finally {
       protocol.close();
     }
   }
 
-  @Test(timeout = 300000)
+  @Test
+  @Timeout(value = 300, threadMode = SEPARATE_THREAD)
   public void testTwoNodeSingleDecision() throws Exception {
     String category = RandomUtils.randomString(10);
     String key = RandomUtils.randomString(5);
@@ -185,7 +189,7 @@ public abstract class SyncProtocolTest {
 
             // Every participant installs its listener before the first proposal.
             ready.countDown();
-            assertTrue("Participants did not become ready", ready.await(30, TimeUnit.SECONDS));
+            assertTrue(ready.await(30, TimeUnit.SECONDS), "Participants did not become ready");
             SyncProposal proposal = new SyncProposal(id, initialContent);
             if (protocol.startProposal(
                 key,
@@ -226,8 +230,8 @@ public abstract class SyncProtocolTest {
             }
 
             assertTrue(
-                "Decision was not delivered to every participant",
-                latch.await(30, TimeUnit.SECONDS));
+                latch.await(30, TimeUnit.SECONDS),
+                "Decision was not delivered to every participant");
           } finally {
             protocol.close();
           }
@@ -245,14 +249,15 @@ public abstract class SyncProtocolTest {
     threadB.start();
     threadA.join(45000);
     threadB.join(45000);
-    assertFalse("Decision participant A did not stop", threadA.isAlive());
-    assertFalse("Decision participant B did not stop", threadB.isAlive());
+    assertFalse(threadA.isAlive(), "Decision participant A did not stop");
+    assertFalse(threadB.isAlive(), "Decision participant B did not stop");
     if (failure.get() != null) {
       throw new AssertionError("Decision participant failed", failure.get());
     }
   }
 
-  @Test(timeout = 300000)
+  @Test
+  @Timeout(value = 300, threadMode = SEPARATE_THREAD)
   public void testMultiNodeSingleDecision() throws Exception {
     for (int c = 0; c < 1; c++) { // 随机 3-6个节点，测试10次
       int N = RandomUtils.randomNumber(2, 4);
@@ -318,7 +323,7 @@ public abstract class SyncProtocolTest {
 
               // Every participant installs its listener before the first proposal.
               ready.countDown();
-              assertTrue("Participants did not become ready", ready.await(30, TimeUnit.SECONDS));
+              assertTrue(ready.await(30, TimeUnit.SECONDS), "Participants did not become ready");
               SyncProposal proposal = new SyncProposal(id, initialContent);
               if (protocol.startProposal(
                   key,
@@ -359,8 +364,8 @@ public abstract class SyncProtocolTest {
               }
 
               assertTrue(
-                  "Decision was not delivered to every participant",
-                  latch.await(30, TimeUnit.SECONDS));
+                  latch.await(30, TimeUnit.SECONDS),
+                  "Decision was not delivered to every participant");
             } finally {
               protocol.close();
             }
@@ -381,14 +386,15 @@ public abstract class SyncProtocolTest {
       }
       for (int i = 0; i < N; i++) {
         threads[i].join(45000);
-        assertFalse("Decision participant did not stop", threads[i].isAlive());
+        assertFalse(threads[i].isAlive(), "Decision participant did not stop");
       }
       if (failure.get() != null)
         throw new AssertionError("Decision participant failed", failure.get());
     }
   }
 
-  @Test(timeout = 300000)
+  @Test
+  @Timeout(value = 300, threadMode = SEPARATE_THREAD)
   public void testMultiNodeSingleDecisionPartialVote() throws Exception {
     for (int c = 0; c < 1; c++) { // 随机 2-4 个节点，测试10次
       int N = RandomUtils.randomNumber(2, 5);
@@ -464,7 +470,7 @@ public abstract class SyncProtocolTest {
 
               // Every participant installs its listener before the first proposal.
               ready.countDown();
-              assertTrue("Participants did not become ready", ready.await(30, TimeUnit.SECONDS));
+              assertTrue(ready.await(30, TimeUnit.SECONDS), "Participants did not become ready");
               SyncProposal proposal = new SyncProposal(id, initialContent);
               if (protocol.startProposal(
                   key,
@@ -509,8 +515,8 @@ public abstract class SyncProtocolTest {
               }
 
               assertTrue(
-                  "Decision was not delivered to every participant",
-                  latch.await(30, TimeUnit.SECONDS));
+                  latch.await(30, TimeUnit.SECONDS),
+                  "Decision was not delivered to every participant");
             } finally {
               protocol.close();
             }
@@ -531,7 +537,7 @@ public abstract class SyncProtocolTest {
       }
       for (int i = 0; i < N; i++) {
         threads[i].join(45000);
-        assertFalse("Decision participant did not stop", threads[i].isAlive());
+        assertFalse(threads[i].isAlive(), "Decision participant did not stop");
       }
       if (failure.get() != null)
         throw new AssertionError("Decision participant failed", failure.get());

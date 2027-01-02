@@ -22,13 +22,19 @@ package cn.edu.tsinghua.iginx.metadata.utils;
 import static cn.edu.tsinghua.iginx.conf.Constants.*;
 import static cn.edu.tsinghua.iginx.utils.HostUtils.isLocalHost;
 
+import cn.edu.tsinghua.iginx.auth.FilePermissionManager;
+import cn.edu.tsinghua.iginx.auth.entity.FileAccessType;
+import cn.edu.tsinghua.iginx.auth.utils.FilePermissionRuleNameFilters;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.conf.Constants;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
-import cn.edu.tsinghua.iginx.utils.Pair;
-import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.Map;
 
 public class StorageEngineUtils {
@@ -37,104 +43,86 @@ public class StorageEngineUtils {
     return type.equals(StorageEngineType.filesystem);
   }
 
-  private static boolean isDirValid(String dir) {
-    // 检查路径是否为空
-    if (dir == null || dir.isEmpty()) {
-      return false;
-    }
-
-    // 检查路径是否为根路径
-    if (dir.equals("/") || dir.matches("[A-Za-z]:[/\\\\]")) {
-      return false;
-    }
-
-    File file = new File(dir);
-    return file.exists() && file.isDirectory();
-  }
-
+  // Validation must not create directories. Only the writable storage service initializes its root.
   public static boolean checkEmbeddedStorageExtraParams(
       StorageEngineType type, Map<String, String> extraParams) {
+    if (!isEmbeddedStorageEngine(type)) return true;
+    String iginxPort = extraParams.get("iginx_port");
+    boolean hasData = Boolean.parseBoolean(extraParams.get(Constants.HAS_DATA));
+    boolean readOnly = Boolean.parseBoolean(extraParams.get(Constants.IS_READ_ONLY));
+    if (iginxPort == null || iginxPort.isEmpty() || (readOnly && !hasData)) return false;
 
-    if (isEmbeddedStorageEngine(type)) {
-      // 必须配置iginx_port参数
-      String iginxPort = extraParams.get("iginx_port");
-      if (iginxPort == null || iginxPort.isEmpty()) {
-        return false;
-      }
-      boolean hasData = Boolean.parseBoolean(extraParams.getOrDefault(Constants.HAS_DATA, "false"));
-      boolean readOnly =
-          Boolean.parseBoolean(extraParams.getOrDefault(Constants.IS_READ_ONLY, "false"));
+    try {
+      FilePermissionManager permissions = FilePermissionManager.getInstance();
+      Path dummy = null;
       if (hasData) {
-        // 如果hasData为true，则参数中必须配置dummy_dir
-        Pair<Boolean, String> dummyDirPair = getCanonicalPath(extraParams.get("dummy_dir"));
-        if (!dummyDirPair.k || !isDirValid(dummyDirPair.v)) {
-          return false;
-        }
-        String dummyDirPath = dummyDirPair.v;
-        if (!readOnly) {
-          // 如果hasData为true，且readOnly为false，则参数中必须配置dir，且不能与dummy_dir相同
-          Pair<Boolean, String> dirPair = getCanonicalPathWithCreate(extraParams.get("dir"));
-          if (!dirPair.k || !isDirValid(dirPair.v)) {
-            return false;
-          }
-          String dirPath = dirPair.v;
-          if (dummyDirPath.equals(dirPath)) {
-            return false;
-          }
-        }
-        extraParams.putIfAbsent(
-            EMBEDDED_PREFIX, StorageEngineMeta.extractEmbeddedPrefix(dummyDirPath));
-      } else {
-        // hasData=false readOnly=true 无意义的引擎
-        if (readOnly) {
-          return false;
-        }
-        // 如果hasData为false，则参数中必须配置dir
-        Pair<Boolean, String> dirPair = getCanonicalPathWithCreate(extraParams.get("dir"));
-        return dirPair.k && isDirValid(dirPair.v);
+        dummy =
+            checkedDirectory(
+                extraParams.get("dummy_dir"),
+                permissions.getChecker(
+                    null,
+                    FilePermissionRuleNameFilters.filesystemRulesWithDefault(),
+                    FileAccessType.READ),
+                true,
+                false);
+        if (dummy == null) return false;
       }
+      if (!readOnly || extraParams.containsKey("dir")) {
+        Path data =
+            checkedDirectory(
+                extraParams.get("dir"),
+                permissions.getChecker(
+                    null,
+                    FilePermissionRuleNameFilters.filesystemRulesWithDefault(),
+                    readOnly ? FileAccessType.READ : FileAccessType.WRITE),
+                false,
+                !readOnly);
+        if (data == null || (dummy != null && (data.startsWith(dummy) || dummy.startsWith(data)))) {
+          return false;
+        }
+      }
+      if (dummy != null) {
+        extraParams.putIfAbsent(
+            EMBEDDED_PREFIX, StorageEngineMeta.extractEmbeddedPrefix(dummy.toString()));
+      }
+      return true;
+    } catch (IOException | InvalidPathException | SecurityException e) {
+      return false;
     }
-    return true;
+  }
+
+  static Path checkedDirectory(
+      String value, FilePermissionManager.Checker checker, boolean mustExist, boolean writable)
+      throws IOException {
+    if (value == null || value.isEmpty()) return null;
+    // Never collapse a parent traversal across a symlink before checking permission.
+    for (Path part : Paths.get(value)) {
+      if (part.toString().equals("..")) return null;
+    }
+    Path requested = checker.normalize(value).orElse(null);
+    if (requested == null || requested.getParent() == null) return null;
+
+    // Resolve aliases even when a writable directory has a not-yet-created suffix.
+    for (Path parent = requested; parent != null; parent = parent.getParent()) {
+      Path real;
+      try {
+        real = parent.toRealPath();
+      } catch (NoSuchFileException e) {
+        if (mustExist || Files.isSymbolicLink(parent)) return null;
+        continue;
+      }
+      Path target = real.resolve(parent.relativize(requested));
+      if (target.getParent() == null || !checker.test(target) || !Files.isDirectory(real))
+        return null;
+      if (writable && !Files.isWritable(real)) return null;
+      return target;
+    }
+    return null;
   }
 
   public static boolean isLocal(StorageEngineMeta meta) {
     int port = ConfigDescriptor.getInstance().getConfig().getPort();
     int storageIginxPort = Integer.parseInt(meta.getExtraParams().getOrDefault("iginx_port", "-1"));
     return isLocalHost(meta.getIp()) && storageIginxPort == port;
-  }
-
-  // for dummy dir: dummy dir should exist, don't create
-  private static Pair<Boolean, String> getCanonicalPath(String dir) {
-    Pair<Boolean, String> invalidPair = new Pair<>(false, "");
-    if (dir == null || dir.isEmpty()) { // 为空
-      return invalidPair;
-    }
-    if (dir.equals("/") || dir.matches("[A-Za-z]:[/\\\\]")) { // 根目录
-      return invalidPair;
-    }
-    File file = new File(dir);
-    if (file.exists() && !file.isDirectory()) { // 存在但不是目录
-      return invalidPair;
-    }
-    try {
-      String canonicalPath = file.getCanonicalPath(); // 获取规范路径
-      return new Pair<>(true, canonicalPath);
-    } catch (IOException e) {
-      return invalidPair;
-    }
-  }
-
-  private static Pair<Boolean, String> getCanonicalPathWithCreate(String dir) {
-    Pair<Boolean, String> invalidPair = new Pair<>(false, "");
-    Pair<Boolean, String> res = getCanonicalPath(dir);
-    if (res.k) { // valid path
-      File file = new File(res.v);
-      if (!file.exists()) { // 不存在则尝试创建
-        if (!file.mkdirs()) {
-          return invalidPair;
-        }
-      }
-    }
-    return res;
   }
 }

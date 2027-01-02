@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.relational.strategy.base;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.shared.SqlControl;
@@ -36,7 +37,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class CancellableConnectionTest {
   @Test
@@ -50,17 +52,20 @@ public class CancellableConnectionTest {
     assertSame(connection, CancellableConnection.wrap(connection));
   }
 
-  @Test(timeout = 5000)
+  @Test
+  @Timeout(value = 5, threadMode = SEPARATE_THREAD)
   public void activeJdbcCancellationClosesTheConnectionAfterExecuteExits() throws Exception {
     exerciseJdbc(false, false);
   }
 
-  @Test(timeout = 5000)
+  @Test
+  @Timeout(value = 5, threadMode = SEPARATE_THREAD)
   public void unsupportedJdbcCancellationRetainsPendingOwnershipAndPoolLease() throws Exception {
     exerciseJdbc(true, false);
   }
 
-  @Test(timeout = 5000)
+  @Test
+  @Timeout(value = 5, threadMode = SEPARATE_THREAD)
   public void deadlineCancelsLazyJdbcReadsAndDiscardsTheLateRow() throws Exception {
     exerciseJdbc(false, true);
   }
@@ -137,7 +142,7 @@ public class CancellableConnectionTest {
                   if (lazy) rows.next();
                   fail("A result after the deadline must not escape");
                 } catch (PhysicalException | SQLException expected) {
-                  assertTrue(expected.getMessage(), expected.getMessage().contains("timed out"));
+                  assertTrue(expected.getMessage().contains("timed out"), expected.getMessage());
                 }
               });
       assertTrue(entered.await(2, TimeUnit.SECONDS));

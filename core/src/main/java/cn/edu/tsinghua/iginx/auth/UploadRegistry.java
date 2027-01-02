@@ -86,6 +86,7 @@ public final class UploadRegistry {
     if (owns(session, name)) {
       Files.deleteIfExists(uploads.get(name).path);
       uploads.remove(name);
+      deleteUnusedDirectory();
     }
   }
 
@@ -101,6 +102,20 @@ public final class UploadRegistry {
             .warn("Could not remove expired upload", e);
       }
       iterator.remove();
+    }
+    deleteUnusedDirectory();
+  }
+
+  /** The directory only exists while there are uploads; the next one creates a new directory. */
+  private void deleteUnusedDirectory() {
+    if (directory == null || !uploads.isEmpty()) return;
+    try {
+      Files.deleteIfExists(directory);
+      directory = null;
+    } catch (IOException e) {
+      // It still holds an expired upload that could not be removed, so keep using it.
+      org.slf4j.LoggerFactory.getLogger(UploadRegistry.class)
+          .debug("Could not remove upload directory", e);
     }
   }
 

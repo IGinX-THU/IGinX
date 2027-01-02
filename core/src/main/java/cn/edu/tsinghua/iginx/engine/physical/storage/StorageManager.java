@@ -28,6 +28,7 @@ import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
 import cn.edu.tsinghua.iginx.utils.Pair;
+import com.google.common.util.concurrent.Striped;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -36,6 +37,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Lock;
 import org.quartz.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -53,6 +55,9 @@ public class StorageManager {
   private static final Map<Long, Pair<IStorage, ThreadPoolExecutor>> storageMap =
       new ConcurrentHashMap<>();
 
+  // Constructing a local engine can already acquire an exclusive writer lock.
+  private static final Striped<Lock> engineLocks = Striped.lock(64);
+
   public StorageManager(List<StorageEngineMeta> metaList) {
     initClassLoaderAndDrivers();
     List<StorageEngineMeta> successList = new ArrayList<>();
@@ -63,7 +68,10 @@ public class StorageManager {
         StorageReconnectionManager.getInstance().addStorageEngine(meta);
       }
     }
-    DefaultMetaManager.getInstance().addStorageConnection(successList);
+    if (!DefaultMetaManager.getInstance().publishStorageConnections(successList)) {
+      for (StorageEngineMeta meta : successList)
+        StorageReconnectionManager.getInstance().addStorageEngine(meta);
+    }
   }
 
   /** 仅适用于已经被注册的引擎 */
@@ -90,90 +98,87 @@ public class StorageManager {
 
   public static Pair<ColumnsInterval, KeyInterval> getBoundaryOfStorage(
       StorageEngineMeta meta, String dataPrefix) {
-    initClassLoaderAndDrivers();
     StorageEngineType engine = meta.getStorageEngine();
-    String driver = drivers.get(engine);
-    long id = meta.getId();
     IStorage storage = null;
     try {
-      if (storageMap.containsKey(id)) {
-        storage = storageMap.get(id).k;
-      } else {
-        ClassLoader loader = classLoaders.get(engine);
-        storage =
-            (IStorage)
-                loader.loadClass(driver).getConstructor(StorageEngineMeta.class).newInstance(meta);
+      Pair<IStorage, ThreadPoolExecutor> registered = storageMap.get(meta.getId());
+      if (registered != null) {
+        return registered.k.getBoundaryOfStorage(dataPrefix);
       }
+      initClassLoaderAndDrivers();
+      storage = createStorage(meta);
       return storage.getBoundaryOfStorage(dataPrefix);
-    } catch (ClassNotFoundException e) {
-      LOGGER.error("load class {} for engine {} failure: {}", driver, engine, e);
-      return null;
     } catch (Exception e) {
       LOGGER.error("unexpected error when process engine {}:", engine, e);
       return null;
     } finally {
+      releaseUnregisteredStorage(storage);
+    }
+  }
+
+  public static void releaseUnregisteredStorage(IStorage storage) {
+    if (storage != null) {
       try {
-        if (storage != null) {
-          storage.release();
-        }
+        storage.release();
       } catch (Exception e) {
-        LOGGER.error("release session pool failure!", e);
+        LOGGER.error("Cannot release unregistered storage", e);
       }
     }
   }
 
-  private boolean initStorage(StorageEngineMeta meta) {
+  private static IStorage createStorage(StorageEngineMeta meta)
+      throws ReflectiveOperationException {
     StorageEngineType engine = meta.getStorageEngine();
-    String driver = drivers.get(engine);
-    long id = meta.getId();
-    try {
-      if (!storageMap.containsKey(id)) {
-        ClassLoader loader = classLoaders.get(engine);
-        IStorage storage =
-            (IStorage)
-                loader.loadClass(driver).getConstructor(StorageEngineMeta.class).newInstance(meta);
-        return initStorage(meta, storage);
-      }
-    } catch (ClassNotFoundException e) {
-      LOGGER.error("load class {} for engine {} failure: {}", driver, engine, e);
-      return false;
-    } catch (Exception e) {
-      LOGGER.error("unexpected error when process engine {}: ", engine, e);
-      return false;
-    }
-    return true;
+    return (IStorage)
+        classLoaders
+            .get(engine)
+            .loadClass(drivers.get(engine))
+            .getConstructor(StorageEngineMeta.class)
+            .newInstance(meta);
   }
 
-  private boolean initStorage(StorageEngineMeta meta, IStorage storage) {
-    StorageEngineType engine = meta.getStorageEngine();
+  private static boolean initStorage(StorageEngineMeta meta) {
+    return initStorage(meta, null);
+  }
+
+  static boolean initStorage(StorageEngineMeta meta, IStorage candidate) {
     long id = meta.getId();
+    Lock lock = engineLocks.get(id);
+    lock.lock();
     try {
-      if (storage.testConnection(meta)) {
-        if (!storageMap.containsKey(id)) {
-          // 启动一个派发线程池
-          ThreadPoolExecutor dispatcher =
-              new StorageTaskThreadPoolExecutor(
-                  ConfigDescriptor.getInstance()
-                      .getConfig()
-                      .getPhysicalTaskThreadPoolSizePerStorage(),
-                  Integer.MAX_VALUE,
-                  60L,
-                  TimeUnit.SECONDS,
-                  new SynchronousQueue<>());
-          storageMap.put(meta.getId(), new Pair<>(storage, dispatcher));
+      Pair<IStorage, ThreadPoolExecutor> current = storageMap.get(id);
+      if (current != null) {
+        if (candidate == current.k) {
+          candidate = null;
         }
-      } else {
-        LOGGER.error("Connection test for {}:{} failed", engine, meta);
-        return false;
+        return current.k.testConnection(meta);
       }
+      if (candidate == null) {
+        candidate = initStorageInstance(meta);
+        if (candidate == null) {
+          return false;
+        }
+      }
+      ThreadPoolExecutor dispatcher =
+          new StorageTaskThreadPoolExecutor(
+              ConfigDescriptor.getInstance().getConfig().getPhysicalTaskThreadPoolSizePerStorage(),
+              Integer.MAX_VALUE,
+              60L,
+              TimeUnit.SECONDS,
+              new SynchronousQueue<>());
+      storageMap.put(id, new Pair<>(candidate, dispatcher));
+      candidate = null; // ownership transferred to storageMap
+      return true;
     } catch (Exception e) {
-      LOGGER.error("unexpected error when process engine {}: {}", engine, e);
+      LOGGER.error("Cannot register storage {}", meta, e);
       return false;
+    } finally {
+      releaseUnregisteredStorage(candidate);
+      lock.unlock();
     }
-    return true;
   }
 
-  private static void initClassLoaderAndDrivers() {
+  private static synchronized void initClassLoaderAndDrivers() {
     if (hasInitLoaders) {
       return;
     }
@@ -228,30 +233,32 @@ public class StorageManager {
   }
 
   public static IStorage initStorageInstance(StorageEngineMeta meta) {
-    StorageEngineType engine = meta.getStorageEngine();
-    String driver = drivers.get(engine);
-    ClassLoader loader = classLoaders.get(engine);
+    IStorage storage = null;
     try {
-      IStorage storage =
-          (IStorage)
-              loader.loadClass(driver).getConstructor(StorageEngineMeta.class).newInstance(meta);
+      storage = createStorage(meta);
       if (storage.testConnection(meta)) {
         return storage;
-      } else {
-        LOGGER.error("Connection test for {}:{} failed", engine, meta);
-        return null;
       }
-    } catch (ClassNotFoundException e) {
-      LOGGER.error("load class {} for engine {} failure: {}", driver, engine, e);
-      return null;
+      LOGGER.error("Connection test for {} failed", meta);
     } catch (Exception e) {
       LOGGER.error("add storage {} failure!", meta, e);
-      return null;
     }
+    releaseUnregisteredStorage(storage);
+    return null;
   }
 
   public boolean releaseStorage(StorageEngineMeta meta) throws PhysicalException {
     long id = meta.getId();
+    Lock lock = engineLocks.get(id);
+    lock.lock();
+    try {
+      return releaseStorage(id);
+    } finally {
+      lock.unlock();
+    }
+  }
+
+  private boolean releaseStorage(long id) throws PhysicalException {
     Pair<IStorage, ThreadPoolExecutor> pair = storageMap.get(id);
     if (pair == null) {
       LOGGER.warn("Storage id {} not found", id);

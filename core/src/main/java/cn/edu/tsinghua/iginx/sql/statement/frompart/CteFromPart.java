@@ -45,6 +45,10 @@ public class CteFromPart implements FromPart {
     this.alias = alias;
   }
 
+  public CommonTableExpression getCte() {
+    return cte;
+  }
+
   public Operator getRoot() {
     return cte.getRoot();
   }
@@ -63,6 +67,11 @@ public class CteFromPart implements FromPart {
   public List<Pair<String, String>> getAliasList() {
     return Collections.singletonList(
         new Pair<>(cte.getName() + ALL_PATH_SUFFIX, alias + ALL_PATH_SUFFIX));
+  }
+
+  @Override
+  public boolean hasRowKey() {
+    return cte.getStatement().hasRowKey();
   }
 
   @Override
@@ -107,5 +116,10 @@ public class CteFromPart implements FromPart {
   @Override
   public List<String> getFreeVariables() {
     return Collections.emptyList();
+  }
+
+  @Override
+  public void checkColumn(String path) {
+    cte.checkColumn(getPrefix(), path);
   }
 }

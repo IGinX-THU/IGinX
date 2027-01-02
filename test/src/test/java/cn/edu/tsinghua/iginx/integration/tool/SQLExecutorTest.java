@@ -19,12 +19,14 @@
  */
 package cn.edu.tsinghua.iginx.integration.tool;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.session.Session;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.*;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class SQLExecutorTest {
   private SQLExecutor executor(boolean fail) {
@@ -37,7 +39,8 @@ public class SQLExecutorTest {
     };
   }
 
-  @Test(timeout = 5000)
+  @Test
+  @Timeout(value = 5, threadMode = SEPARATE_THREAD)
   public void workerAssertionReachesTestThread() throws Exception {
     SQLExecutor executor = executor(true);
     try {
@@ -58,7 +61,8 @@ public class SQLExecutorTest {
     }
   }
 
-  @Test(timeout = 5000)
+  @Test
+  @Timeout(value = 5, threadMode = SEPARATE_THREAD)
   public void moreStatementsThanPoolSizeComplete() throws Exception {
     SQLExecutor executor = executor(false);
     try {

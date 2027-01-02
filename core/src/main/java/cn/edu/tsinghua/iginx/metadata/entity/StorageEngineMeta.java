@@ -64,6 +64,27 @@ public final class StorageEngineMeta {
 
   private boolean needReAllocate;
 
+  // Older persisted records start at zero. Compare this revision under the engine lock.
+  private long mountRevision;
+
+  public long getMountRevision() {
+    return mountRevision;
+  }
+
+  // Used when reading an existing mount from ZooKeeper or etcd.
+  public void setMountRevision(long mountRevision) {
+    this.mountRevision = mountRevision;
+  }
+
+  public StorageEngineMeta newMount(Map<String, String> options) {
+    if (!readOnly || !hasData) throw new IllegalStateException("Not a historical read-only engine");
+    StorageEngineMeta candidate =
+        new StorageEngineMeta(
+            id, ip, port, true, dataPrefix, schemaPrefix, true, options, storageEngine, createdBy);
+    candidate.mountRevision = Math.addExact(mountRevision, 1);
+    return candidate;
+  }
+
   public StorageEngineMeta(
       long id,
       String ip,
@@ -353,8 +374,8 @@ public final class StorageEngineMeta {
         + "data_prefix='"
         + (dataPrefix != null ? dataPrefix : "NULL")
         + "', "
-        + "extra_params='"
-        + (extraParams.toString())
+        + "extra_param_keys='"
+        + (extraParams == null ? java.util.Collections.emptySet() : extraParams.keySet())
         + "', ";
   }
 }

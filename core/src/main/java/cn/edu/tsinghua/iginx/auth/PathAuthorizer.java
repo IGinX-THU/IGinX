@@ -187,9 +187,7 @@ public final class PathAuthorizer {
     }
     if (operator instanceof Delete) {
       Delete delete = (Delete) operator;
-      List<String> paths = resolve(delete.getPatterns());
-      return new Delete(
-          (FragmentSource) delete.getSource(), delete.getKeyRanges(), paths, delete.getTagFilter());
+      return delete.withPatterns(resolve(delete.getPatterns()));
     }
     if (operator instanceof Insert) checkPaths(((Insert) operator).getData().getPaths());
     if (operator instanceof UnaryOperator) {

@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.memory.execute.naive;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
@@ -31,7 +31,7 @@ import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class CorrelatedMarkJoinTest {
   private static final String MARK = "&exists";
@@ -87,8 +87,8 @@ public class CorrelatedMarkJoinTest {
       assertEquals(size, result.size());
       for (int i = 0; i < size; i++) assertEquals(i >= size / 2, result.get(i));
       assertTrue(
-          "Correlated key reads must scale with input rows, got " + reads.get(),
-          reads.get() < size * 32);
+          reads.get() < size * 32,
+          "Correlated key reads must scale with input rows, got " + reads.get());
     }
   }
 

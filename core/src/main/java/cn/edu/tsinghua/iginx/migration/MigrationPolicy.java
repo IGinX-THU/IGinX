@@ -594,11 +594,20 @@ public abstract class MigrationPolicy {
       // 排除乱序写入问题
       if (keyInterval.getEndKey() == Long.MAX_VALUE) {
         operateTaskAndRequest(sourceStorageId, targetStorageId, fragmentMeta);
+        // The new fragment starts above the known data, and always after the one it splits.
+        long splitKey =
+            Math.max(
+                DefaultMetaManager.getInstance().getMaxActiveEndKey(),
+                keyInterval.getStartKey() + 1);
+        if (splitKey == Long.MAX_VALUE) {
+          logger.warn("No key is left above the data to split {}", fragmentMeta);
+          return fragmentMeta;
+        }
         Pair<FragmentMeta, StorageUnitMeta> fragmentMetaStorageUnitMetaPair =
             policy.generateFragmentAndStorageUnitByColumnsIntervalAndKeyInterval(
                 columnsInterval.getStartColumn(),
                 columnsInterval.getEndColumn(),
-                DefaultMetaManager.getInstance().getMaxActiveEndKey(),
+                splitKey,
                 Long.MAX_VALUE,
                 storageEngineList);
         logger.info("start to splitFragmentAndStorageUnit");

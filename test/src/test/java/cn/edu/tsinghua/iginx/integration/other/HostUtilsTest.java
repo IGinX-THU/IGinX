@@ -22,9 +22,9 @@ package cn.edu.tsinghua.iginx.integration.other;
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.session.Session;
 import cn.edu.tsinghua.iginx.thrift.IginxInfo;
-import org.junit.AfterClass;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -34,13 +34,13 @@ public class HostUtilsTest {
 
   private static Session session;
 
-  @BeforeClass
+  @BeforeAll
   public static void setUp() throws SessionException {
     session = new Session("127.0.0.1", 6888, "root", "root");
     session.openSession();
   }
 
-  @AfterClass
+  @AfterAll
   public static void tearDown() throws SessionException {
     session.closeSession();
   }

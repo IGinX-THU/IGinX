@@ -21,7 +21,7 @@ package cn.edu.tsinghua.iginx.filesystem.service.storage;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import cn.edu.tsinghua.iginx.filesystem.struct.tree.FileTree;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.external.FileTree;
 import cn.edu.tsinghua.iginx.filesystem.thrift.DataBoundary;
 import com.typesafe.config.ConfigFactory;
 import java.nio.file.Files;

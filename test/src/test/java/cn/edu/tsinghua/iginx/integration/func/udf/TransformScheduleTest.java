@@ -19,13 +19,13 @@
  */
 package cn.edu.tsinghua.iginx.integration.func.udf;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class TransformScheduleTest {
   @Test
@@ -34,9 +34,9 @@ public class TransformScheduleTest {
     for (String zone :
         new String[] {"UTC", "America/Los_Angeles", "Asia/Shanghai", "Pacific/Auckland"}) {
       assertEquals(
-          zone,
           "every 5 second starts '2026-11-30 15:33:46' ends '2026-11-30 15:33:57'",
-          TransformSchedule.threeExecutions(Clock.fixed(now, ZoneId.of(zone))));
+          TransformSchedule.threeExecutions(Clock.fixed(now, ZoneId.of(zone))),
+          zone);
     }
   }
 

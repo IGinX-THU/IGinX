@@ -28,6 +28,35 @@ import org.junit.jupiter.api.Test;
 class FiltersTest {
 
   @Test
+  void nestedAlternativesVisitEachLeafOnce() {
+    java.util.List<Filter> alternatives = new java.util.ArrayList<>();
+    for (int i = 0; i < 12; i++) {
+      alternatives.add(
+          new AndFilter(
+              Arrays.asList(new KeyFilter(Op.E, i), new ValueFilter("price", Op.G, new Value(i)))));
+    }
+    int[] visits = {0};
+    Filter result =
+        Filters.superSet(
+            new OrFilter(alternatives),
+            (Filter leaf) -> {
+              visits[0]++;
+              return leaf instanceof KeyFilter;
+            });
+    Assertions.assertEquals(24, visits[0]);
+    Assertions.assertTrue(Filters.toRangeSet(result).contains(11L));
+    Assertions.assertFalse(Filters.toRangeSet(result).contains(12L));
+  }
+
+  @Test
+  void negatedRangeDoesNotMutateCaller() {
+    KeyFilter key = new KeyFilter(Op.GE, 10);
+    Filter result = Filters.superSet(new NotFilter(key), Filters.nonKeyFilter());
+    Assertions.assertEquals(Op.GE, key.getOp());
+    Assertions.assertEquals(new KeyFilter(Op.L, 10), result);
+  }
+
+  @Test
   void testSuperSet() {
     AndFilter root =
         new AndFilter(

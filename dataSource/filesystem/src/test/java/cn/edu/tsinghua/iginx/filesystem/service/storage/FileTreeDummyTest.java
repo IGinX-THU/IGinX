@@ -33,8 +33,8 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.ValueFilter;
 import cn.edu.tsinghua.iginx.filesystem.common.Configs;
 import cn.edu.tsinghua.iginx.filesystem.format.raw.RawFormat;
 import cn.edu.tsinghua.iginx.filesystem.format.raw.RawReaderConfig;
-import cn.edu.tsinghua.iginx.filesystem.struct.tree.FileTree;
-import cn.edu.tsinghua.iginx.filesystem.struct.tree.FileTreeConfig;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.external.FileTree;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.external.FileTreeConfig;
 import cn.edu.tsinghua.iginx.filesystem.test.RowsBuilder;
 import cn.edu.tsinghua.iginx.filesystem.thrift.DataBoundary;
 import cn.edu.tsinghua.iginx.thrift.DataType;
@@ -90,7 +90,7 @@ public class FileTreeDummyTest extends AbstractDummyTest {
     {
       List<String> patterns = null;
       Header schema = getSchema(patterns);
-      assertEquals(new Header(Field.KEY, Collections.emptyList()), schema);
+      assertEquals(headerOf(DIR_NAME), schema);
       List<Row> rows = query(patterns);
       assertEquals(Collections.emptyList(), rows);
     }
@@ -139,7 +139,7 @@ public class FileTreeDummyTest extends AbstractDummyTest {
     }
 
     List<Row> expectedRows =
-        new RowsBuilder(DIR_NAME).add(0, "first li").add(1, "ne: hell").add(2, "o world").build();
+        new RowsBuilder(DIR_NAME).add(0, "first li").add(8, "ne: hell").add(16, "o world").build();
 
     {
       List<String> patterns = null;
@@ -296,8 +296,8 @@ public class FileTreeDummyTest extends AbstractDummyTest {
     List<Row> justMainData =
         new RowsBuilder("home.src.main.java.Main\\.java")
             .add(0, "public c")
-            .add(1, "lass Mai")
-            .add(2, "n {\n}")
+            .add(8, "lass Mai")
+            .add(16, "n {\n}")
             .build();
 
     {
@@ -346,6 +346,7 @@ public class FileTreeDummyTest extends AbstractDummyTest {
             "home.src.main.java.Main\\.java",
             "home.src.main.java.Tool\\.java",
             "home.src.main.resources.config\\.properties",
+            "home.src.main.thrift",
             "home.src.test.java.Test\\.java");
 
     List<Row> allData =
@@ -357,9 +358,9 @@ public class FileTreeDummyTest extends AbstractDummyTest {
                 "home.src.main.resources.config\\.properties",
                 "home.src.test.java.Test\\.java")
             .add(0, "Apache L", "this dir", "public c", "public c", "ip=127.0", "public c")
-            .add(1, "icense", "ectory i", "lass Mai", "lass Too", ".0.1\npor", "lass Tes")
-            .add(2, null, "s for te", "n {\n}", "l {\n}", "t=6667", "t {\n}")
-            .add(3, null, "st", null, null, null, null)
+            .add(8, "icense", "ectory i", "lass Mai", "lass Too", ".0.1\npor", "lass Tes")
+            .add(16, null, "s for te", "n {\n}", "l {\n}", "t=6667", "t {\n}")
+            .add(24, null, "st", null, null, null, null)
             .build();
 
     {
@@ -402,7 +403,7 @@ public class FileTreeDummyTest extends AbstractDummyTest {
       List<Row> rows =
           query(
               patterns,
-              new AndFilter(Arrays.asList(new KeyFilter(Op.GE, 1), new KeyFilter(Op.L, 3))));
+              new AndFilter(Arrays.asList(new KeyFilter(Op.GE, 8), new KeyFilter(Op.L, 24))));
       assertEquals(allDataKey1to2, rows);
     }
 

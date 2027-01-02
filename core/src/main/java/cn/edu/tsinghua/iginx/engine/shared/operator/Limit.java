@@ -21,6 +21,9 @@ package cn.edu.tsinghua.iginx.engine.shared.operator;
 
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 public class Limit extends AbstractUnaryOperator {
 
@@ -28,13 +31,21 @@ public class Limit extends AbstractUnaryOperator {
 
   private final int offset;
 
+  /** The limit applies to each group of rows with the same values in these columns. */
+  private final List<String> groupByColumns;
+
   public Limit(Source source, int limit, int offset) {
+    this(source, limit, offset, Collections.emptyList());
+  }
+
+  public Limit(Source source, int limit, int offset, List<String> groupByColumns) {
     super(OperatorType.Limit, source);
     if (limit < 0 || offset < 0) {
       throw new IllegalArgumentException("limit and offset shouldn't less than zero");
     }
     this.limit = limit;
     this.offset = offset;
+    this.groupByColumns = new ArrayList<>(groupByColumns);
   }
 
   public int getLimit() {
@@ -45,19 +56,26 @@ public class Limit extends AbstractUnaryOperator {
     return offset;
   }
 
+  public List<String> getGroupByColumns() {
+    return groupByColumns;
+  }
+
   @Override
   public Operator copy() {
-    return new Limit(getSource().copy(), limit, offset);
+    return new Limit(getSource().copy(), limit, offset, groupByColumns);
   }
 
   @Override
   public UnaryOperator copyWithSource(Source source) {
-    return new Limit(source, limit, offset);
+    return new Limit(source, limit, offset, groupByColumns);
   }
 
   @Override
   public String getInfo() {
-    return "Limit: " + limit + ", Offset: " + offset;
+    String info = "Limit: " + limit + ", Offset: " + offset;
+    return groupByColumns.isEmpty()
+        ? info
+        : info + ", GroupByColumns: " + String.join(",", groupByColumns);
   }
 
   @Override
@@ -69,6 +87,8 @@ public class Limit extends AbstractUnaryOperator {
       return false;
     }
     Limit limit1 = (Limit) object;
-    return limit == limit1.limit && offset == limit1.offset;
+    return limit == limit1.limit
+        && offset == limit1.offset
+        && groupByColumns.equals(limit1.groupByColumns);
   }
 }

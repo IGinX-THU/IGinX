@@ -33,8 +33,6 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Test-only server: pause a real storage task before execution, then exercise revocation. */
 public final class RestRevocationNode {
-  private static final java.util.concurrent.atomic.AtomicInteger arrivals =
-      new java.util.concurrent.atomic.AtomicInteger();
   private static final AtomicReference<Path> barrier = new AtomicReference<>();
 
   public static void main(String[] args) throws Exception {
@@ -77,8 +75,21 @@ public final class RestRevocationNode {
               Path active = barrier.get();
               if (active == null) return;
               try {
-                Files.write(active.resolve("entered"), new byte[0]);
-                Files.write(active.resolve("entered-" + arrivals.incrementAndGet()), new byte[0]);
+                if (Files.exists(active.resolve("track-sessions"))) {
+                  StorageTaskThreadPoolExecutor.Request request =
+                      (StorageTaskThreadPoolExecutor.Request) task;
+                  // Several scans from one request must not stand in for a different session.
+                  Path marker =
+                      active.resolve("entered-" + request.sessionId + "-" + request.requestId);
+                  try {
+                    Files.createFile(marker);
+                  } catch (FileAlreadyExistsException duplicateScan) {
+                    // The first scan for this request is already blocked.
+                  }
+                } else {
+                  // Paired controls also run against the original engine's plain FutureTask.
+                  Files.write(active.resolve("entered"), new byte[0]);
+                }
                 long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
                 while (!Files.exists(active.resolve("release"))) {
                   if (System.nanoTime() >= until)
@@ -104,7 +115,6 @@ public final class RestRevocationNode {
       }
       Path active = home.resolve(new String(Files.readAllBytes(command), StandardCharsets.UTF_8));
       Files.delete(command);
-      arrivals.set(0);
       barrier.set(active);
       Files.write(active.resolve("armed"), new byte[0]);
       long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);

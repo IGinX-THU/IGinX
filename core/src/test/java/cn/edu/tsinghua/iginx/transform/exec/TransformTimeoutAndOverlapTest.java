@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.transform.exec;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.metadata.IMetaManager;
 import cn.edu.tsinghua.iginx.thrift.CommitTransformJobReq;
@@ -53,8 +54,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.After;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.quartz.CalendarIntervalTrigger;
 import org.quartz.CronTrigger;
 import org.quartz.DisallowConcurrentExecution;
@@ -77,7 +79,7 @@ public class TransformTimeoutAndOverlapTest {
   private final List<CountDownLatch> latchesToRelease = new ArrayList<>();
   private final ExecutorService executor = Executors.newCachedThreadPool();
 
-  @After
+  @AfterEach
   public void tearDown() throws Exception {
     for (CountDownLatch latch : latchesToRelease) {
       latch.countDown();
@@ -168,14 +170,15 @@ public class TransformTimeoutAndOverlapTest {
 
   private static void await(CountDownLatch latch, int seconds) {
     try {
-      assertTrue("Timed out waiting for latch", latch.await(seconds, TimeUnit.SECONDS));
+      assertTrue(latch.await(seconds, TimeUnit.SECONDS), "Timed out waiting for latch");
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new AssertionError(e);
     }
   }
 
-  @Test(timeout = 15000)
+  @Test
+  @Timeout(value = 15, threadMode = SEPARATE_THREAD)
   public void taskTimeoutAbortsStuckExecutionAndFreesWorkerThread() throws Exception {
     // Single Quartz worker thread to prove that timeout releases the thread for subsequent jobs.
     Scheduler scheduler = createScheduler(1);
@@ -265,21 +268,22 @@ public class TransformTimeoutAndOverlapTest {
 
     // Job1 must time out promptly, record a timeout failure, and free the single worker thread.
     await(job1Done, 5);
-    assertTrue("Expected timeout watchdog to interrupt stuck stage", interruptedInStage.get());
+    assertTrue(interruptedInStage.get(), "Expected timeout watchdog to interrupt stuck stage");
     assertEquals(JobState.JOB_FAILING, timedOutJob.getState());
     assertNotNull(timedOutJob.getException());
     assertTrue(
-        "Unexpected exception message: " + timedOutJob.getException().getMessage(),
-        timedOutJob.getException().getMessage().toLowerCase().contains("timed out"));
+        timedOutJob.getException().getMessage().toLowerCase().contains("timed out"),
+        "Unexpected exception message: " + timedOutJob.getException().getMessage());
     assertTrue(
-        "ExecutionMetaManager ThreadLocal must be cleared after timeout",
-        tempTableClearedAfterTimeout.get());
+        tempTableClearedAfterTimeout.get(),
+        "ExecutionMetaManager ThreadLocal must be cleared after timeout");
 
     // Job2 must now acquire the freed Quartz worker thread and complete without waiting.
     await(job2Completed, 5);
   }
 
-  @Test(timeout = 15000)
+  @Test
+  @Timeout(value = 15, threadMode = SEPARATE_THREAD)
   public void stageRunnerTimeoutOverridesLargerJobTimeout() throws Exception {
     Scheduler scheduler = createScheduler(1);
     // Job tasks have a large 20s timeout total, while the stage itself has a tighter 200ms limit.
@@ -337,12 +341,13 @@ public class TransformTimeoutAndOverlapTest {
     scheduler.start();
     await(done, 5);
     long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
-    assertTrue("Expected stage timeout in ~200ms, elapsedMs=" + elapsedMs, elapsedMs < 3000);
+    assertTrue(elapsedMs < 3000, "Expected stage timeout in ~200ms, elapsedMs=" + elapsedMs);
     assertNotNull(job.getException());
     assertTrue(job.getException().getMessage().toLowerCase().contains("timed out"));
   }
 
-  @Test(timeout = 15000)
+  @Test
+  @Timeout(value = 15, threadMode = SEPARATE_THREAD)
   public void timeoutWithStopOnFailureFalseAllowsNextScheduledExecutionToSucceed()
       throws Exception {
     Scheduler scheduler = createScheduler(1);
@@ -386,10 +391,11 @@ public class TransformTimeoutAndOverlapTest {
     await(secondRunSucceeded, 5);
     jobRunner.close();
 
-    assertTrue("Expected at least 2 executions, got " + attempts.get(), attempts.get() >= 2);
+    assertTrue(attempts.get() >= 2, "Expected at least 2 executions, got " + attempts.get());
   }
 
-  @Test(timeout = 15000)
+  @Test
+  @Timeout(value = 15, threadMode = SEPARATE_THREAD)
   public void cancelInterruptsStuckStageAndClosesPromptlyWithoutInterruptingCleanup()
       throws Exception {
     Scheduler scheduler = createScheduler(2);
@@ -446,16 +452,17 @@ public class TransformTimeoutAndOverlapTest {
     long cancelElapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cancelStart);
 
     assertTrue(
+        cancelElapsedMs < 3000,
         "Expected cancel() to interrupt stuck stage promptly instead of waiting 10s, elapsedMs="
-            + cancelElapsedMs,
-        cancelElapsedMs < 3000);
+            + cancelElapsedMs);
     assertEquals(JobState.JOB_CLOSED, manager.queryJobState(stuckJob.getJobId()));
     assertEquals(1, cleanupCount.get());
     assertFalse(
-        "Temporary-table cleanup must not see a stale interrupt flag", cleanupInterrupted.get());
+        cleanupInterrupted.get(), "Temporary-table cleanup must not see a stale interrupt flag");
   }
 
-  @Test(timeout = 15000)
+  @Test
+  @Timeout(value = 15, threadMode = SEPARATE_THREAD)
   public void scheduledEveryJobDoesNotOverlapAndSkipsOverdueCatchUpRuns() throws Exception {
     assertTrue(ScheduledJob.class.isAnnotationPresent(DisallowConcurrentExecution.class));
 
@@ -527,16 +534,17 @@ public class TransformTimeoutAndOverlapTest {
     assertTrue(endNanos.get(0) <= startNanos.get(1));
     long gapMs = TimeUnit.NANOSECONDS.toMillis(startNanos.get(1) - endNanos.get(0));
     assertTrue(
+        gapMs >= 300,
         "Expected overdue ticks to be skipped and #2 to wait for next scheduled slot, gapMs="
-            + gapMs,
-        gapMs >= 300);
+            + gapMs);
     assertEquals(
-        "Expected no immediate catch-up burst right after execution #1 finished",
         2,
-        startedCount.get());
+        startedCount.get(),
+        "Expected no immediate catch-up burst right after execution #1 finished");
   }
 
-  @Test(timeout = 15000)
+  @Test
+  @Timeout(value = 15, threadMode = SEPARATE_THREAD)
   public void scheduledCronJobDoesNotOverlapAndSkipsOverdueCatchUpRuns() throws Exception {
     Scheduler scheduler = createScheduler(4);
     Job job = newJob(202L, 0L, 0L, "(* * * * * ?)", true);
@@ -602,7 +610,8 @@ public class TransformTimeoutAndOverlapTest {
     assertEquals(2, startedCount.get());
   }
 
-  @Test(timeout = 15000)
+  @Test
+  @Timeout(value = 15, threadMode = SEPARATE_THREAD)
   public void jobRunnerBeginExecutionRejectsDirectConcurrentInvocationAndMarksSkipped()
       throws Exception {
     Scheduler scheduler = createScheduler(2);
@@ -685,7 +694,8 @@ public class TransformTimeoutAndOverlapTest {
     await(finished, 5);
   }
 
-  @Test(timeout = 15000)
+  @Test
+  @Timeout(value = 15, threadMode = SEPARATE_THREAD)
   public void skippedExecutionDoesNotRetriggerPartialFailureTransition() throws Exception {
     Scheduler scheduler = createScheduler(2);
     Job job = newJob(204L, 0L, 0L, "every 10 second", false);
@@ -826,7 +836,8 @@ public class TransformTimeoutAndOverlapTest {
     owner.endExecution();
   }
 
-  @Test(timeout = 15000)
+  @Test
+  @Timeout(value = 15, threadMode = SEPARATE_THREAD)
   public void cancellationRacingWithTimeoutClosesRunnerOnce() throws Exception {
     Scheduler scheduler = createScheduler(1);
     CountDownLatch entered = managedLatch();

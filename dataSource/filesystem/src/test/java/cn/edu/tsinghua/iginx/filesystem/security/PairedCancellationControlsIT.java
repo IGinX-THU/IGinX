@@ -20,16 +20,19 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.thrift.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.concurrent.*;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class PairedCancellationControlsIT {
-  @Test(timeout = 180000)
+  @Test
+  @Timeout(value = 180, threadMode = SEPARATE_THREAD)
   public void originalCallHasARealBeforeAndAfterCounterexampleOnBothBackends() throws Exception {
     try (PairedControlReport report = new PairedControlReport("cancellation")) {
       for (String backend : new String[] {"zookeeper", "etcd"})
@@ -97,7 +100,7 @@ public class PairedCancellationControlsIT {
                     true);
               } else {
                 ExecuteSqlResp response = query.get(5, TimeUnit.SECONDS);
-                assertEquals(response.status.toString(), 401, response.status.code);
+                assertEquals(401, response.status.code, response.status.toString());
                 assertTrue(response.status.message.contains("Session has been closed"));
                 assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(5));
                 assertFalse(Files.exists(barrier.resolve("release")));

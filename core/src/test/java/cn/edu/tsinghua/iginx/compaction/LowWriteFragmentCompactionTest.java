@@ -19,8 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.compaction;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNull;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.physical.PhysicalEngine;
@@ -34,8 +34,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 public class LowWriteFragmentCompactionTest {
 
@@ -48,7 +48,7 @@ public class LowWriteFragmentCompactionTest {
   private LowWriteFragmentCompaction compaction =
       new LowWriteFragmentCompaction(physicalEngine, metaManager);
 
-  @Before
+  @BeforeEach
   public void setUp() {
     SnowFlakeUtils.init(0);
 

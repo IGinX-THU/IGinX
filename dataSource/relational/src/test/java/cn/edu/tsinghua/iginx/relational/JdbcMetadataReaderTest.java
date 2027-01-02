@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.relational;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.relational.strategy.DatabaseStrategy;
 import java.io.EOFException;
@@ -28,7 +28,7 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class JdbcMetadataReaderTest {
   private final AtomicInteger opened = new AtomicInteger();
@@ -57,7 +57,7 @@ public class JdbcMetadataReaderTest {
               }
               if (method.getName().equals("evictConnection")) {
                 assertEquals(
-                    "Evict before returning the connection", opened.get() - 1, closed.get());
+                    opened.get() - 1, closed.get(), "Evict before returning the connection");
                 evicted.incrementAndGet();
                 return null;
               }

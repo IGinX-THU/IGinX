@@ -26,10 +26,10 @@ import static cn.edu.tsinghua.iginx.integration.controller.Controller.clearAllDa
 import static cn.edu.tsinghua.iginx.integration.func.session.InsertAPIType.*;
 import static cn.edu.tsinghua.iginx.thrift.StorageEngineType.influxdb;
 import static cn.edu.tsinghua.iginx.thrift.StorageEngineType.neo4j;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.integration.controller.Controller;
@@ -48,17 +48,17 @@ import cn.edu.tsinghua.iginx.thrift.TagFilterType;
 import cn.edu.tsinghua.iginx.utils.ShellRunner;
 import java.io.File;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.io.PrintWriter;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.apache.commons.lang3.RandomStringUtils;
-import org.junit.After;
-import org.junit.AfterClass;
-import org.junit.Before;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -143,7 +143,7 @@ public class NewSessionIT {
     return new TestDataSection(keys, types, paths, values, tagsList);
   }
 
-  @BeforeClass
+  @BeforeAll
   public static void setUp() throws SessionException {
     ConfLoader conf = new ConfLoader(Controller.CONFIG_FILE);
     if (StorageEngineType.valueOf(conf.getStorageType(false).toLowerCase()) == influxdb) {
@@ -189,13 +189,13 @@ public class NewSessionIT {
     conn.openSession();
   }
 
-  @AfterClass
+  @AfterAll
   public static void tearDown() throws SessionException {
     clearAllData(conn);
     conn.closeSession();
   }
 
-  @Before
+  @BeforeEach
   public void insertBaseData() {
     // insert base data using all types of insert API.
     List<InsertAPIType> insertAPITypes =
@@ -209,7 +209,7 @@ public class NewSessionIT {
     dummyNoData = false;
   }
 
-  @After
+  @AfterEach
   public void clearData() throws SessionException {
     Controller.clearData(conn);
   }
@@ -373,16 +373,16 @@ public class NewSessionIT {
       if (isInfluxdb || isNeo4j) {
         double expectedVal = ((Float) expected).doubleValue();
         double actualVal = (double) actual;
-        assertEquals(expectedVal, actualVal, expectedVal * DELTA);
+        assertEquals(expectedVal, actualVal, Math.abs(expectedVal * DELTA));
         return;
       }
       float expectedVal = (float) expected;
       float actualVal = (float) actual;
-      assertEquals(expectedVal, actualVal, expectedVal * DELTA);
+      assertEquals(expectedVal, actualVal, Math.abs(expectedVal * DELTA));
     } else if (expected instanceof Double) {
       double expectedVal = (double) expected;
       double actualVal = (double) actual;
-      assertEquals(expectedVal, actualVal, expectedVal * DELTA);
+      assertEquals(expectedVal, actualVal, Math.abs(expectedVal * DELTA));
     } else if (expected instanceof byte[]) {
       String expectedVal = new String((byte[]) expected);
       String actualVal = new String((byte[]) actual);
@@ -453,34 +453,39 @@ public class NewSessionIT {
         LOGGER.info("before start a client, exit value: {}", before.exitValue());
         pb.command("bash", "-c", clientUnixPath);
       }
-      Process p = pb.start();
-
-      Thread.sleep(3000);
-      LOGGER.info("client is alive: {}", p.isAlive());
-      if (!p.isAlive()) { // fail to start a client.
-        LOGGER.info("exit value: {}", p.exitValue());
-        fail();
+      // The shell being alive does not mean the CLI has authenticated.
+      Process p =
+          pb.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.INHERIT).start();
+      try {
+        Set<Long> original = new HashSet<>(sessionIDs1);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        Set<Long> opened = new HashSet<>();
+        while (opened.isEmpty() && System.nanoTime() < deadline) {
+          assertTrue(p.isAlive(), "CLI exited before opening a session");
+          opened.addAll(conn.executeSql("show sessionid;").getSessionIDs());
+          opened.removeAll(original);
+          if (opened.isEmpty()) Thread.sleep(100);
+        }
+        assertTrue(!opened.isEmpty(), "CLI never opened a session");
+        try (PrintWriter writer = new PrintWriter(p.getOutputStream(), true)) {
+          writer.println("exit;");
+          assertTrue(!writer.checkError(), "Cannot send CLI exit command");
+        }
+        assertTrue(p.waitFor(30, TimeUnit.SECONDS), "CLI did not exit");
+        deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        Set<Long> current;
+        do {
+          current = new HashSet<>(conn.executeSql("show sessionid;").getSessionIDs());
+          if (current.equals(original)) break;
+          Thread.sleep(100);
+        } while (System.nanoTime() < deadline);
+        assertEquals(original, current, "CLI session was not reclaimed");
+      } finally {
+        if (p.isAlive()) {
+          p.destroy();
+          if (!p.waitFor(3, TimeUnit.SECONDS)) p.destroyForcibly();
+        }
       }
-
-      List<Long> sessionIDs2 = conn.executeSql("show sessionid;").getSessionIDs();
-      LOGGER.info("after start a client, session_id_list size: {}", sessionIDs2.size());
-
-      // kill the client
-      try (OutputStream os = p.getOutputStream();
-          PrintWriter writer = new PrintWriter(os, true)) {
-        // send exit command to client to close session.
-        // destroy() won't work on windows.
-        writer.println("exit;");
-        writer.flush();
-      }
-      p.destroy();
-      Thread.sleep(3000);
-
-      List<Long> sessionIDs3 = conn.executeSql("show sessionid;").getSessionIDs();
-      LOGGER.info("after cancel a client, session_id_list size:{}", sessionIDs3.size());
-
-      assertEquals(sessionIDs1, sessionIDs3);
-      assertTrue(sessionIDs2.size() - sessionIDs1.size() > 0);
     } catch (SessionException | IOException | InterruptedException e) {
       LOGGER.error("unexpected error: ", e);
       fail();
