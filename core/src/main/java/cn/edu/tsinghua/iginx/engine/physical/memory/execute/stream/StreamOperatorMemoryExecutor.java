@@ -29,6 +29,7 @@ import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils;
 import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.AddKeyColumn;
 import cn.edu.tsinghua.iginx.engine.shared.operator.AddSchemaPrefix;
@@ -260,12 +261,13 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
   }
 
   private RowStream executeGroupBy(GroupBy groupBy, RowStream stream) throws PhysicalException {
-    RowTransform preRowTransform = HeaderUtils.checkGroupByHeader(stream.getHeader(), groupBy);
+    Header inputHeader = stream.getHeader();
+    RowTransform preRowTransform = HeaderUtils.checkGroupByHeader(inputHeader, groupBy);
     if (preRowTransform != null) {
       stream = executeRowTransform(preRowTransform, stream);
     }
 
-    return new GroupByLazyStream(groupBy, stream);
+    return new GroupByLazyStream(groupBy, stream, inputHeader);
   }
 
   private RowStream executeDistinct(Distinct distinct, RowStream stream, RequestContext context)
@@ -305,7 +307,7 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
   private RowStream executeInnerJoin(InnerJoin innerJoin, RowStream streamA, RowStream streamB)
       throws PhysicalException {
-    switch (innerJoin.getJoinAlgType()) {
+    switch (HeaderUtils.checkJoinAlg(innerJoin, streamA.getHeader(), streamB.getHeader())) {
       case NestedLoopJoin:
         return executeNestedLoopInnerJoin(innerJoin, streamA, streamB);
       case HashJoin:
@@ -334,7 +336,7 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
   private RowStream executeOuterJoin(OuterJoin outerJoin, RowStream streamA, RowStream streamB)
       throws PhysicalException {
-    switch (outerJoin.getJoinAlgType()) {
+    switch (HeaderUtils.checkJoinAlg(outerJoin, streamA.getHeader(), streamB.getHeader())) {
       case NestedLoopJoin:
         return executeNestedLoopOuterJoin(outerJoin, streamA, streamB);
       case HashJoin:

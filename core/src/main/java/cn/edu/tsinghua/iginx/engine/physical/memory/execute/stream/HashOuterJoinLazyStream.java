@@ -69,8 +69,6 @@ public class HashOuterJoinLazyStream extends BinaryLazyStream {
 
   private Header header;
 
-  private int index;
-
   private boolean hasInitialized = false;
 
   private boolean lastPartHasInitialized = false; // 外连接未匹配部分是否被初始化
@@ -133,17 +131,8 @@ public class HashOuterJoinLazyStream extends BinaryLazyStream {
 
     this.cutRight = !outerJoin.getOuterJoinType().equals(OuterJoinType.RIGHT);
 
-    int indexAnother;
-    if (outerJoinType == OuterJoinType.RIGHT) {
-      this.index = headerA.indexOf(joinPathA);
-      indexAnother = headerB.indexOf(joinPathB);
-    } else {
-      this.index = headerB.indexOf(joinPathB);
-      indexAnother = headerA.indexOf(joinPathA);
-    }
-
-    DataType dataType1 = headerA.getField(indexAnother).getType();
-    DataType dataType2 = headerB.getField(index).getType();
+    DataType dataType1 = headerA.getField(headerA.indexOf(joinPathA)).getType();
+    DataType dataType2 = headerB.getField(headerB.indexOf(joinPathB)).getType();
     if (ValueUtils.isNumericType(dataType1) && ValueUtils.isNumericType(dataType2)) {
       this.needTypeCast = true;
     }
