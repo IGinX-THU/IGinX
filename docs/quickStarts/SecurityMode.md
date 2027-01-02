@@ -76,21 +76,25 @@ Java/Python 会话客户端继续使用已有登录和读写接口，公共 `rpc
 全新部署即使直接使用 `creator`，首次初始化后也应执行一次 apply/check，使 ZooKeeper 根节点 `/` 的 ACL 同样生效。
 
 1. 各节点部署补丁，配置相同 ZooKeeper 账户、`zookeeper.acl=open` 和 `internal.auth=optional`，逐个重启并验证读写。
-2. 执行 `zk_acl_migrate check`、`zk_acl_migrate apply`、`zk_acl_migrate check`。apply 只调整 IGinX 实际使用的元数据根，不遍历修改 `/other`、`/indagent` 或 `/zookeeper`；根 `/` 保留匿名 READ，仅 IGinX 元数据账户具有写/管理权限。持有活动锁的目录被跳过并返回非零，释放后重试。
+2. 执行 `zk_acl_migrate check`、`zk_acl_migrate apply`、`zk_acl_migrate check`。apply 只调整 IGinX 实际使用的元数据根，不遍历修改 `/other`、`/indagent` 或 `/zookeeper`；根 `/` 保留匿名 READ，仅 IGinX 元数据账户具有写/管理权限。持有活动锁的目录被跳过并返回非零，释放后重试。元数据根包含副本修复记录 `/unit_repair`。
 3. 各节点改为 `zookeeper.acl=creator`、`internal.auth=required`，逐个重启。全部重启后再次 apply/check，覆盖滚动期间创建的节点。无改动时重复 apply 输出 0 changed。
 4. 回退时先逐个改回 open/optional 并重启，再执行 `revert`；此时 check 应报告非零。最后逐个移除安全配置并重启。不要在 creator ACL 仍生效时先移除凭据。
+
+**升级 IGinX 后重新执行 check。** 新版本可能增加元数据根；check 返回非零时执行 apply，已正确的节点不会改动。
 
 锁父节点总计 25 个，使用 PERSISTENT。ZooKeeper 3.7.2 会在客户端 Stat 中把容器节点的 ephemeralOwner 隐藏为 0，不能据此判定节点类型。迁移工具保守地转换未经验证的锁目录，以原子事务重建空闲的锁目录子树，再写入绑定路径、创建 zxid 和元数据密钥的证明。证明写在 Curator 不使用的锁父节点数据中；不改变业务元数据。活跃锁子节点存在时不重建。测试同时检查服务端容器集合，避免仅检查客户端 Stat 的假阳性。
 
 ## etcd 切换与回退
 
-`sbin/etcd_auth_migrate check|apply|revert` 使用控制台输入或 `IGINX_ETCD_ROOT_PASSWORD` 中的操作员 root 密码，创建专用账户及 `<用户名>_iginx_metadata` 角色。权限覆盖 IGinX 实际使用的字节前缀范围 `[root, prefixEnd(root))`，包含 `/id` 分配目录。现有 etcd 键包含 `/userroot`、`/storage000…`，不能只授权 `root/` 子树。其他应用不得复用这些 IGinX 前缀；测试确认 `/other`、`/indagent`、`/application-user` 不在授权范围。重复 apply 不撤销已正确的权限；共享角色或已有无关角色会拒绝修改。
+`sbin/etcd_auth_migrate check|apply|revert` 使用控制台输入或 `IGINX_ETCD_ROOT_PASSWORD` 中的操作员 root 密码，创建专用账户及 `<用户名>_iginx_metadata` 角色。权限覆盖 IGinX 实际使用的字节前缀范围 `[root, prefixEnd(root))`，包含 `/id` 分配目录和副本修复记录 `/repair`。现有 etcd 键包含 `/userroot`、`/storage000…`，不能只授权 `root/` 子树。其他应用不得复用这些 IGinX 前缀；测试确认 `/other`、`/indagent`、`/application-user` 不在授权范围。重复 apply 不撤销已正确的权限；共享角色或已有无关角色会拒绝修改。
 
 **已实测的版本限制：jetcd 0.5.11 + etcd 3.5.13 需要停机窗口。** etcd 未启用认证时，带用户名/密码的 jetcd 客户端报 `authentication is not enabled`，不能按“先配凭据滚动重启，再开启认证”的顺序上线。采用以下顺序：
 
 1. 在认证关闭期间先准备 root 和专用账户，执行 apply；迁移命令仅在服务端明确报告认证未开启时使用无认证的操作员连接。check 此时仍应报告认证未启用。
 2. 停止 IGinX 节点，部署安全配置；操作员使用 etcd 管理工具开启全局认证，再启动所有已配置的节点，验证读写、watch 和 check。
 3. 回退也安排停机窗口：停止节点，操作员明确关闭全局认证，执行 revert 并移除配置中的 etcd 凭据，再启动节点。若其他应用依赖全局认证，应保留认证及 IGinX 账户，不能仅删除其权限。
+
+**升级 IGinX 后重新执行 check。** 新版本可能增加元数据前缀；旧版本建立的角色缺少这些权限，例如缺少 `/repair` 时副本修复会报 `permission denied`。check 返回非零时执行 apply，它只补缺少的权限，不需要关闭认证，也不需要重启 IGinX 节点。补权限时，正在执行的个别元数据请求可能报 `revision of auth store is old`，之后自动恢复，宜在空闲时执行。
 
 迁移命令从不自动开启/关闭全局认证。IGinX 服务端从不自动退回匿名访问。revert 只撤回本工具管理的角色，不删除其他用户/角色或数据。
 

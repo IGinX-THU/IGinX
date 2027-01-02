@@ -34,9 +34,12 @@ import java.util.concurrent.TimeUnit;
  * Provisions a dedicated least-privilege etcd identity; never toggles cluster-wide authentication.
  */
 public final class EtcdAuthMigration {
-  private static Set<String> metadataRoots() {
+  /** The first level of every path of the etcd store; MetadataRootsTest compares the two. */
+  static Set<String> metadataRoots() {
     Set<String> roots = new TreeSet<>(ZooKeeperSecurity.metadataRoots());
+    roots.remove("/unit_repair"); // ZooKeeper only; the repairs are under /repair here
     roots.add("/id");
+    roots.add("/repair");
     return roots;
   }
 

@@ -58,10 +58,12 @@ public final class ZooKeeperSecurity {
     return builder;
   }
 
+  /** The first level of every path of the ZooKeeper store; MetadataRootsTest compares the two. */
   public static Set<String> metadataRoots() {
     Set<String> roots = new TreeSet<>();
     for (String value : paths()) roots.add("/" + value.substring(1).split("/")[0]);
     roots.add("/policy");
+    roots.add("/unit_repair");
     return Collections.unmodifiableSet(roots);
   }
 
