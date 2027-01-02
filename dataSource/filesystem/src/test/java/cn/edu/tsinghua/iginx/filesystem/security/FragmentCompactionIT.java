@@ -20,7 +20,8 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.policy.test.KeyRangeTestPolicy;
 import cn.edu.tsinghua.iginx.thrift.*;
@@ -28,7 +29,8 @@ import cn.edu.tsinghua.iginx.utils.ByteUtils;
 import cn.edu.tsinghua.iginx.utils.JsonUtils;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /** 合并分片会把数据移动到另一个存储单元。合并前后的数据、标签和副本必须一致。 */
 public class FragmentCompactionIT {
@@ -47,7 +49,7 @@ public class FragmentCompactionIT {
         if (value != null) cells.put(keys[row], value);
       }
       // 返回的列名已经带有标签
-      assertNull(r.paths.toString(), result.put(r.paths.get(column), cells));
+      assertNull(result.put(r.paths.get(column), cells), r.paths.toString());
     }
     return result;
   }
@@ -81,7 +83,8 @@ public class FragmentCompactionIT {
     node.admin.execute("COMPACT;");
   }
 
-  @Test(timeout = 90000)
+  @Test
+  @Timeout(value = 90, threadMode = SEPARATE_THREAD)
   public void movedColumnsKeepTheirTags() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       SecurityTestEnvironment.Node node = env.node(0, null);
@@ -116,7 +119,7 @@ public class FragmentCompactionIT {
       };
       Map<String, Object> before = snapshot(node.admin, queries);
       compact(node);
-      assertEquals("The fragments were not merged", 0, startingAt(node, "probe.f"));
+      assertEquals(0, startingAt(node, "probe.f"), "The fragments were not merged");
       assertEquals(before, snapshot(node.admin, queries));
     }
   }
@@ -145,7 +148,8 @@ public class FragmentCompactionIT {
     assertEquals(2 * columns, found);
   }
 
-  @Test(timeout = 120000)
+  @Test
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void replicasOfTheTargetReceiveTheMovedRows() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       SecurityTestEnvironment.Node node = env.node(1, null);
@@ -160,7 +164,7 @@ public class FragmentCompactionIT {
 
       compact(node);
       GetMetaResp merged = meta(node);
-      assertEquals(merged.fragments.toString(), 1, merged.fragments.size());
+      assertEquals(1, merged.fragments.size(), merged.fragments.toString());
       assertEquals(before, cells(node.admin.execute(sql)));
 
       SecurityTestEnvironment.Node primary =
@@ -172,7 +176,8 @@ public class FragmentCompactionIT {
     }
   }
 
-  @Test(timeout = 150000)
+  @Test
+  @Timeout(value = 150, threadMode = SEPARATE_THREAD)
   public void offlineReplicaFailsTheMergeWithoutBlockingTheNextOne() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       ClusterTestFixture.start(env, 1, null, 3);
