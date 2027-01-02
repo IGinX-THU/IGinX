@@ -3017,6 +3017,13 @@ public class SQLSessionIT {
             + "+------+-----------+\n"
             + "Total line number = 1\n";
     executor.executeAndCompare(query, expected);
+
+    query = "select b, max(c) from test group by b having count(a) in (1, 2);";
+    executor.executeAndCompare(query, expected);
+
+    query =
+        "select b, max(c) from test group by b having case when avg(a) < 2 then 1 else 0 end = 1;";
+    executor.executeAndCompare(query, expected);
   }
 
   @Test

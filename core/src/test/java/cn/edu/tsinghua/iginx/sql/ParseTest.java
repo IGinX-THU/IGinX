@@ -543,4 +543,46 @@ public class ParseTest {
     joinCondition = new JoinCondition(JoinType.InnerJoin, null, Collections.singletonList("usage"));
     assertEquals(joinCondition, selectStatement.getFromParts().get(1).getJoinCondition());
   }
+
+  /** The functions of HAVING are computed even if they are not selected. */
+  @Test
+  public void testParseHavingFunctionNotInSelect() {
+    checkHaving("AVG(v) > 6", "avg(a.v)");
+    checkHaving("NOT (AVG(v) > 6)", "avg(a.v)");
+    checkHaving("COUNT(v) IN (1, 3)", "count(a.v)");
+    checkHaving("COUNT(v) NOT IN (3)", "count(a.v)");
+    checkHaving("COUNT(DISTINCT v) IN (3)", "count(distinct a.v)");
+    checkHaving("AVG(v) > 6 AND 1 + AVG(v) * MAX(v) < 9 OR SUM(x) > 1", "avg(a.v)", "max(a.v)");
+    checkHaving("ratio(SUM(v), COUNT(v)) > 7", "sum(a.v)", "count(a.v)");
+    checkHaving(
+        "CASE WHEN AVG(v) > 6 THEN MAX(v) ELSE MIN(v) END = 1", "avg(a.v)", "max(a.v)", "min(a.v)");
+    checkHaving("CASE WHEN COUNT(v) IN (1, 3) THEN 1 ELSE 0 END = 1", "count(a.v)");
+    checkHaving("CASE COUNT(v) WHEN 3 THEN 1 ELSE 0 END = 1", "count(a.v)");
+    checkHaving("AVG(v) > (SELECT MIN(w) FROM b)", "avg(a.v)");
+    checkHaving("AVG(v) IN (SELECT w FROM b)", "avg(a.v)");
+    checkHaving("AVG(v) > SOME (SELECT w FROM b)", "avg(a.v)");
+
+    // functions of the SELECT clause are not computed twice
+    String sql = "SELECT k, COUNT(*) FROM a GROUP BY k HAVING COUNT(%s) IN (3);";
+    for (String path : Arrays.asList("*", "v")) {
+      UnarySelectStatement statement =
+          (UnarySelectStatement) TestUtils.buildStatement(String.format(sql, path));
+      assertEquals(1, statement.getTargetTypeFuncExprList(MappingType.SetMapping).size());
+    }
+  }
+
+  private static void checkHaving(String condition, String... functions) {
+    String sql = "SELECT k, SUM(x) FROM a GROUP BY k HAVING " + condition + ";";
+    UnarySelectStatement statement = (UnarySelectStatement) TestUtils.buildStatement(sql);
+    assertEquals(new HashSet<>(Arrays.asList("a.k", "a.x", "a.v")), statement.getPathSet(), sql);
+    assertEquals(2, statement.getExpressions().size(), sql);
+
+    List<String> expected = new ArrayList<>(Collections.singletonList("sum(a.x)"));
+    expected.addAll(Arrays.asList(functions));
+    List<String> actual = new ArrayList<>();
+    for (FuncExpression function : statement.getTargetTypeFuncExprList(MappingType.SetMapping)) {
+      actual.add(function.getColumnName());
+    }
+    assertEquals(expected, actual, sql);
+  }
 }
