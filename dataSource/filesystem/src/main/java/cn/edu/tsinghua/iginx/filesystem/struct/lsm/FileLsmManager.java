@@ -19,21 +19,28 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.struct.lsm;
 
+import cn.edu.tsinghua.iginx.engine.shared.SqlControl;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
 import cn.edu.tsinghua.iginx.filesystem.struct.DataTarget;
 import cn.edu.tsinghua.iginx.filesystem.struct.FileManager;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.OneTierDB;
+import cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.storage.manifest.ManifestStore;
 import cn.edu.tsinghua.iginx.filesystem.thrift.DataBoundary;
 import cn.edu.tsinghua.iginx.thrift.AggregateType;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class FileLsmManager implements FileManager {
   final OneTierDB db;
 
   FileLsmManager(Path path, FileLsmConfig config) throws IOException {
-    db = new OneTierDB(path, config, stage -> {});
+    this(path, config, stage -> {});
+  }
+
+  FileLsmManager(Path path, FileLsmConfig config, ManifestStore.Faults faults) throws IOException {
+    db = new OneTierDB(path, config, faults);
   }
 
   @Override
@@ -48,7 +55,30 @@ public class FileLsmManager implements FileManager {
 
   @Override
   public void insert(DataView data) throws IOException {
-    db.insert(data);
+    SqlControl request = SqlControl.current();
+    if (request == null) {
+      db.insert(data);
+      return;
+    }
+    // A request with a deadline does not stay in line for a commit once the deadline passed:
+    // the client gave up, and the work would only delay the inserts behind it. Only an insert
+    // that still waits is taken back. One that a commit already took runs to its end, so no
+    // thread is interrupted and the commit shared with other inserts is never cut short.
+    AtomicReference<Runnable> withdraw = new AtomicReference<>();
+    try (SqlControl.Registration ignored =
+        request.register(
+            () -> {
+              Runnable action = withdraw.get();
+              if (action != null) action.run();
+            })) {
+      db.insert(
+          data,
+          action -> {
+            withdraw.set(action);
+            // the deadline may have passed before there was anything to withdraw
+            if (request.getCancellation() != null) action.run();
+          });
+    }
   }
 
   @Override

@@ -28,9 +28,11 @@ import cn.edu.tsinghua.iginx.filesystem.common.RowStreams;
 import cn.edu.tsinghua.iginx.filesystem.format.FileFormat;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.*;
 import javax.annotation.Nullable;
 import shaded.iginx.org.apache.parquet.hadoop.metadata.ParquetMetadata;
+import shaded.iginx.org.apache.parquet.schema.MessageType;
 
 public class ParquetFormatReader implements FileFormat.Reader {
 
@@ -41,9 +43,22 @@ public class ParquetFormatReader implements FileFormat.Reader {
   private final Map<String, String> fieldToRawName = new HashMap<>();
   private final Map<String, String> rawNameToField = new HashMap<>();
 
+  @Nullable
+  private final Path path; // where the file is, if its flat columns may be read in batches
+
   public ParquetFormatReader(
       @Nullable String prefix, IParquetReader.Builder builder, ParquetMetadata footer)
       throws IOException {
+    this(prefix, builder, footer, null);
+  }
+
+  public ParquetFormatReader(
+      @Nullable String prefix,
+      IParquetReader.Builder builder,
+      ParquetMetadata footer,
+      @Nullable Path path)
+      throws IOException {
+    this.path = path;
     this.prefix = prefix;
     this.builder = Objects.requireNonNull(builder);
     this.footer = Objects.requireNonNull(footer);
@@ -87,6 +102,14 @@ public class ParquetFormatReader implements FileFormat.Reader {
       rawFields.add(fieldToRawName.get(field));
     }
 
+    if (path != null) {
+      // Flat columns need no record per row. Anything repeated or nested still does.
+      MessageType requested =
+          ProjectUtils.projectMessageType(footer.getFileMetaData().getSchema(), rawFields, false);
+      if (ParquetBatchRows.supports(requested))
+        return RowStreams.filtered(
+            new ParquetBatchRows(path, footer, requested, rawNameToField::get), filter);
+    }
     IParquetReader reader = builder.project(rawFields, false).build(footer);
 
     RowStream rowStream = new ParquetFormatRowStream(reader, rawNameToField::get);

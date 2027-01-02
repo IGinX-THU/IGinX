@@ -19,9 +19,9 @@
  */
 package cn.edu.tsinghua.iginx.integration.client;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.edu.tsinghua.iginx.integration.controller.Controller;
 import cn.edu.tsinghua.iginx.integration.tool.ClientLauncher;
@@ -37,7 +37,10 @@ import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
-import org.junit.*;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -66,12 +69,12 @@ public class ClientIT {
     }
   }
 
-  @Before
+  @BeforeEach
   public void setUp() {
     client = new ClientLauncher();
   }
 
-  @After
+  @AfterEach
   public void tearDown() {
     client.close();
   }
@@ -297,7 +300,7 @@ public class ClientIT {
 
   private void testLoadLargeImage() throws IOException {
     // large image export only tested in FileSystem
-    Assume.assumeTrue(runningEngine.equals("FileSystem"));
+    Assumptions.assumeTrue(runningEngine.equals("FileSystem"));
 
     String dirPath = DOWNLOADS_DIR_PATH.toAbsolutePath().toString();
     String path = FileUtils.downloadFile(LARGE_IMAGE_URL, dirPath, "large_img.jpg");

@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.metadata.storage.etcd;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import com.google.protobuf.ByteString;
 import io.etcd.jetcd.ByteSequence;
@@ -48,7 +48,7 @@ import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 /** Retry and backoff of {@link EtcdPrefixWatch}, with a fake etcd and a manual clock. */
 public class EtcdPrefixWatchTest {
@@ -196,7 +196,7 @@ public class EtcdPrefixWatchTest {
     assertEquals(
         Arrays.asList("PUT /fragment/2 (absent)->open", "PUT /fragment/1 (absent)->open"), applied);
     assertEquals(Arrays.asList(500L, 1000L), delays);
-    assertTrue("nothing is left to retry", tasks.isEmpty());
+    assertTrue(tasks.isEmpty(), "nothing is left to retry");
   }
 
   @Test
@@ -210,7 +210,7 @@ public class EtcdPrefixWatchTest {
     // The handler never applied the creation, so for the handler this is the creation.
     assertEquals(Collections.singletonList("PUT /fragment/1 (absent)->ended"), applied);
     runScheduled();
-    assertEquals("the older state is not applied afterwards", 1, applied.size());
+    assertEquals(1, applied.size(), "the older state is not applied afterwards");
   }
 
   @Test

@@ -164,7 +164,9 @@ public class StreamStageRunner implements Runner {
         int code = context.getResult().getStatus().code;
         if (code != RpcUtils.SUCCESS.code) {
           if (code != StatusCode.PARTIAL_SUCCESS.getStatusCode()
-              || !String.valueOf(context.getWarningMsg()).contains("overlapped keys")) {
+              || !String.valueOf(context.getWarningMsg()).contains("overlapped keys")
+              // rows may be missing: a job must not go on with them as if they were all there
+              || String.valueOf(context.getWarningMsg()).contains(RequestContext.STALE_REPLICA)) {
             throw new TransformException(
                 "SQL task failed: " + context.getResult().getStatus().getMessage());
           }

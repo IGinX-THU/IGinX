@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.auth;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.metadata.storage.etcd.EtcdAuthMigration;
 import cn.edu.tsinghua.iginx.security.SecurityConfig;
@@ -31,12 +31,12 @@ import java.nio.file.*;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.*;
 import java.util.concurrent.*;
-import org.junit.Rule;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /** Starts a private etcd process; select explicitly with -Dtest=EtcdAuthIT. */
 public class EtcdAuthIT {
-  @Rule public ServerFolder temp = new ServerFolder();
+  @RegisterExtension public ServerFolder temp = new ServerFolder();
 
   private static ByteSequence b(String value) {
     return ByteSequence.from(value, StandardCharsets.UTF_8);
@@ -55,8 +55,8 @@ public class EtcdAuthIT {
   @Test
   public void leastPrivilegeAndIdempotentMigration() throws Exception {
     String executable = System.getProperty("iginx.test.etcd", System.getenv("IGINX_TEST_ETCD"));
-    assertNotNull("Set IGINX_TEST_ETCD to an etcd 3.5 executable", executable);
-    Path directory = temp.getRoot().toPath();
+    assertNotNull(executable, "Set IGINX_TEST_ETCD to an etcd 3.5 executable");
+    Path directory = temp.getRoot();
     String endpoint = "http://127.0.0.1:" + port(), peer = "http://127.0.0.1:" + port();
     Process process =
         new ProcessBuilder(
@@ -100,8 +100,8 @@ public class EtcdAuthIT {
           fail("Revisit the documented maintenance-window requirement if jetcd changes");
         } catch (ExecutionException expected) {
           assertTrue(
-              expected.getCause().getMessage(),
-              expected.getCause().getMessage().contains("authentication is not enabled"));
+              expected.getCause().getMessage().contains("authentication is not enabled"),
+              expected.getCause().getMessage());
         }
       }
       waitFor(auth.authEnable());

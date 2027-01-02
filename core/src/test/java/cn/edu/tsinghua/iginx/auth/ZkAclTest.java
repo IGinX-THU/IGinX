@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.auth;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.metadata.storage.zk.*;
 import cn.edu.tsinghua.iginx.security.SecurityConfig;
@@ -35,11 +35,11 @@ import org.apache.curator.retry.ExponentialBackoffRetry;
 import org.apache.zookeeper.*;
 import org.apache.zookeeper.data.ACL;
 import org.apache.zookeeper.server.*;
-import org.junit.Rule;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 public class ZkAclTest {
-  @Rule public ServerFolder temp = new ServerFolder();
+  @RegisterExtension public ServerFolder temp = new ServerFolder();
 
   private SecurityConfig security(Path home, String mode) throws Exception {
     Path file = home.resolve("security.properties");
@@ -55,7 +55,7 @@ public class ZkAclTest {
 
   @Test
   public void persistentLocksAndMigration() throws Exception {
-    Path directory = temp.getRoot().toPath();
+    Path directory = temp.getRoot();
     ZooKeeperServer server =
         new ZooKeeperServer(
             directory.resolve("snap").toFile(), directory.resolve("log").toFile(), 2000);
@@ -100,8 +100,8 @@ public class ZkAclTest {
       assertEquals(0, ZooKeeperAclMigration.run(owner, security, "apply"));
       assertEquals(25, ZooKeeperSecurity.lockParents().size());
       for (String path : ZooKeeperSecurity.lockParents()) {
-        assertEquals(path, 0, owner.checkExists().forPath(path).getEphemeralOwner());
-        assertFalse(path, server.getZKDatabase().getDataTree().getContainers().contains(path));
+        assertEquals(0, owner.checkExists().forPath(path).getEphemeralOwner(), path);
+        assertFalse(server.getZKDatabase().getDataTree().getContainers().contains(path), path);
       }
       for (String path : Arrays.asList("/user", "/user/u", "/lock", "/lock/user")) {
         try {
@@ -137,7 +137,7 @@ public class ZkAclTest {
 
   @Test
   public void creatorAclProvider() throws Exception {
-    Path directory = temp.getRoot().toPath();
+    Path directory = temp.getRoot();
     CuratorFrameworkFactory.Builder builder =
         ZooKeeperSecurity.configure(
             CuratorFrameworkFactory.builder(), security(directory, "creator"));

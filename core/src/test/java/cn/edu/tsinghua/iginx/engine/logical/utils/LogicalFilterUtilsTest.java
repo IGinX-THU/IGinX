@@ -20,8 +20,9 @@
 package cn.edu.tsinghua.iginx.engine.logical.utils;
 
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertSame;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
@@ -42,7 +43,7 @@ import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.stream.Collectors;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 class InfluxDBFilterTransformer {
 
@@ -227,10 +228,14 @@ public class LogicalFilterUtilsTest {
         statement.getKeyRanges());
   }
 
-  @Test(expected = SQLParserException.class)
+  @Test
   public void testErrDelete() {
-    String delete = "DELETE FROM root.a WHERE key < 61 AND key > 616;";
-    TestUtils.buildStatement(delete);
+    assertThrows(
+        SQLParserException.class,
+        () -> {
+          String delete = "DELETE FROM root.a WHERE key < 61 AND key > 616;";
+          TestUtils.buildStatement(delete);
+        });
   }
 
   @Test

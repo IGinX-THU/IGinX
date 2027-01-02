@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.policy.naive;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.conf.*;
 import cn.edu.tsinghua.iginx.metadata.IMetaManager;
@@ -29,7 +29,7 @@ import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.lang.reflect.Proxy;
 import java.util.*;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class NaivePolicyReplicaTest {
   @Test

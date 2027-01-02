@@ -102,6 +102,19 @@ class CiWorkflowFixesTests(unittest.TestCase):
                 self.assertIn("run_bounded.py", line, f"Unwrapped mvn command in {rel}: {line}")
                 self.assertIn("--retry-downloads", line, f"Missing --retry-downloads in {rel}: {line}")
 
+    def test_dotted_maven_properties_are_quoted_where_powershell_runs_them(self):
+        # PowerShell splits an unquoted -Da.b=c into -Da and .b=c, and Maven takes the second for a phase.
+        unquoted = re.compile(r"""(?<!["'])-D\w+\.[\w.]+=""")
+        found = []
+        for workflow in sorted((REPO_ROOT / ".github/workflows").glob("*.yml")):
+            for job in re.split(r"(?m)^ {2,4}(?=[\w-]+:\s*$)", workflow.read_text(encoding="utf-8")):
+                if re.search(r"(?m)^\s*runs-on:\s*(ubuntu|macos)", job):
+                    continue
+                for step in re.split(r"(?m)^\s*- (?=name:|uses:|run:|if:)", job):
+                    if "mvn " in step and not re.search(r"(?m)^\s*shell: bash", step):
+                        found += [f"{workflow.name}: {x}" for x in unquoted.findall(step)]
+        self.assertEqual([], found)
+
     def test_tpch_gives_the_new_and_the_old_iginx_separate_metadata_services(self):
         workflow = (REPO_ROOT / ".github/workflows/tpc-h.yml").read_text(encoding="utf-8")
         steps = re.findall(r"(?ms)^            - name: (Run (?:ZooKeeper|etcd)\d)\n(.*?)(?=^            (?:- |# )|\Z)", workflow)

@@ -20,18 +20,21 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.thrift.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.*;
 import java.util.concurrent.*;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /** Complements the unmodified IoTDB12 + FileSystem ClusterIT job in security-test.yml. */
 public class ClusterRegressionAcceptanceIT {
-  @Test(timeout = 150000)
+  @Test
+  @Timeout(value = 150, threadMode = SEPARATE_THREAD)
   public void igt33_storageChangesRestartsAndFourthNode() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       AuthenticatedClusterFixture cluster = new AuthenticatedClusterFixture(env);
@@ -62,7 +65,8 @@ public class ClusterRegressionAcceptanceIT {
     }
   }
 
-  @Test(timeout = 240000)
+  @Test
+  @Timeout(value = 240, threadMode = SEPARATE_THREAD)
   public void igt33_thousandRowsCloseRevokeRestAndPrimaryFailure() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       AuthenticatedClusterFixture cluster = new AuthenticatedClusterFixture(env);
@@ -130,7 +134,7 @@ public class ClusterRegressionAcceptanceIT {
               RestSecurityAcceptanceIT.auth("rest_writer", "password"),
               json.toString(),
               30000);
-      assertEquals(response.body, 200, response.code);
+      assertEquals(200, response.code, response.body);
       assertEquals(
           1000, first.admin.execute("SELECT * FROM durable_close;").queryDataSet.valuesList.size());
       assertEquals(
@@ -140,10 +144,10 @@ public class ClusterRegressionAcceptanceIT {
       for (long key :
           cn.edu.tsinghua.iginx.utils.ByteUtils.getLongArrayFromByteBuffer(
               revoked.queryDataSet.keys)) persisted.add((int) key);
-      assertTrue("An acknowledged write was lost", persisted.containsAll(accepted));
+      assertTrue(persisted.containsAll(accepted), "An acknowledged write was lost");
       Set<Integer> possible = new HashSet<>(accepted);
       possible.addAll(uncertain);
-      assertTrue("An entry-denied write was stored", possible.containsAll(persisted));
+      assertTrue(possible.containsAll(persisted), "An entry-denied write was stored");
       for (List<Object> row :
           cn.edu.tsinghua.iginx.utils.ByteUtils.getValuesFromBufferAndBitmaps(
               revoked.dataTypeList,

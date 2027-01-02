@@ -21,7 +21,7 @@ package cn.edu.tsinghua.iginx.filesystem;
 
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.ROW_KEY;
 import static cn.edu.tsinghua.iginx.thrift.ColumnRole.VALUE;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.exception.StatusCode;
@@ -37,21 +37,21 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.stream.Collectors;
-import org.junit.BeforeClass;
-import org.junit.ClassRule;
-import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.io.TempDir;
 
 /** What a query may do with the row key, and what it returns. */
 public class KeyQueryIT {
-  @ClassRule public static final EmbeddedIginx IGINX = new EmbeddedIginx();
-  @ClassRule public static final TemporaryFolder READ_ONLY = new TemporaryFolder();
+  @RegisterExtension public static final EmbeddedIginx IGINX = new EmbeddedIginx();
+  @TempDir static Path READ_ONLY;
 
   private static final String[] SPELLINGS = {
     "key", "keY", "kEy", "kEY", "Key", "KeY", "KEy", "KEY"
   };
 
-  @BeforeClass
+  @BeforeAll
   public static void insert() {
     table("numeric", "1 7", row(1, 100, 200), row(2, 300, 400));
     table(
@@ -185,11 +185,11 @@ public class KeyQueryIT {
         types.add(parts.length == 1 ? DataType.LONG : DataType.valueOf(parts[1]));
       }
     }
-    assertEquals(sql, names, result.getPaths());
-    assertEquals(sql, roles, result.getColumnRoles());
-    assertEquals(sql, roles.contains(ROW_KEY), result.isHasRowKey());
+    assertEquals(names, result.getPaths(), sql);
+    assertEquals(roles, result.getColumnRoles(), sql);
+    assertEquals(roles.contains(ROW_KEY), result.isHasRowKey(), sql);
     if (!result.getQueryDataSet().getValuesList().isEmpty()) {
-      assertEquals(sql, types, result.getDataTypeList());
+      assertEquals(types, result.getDataTypeList(), sql);
     }
     List<List<Object>> values =
         ByteUtils.getValuesFromBufferAndBitmaps(
@@ -227,11 +227,11 @@ public class KeyQueryIT {
   }
 
   private static void check(String sql, String layout, Object[]... expected) {
-    assertEquals(sql, counts(records(expected)), counts(result(sql, layout)));
+    assertEquals(counts(records(expected)), counts(result(sql, layout)), sql);
   }
 
   private static void ordered(String sql, String layout, Object[]... expected) {
-    assertEquals(sql, records(expected), result(sql, layout));
+    assertEquals(records(expected), result(sql, layout), sql);
   }
 
   private static Object[][] keyRows(long[] keys) {
@@ -252,15 +252,15 @@ public class KeyQueryIT {
 
   /** Which columns belong to a result without rows depends on the stored data. */
   private static void empty(String sql) {
-    assertEquals(sql, 0, query(sql).getQueryDataSet().getValuesList().size());
+    assertEquals(0, query(sql).getQueryDataSet().getValuesList().size(), sql);
   }
 
   private static void rejected(String sql, String... diagnostics) {
     ExecuteSqlResp result = IGINX.execute(sql + ";");
-    assertNotEquals(sql, RpcUtils.SUCCESS.code, result.getStatus().code);
+    assertNotEquals(RpcUtils.SUCCESS.code, result.getStatus().code, sql);
     for (String diagnostic : diagnostics) {
       assertTrue(
-          sql + ": " + result.getStatus().message, result.getStatus().message.contains(diagnostic));
+          result.getStatus().message.contains(diagnostic), sql + ": " + result.getStatus().message);
     }
   }
 
@@ -291,7 +291,7 @@ public class KeyQueryIT {
           {"(v%3)", "(a.v % 3)"},
         }) {
       String sql = "SELECT KEY," + item[0] + " FROM a";
-      assertEquals(sql, Collections.singletonList(item[1]), query(sql).getPaths());
+      assertEquals(Collections.singletonList(item[1]), query(sql).getPaths(), sql);
     }
   }
 
@@ -440,10 +440,10 @@ public class KeyQueryIT {
       String sql = "SELECT " + suffix + " FROM tagged";
       check(sql, "K tagged.tagged.key{site=A} tagged.tagged.key{site=B}", row(1, 9, 19));
       assertEquals(
-          sql,
           Arrays.asList(
               Collections.singletonMap("site", "A"), Collections.singletonMap("site", "B")),
-          query(sql).getTagsList());
+          query(sql).getTagsList(),
+          sql);
     }
   }
 
@@ -552,8 +552,8 @@ public class KeyQueryIT {
               .map(row -> new String((byte[]) row.get(row.size() - 1), StandardCharsets.UTF_8))
               .filter(info -> info.contains("MarkColumn"))
               .collect(Collectors.toList());
-      assertEquals(sql, 1, joins.size());
-      assertTrue(sql + ": " + joins, joins.get(0).matches(".*Filter: .*==.*MarkColumn.*"));
+      assertEquals(1, joins.size(), sql);
+      assertTrue(joins.get(0).matches(".*Filter: .*==.*MarkColumn.*"), sql + ": " + joins);
     }
   }
 
@@ -1961,9 +1961,9 @@ public class KeyQueryIT {
             "DELETE FROM one.v WHERE KEY=(SELECT p FROM b)",
             "SELECT v FROM one WHERE KEY=(SELECT p FROM b)")) {
       assertEquals(
-          sql,
           StatusCode.STATEMENT_EXECUTION_ERROR.getStatusCode(),
-          IGINX.execute(sql + ";").getStatus().code);
+          IGINX.execute(sql + ";").getStatus().code,
+          sql);
     }
     check("SELECT v FROM one", "K one.v", row(1, 11), row(2, 12));
     query("DELETE FROM one.v WHERE KEY IN (SELECT p AS KEY FROM b WHERE KEY=2)");
@@ -1987,7 +1987,7 @@ public class KeyQueryIT {
 
   @Test
   public void insertFromSelectWritesARowOnceIfItsKeyIsStoredTwice() throws IOException {
-    Path mixed = READ_ONLY.newFolder("mixed").toPath();
+    Path mixed = Files.createDirectory(READ_ONLY.resolve("mixed"));
     Files.write(mixed.resolve("f"), "old".getBytes(StandardCharsets.UTF_8));
     int port;
     try (ServerSocket socket = new ServerSocket(0)) {

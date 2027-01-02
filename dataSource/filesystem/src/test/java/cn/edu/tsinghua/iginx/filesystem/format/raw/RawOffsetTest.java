@@ -25,17 +25,17 @@ import com.google.common.collect.*;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
-import org.junit.Assert;
-import org.junit.Rule;
-import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class RawOffsetTest {
   private static final int CHUNK = 1024 * 1024;
   private static final Header HEADER =
       new Header(Field.KEY, Collections.singletonList(new Field("file", DataType.BINARY)));
-  @Rule public TemporaryFolder dir = new TemporaryFolder();
+  @TempDir Path dir;
 
   private static byte[] read(File f, long begin, long end) throws Exception {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -44,7 +44,7 @@ public class RawOffsetTest {
             HEADER, f.toPath(), CHUNK, ImmutableRangeSet.of(Range.closedOpen(begin, end)))) {
       while (rows.hasNext()) {
         Row row = rows.next();
-        Assert.assertEquals(begin + out.size(), row.getKey());
+        Assertions.assertEquals(begin + out.size(), row.getKey());
         out.write((byte[]) row.getValues()[0]);
       }
     }
@@ -53,8 +53,8 @@ public class RawOffsetTest {
 
   @Test
   public void disjointRangesAndEof() throws Exception {
-    File f = dir.newFile();
-    Assert.assertArrayEquals(new byte[0], read(f, 0, 10));
+    File f = Files.createTempFile(dir, null, null).toFile();
+    Assertions.assertArrayEquals(new byte[0], read(f, 0, 10));
     Files.write(f.toPath(), new byte[] {0, 1, 2, 3, 4, 5, 6});
     RangeSet<Long> ranges = TreeRangeSet.create();
     ranges.add(Range.closed(1L, 2L));
@@ -62,12 +62,12 @@ public class RawOffsetTest {
     try (RowStream rows = new RawFormatRowStream(HEADER, f.toPath(), 2, ranges)) {
       for (int offset : new int[] {1, 4, 6}) {
         Row row = rows.next();
-        Assert.assertEquals(offset, row.getKey());
-        Assert.assertArrayEquals(
+        Assertions.assertEquals(offset, row.getKey());
+        Assertions.assertArrayEquals(
             offset == 6 ? new byte[] {6} : new byte[] {(byte) offset, (byte) (offset + 1)},
             (byte[]) row.getValues()[0]);
       }
-      Assert.assertFalse(rows.hasNext());
+      Assertions.assertFalse(rows.hasNext());
     }
   }
 
@@ -79,7 +79,7 @@ public class RawOffsetTest {
       for (int i = 0; i < data.length; i++) {
         data[i] = (byte) (i % 251);
       }
-      File f = dir.newFile("f" + size);
+      File f = Files.createFile(dir.resolve("f" + size)).toFile();
       Files.write(f.toPath(), data);
       long[][] ranges = {
         {0, size}, {size - 1, size}, {0, Math.min(size, CHUNK + 1L)}, {CHUNK, size}
@@ -89,8 +89,8 @@ public class RawOffsetTest {
           continue;
         }
         byte[] want = java.util.Arrays.copyOfRange(data, (int) r[0], (int) r[1]);
-        Assert.assertArrayEquals(
-            "size " + size + " range " + r[0] + ".." + r[1], want, read(f, r[0], r[1]));
+        Assertions.assertArrayEquals(
+            want, read(f, r[0], r[1]), "size " + size + " range " + r[0] + ".." + r[1]);
       }
     }
   }

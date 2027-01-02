@@ -20,13 +20,16 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.thrift.*;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class FsEngineAuthIT {
-  @Test(timeout = 120000)
+  @Test
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void igt34_fourMethodsTwoInvalidCredentialsPreserveBothReplicas() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       ClusterTestFixture.start(env, 1, secure("creator", "required"), 2);
@@ -42,8 +45,8 @@ public class FsEngineAuthIT {
           Thread.sleep(50);
         } while (System.nanoTime() < end);
         assertTrue(
-            "User did not propagate to node " + node.rpc,
-            users.usernames.contains("indagent_data_fs"));
+            users.usernames.contains("indagent_data_fs"),
+            "User did not propagate to node " + node.rpc);
       }
       try (Connection writer = env.nodes.get(2).connect("indagent_data_fs", "password")) {
         writer.execute("INSERT INTO indagent.t (key,a,b) VALUES (1,11,12),(2,21,22);");
@@ -64,7 +67,8 @@ public class FsEngineAuthIT {
     }
   }
 
-  @Test(timeout = 240000)
+  @Test
+  @Timeout(value = 240, threadMode = SEPARATE_THREAD)
   public void igt35_optionalThenRequiredRollingRestart() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       ClusterTestFixture.start(env, 1, null, 2);

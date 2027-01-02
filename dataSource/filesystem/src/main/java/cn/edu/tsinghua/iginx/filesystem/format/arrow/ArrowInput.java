@@ -118,6 +118,36 @@ final class ArrowInput implements Closeable {
     }
   }
 
+  /** The cells of one vector of {@link #root}, whatever batch is loaded. */
+  interface Cells {
+    Object get(int row) throws IOException;
+  }
+
+  /**
+   * How to read the cells of a vector. The plain vectors of a FileLsm segment are read from their
+   * buffers. Anything else, such as a dictionary, an unsigned integer or a decimal, takes the
+   * general way of {@link #value}.
+   */
+  Cells cells(FieldVector vector) {
+    if (vector.getField().getDictionary() == null) {
+      if (vector instanceof BigIntVector)
+        return row -> vector.isNull(row) ? null : vector.getDataBuffer().getLong(row * 8L);
+      if (vector instanceof Float8Vector)
+        return row -> vector.isNull(row) ? null : vector.getDataBuffer().getDouble(row * 8L);
+      if (vector instanceof IntVector)
+        return row -> vector.isNull(row) ? null : vector.getDataBuffer().getInt(row * 4L);
+      if (vector instanceof Float4Vector)
+        return row -> vector.isNull(row) ? null : vector.getDataBuffer().getFloat(row * 4L);
+      if (vector instanceof BitVector)
+        return row -> vector.isNull(row) ? null : ((BitVector) vector).get(row) != 0;
+      if (vector instanceof VarBinaryVector)
+        return row -> vector.isNull(row) ? null : ((VarBinaryVector) vector).get(row);
+      if (vector instanceof VarCharVector)
+        return row -> vector.isNull(row) ? null : ((VarCharVector) vector).get(row);
+    }
+    return row -> value(vector, row);
+  }
+
   Object value(FieldVector input, int row) throws IOException {
     if (input.isNull(row)) return null;
     FieldVector v = decoded(input);

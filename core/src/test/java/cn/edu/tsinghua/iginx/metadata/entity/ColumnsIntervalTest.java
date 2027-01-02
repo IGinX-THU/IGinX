@@ -19,14 +19,14 @@
  */
 package cn.edu.tsinghua.iginx.metadata.entity;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -35,7 +35,7 @@ public class ColumnsIntervalTest {
   private ColumnsInterval columnsInterval;
   private String[] arrayName = {"null", "a.a", "b.b", "c.c", "d.d", "null"};
 
-  @Before
+  @BeforeEach
   public void setUp() {
     columnsInterval = new ColumnsInterval("col1", "col5");
   }
