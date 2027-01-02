@@ -305,7 +305,7 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
   private RowStream executeInnerJoin(InnerJoin innerJoin, RowStream streamA, RowStream streamB)
       throws PhysicalException {
-    switch (innerJoin.getJoinAlgType()) {
+    switch (HeaderUtils.checkJoinAlg(innerJoin, streamA.getHeader(), streamB.getHeader())) {
       case NestedLoopJoin:
         return executeNestedLoopInnerJoin(innerJoin, streamA, streamB);
       case HashJoin:
@@ -334,7 +334,7 @@ public class StreamOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
   private RowStream executeOuterJoin(OuterJoin outerJoin, RowStream streamA, RowStream streamB)
       throws PhysicalException {
-    switch (outerJoin.getJoinAlgType()) {
+    switch (HeaderUtils.checkJoinAlg(outerJoin, streamA.getHeader(), streamB.getHeader())) {
       case NestedLoopJoin:
         return executeNestedLoopOuterJoin(outerJoin, streamA, streamB);
       case HashJoin:

@@ -32,6 +32,7 @@ import cn.edu.tsinghua.iginx.engine.shared.expr.Operator;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.Arrays;
+import java.util.Collections;
 import org.junit.jupiter.api.Test;
 
 public class FilterUtilsTest {
@@ -86,5 +87,39 @@ public class FilterUtilsTest {
     assertTrue(FilterUtils.validate(neither, row(-1L, -1L)));
     assertFalse(FilterUtils.validate(neither, row(null, -1L)));
     assertNull(FilterUtils.evaluate(and(A, B), row(null, 1L)));
+  }
+
+  /** 哈希键只能来自一定成立的等值条件，否则会漏掉只满足其他条件的行 */
+  @Test
+  public void onlyEqualitiesThatMustHoldAreHashKeys() {
+    Filter equal = new PathFilter("a.a", Op.E, "b.a");
+    Filter otherEqual = new PathFilter("a.b", Op.E, "b.b");
+    Filter less = new PathFilter("a.b", Op.L, "b.c");
+
+    assertEquals(Arrays.asList(equal), FilterUtils.getEqualPathFilter(equal));
+    assertEquals(Arrays.asList(equal), FilterUtils.getEqualPathFilter(and(less, equal)));
+    assertEquals(
+        Arrays.asList(equal, otherEqual),
+        FilterUtils.getEqualPathFilter(and(A, and(equal, less), otherEqual)));
+    assertEquals(
+        Arrays.asList(otherEqual),
+        FilterUtils.getEqualPathFilter(and(or(equal, less), otherEqual)));
+    assertEquals(Arrays.asList(equal), FilterUtils.getEqualPathFilter(or(equal)));
+    for (Filter filter :
+        Arrays.asList(
+            A,
+            less,
+            new BoolFilter(true),
+            or(equal, otherEqual),
+            new NotFilter(equal),
+            new NotFilter(new PathFilter("a.a", Op.NE, "b.a")),
+            and(less, new NotFilter(equal), or(equal, less)))) {
+      assertEquals(Collections.emptyList(), FilterUtils.getEqualPathFilter(filter), "" + filter);
+      assertFalse(FilterUtils.canUseHashJoin(filter), "" + filter);
+    }
+    for (Filter filter : Arrays.asList(equal, and(less, equal), or(equal))) {
+      assertTrue(FilterUtils.canUseHashJoin(filter), "" + filter);
+    }
+    assertFalse(FilterUtils.canUseHashJoin(null));
   }
 }

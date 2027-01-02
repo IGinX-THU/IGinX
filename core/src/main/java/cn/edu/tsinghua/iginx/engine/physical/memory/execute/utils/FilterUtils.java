@@ -372,40 +372,7 @@ public class FilterUtils {
   }
 
   public static boolean canUseHashJoin(Filter filter) {
-    if (filter == null) {
-      return false;
-    }
-    switch (filter.getType()) {
-      case Or:
-        OrFilter orFilter = (OrFilter) filter;
-        if (orFilter.getChildren().size() == 1) {
-          return canUseHashJoin(orFilter.getChildren().get(0));
-        } else {
-          return false;
-        }
-      case And:
-        AndFilter andFilter = (AndFilter) filter;
-        for (Filter child : andFilter.getChildren()) {
-          if (canUseHashJoin(child)) {
-            return true;
-          }
-        }
-        return false;
-      case Not:
-        NotFilter notFilter = (NotFilter) filter;
-        return canUseHashJoin(notFilter.getChild());
-      case Path:
-        PathFilter pathFilter = (PathFilter) filter;
-        return isEqualOp(pathFilter.getOp());
-      case Key:
-      case Value:
-      case Bool:
-      case In:
-      case Expr:
-        return false;
-      default:
-        throw new IllegalArgumentException("Unexpected filter type: " + filter.getType());
-    }
+    return filter != null && !getEqualPathFilter(filter).isEmpty();
   }
 
   public static Filter combineTwoFilter(Filter baseFilter, Filter additionFilter) {
@@ -435,41 +402,30 @@ public class FilterUtils {
     }
   }
 
+  /** 获取一定成立的等值条件。OR和NOT中的等值条件不一定成立，不能用来连接两表 */
   public static List<PathFilter> getEqualPathFilter(Filter filter) {
     List<PathFilter> pathFilters = new ArrayList<>();
-    filter.accept(
-        new FilterVisitor() {
-          @Override
-          public void visit(AndFilter filter) {}
-
-          @Override
-          public void visit(OrFilter filter) {}
-
-          @Override
-          public void visit(NotFilter filter) {}
-
-          @Override
-          public void visit(KeyFilter filter) {}
-
-          @Override
-          public void visit(ValueFilter filter) {}
-
-          @Override
-          public void visit(PathFilter filter) {
-            if (isEqualOp(filter.getOp())) {
-              pathFilters.add(filter);
-            }
-          }
-
-          @Override
-          public void visit(BoolFilter filter) {}
-
-          @Override
-          public void visit(ExprFilter filter) {}
-
-          @Override
-          public void visit(InFilter inFilter) {}
-        });
+    switch (filter.getType()) {
+      case And:
+        for (Filter child : ((AndFilter) filter).getChildren()) {
+          pathFilters.addAll(getEqualPathFilter(child));
+        }
+        break;
+      case Or:
+        List<Filter> children = ((OrFilter) filter).getChildren();
+        if (children.size() == 1) {
+          pathFilters.addAll(getEqualPathFilter(children.get(0)));
+        }
+        break;
+      case Path:
+        PathFilter pathFilter = (PathFilter) filter;
+        if (isEqualOp(pathFilter.getOp())) {
+          pathFilters.add(pathFilter);
+        }
+        break;
+      default:
+        break;
+    }
     return pathFilters;
   }
 
