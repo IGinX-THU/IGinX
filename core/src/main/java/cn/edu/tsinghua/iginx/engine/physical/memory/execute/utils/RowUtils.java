@@ -44,7 +44,6 @@ import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
 import cn.edu.tsinghua.iginx.engine.shared.function.MappingFunction;
 import cn.edu.tsinghua.iginx.engine.shared.function.RowMappingFunction;
 import cn.edu.tsinghua.iginx.engine.shared.function.SetMappingFunction;
-import cn.edu.tsinghua.iginx.engine.shared.function.system.ArithmeticExpr;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.First;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Last;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Max;
@@ -1365,42 +1364,19 @@ public class RowUtils {
     // 重置table的迭代器，以便下次使用
     table.reset();
     if (rows.isEmpty()) {
-      Header header = getEmptyResultHeader(table.getHeader(), functionCallList);
-      return header == null ? Table.EMPTY_TABLE : new Table(header, rows);
+      return new Table(
+          HeaderUtils.inferRowTransformHeader(table.getHeader(), functionCallList), rows);
     }
     Header header = rows.get(0).getHeader();
     return new Table(header, rows);
   }
 
-  /** The columns that a row transform has without any rows, null if they cannot be told. */
   /** The columns of a row that a wildcard stands for. */
   public static Row project(Row row, String pattern) {
     Header header = row.getHeader();
     List<Integer> indexes = header.patternIndexOf(pattern);
     List<Field> fields = indexes.stream().map(header::getField).collect(Collectors.toList());
     return project(row, new Header(header.getKey(), fields), indexes);
-  }
-
-  public static Header getEmptyResultHeader(Header input, List<FunctionCall> functionCallList) {
-    List<Field> fields = new ArrayList<>();
-    for (FunctionCall functionCall : functionCallList) {
-      if (!(functionCall.getFunction() instanceof ArithmeticExpr)) {
-        return null;
-      }
-      Expression expression = functionCall.getParams().getExpression(0);
-      if (ExpressionUtils.isWildcard(expression)) {
-        input.patternIndexOf(expression.getColumnName()).stream()
-            .map(input::getField)
-            .forEach(fields::add);
-        continue;
-      }
-      DataType type = ExprUtils.getDataType(input, expression);
-      if (type == null) {
-        return null;
-      }
-      fields.add(new Field(expression.getColumnName(), type));
-    }
-    return new Header(input.getKey(), fields);
   }
 
   /**

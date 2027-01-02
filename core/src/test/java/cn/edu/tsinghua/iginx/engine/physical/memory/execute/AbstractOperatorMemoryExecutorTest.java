@@ -38,8 +38,10 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BinaryExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.ConstantExpression;
+import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.KeyExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.Operator;
+import cn.edu.tsinghua.iginx.engine.shared.function.Function;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionType;
@@ -48,8 +50,11 @@ import cn.edu.tsinghua.iginx.engine.shared.function.RowMappingFunction;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.ArithmeticExpr;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Avg;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Count;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.Extract;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Last;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Max;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.Ratio;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.SubString;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Sum;
 import cn.edu.tsinghua.iginx.engine.shared.operator.CrossJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Downsample;
@@ -84,6 +89,7 @@ import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -2476,6 +2482,212 @@ public abstract class AbstractOperatorMemoryExecutorTest {
             Collections.singletonList(new BaseExpression("a.k")),
             functionCalls);
     return getExecutor().executeUnaryOperator(groupBy, table, null);
+  }
+
+  private static final List<Field> FIELDS_WITH_TYPES =
+      Arrays.asList(
+          new Field("a.k", DataType.LONG),
+          new Field("a.v", DataType.LONG),
+          new Field("a.s", DataType.BINARY));
+
+  private Table tableWithTypes(List<List<Object>> values) {
+    return generateTableFromValues(true, FIELDS_WITH_TYPES, values);
+  }
+
+  private static BinaryExpression binary(String path, Operator operator, Object constant) {
+    return new BinaryExpression(
+        new BaseExpression(path), new ConstantExpression(constant), operator);
+  }
+
+  private static FunctionCall arithmetic(Expression expression) {
+    return new FunctionCall(ArithmeticExpr.getInstance(), new FunctionParams(expression));
+  }
+
+  private static FunctionCall withArgs(Function function, String path, Object... args) {
+    return new FunctionCall(
+        function,
+        new FunctionParams(
+            Collections.singletonList(new BaseExpression(path)),
+            Arrays.asList(args),
+            new HashMap<>()));
+  }
+
+  private static List<FunctionCall> rowFunctionCalls() {
+    return Arrays.asList(
+        arithmetic(new BaseExpression("a.k")),
+        arithmetic(new BaseExpression("a.*")),
+        arithmetic(new KeyExpression(SQLConstant.KEY)),
+        arithmetic(binary("a.k", Operator.PLUS, 1L)),
+        arithmetic(binary("a.k", Operator.DIV, 2L)),
+        arithmetic(binary("a.v", Operator.STAR, 0.5D)),
+        new FunctionCall(
+            Ratio.getInstance(),
+            new FunctionParams(
+                Arrays.asList(new BaseExpression("a.k"), new BaseExpression("a.v")))),
+        withArgs(SubString.getInstance(), "a.s", 1L, 2L),
+        withArgs(Extract.getInstance(), "a.k", "year".getBytes()));
+  }
+
+  /** The columns of a result do not depend on whether there are rows. */
+  @Test
+  public void testRowTransformWithEmptyInput() throws PhysicalException {
+    RowTransform rowTransform = new RowTransform(EmptySource.EMPTY_SOURCE, rowFunctionCalls());
+    Table table = tableWithTypes(Collections.singletonList(Arrays.asList(1L, 2L, "s".getBytes())));
+    Header header = getExecutor().executeUnaryOperator(rowTransform, table, null).getHeader();
+    assertEquals(11, header.getFieldSize());
+
+    RowStream result =
+        getExecutor()
+            .executeUnaryOperator(rowTransform, tableWithTypes(Collections.emptyList()), null);
+    assertEquals(header, result.getHeader());
+    assertFalse(result.hasNext());
+
+    // columns that do not exist are left out, with and without rows
+    rowTransform =
+        new RowTransform(
+            EmptySource.EMPTY_SOURCE,
+            Arrays.asList(
+                arithmetic(new BaseExpression("a.k")),
+                arithmetic(binary("a.unknown", Operator.PLUS, 1L))));
+    for (List<List<Object>> rows :
+        Arrays.asList(
+            Collections.<List<Object>>emptyList(),
+            Collections.singletonList(Arrays.<Object>asList(1L, 2L, null)))) {
+      result = getExecutor().executeUnaryOperator(rowTransform, tableWithTypes(rows), null);
+      assertEquals(
+          Collections.singletonList(new Field("a.k", DataType.LONG)),
+          result.getHeader().getFields());
+    }
+  }
+
+  /** The first row decides on the columns, also if it is NULL. */
+  @Test
+  public void testDivisionOfNull() throws PhysicalException {
+    RowStream result =
+        getExecutor()
+            .executeUnaryOperator(
+                new RowTransform(
+                    EmptySource.EMPTY_SOURCE,
+                    Collections.singletonList(arithmetic(binary("a.v", Operator.DIV, 2L)))),
+                tableWithTypes(
+                    Arrays.asList(Arrays.asList(1L, null, null), Arrays.asList(2L, 3L, null))),
+                null);
+    assertEquals(DataType.DOUBLE, result.getHeader().getField(0).getType());
+    assertEquals(null, result.next().getValue(0));
+    assertEquals(1.5D, result.next().getValue(0));
+  }
+
+  @Test
+  public void testHashJoinWithEmptyRowTransform() throws PhysicalException {
+    RowStream left =
+        getExecutor()
+            .executeUnaryOperator(
+                new RowTransform(
+                    EmptySource.EMPTY_SOURCE,
+                    Collections.singletonList(arithmetic(binary("a.k", Operator.PLUS, 1L)))),
+                tableWithTypes(Collections.emptyList()),
+                null);
+    Table right =
+        generateTableFromValues(
+            false,
+            Collections.singletonList(new Field("b.k", DataType.LONG)),
+            Collections.singletonList(Collections.singletonList(1L)));
+    InnerJoin innerJoin =
+        new InnerJoin(
+            EmptySource.EMPTY_SOURCE,
+            EmptySource.EMPTY_SOURCE,
+            null,
+            null,
+            new PathFilter("a.k + 1", Op.E, "b.k"),
+            Collections.emptyList(),
+            false,
+            JoinAlgType.HashJoin);
+    RowStream result = getExecutor().executeBinaryOperator(innerJoin, left, right, null);
+    assertEquals(
+        Arrays.asList(new Field("a.k + 1", DataType.LONG), new Field("b.k", DataType.LONG)),
+        result.getHeader().getFields());
+    assertFalse(result.hasNext());
+  }
+
+  @Test
+  public void testDownsampleWithEmptyInput() throws PhysicalException {
+    List<FunctionCall> functionCalls =
+        Arrays.asList(
+            new FunctionCall(Sum.getInstance(), new FunctionParams(new BaseExpression("a.v"))),
+            new FunctionCall(Max.getInstance(), new FunctionParams(new BaseExpression("a.s"))),
+            new FunctionCall(
+                Sum.getInstance(), new FunctionParams(binary("a.v", Operator.STAR, 0.5D))));
+    KeyRange unset = new KeyRange(Long.MIN_VALUE + 1, Long.MAX_VALUE);
+    for (KeyRange range : Arrays.asList(new KeyRange(0, 6), unset)) {
+      Downsample downsample = new Downsample(EmptySource.EMPTY_SOURCE, 2, 2, functionCalls, range);
+      Table table =
+          tableWithTypes(Collections.singletonList(Arrays.asList(1L, 2L, "s".getBytes())));
+      Header header = getExecutor().executeUnaryOperator(downsample, table, null).getHeader();
+      assertEquals(5, header.getFieldSize());
+
+      RowStream result =
+          getExecutor()
+              .executeUnaryOperator(downsample, tableWithTypes(Collections.emptyList()), null);
+      assertEquals(header, result.getHeader());
+      assertFalse(result.hasNext());
+    }
+  }
+
+  /** The rows of one side are kept, filled up with as many NULLs as the other side has columns. */
+  @Test
+  public void testOuterJoinWithEmptySide() throws PhysicalException {
+    List<List<Object>> rows = Arrays.asList(Arrays.asList(1L, 10L), Arrays.asList(2L, 20L));
+    for (JoinAlgType algorithm :
+        Arrays.asList(
+            JoinAlgType.NestedLoopJoin, JoinAlgType.HashJoin, JoinAlgType.SortedMergeJoin)) {
+      for (OuterJoinType type : OuterJoinType.values()) {
+        for (boolean hasKey : Arrays.asList(true, false)) {
+          for (boolean leftIsEmpty : Arrays.asList(true, false)) {
+            OuterJoin outerJoin =
+                new OuterJoin(
+                    EmptySource.EMPTY_SOURCE,
+                    EmptySource.EMPTY_SOURCE,
+                    "a",
+                    "b",
+                    type,
+                    new PathFilter("a.k", Op.E, "b.k"),
+                    Collections.emptyList(),
+                    false,
+                    algorithm);
+            Table left =
+                generateTableFromValues(
+                    hasKey,
+                    Arrays.asList(new Field("a.k", DataType.LONG), new Field("a.v", DataType.LONG)),
+                    leftIsEmpty ? Collections.emptyList() : rows);
+            Table right =
+                generateTableFromValues(
+                    hasKey,
+                    Arrays.asList(new Field("b.k", DataType.LONG), new Field("b.w", DataType.LONG)),
+                    leftIsEmpty ? rows : Collections.emptyList());
+            RowStream result = getExecutor().executeBinaryOperator(outerJoin, left, right, null);
+
+            String message = algorithm + " " + type + " " + hasKey + " " + leftIsEmpty;
+            Header header = result.getHeader();
+            assertEquals(hasKey ? 6 : 4, header.getFieldSize(), message);
+            boolean isKept =
+                type == OuterJoinType.FULL
+                    || type == (leftIsEmpty ? OuterJoinType.RIGHT : OuterJoinType.LEFT);
+            for (List<Object> row : isKept ? rows : Collections.<List<Object>>emptyList()) {
+              assertTrue(result.hasNext(), message);
+              Row actual = result.next();
+              assertEquals(header.getFieldSize(), actual.getValues().length, message);
+              String kept = leftIsEmpty ? "b" : "a";
+              String filled = leftIsEmpty ? "a" : "b";
+              assertEquals(row.get(0), actual.getValue(kept + ".k"), message);
+              assertEquals(row.get(1), actual.getValue(leftIsEmpty ? "b.w" : "a.v"), message);
+              assertEquals(null, actual.getValue(filled + ".k"), message);
+              assertEquals(null, actual.getValue(leftIsEmpty ? "a.v" : "b.w"), message);
+            }
+            assertFalse(result.hasNext(), message);
+          }
+        }
+      }
+    }
   }
 
   /** Functions written by users may name the columns that they return in any way. */

@@ -285,7 +285,9 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
           "downsample operator is not support for row stream without key.");
     }
     if (downsample.notSetInterval() && table.getRowSize() <= 0) {
-      return Table.EMPTY_TABLE_WITH_KEY;
+      return new Table(
+          HeaderUtils.inferDownsampleHeader(header, downsample.getFunctionCallList()),
+          Collections.emptyList());
     }
 
     long precision = downsample.getPrecision();
@@ -322,7 +324,9 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
         }
       }
       if (transformedRawRows.isEmpty()) {
-        return Table.EMPTY_TABLE_WITH_KEY;
+        return new Table(
+            HeaderUtils.inferDownsampleHeader(header, downsample.getFunctionCallList()),
+            Collections.emptyList());
       }
 
       // 只让第一张表保留 window_start, window_end 列，这样按key join后无需删除重复列
@@ -1394,8 +1398,8 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     if (outerType == OuterJoinType.FULL || outerType == OuterJoinType.LEFT) {
       int anotherRowSize =
           tableB.getHeader().hasKey() && outerJoin.getPrefixB() != null
-              ? rowsB.get(0).getValues().length + 1
-              : rowsB.get(0).getValues().length;
+              ? tableB.getHeader().getFieldSize() + 1
+              : tableB.getHeader().getFieldSize();
       anotherRowSize -= joinColumns.size();
       anotherRowSize -= extraJoinPaths.size();
 
@@ -1411,8 +1415,8 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     if (outerType == OuterJoinType.FULL || outerType == OuterJoinType.RIGHT) {
       int anotherRowSize =
           tableA.getHeader().hasKey() && outerJoin.getPrefixA() != null
-              ? rowsA.get(0).getValues().length + 1
-              : rowsA.get(0).getValues().length;
+              ? tableA.getHeader().getFieldSize() + 1
+              : tableA.getHeader().getFieldSize();
       anotherRowSize -= joinColumns.size();
       anotherRowSize -= extraJoinPaths.size();
 
@@ -1560,8 +1564,8 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     if (outerType == OuterJoinType.FULL || outerType == OuterJoinType.LEFT) {
       int anotherRowSize =
           tableB.getHeader().hasKey() && outerJoin.getPrefixB() != null
-              ? rowsB.get(0).getValues().length + 1
-              : rowsB.get(0).getValues().length;
+              ? tableB.getHeader().getFieldSize() + 1
+              : tableB.getHeader().getFieldSize();
       anotherRowSize -= joinColumns.size();
       anotherRowSize -= extraJoinPaths.size();
 
@@ -1577,8 +1581,8 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     if (outerType == OuterJoinType.FULL || outerType == OuterJoinType.RIGHT) {
       int anotherRowSize =
           tableA.getHeader().hasKey() && outerJoin.getPrefixA() != null
-              ? rowsA.get(0).getValues().length + 1
-              : rowsA.get(0).getValues().length;
+              ? tableA.getHeader().getFieldSize() + 1
+              : tableA.getHeader().getFieldSize();
       anotherRowSize -= joinColumns.size();
       anotherRowSize -= extraJoinPaths.size();
 
@@ -1865,8 +1869,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     }
 
     if (outerType == OuterJoinType.FULL || outerType == OuterJoinType.LEFT) {
-      int anotherRowSize =
-          headerB.hasKey() ? rowsB.get(0).getValues().length + 1 : rowsB.get(0).getValues().length;
+      int anotherRowSize = headerB.hasKey() ? headerB.getFieldSize() + 1 : headerB.getFieldSize();
       if (filter == null) {
         anotherRowSize -= joinColumns.size();
       }
@@ -1880,8 +1883,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       }
     }
     if (outerType == OuterJoinType.FULL || outerType == OuterJoinType.RIGHT) {
-      int anotherRowSize =
-          headerA.hasKey() ? rowsA.get(0).getValues().length + 1 : rowsA.get(0).getValues().length;
+      int anotherRowSize = headerA.hasKey() ? headerA.getFieldSize() + 1 : headerA.getFieldSize();
       if (filter == null) {
         anotherRowSize -= joinColumns.size();
       }

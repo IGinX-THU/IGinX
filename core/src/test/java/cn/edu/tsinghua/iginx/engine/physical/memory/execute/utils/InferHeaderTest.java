@@ -21,10 +21,8 @@ package cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
-import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailureException;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
@@ -104,17 +102,18 @@ public class InferHeaderTest {
     for (Expression expression : expressions) {
       assertEquals(
           ExprUtils.calculateExpr(ROW, expression).getDataType(),
-          ExprUtils.inferType(HEADER, expression),
+          ExprUtils.getDataType(HEADER, expression),
           expression.getColumnName());
     }
   }
 
   @Test
   public void testInferTypeOfUnknownColumn() {
-    assertNull(ExprUtils.inferType(HEADER, new BaseExpression("unknown")));
-    assertNull(ExprUtils.inferType(HEADER, binary("l", Operator.PLUS, "unknown")));
-    assertNull(ExprUtils.inferType(HEADER, binary("l", Operator.PLUS, "s")));
-    assertNull(ExprUtils.inferType(HEADER, function("sum", "d")));
+    assertNull(ExprUtils.getDataType(HEADER, new BaseExpression("unknown")));
+    assertNull(ExprUtils.getDataType(HEADER, binary("l", Operator.PLUS, "unknown")));
+    assertNull(ExprUtils.getDataType(HEADER, binary("l", Operator.PLUS, "s")));
+    assertNull(ExprUtils.getDataType(HEADER, function("sum", "d")));
+    assertNull(ExprUtils.getDataType(HEADER, function("extract", "unknown")));
   }
 
   @Test
@@ -153,10 +152,10 @@ public class InferHeaderTest {
   }
 
   @Test
-  public void testInferGroupByHeaderWithUnknownColumn() {
-    assertThrows(
-        PhysicalTaskExecuteFailureException.class,
-        () -> HeaderUtils.inferGroupByHeader(HEADER, groupBy(new BaseExpression("unknown"))));
+  public void testInferGroupByHeaderWithUnknownColumn() throws PhysicalException {
+    assertEquals(
+        Collections.singletonList(new Field("sum(i)", DataType.LONG)),
+        HeaderUtils.inferGroupByHeader(HEADER, groupBy(new BaseExpression("unknown"))).getFields());
   }
 
   private static GroupBy groupBy(Expression... groupByExpressions) {

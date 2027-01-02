@@ -19,30 +19,32 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils;
 
-import static cn.edu.tsinghua.iginx.engine.shared.function.system.ArithmeticExpr.ARITHMETIC_EXPR;
+import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_END_COL;
+import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_START_COL;
 import static cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUtils.isNumericType;
 import static cn.edu.tsinghua.iginx.sql.SQLConstant.DOT;
 import static cn.edu.tsinghua.iginx.thrift.DataType.BOOLEAN;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
-import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailureException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
+import cn.edu.tsinghua.iginx.engine.shared.expr.FuncExpression;
 import cn.edu.tsinghua.iginx.engine.shared.function.Function;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionType;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
 import cn.edu.tsinghua.iginx.engine.shared.function.SetMappingFunction;
-import cn.edu.tsinghua.iginx.engine.shared.function.manager.FunctionManager;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.ArithmeticExpr;
 import cn.edu.tsinghua.iginx.engine.shared.operator.GroupBy;
 import cn.edu.tsinghua.iginx.engine.shared.operator.RowTransform;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
 import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
+import cn.edu.tsinghua.iginx.sql.utils.ExpressionUtils;
 import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
@@ -408,7 +410,7 @@ public class HeaderUtils {
   /**
    * 推断GroupBy没有输入行时的输出表头。此时结果没有行，但仍要带上分组列和聚合列，否则上层的连接等算子会找不到列
    *
-   * <p>Python UDF的返回类型执行后才能得到，依赖它的列不会出现在结果中
+   * <p>推断不出类型的列不会出现在结果中：没有数据时分组列可能不存在，Python UDF的返回类型执行后才能得到
    *
    * @param header GroupBy的输入表头
    * @param groupBy GroupBy操作符
@@ -423,38 +425,77 @@ public class HeaderUtils {
       int index = header.indexOf(name);
       if (index != -1) {
         fields.add(header.getField(index));
-      } else if (expression instanceof BaseExpression) {
-        throw new PhysicalTaskExecuteFailureException(
-            String.format("Group by col [%s] not exist.", name));
       } else {
         addInferredField(fields, header, expression);
         addInferredField(inputFields, header, expression);
       }
     }
-    Header inputHeader = new Header(inputFields);
+    addInferredFields(fields, new Header(inputFields), groupBy.getFunctionCallList());
+    return new Header(fields);
+  }
 
-    for (FunctionCall functionCall : groupBy.getFunctionCallList()) {
+  /** 推断Downsample没有输入行时的输出表头，规则与{@link #inferGroupByHeader}相同 */
+  public static Header inferDownsampleHeader(Header header, List<FunctionCall> functionCallList) {
+    List<Field> fields = new ArrayList<>();
+    fields.add(new Field(WINDOW_START_COL, DataType.LONG));
+    fields.add(new Field(WINDOW_END_COL, DataType.LONG));
+    addInferredFields(fields, header, functionCallList);
+    return new Header(Field.KEY, fields);
+  }
+
+  /** 推断RowTransform没有输入行时的输出表头，规则与{@link #inferGroupByHeader}相同 */
+  public static Header inferRowTransformHeader(Header header, List<FunctionCall> functionCallList) {
+    List<Field> fields = new ArrayList<>();
+    for (FunctionCall functionCall : functionCallList) {
+      Function function = functionCall.getFunction();
+      FunctionParams params = functionCall.getParams();
+      if (function.getFunctionType() == FunctionType.UDF) {
+        continue;
+      }
+      if (!(function instanceof ArithmeticExpr)) {
+        addInferredField(
+            fields,
+            header,
+            new FuncExpression(
+                function.getIdentifier(),
+                params.getExpressions(),
+                params.getArgs() == null ? Collections.emptyList() : params.getArgs(),
+                params.getKwargs() == null ? Collections.emptyMap() : params.getKwargs(),
+                params.isDistinct()));
+      } else if (ExpressionUtils.isWildcard(params.getExpression(0))) {
+        header.patternIndexOf(params.getExpression(0).getColumnName()).stream()
+            .map(header::getField)
+            .forEach(fields::add);
+      } else {
+        addInferredField(fields, header, params.getExpression(0));
+      }
+    }
+    return new Header(header.getKey(), fields);
+  }
+
+  private static void addInferredFields(
+      List<Field> fields, Header header, List<FunctionCall> functionCallList) {
+    for (FunctionCall functionCall : functionCallList) {
       SetMappingFunction function = (SetMappingFunction) functionCall.getFunction();
       if (function.getFunctionType() == FunctionType.UDF) {
         continue;
       }
       FunctionParams params = functionCall.getParams();
-      Header paramHeader = inputHeader;
+      Header paramHeader = header;
       if (functionCall.isNeedPreRowTransform()) {
         List<Field> paramFields = new ArrayList<>();
         for (Expression expression : params.getExpressions()) {
-          addInferredField(paramFields, inputHeader, expression);
+          addInferredField(paramFields, header, expression);
         }
         paramHeader = new Header(paramFields);
       }
       Table emptyTable = new Table(paramHeader, Collections.emptyList());
       fields.addAll(FunctionUtils.getFieldAndIndices(emptyTable, params, function).k);
     }
-    return new Header(fields);
   }
 
   private static void addInferredField(List<Field> fields, Header header, Expression expression) {
-    DataType type = ExprUtils.inferType(header, expression);
+    DataType type = ExprUtils.getDataType(header, expression);
     if (type != null) {
       fields.add(new Field(expression.getColumnName(), type));
     }
@@ -462,7 +503,7 @@ public class HeaderUtils {
 
   private static RowTransform appendArithExpressions(Header header, List<Expression> expressions) {
     List<FunctionCall> functionCallList = new ArrayList<>();
-    Function function = FunctionManager.getInstance().getFunction(ARITHMETIC_EXPR);
+    Function function = ArithmeticExpr.getInstance();
     for (Field field : header.getFields()) {
       functionCallList.add(
           new FunctionCall(function, new FunctionParams(new BaseExpression(field.getName()))));
