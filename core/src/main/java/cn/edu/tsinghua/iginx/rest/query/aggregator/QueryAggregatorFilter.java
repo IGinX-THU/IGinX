@@ -24,14 +24,11 @@ import cn.edu.tsinghua.iginx.rest.RestUtils;
 import cn.edu.tsinghua.iginx.rest.bean.QueryResultDataset;
 import cn.edu.tsinghua.iginx.session.SessionQueryDataSet;
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.thrift.TimePrecision;
 import java.util.List;
 import java.util.Map;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 public class QueryAggregatorFilter extends QueryAggregator {
-  private static final Logger LOGGER = LoggerFactory.getLogger(QueryAggregatorFilter.class);
-
   public QueryAggregatorFilter() {
     super(QueryAggregatorType.FILTER);
   }
@@ -42,24 +39,30 @@ public class QueryAggregatorFilter extends QueryAggregator {
       List<String> paths,
       List<Map<String, List<String>>> tagList,
       long startKey,
-      long endKey) {
+      long endKey,
+      TimePrecision timePrecision) {
     QueryResultDataset queryResultDataset = new QueryResultDataset();
     try {
-      SessionQueryDataSet sessionQueryDataSet = session.queryData(paths, startKey, endKey, tagList);
+      SessionQueryDataSet sessionQueryDataSet =
+          session.queryData(paths, startKey, endKey, tagList, timePrecision);
       queryResultDataset.setPaths(getPathsFromSessionQueryDataSet(sessionQueryDataSet));
-      DataType type = RestUtils.checkType(sessionQueryDataSet);
       int n = sessionQueryDataSet.getKeys().length;
+      if (n == 0) {
+        return queryResultDataset;
+      }
+      DataType type = RestUtils.checkType(sessionQueryDataSet);
       int m = sessionQueryDataSet.getPaths().size();
       int datapoints = 0;
       switch (type) {
         case LONG:
+        case DOUBLE:
           for (int i = 0; i < n; i++) {
-            Long now = null;
+            Object now = null;
             for (int j = 0; j < m; j++) {
-              if (sessionQueryDataSet.getValues().get(i).get(j) != null) {
-                if (now == null
-                    && filted((long) sessionQueryDataSet.getValues().get(i).get(j), getFilter())) {
-                  now = (long) sessionQueryDataSet.getValues().get(i).get(j);
+              Object value = sessionQueryDataSet.getValues().get(i).get(j);
+              if (value != null) {
+                if (now == null && filted(((Number) value).doubleValue(), getFilter())) {
+                  now = value;
                 }
                 datapoints += 1;
               }
@@ -70,30 +73,11 @@ public class QueryAggregatorFilter extends QueryAggregator {
           }
           queryResultDataset.setSampleSize(datapoints);
           break;
-        case DOUBLE:
-          for (int i = 0; i < n; i++) {
-            Double nowd = null;
-            for (int j = 0; j < m; j++) {
-              if (sessionQueryDataSet.getValues().get(i).get(j) != null) {
-                if (nowd == null
-                    && filted(
-                        (double) sessionQueryDataSet.getValues().get(i).get(j), getFilter())) {
-                  nowd = (double) sessionQueryDataSet.getValues().get(i).get(j);
-                }
-                datapoints += 1;
-              }
-            }
-            if (nowd != null) {
-              queryResultDataset.add(sessionQueryDataSet.getKeys()[i], nowd);
-            }
-          }
-          queryResultDataset.setSampleSize(datapoints);
-          break;
         default:
           throw new Exception("Unsupported data type");
       }
     } catch (Exception e) {
-      LOGGER.error("unexpected error: ", e);
+      return handleFailure(e);
     }
     return queryResultDataset;
   }

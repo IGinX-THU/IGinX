@@ -1,0 +1,41 @@
+[
+  {
+    "name": "archive.file.multitag",
+    "datapoints": [
+      [
+        1359788400000,
+        1
+      ]
+    ],
+    "tags": {
+      "host": "server1",
+      "dc": "DC1"
+    }
+  },
+  {
+    "name": "archive.file.multitag",
+    "datapoints": [
+      [
+        1359788400000,
+        2
+      ]
+    ],
+    "tags": {
+      "host": "server1",
+      "dc": "DC2"
+    }
+  },
+  {
+    "name": "archive.file.multitag",
+    "datapoints": [
+      [
+        1359788400000,
+        3
+      ]
+    ],
+    "tags": {
+      "host": "server2",
+      "dc": "DC1"
+    }
+  }
+]

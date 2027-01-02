@@ -107,6 +107,11 @@ public abstract class QueryAggregator {
     this.type = type;
   }
 
+  /** Whether the engine runs it as a downsample query, which returns the window columns as well. */
+  public boolean isDownsample() {
+    return aggregateType != null;
+  }
+
   public QueryResultDataset doAggregate(
       RestSession session,
       List<String> paths,
@@ -135,10 +140,7 @@ public abstract class QueryAggregator {
       }
     } catch (Exception e) {
       // TODO: more precise exception catch
-      LOGGER.error("unexpected error: ", e);
-      if (cn.edu.tsinghua.iginx.security.SecurityConfig.getInstance().isEnabled())
-        throw new IllegalStateException("Metric query failed", e);
-      return new QueryResultDataset();
+      return handleFailure(e);
     }
     if (sessionQueryDataSet == null) {
       // type != QueryAggregatorType.NONE) and aggregateType == null
@@ -169,6 +171,14 @@ public abstract class QueryAggregator {
     }
     queryResultDataset.setSampleSize(datapoints);
     return queryResultDataset;
+  }
+
+  /** Logs the failure and returns an empty result, or reports it if authentication is enabled. */
+  protected static QueryResultDataset handleFailure(Exception e) {
+    LOGGER.error("unexpected error: ", e);
+    if (cn.edu.tsinghua.iginx.security.SecurityConfig.getInstance().isEnabled())
+      throw new IllegalStateException("Metric query failed", e);
+    return new QueryResultDataset();
   }
 
   public List<String> getPathsFromSessionQueryDataSet(SessionQueryDataSet sessionQueryDataSet) {

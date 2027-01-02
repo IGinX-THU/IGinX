@@ -24,13 +24,10 @@ import cn.edu.tsinghua.iginx.rest.RestUtils;
 import cn.edu.tsinghua.iginx.rest.bean.QueryResultDataset;
 import cn.edu.tsinghua.iginx.session.SessionQueryDataSet;
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.thrift.TimePrecision;
 import java.util.*;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 public class QueryAggregatorPercentile extends QueryAggregator {
-  private static final Logger LOGGER = LoggerFactory.getLogger(QueryAggregatorPercentile.class);
-
   public QueryAggregatorPercentile() {
     super(QueryAggregatorType.PERCENTILE);
   }
@@ -41,13 +38,18 @@ public class QueryAggregatorPercentile extends QueryAggregator {
       List<String> paths,
       List<Map<String, List<String>>> tagList,
       long startKey,
-      long endKey) {
+      long endKey,
+      TimePrecision timePrecision) {
     QueryResultDataset queryResultDataset = new QueryResultDataset();
     try {
-      SessionQueryDataSet sessionQueryDataSet = session.queryData(paths, startKey, endKey, tagList);
+      SessionQueryDataSet sessionQueryDataSet =
+          session.queryData(paths, startKey, endKey, tagList, timePrecision);
       queryResultDataset.setPaths(getPathsFromSessionQueryDataSet(sessionQueryDataSet));
-      DataType type = RestUtils.checkType(sessionQueryDataSet);
       int n = sessionQueryDataSet.getKeys().length;
+      if (n == 0) {
+        return queryResultDataset;
+      }
+      DataType type = RestUtils.checkType(sessionQueryDataSet);
       int m = sessionQueryDataSet.getPaths().size();
       int datapoints = 0;
 
@@ -81,7 +83,7 @@ public class QueryAggregatorPercentile extends QueryAggregator {
 
       queryResultDataset.setSampleSize(datapoints);
     } catch (Exception e) {
-      LOGGER.error("unexpected error: ", e);
+      return handleFailure(e);
     }
     return queryResultDataset;
   }
