@@ -21,6 +21,7 @@ package cn.edu.tsinghua.iginx.engine.physical.memory.execute.naive;
 
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils.calculateHashJoinPath;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils.checkHeadersComparable;
+import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils.checkJoinAlg;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils.constructNewHead;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.checkJoinColumns;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.checkNeedTypeCast;
@@ -690,7 +691,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
           innerJoin.getJoinColumns());
     }
 
-    switch (innerJoin.getJoinAlgType()) {
+    switch (checkJoinAlg(innerJoin, tableA.getHeader(), tableB.getHeader())) {
       case NestedLoopJoin:
         return executeNestedLoopInnerJoin(innerJoin, tableA, tableB);
       case HashJoin:
@@ -1297,7 +1298,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
           outerJoin.getJoinColumns());
     }
 
-    switch (outerJoin.getJoinAlgType()) {
+    switch (checkJoinAlg(outerJoin, tableA.getHeader(), tableB.getHeader())) {
       case NestedLoopJoin:
         return executeNestedLoopOuterJoin(outerJoin, tableA, tableB);
       case HashJoin:
@@ -1900,15 +1901,16 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
   }
 
   /** 没有数据的一侧可能缺少连接列，此时无法使用哈希连接 */
-  private static JoinAlgType chooseJoinAlg(AbstractJoin join, Table tableA, Table tableB) {
+  private static JoinAlgType chooseJoinAlg(
+      AbstractJoin join, Filter filter, Table tableA, Table tableB) {
     return tableA.isEmpty() || tableB.isEmpty()
         ? JoinAlgType.NestedLoopJoin
-        : join.getJoinAlgType();
+        : checkJoinAlg(join, filter, tableA.getHeader(), tableB.getHeader());
   }
 
   private RowStream executeSingleJoin(SingleJoin singleJoin, Table tableA, Table tableB)
       throws PhysicalException {
-    switch (chooseJoinAlg(singleJoin, tableA, tableB)) {
+    switch (chooseJoinAlg(singleJoin, singleJoin.getFilter(), tableA, tableB)) {
       case NestedLoopJoin:
         return executeNestedLoopSingleJoin(singleJoin, tableA, tableB);
       case HashJoin:
@@ -2038,7 +2040,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
   private RowStream executeMarkJoin(MarkJoin markJoin, Table tableA, Table tableB)
       throws PhysicalException {
-    switch (chooseJoinAlg(markJoin, tableA, tableB)) {
+    switch (chooseJoinAlg(markJoin, markJoin.getFilter(), tableA, tableB)) {
       case NestedLoopJoin:
         return executeNestedLoopMarkJoin(markJoin, tableA, tableB);
       case HashJoin:
@@ -2403,7 +2405,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     Header targetHeader = tableA.getHeader();
 
     // 检查是否需要类型转换
-    boolean needTypeCast = needTypeCastInSet(tableA.getHeader(), tableB.getHeader());
+    boolean[] needTypeCast = needTypeCastInSet(tableA.getHeader(), tableB.getHeader());
 
     int hash;
     List<Row> targetRows = new ArrayList<>();
@@ -2440,7 +2442,8 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
           hasKey
               ? new Row(targetHeader, rowB.getKey(), rowB.getValues())
               : new Row(targetHeader, rowB.getValues());
-      rowsExist.add(row);
+      // 右侧的行换成左侧的表头后，列的类型可能与值不一致，因此用原来的行参与后续的比较
+      rowsExist.add(rowB);
       targetRows.add(row);
     }
 
@@ -2459,7 +2462,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     checkHeadersComparable(tableA.getHeader(), tableB.getHeader());
 
     // 检查是否需要类型转换
-    boolean needTypeCast = needTypeCastInSet(tableA.getHeader(), tableB.getHeader());
+    boolean[] needTypeCast = needTypeCastInSet(tableA.getHeader(), tableB.getHeader());
 
     boolean isDistinct = except.isDistinct();
     boolean hasKey = tableA.getHeader().hasKey();
@@ -2517,7 +2520,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     checkHeadersComparable(tableA.getHeader(), tableB.getHeader());
 
     // 检查是否需要类型转换
-    boolean needTypeCast = needTypeCastInSet(tableA.getHeader(), tableB.getHeader());
+    boolean[] needTypeCast = needTypeCastInSet(tableA.getHeader(), tableB.getHeader());
 
     boolean isDistinct = intersect.isDistinct();
     boolean hasKey = tableA.getHeader().hasKey();

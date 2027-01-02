@@ -24,6 +24,7 @@ import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_START_COL;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
@@ -56,7 +57,9 @@ import cn.edu.tsinghua.iginx.engine.shared.function.system.Max;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Ratio;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.SubString;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Sum;
+import cn.edu.tsinghua.iginx.engine.shared.operator.BinaryOperator;
 import cn.edu.tsinghua.iginx.engine.shared.operator.CrossJoin;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Distinct;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Downsample;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Except;
 import cn.edu.tsinghua.iginx.engine.shared.operator.GroupBy;
@@ -79,6 +82,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.BoolFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.KeyFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
+import cn.edu.tsinghua.iginx.engine.shared.operator.filter.OrFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.PathFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.ValueFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.JoinAlgType;
@@ -86,11 +90,15 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.type.OuterJoinType;
 import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
 import cn.edu.tsinghua.iginx.sql.SQLConstant;
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 
 public abstract class AbstractOperatorMemoryExecutorTest {
@@ -1966,6 +1974,166 @@ public abstract class AbstractOperatorMemoryExecutorTest {
   }
 
   @Test
+  public void testDistinct() throws PhysicalException {
+    List<Field> fields =
+        Arrays.asList(
+            new Field("a.a", DataType.LONG),
+            new Field("a.b", DataType.BINARY),
+            new Field("a.c", DataType.DOUBLE));
+    List<List<Object>> expected =
+        Arrays.asList(
+            Arrays.asList(1L, "x".getBytes(), 1.0),
+            Arrays.asList(1L, "y".getBytes(), 1.0),
+            Arrays.asList(1L, null, 1.0),
+            Arrays.asList(null, "x".getBytes(), 1.0),
+            Arrays.asList(null, null, Double.NaN),
+            Arrays.asList(null, null, null),
+            Arrays.asList(1L, "x".getBytes(), 0.0),
+            Arrays.asList(1L, "x".getBytes(), -0.0));
+    List<List<Object>> values = new ArrayList<>(expected);
+    for (List<Object> row : expected) {
+      List<Object> copy = new ArrayList<>(row);
+      if (copy.get(1) != null) {
+        copy.set(1, ((byte[]) copy.get(1)).clone());
+      }
+      values.add(copy);
+    }
+
+    Distinct distinct = new Distinct(EmptySource.EMPTY_SOURCE, Arrays.asList("a.a", "a.b", "a.c"));
+    RowStream stream =
+        getExecutor()
+            .executeUnaryOperator(distinct, generateTableFromValues(false, fields, values), null);
+    assertStreamEqual(stream, generateTableFromValues(false, fields, expected));
+  }
+
+  @Test
+  public void testSetOperatorsWithDifferentNumericTypes() throws PhysicalException {
+    List<Field> fieldsA =
+        Arrays.asList(
+            new Field("a.a", DataType.LONG),
+            new Field("a.b", DataType.FLOAT),
+            new Field("a.c", DataType.BINARY));
+    List<Field> fieldsB =
+        Arrays.asList(
+            new Field("b.a", DataType.DOUBLE),
+            new Field("b.b", DataType.DOUBLE),
+            new Field("b.c", DataType.BINARY));
+    byte[] x = "x".getBytes();
+    List<List<Object>> valuesA =
+        Arrays.asList(
+            Arrays.asList(1L, 0.1f, x),
+            Arrays.asList(1L, 0.2f, x),
+            Arrays.asList(1L, 0.1f, x),
+            Arrays.asList(null, 0.1f, x),
+            Arrays.asList(1L, Float.POSITIVE_INFINITY, x));
+    // 右侧有重复的行，且与左侧的类型不同
+    List<List<Object>> valuesB =
+        Arrays.asList(
+            Arrays.asList(1.0, 0.1, x.clone()),
+            Arrays.asList(1.0, 0.3, x.clone()),
+            Arrays.asList(1.0, 0.3, x.clone()),
+            Arrays.asList(null, 0.1, x.clone()));
+
+    // 只检查去重后的行数，不涉及两侧类型不同时结果列的类型
+    Union union =
+        new Union(
+            EmptySource.EMPTY_SOURCE,
+            EmptySource.EMPTY_SOURCE,
+            names(fieldsA),
+            names(fieldsB),
+            true);
+    Table tableA = generateTableFromValues(false, fieldsA, valuesA);
+    Table tableB = generateTableFromValues(false, fieldsB, valuesB);
+    assertRowCount(5, getExecutor().executeBinaryOperator(union, tableA, tableB, null));
+    assertSetOperator(
+        new Except(
+            EmptySource.EMPTY_SOURCE,
+            EmptySource.EMPTY_SOURCE,
+            names(fieldsA),
+            names(fieldsB),
+            true),
+        generateTableFromValues(false, fieldsA, valuesA),
+        generateTableFromValues(false, fieldsB, valuesB),
+        Arrays.asList(valuesA.get(1), valuesA.get(4)));
+    assertSetOperator(
+        new Intersect(
+            EmptySource.EMPTY_SOURCE,
+            EmptySource.EMPTY_SOURCE,
+            names(fieldsA),
+            names(fieldsB),
+            true),
+        generateTableFromValues(false, fieldsA, valuesA),
+        generateTableFromValues(false, fieldsB, valuesB),
+        Arrays.asList(valuesA.get(0), valuesA.get(3)));
+  }
+
+  /** 第一列只有几种值时，不能让每一行都与之前的行逐一比较。只用第一列计算哈希时，每种算子都要十几秒以上 */
+  @Test
+  public void testDuplicatesWithFewValuesInFirstColumn() {
+    int size = 50000;
+    List<Field> fields =
+        Arrays.asList(new Field("a.a", DataType.LONG), new Field("a.b", DataType.LONG));
+    List<List<Object>> values = new ArrayList<>();
+    for (int i = 0; i < size; i++) {
+      values.add(Arrays.asList((long) i % 5, (long) i));
+    }
+    List<String> names = names(fields);
+    EmptySource source = EmptySource.EMPTY_SOURCE;
+    Duration timeout = Duration.ofSeconds(5);
+
+    assertTimeoutPreemptively(
+        timeout,
+        () ->
+            assertRowCount(
+                size,
+                getExecutor()
+                    .executeUnaryOperator(
+                        new Distinct(source, names),
+                        generateTableFromValues(false, fields, values),
+                        null)));
+    for (BinaryOperator operator :
+        Arrays.asList(
+            new Union(source, source, names, names, true),
+            new Except(source, source, names, names, true),
+            new Intersect(source, source, names, names, true))) {
+      assertTimeoutPreemptively(
+          timeout,
+          () ->
+              assertRowCount(
+                  operator instanceof Except ? 0 : size,
+                  getExecutor()
+                      .executeBinaryOperator(
+                          operator,
+                          generateTableFromValues(false, fields, values),
+                          generateTableFromValues(false, fields, values),
+                          null)));
+    }
+  }
+
+  private void assertSetOperator(
+      BinaryOperator operator, Table tableA, Table tableB, List<List<Object>> expected)
+      throws PhysicalException {
+    List<Field> fields = tableA.getHeader().getFields();
+    RowStream stream = getExecutor().executeBinaryOperator(operator, tableA, tableB, null);
+    assertStreamEqual(stream, generateTableFromValues(false, fields, expected));
+  }
+
+  private static void assertRowCount(int expected, RowStream stream) throws PhysicalException {
+    int count = 0;
+    while (stream.hasNext()) {
+      stream.next();
+      count++;
+    }
+    assertEquals(expected, count);
+  }
+
+  private static List<String> names(List<Field> fields) {
+    List<String> names = new ArrayList<>();
+    fields.forEach(field -> names.add(field.getName()));
+    return names;
+  }
+
+  @Test
   public void testProjectWithPattern() throws PhysicalException {
     Table table = generateTableForUnaryOperator(true);
     Project project =
@@ -2800,5 +2968,149 @@ public abstract class AbstractOperatorMemoryExecutorTest {
     assertTrue(stream.hasNext());
     assertEquals(3, stream.next().getKey());
     assertFalse(stream.hasNext());
+  }
+
+  /** 计划中选择了哈希连接时，结果也必须与条件的写法无关 */
+  @Test
+  public void hashJoinKeepsRowsForAnyFormOfTheCondition() throws PhysicalException {
+    Filter equal = new PathFilter("a.a", Op.E, "b.a");
+    Filter less = new PathFilter("a.b", Op.L, "b.c");
+    // a.a = b.a 且 a.b < b.c：(1,1)-(1,3)、(2,2)-(2,3)
+    List<String> both = Arrays.asList("1,1,1,3", "2,2,2,3");
+    checkInnerJoin(new AndFilter(Arrays.asList(equal, less)), both);
+    checkInnerJoin(new AndFilter(Arrays.asList(less, equal)), both);
+    checkInnerJoin(
+        new AndFilter(
+            Arrays.asList(
+                new OrFilter(Arrays.asList(less, new PathFilter("a.b", Op.E, "b.c"))), equal)),
+        both);
+    // 等值条件只涉及一张表，没有可用的哈希键
+    Filter oneTable = new PathFilter("a.a", Op.E, "a.b");
+    checkInnerJoin(
+        new AndFilter(Arrays.asList(oneTable, less)),
+        Arrays.asList("1,1,1,3", "1,1,2,3", "2,2,1,3", "2,2,2,3"));
+    checkInnerJoin(new AndFilter(Arrays.asList(oneTable, less, equal)), both);
+  }
+
+  private void checkInnerJoin(Filter filter, List<String> expected) throws PhysicalException {
+    Table[] tables = conditionTables();
+    InnerJoin join =
+        new InnerJoin(
+            EmptySource.EMPTY_SOURCE,
+            EmptySource.EMPTY_SOURCE,
+            "a",
+            "b",
+            filter,
+            Collections.emptyList(),
+            false,
+            JoinAlgType.HashJoin);
+    assertEquals(
+        expected,
+        sortedRows(getExecutor().executeBinaryOperator(join, tables[0], tables[1], null)),
+        "" + filter);
+  }
+
+  @Test
+  public void outerJoinOnOneTableKeepsUnmatchedRows() throws PhysicalException {
+    Filter oneTable = new PathFilter("a.a", Op.E, "a.b");
+    Filter less = new PathFilter("a.b", Op.L, "b.c");
+    Filter filter = new AndFilter(Arrays.asList(oneTable, less));
+    List<String> matched = Arrays.asList("1,1,1,3", "1,1,2,3", "2,2,1,3", "2,2,2,3");
+    Map<OuterJoinType, String[]> unmatched = new LinkedHashMap<>();
+    unmatched.put(OuterJoinType.LEFT, new String[] {"3,1,null,null"});
+    unmatched.put(OuterJoinType.RIGHT, new String[] {"null,null,4,0"});
+    unmatched.put(OuterJoinType.FULL, new String[] {"3,1,null,null", "null,null,4,0"});
+    for (Map.Entry<OuterJoinType, String[]> entry : unmatched.entrySet()) {
+      Table[] tables = conditionTables();
+      OuterJoin join =
+          new OuterJoin(
+              EmptySource.EMPTY_SOURCE,
+              EmptySource.EMPTY_SOURCE,
+              "a",
+              "b",
+              entry.getKey(),
+              filter,
+              Collections.emptyList(),
+              false,
+              JoinAlgType.HashJoin);
+      List<String> expected = new ArrayList<>(matched);
+      expected.addAll(Arrays.asList(entry.getValue()));
+      assertEquals(
+          expected,
+          sortedRows(getExecutor().executeBinaryOperator(join, tables[0], tables[1], null)),
+          "" + entry.getKey());
+    }
+  }
+
+  @Test
+  public void markAndSingleJoinOnOneTable() throws PhysicalException {
+    Filter filter =
+        new AndFilter(
+            Arrays.asList(new PathFilter("a.a", Op.E, "a.b"), new PathFilter("a.b", Op.G, "b.c")));
+    Table[] tables = conditionTables();
+    MarkJoin markJoin =
+        new MarkJoin(
+            EmptySource.EMPTY_SOURCE,
+            EmptySource.EMPTY_SOURCE,
+            filter,
+            "&mark",
+            false,
+            JoinAlgType.HashJoin);
+    assertEquals(
+        Arrays.asList("1,1,true", "2,2,true", "3,1,false"),
+        sortedRows(getExecutor().executeBinaryOperator(markJoin, tables[0], tables[1], null)));
+
+    tables = conditionTables();
+    SingleJoin singleJoin =
+        new SingleJoin(
+            EmptySource.EMPTY_SOURCE, EmptySource.EMPTY_SOURCE, filter, JoinAlgType.HashJoin);
+    assertEquals(
+        Arrays.asList("1,1,4,0", "2,2,4,0", "3,1,null,null"),
+        sortedRows(getExecutor().executeBinaryOperator(singleJoin, tables[0], tables[1], null)));
+  }
+
+  /** 条件中的列不存在时仍然报错，不能当作没有匹配的行 */
+  @Test
+  public void hashJoinOnUnknownColumnFails() {
+    Table[] tables = conditionTables();
+    InnerJoin join =
+        new InnerJoin(
+            EmptySource.EMPTY_SOURCE,
+            EmptySource.EMPTY_SOURCE,
+            "a",
+            "b",
+            new PathFilter("a.a", Op.E, "b.unknown"),
+            Collections.emptyList(),
+            false,
+            JoinAlgType.HashJoin);
+    assertThrows(
+        PhysicalException.class,
+        () -> sortedRows(getExecutor().executeBinaryOperator(join, tables[0], tables[1], null)));
+  }
+
+  private Table[] conditionTables() {
+    Table tableA =
+        generateTableFromValues(
+            false,
+            Arrays.asList(new Field("a.a", DataType.LONG), new Field("a.b", DataType.LONG)),
+            Arrays.asList(Arrays.asList(1L, 1L), Arrays.asList(2L, 2L), Arrays.asList(3L, 1L)));
+    Table tableB =
+        generateTableFromValues(
+            false,
+            Arrays.asList(new Field("b.a", DataType.LONG), new Field("b.c", DataType.LONG)),
+            Arrays.asList(Arrays.asList(1L, 3L), Arrays.asList(2L, 3L), Arrays.asList(4L, 0L)));
+    return new Table[] {tableA, tableB};
+  }
+
+  private static List<String> sortedRows(RowStream stream) throws PhysicalException {
+    List<String> rows = new ArrayList<>();
+    while (stream.hasNext()) {
+      rows.add(
+          Arrays.stream(stream.next().getValues())
+              .map(String::valueOf)
+              .collect(Collectors.joining(",")));
+    }
+    Collections.sort(rows);
+    return rows;
   }
 }

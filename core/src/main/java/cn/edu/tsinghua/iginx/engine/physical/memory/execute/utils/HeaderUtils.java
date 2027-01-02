@@ -40,9 +40,13 @@ import cn.edu.tsinghua.iginx.engine.shared.function.FunctionType;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
 import cn.edu.tsinghua.iginx.engine.shared.function.SetMappingFunction;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.ArithmeticExpr;
+import cn.edu.tsinghua.iginx.engine.shared.operator.AbstractJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.GroupBy;
+import cn.edu.tsinghua.iginx.engine.shared.operator.InnerJoin;
+import cn.edu.tsinghua.iginx.engine.shared.operator.OuterJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.RowTransform;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
+import cn.edu.tsinghua.iginx.engine.shared.operator.type.JoinAlgType;
 import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
 import cn.edu.tsinghua.iginx.sql.utils.ExpressionUtils;
 import cn.edu.tsinghua.iginx.thrift.ColumnRole;
@@ -270,70 +274,70 @@ public class HeaderUtils {
         joinPathA = prefixA + '.' + joinColumns.get(0);
         joinPathB = prefixB + '.' + joinColumns.get(0);
       } else {
-        List<Pair<String, String>> pairs = calculateHashJoinPath(filter);
-        if (pairs == null) {
-          throw new InvalidOperatorParameterException(
-              "filter: " + filter + " can't be used in hash join.");
-        }
-        for (Pair<String, String> pair : pairs) {
-          if (headerA.indexOf(pair.k) != -1 && headerB.indexOf(pair.v) != -1) {
-            joinPathA = pair.k;
-            joinPathB = pair.v;
-            break;
-          } else if (headerA.indexOf(pair.v) != -1 && headerB.indexOf(pair.k) != -1) {
-            joinPathA = pair.v;
-            joinPathB = pair.k;
-            break;
-          }
-        }
-        if (joinPathA == null || joinPathB == null) {
+        Pair<String, String> path = findHashJoinPath(headerA, headerB, filter);
+        if (path == null) {
           throw new InvalidOperatorParameterException(
               String.format(
                   "filter: %s can't be used in hash join, headerA: %s, headerB: %s.",
                   filter, headerA, headerB));
         }
+        return path;
       }
     }
     return new Pair<>(joinPathA, joinPathB);
   }
 
-  private static List<Pair<String, String>> calculateHashJoinPath(Filter filter) {
+  /** 从一定成立的等值条件中，找出两侧各有一列的条件作为哈希键。没有时返回null */
+  private static Pair<String, String> findHashJoinPath(
+      Header headerA, Header headerB, Filter filter) {
     if (filter == null) {
       return null;
     }
-    List<Pair<String, String>> joinPaths = new ArrayList<>();
-    filter.accept(
-        new FilterVisitor() {
-          @Override
-          public void visit(AndFilter filter) {}
+    for (PathFilter equal : FilterUtils.getEqualPathFilter(filter)) {
+      String pathA = equal.getPathA(), pathB = equal.getPathB();
+      if (headerA.indexOf(pathA) != -1 && headerB.indexOf(pathB) != -1) {
+        return new Pair<>(pathA, pathB);
+      } else if (headerA.indexOf(pathB) != -1 && headerB.indexOf(pathA) != -1) {
+        return new Pair<>(pathB, pathA);
+      }
+    }
+    return null;
+  }
 
-          @Override
-          public void visit(OrFilter filter) {}
+  public static JoinAlgType checkJoinAlg(InnerJoin join, Header headerA, Header headerB) {
+    boolean hasJoinColumns = join.isNaturalJoin() || !join.getJoinColumns().isEmpty();
+    return checkJoinAlg(join, hasJoinColumns ? null : join.getFilter(), headerA, headerB);
+  }
 
-          @Override
-          public void visit(NotFilter filter) {}
+  public static JoinAlgType checkJoinAlg(OuterJoin join, Header headerA, Header headerB) {
+    boolean hasJoinColumns = join.isNaturalJoin() || !join.getJoinColumns().isEmpty();
+    return checkJoinAlg(join, hasJoinColumns ? null : join.getFilter(), headerA, headerB);
+  }
 
-          @Override
-          public void visit(KeyFilter filter) {}
+  /**
+   * 生成计划时不知道两侧各有哪些列，只要有等值条件就选择哈希连接。执行前再确认一次：等值条件都只涉及一张表时，没有可用的哈希键，改为逐行比较。条件中有不存在的列时不改变，由哈希连接报错
+   *
+   * @param filter 用来得到哈希键的条件。哈希键来自连接列时为null
+   */
+  public static JoinAlgType checkJoinAlg(
+      AbstractJoin join, Filter filter, Header headerA, Header headerB) {
+    JoinAlgType type = join.getJoinAlgType();
+    if (type != JoinAlgType.HashJoin
+        || filter == null
+        || !join.getExtraJoinPrefix().isEmpty()
+        || findHashJoinPath(headerA, headerB, filter) != null) {
+      return type;
+    }
+    for (PathFilter equal : FilterUtils.getEqualPathFilter(filter)) {
+      if (!hasBothPaths(headerA, equal) && !hasBothPaths(headerB, equal)) {
+        return type;
+      }
+    }
+    return JoinAlgType.NestedLoopJoin;
+  }
 
-          @Override
-          public void visit(ValueFilter filter) {}
-
-          @Override
-          public void visit(PathFilter filter) {
-            joinPaths.add(new Pair<>(filter.getPathA(), filter.getPathB()));
-          }
-
-          @Override
-          public void visit(BoolFilter filter) {}
-
-          @Override
-          public void visit(ExprFilter filter) {}
-
-          @Override
-          public void visit(InFilter filter) {}
-        });
-    return joinPaths;
+  private static boolean hasBothPaths(Header header, PathFilter filter) {
+    return header.indexOf(filter.getPathA()) != -1 && header.indexOf(filter.getPathB()) != -1;
   }
 
   public static void checkHeadersComparable(Header headerA, Header headerB)
