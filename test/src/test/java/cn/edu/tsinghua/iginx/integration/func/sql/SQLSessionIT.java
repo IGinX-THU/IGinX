@@ -6213,6 +6213,72 @@ public class SQLSessionIT {
   }
 
   @Test
+  public void testUnionWithDifferentNumericTypes() {
+    executor.execute("INSERT INTO test(key, a.a) VALUES (1, 1), (2, 2), (3, 3);");
+    executor.execute("INSERT INTO test(key, a.b) VALUES (1, 0.5), (3, 3.5);");
+    executor.execute("INSERT INTO test(key, b.c) VALUES (1, 1.5), (2, 2.0), (4, 4.25);");
+    executor.execute("INSERT INTO test(key, b.d) VALUES (1, 10), (2, 20);");
+
+    String statement = "SELECT a FROM test.a UNION SELECT c FROM test.b ORDER BY KEY;";
+    String expected =
+        "ResultSets:\n"
+            + "+---+--------+\n"
+            + "|key|test.a.a|\n"
+            + "+---+--------+\n"
+            + "|  1|     1.0|\n"
+            + "|  1|     1.5|\n"
+            + "|  2|     2.0|\n"
+            + "|  3|     3.0|\n"
+            + "|  4|    4.25|\n"
+            + "+---+--------+\n"
+            + "Total line number = 5\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "SELECT a, b FROM test.a UNION ALL SELECT c, d FROM test.b ORDER BY KEY;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+--------+\n"
+            + "|key|test.a.a|test.a.b|\n"
+            + "+---+--------+--------+\n"
+            + "|  1|     1.0|     0.5|\n"
+            + "|  1|     1.5|    10.0|\n"
+            + "|  2|     2.0|    null|\n"
+            + "|  2|     2.0|    20.0|\n"
+            + "|  3|     3.0|     3.5|\n"
+            + "|  4|    4.25|    null|\n"
+            + "+---+--------+--------+\n"
+            + "Total line number = 6\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "SELECT c FROM test.b UNION SELECT a FROM test.a ORDER BY KEY;";
+    expected =
+        "ResultSets:\n"
+            + "+---+--------+\n"
+            + "|key|test.b.c|\n"
+            + "+---+--------+\n"
+            + "|  1|     1.5|\n"
+            + "|  1|     1.0|\n"
+            + "|  2|     2.0|\n"
+            + "|  3|     3.0|\n"
+            + "|  4|    4.25|\n"
+            + "+---+--------+\n"
+            + "Total line number = 5\n";
+    executor.executeAndCompare(statement, expected);
+
+    String subquery = "(SELECT a AS p FROM test.a UNION ALL SELECT c AS p FROM test.b)";
+    statement = "SELECT SUM(p) FROM " + subquery + ";";
+    expected =
+        "ResultSets:\n"
+            + "+------+\n"
+            + "|sum(p)|\n"
+            + "+------+\n"
+            + "| 13.75|\n"
+            + "+------+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(statement, expected);
+  }
+
+  @Test
   public void testCTE() {
     String insert =
         "INSERT INTO bonus_jan(key, employee_id, name, outlet, position, region, bonus) VALUES "

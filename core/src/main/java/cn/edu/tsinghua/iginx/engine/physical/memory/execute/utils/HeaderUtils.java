@@ -40,6 +40,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
 import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
 import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.DataType;
+import cn.edu.tsinghua.iginx.utils.DataTypeUtils;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -381,6 +382,38 @@ public class HeaderUtils {
                 + ") are incomparable.");
       }
     }
+  }
+
+  /**
+   * The header of an operand of UNION after its numbers have been converted to the types of the
+   * result. INTEGER and LONG become LONG, all other combinations of different types become DOUBLE.
+   *
+   * @return the given header itself if there is nothing to convert
+   */
+  public static Header getUnionHeader(Header header, Header other) {
+    List<Field> fields = new ArrayList<>(header.getFieldSize());
+    boolean changed = false;
+    for (int i = 0; i < header.getFieldSize(); i++) {
+      Field field = header.getField(i);
+      DataType type = getUnionType(field.getType(), other.getField(i).getType());
+      if (type != field.getType()) {
+        field = new Field(field.getName(), field.getFullName(), type, field.getTags());
+        changed = true;
+      }
+      fields.add(field);
+    }
+    return changed
+        ? new Header(header.getKey(), fields, header.getColumnRoles(), header.isRetainAllNullRows())
+        : header;
+  }
+
+  private static DataType getUnionType(DataType typeA, DataType typeB) {
+    if (typeA == typeB) {
+      return typeA;
+    }
+    return DataTypeUtils.isWholeNumber(typeA) && DataTypeUtils.isWholeNumber(typeB)
+        ? DataType.LONG
+        : DataType.DOUBLE;
   }
 
   public static RowTransform checkGroupByHeader(Header header, GroupBy groupBy) {
