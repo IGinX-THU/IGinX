@@ -443,7 +443,13 @@ public class HeaderUtils {
     return new Header(Field.KEY, fields);
   }
 
-  /** 推断RowTransform没有输入行时的输出表头，规则与{@link #inferGroupByHeader}相同 */
+  /**
+   * 推断RowTransform没有输入行时的输出表头
+   *
+   * <p>算式引用的列不在输入中时，无法区分列不存在和列暂时没有数据，因此仍保留算式的列，供上层算子引用
+   *
+   * <p>Python UDF的列名执行后才能得到，不会出现在结果中
+   */
   public static Header inferRowTransformHeader(Header header, List<FunctionCall> functionCallList) {
     List<Field> fields = new ArrayList<>();
     for (FunctionCall functionCall : functionCallList) {
@@ -453,7 +459,7 @@ public class HeaderUtils {
         continue;
       }
       if (!(function instanceof ArithmeticExpr)) {
-        addInferredField(
+        addExpressionField(
             fields,
             header,
             new FuncExpression(
@@ -467,7 +473,7 @@ public class HeaderUtils {
             .map(header::getField)
             .forEach(fields::add);
       } else {
-        addInferredField(fields, header, params.getExpression(0));
+        addExpressionField(fields, header, params.getExpression(0));
       }
     }
     return new Header(header.getKey(), fields);
@@ -496,6 +502,19 @@ public class HeaderUtils {
 
   private static void addInferredField(List<Field> fields, Header header, Expression expression) {
     DataType type = ExprUtils.getDataType(header, expression);
+    if (type != null) {
+      fields.add(new Field(expression.getColumnName(), type));
+    }
+  }
+
+  /** 推断不出类型的算式按DOUBLE处理，单独的列与Project一致，不存在时不出现在结果中 */
+  private static void addExpressionField(List<Field> fields, Header header, Expression expression) {
+    DataType type = ExprUtils.getDataType(header, expression);
+    if (type == null && expression instanceof FuncExpression) {
+      type = ExprUtils.getReturnType((FuncExpression) expression);
+    } else if (type == null && !(expression instanceof BaseExpression)) {
+      type = DataType.DOUBLE;
+    }
     if (type != null) {
       fields.add(new Field(expression.getColumnName(), type));
     }
