@@ -646,8 +646,7 @@ public final class OneTierDB implements Closeable {
       boolean fits = io.fitsCache(manifest.segments, selected.size());
       for (Segment segment : manifest.segments) {
         if (!ranges.intersects(Range.closed(segment.first, segment.last))) continue;
-        List<Field> fields = segment.liveFields();
-        fields.retainAll(selected);
+        List<Field> fields = io.liveFields(segment, selected);
         if (!fields.isEmpty())
           scan.add(segment.first, () -> tombstones.apply(segment, fields, keyFilter, fits));
       }
@@ -743,6 +742,7 @@ public final class OneTierDB implements Closeable {
       synchronized (snapshots) {
         closed = true;
       }
+      io.close();
       store.closeWriter();
     } finally {
       closing = false;
