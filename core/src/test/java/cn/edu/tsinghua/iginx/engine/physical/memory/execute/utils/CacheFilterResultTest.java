@@ -111,6 +111,21 @@ public class CacheFilterResultTest {
   }
 
   @Test
+  public void substringOfShortString() throws PhysicalException {
+    // 字符串比范围短时只取已有的部分，不能报错
+    assertMatched(compare(substring("t.s", 3, 4), Op.E, bytes("c")), 0);
+    assertMatched(compare(substring("t.s", 5, 6), Op.E, bytes("")), 0, 1, 2);
+    assertError(
+        PhysicalTaskExecuteFailureException.class,
+        compare(substring("t.s", 3, 1), Op.E, bytes("")));
+  }
+
+  @Test
+  public void extractOfInteger() throws PhysicalException {
+    assertMatched(compare(extract("t.i", "year"), Op.E, 1970), 0, 1, 3);
+  }
+
+  @Test
   public void errorIsReportedOnlyWhenRowIsEvaluated() throws PhysicalException {
     Filter filter = compare(func("avg", "t.a"), Op.G, 6L);
     assertEquals(Collections.emptyList(), RowUtils.cacheFilterResult(new ArrayList<>(), filter));

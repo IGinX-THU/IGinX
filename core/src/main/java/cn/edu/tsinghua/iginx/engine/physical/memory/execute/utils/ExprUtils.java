@@ -230,7 +230,7 @@ public class ExprUtils {
 
     Row ret = RowUtils.calRowTransform(row, Collections.singletonList(functionCall), false);
     int retValueSize = ret.getValues().length;
-    if (retValueSize == 0) { // 参数为null时，函数没有返回值
+    if (retValueSize == 0) { // 参数中的列不存在时，函数没有返回值，按NULL处理
       return null;
     }
     if (retValueSize != 1) {

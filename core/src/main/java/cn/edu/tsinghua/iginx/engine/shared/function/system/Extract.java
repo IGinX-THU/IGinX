@@ -91,7 +91,7 @@ public class Extract implements RowMappingFunction {
       return new Row(newHeader, row.getKey(), new Object[] {null});
     }
 
-    long timestamp = (long) valueA.getValue();
+    long timestamp = ((Number) valueA.getValue()).longValue();
     Instant instant = Instant.ofEpochMilli(timestamp);
     LocalDateTime localDateTime =
         instant.atZone(TimeZone.getTimeZone("GMT").toZoneId()).toLocalDateTime();

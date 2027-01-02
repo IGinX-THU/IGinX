@@ -2560,6 +2560,36 @@ public abstract class AbstractOperatorMemoryExecutorTest {
     }
   }
 
+  /** The result of NULL is NULL, in the same columns as for other values. */
+  @Test
+  public void testRowTransformWithNullArguments() throws PhysicalException {
+    List<Object> nulls = Arrays.asList(null, null, null);
+    List<Object> divisorIsZero = Arrays.asList(4L, 0L, "text".getBytes());
+    List<Object> values = Arrays.asList(4L, 2L, "text".getBytes());
+    RowStream result =
+        getExecutor()
+            .executeUnaryOperator(
+                new RowTransform(EmptySource.EMPTY_SOURCE, rowFunctionCalls()),
+                tableWithTypes(Arrays.asList(nulls, divisorIsZero, values)),
+                null);
+    Header header = result.getHeader();
+    assertEquals(11, header.getFieldSize());
+
+    Row row = result.next();
+    for (Field field : header.getFields()) {
+      Object expected = field.getName().equals(SQLConstant.KEY) ? (Object) 1L : null;
+      assertEquals(expected, row.getValue(field), field.getName());
+    }
+    row = result.next();
+    assertEquals(null, row.getValue("ratio(a.k, a.v)"));
+    assertEquals(1970, row.getValue("extract(a.k, year)"));
+    row = result.next();
+    assertEquals(2D, row.getValue("ratio(a.k, a.v)"));
+    assertEquals(2D, row.getValue("a.k ÷ 2"));
+    assertEquals("te", new String((byte[]) row.getValue("substring(a.s, 1, 2)")));
+    assertFalse(result.hasNext());
+  }
+
   /** The first row decides on the columns, also if it is NULL. */
   @Test
   public void testDivisionOfNull() throws PhysicalException {
