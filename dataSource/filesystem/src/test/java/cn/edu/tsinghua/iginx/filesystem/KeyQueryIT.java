@@ -1865,6 +1865,143 @@ public class KeyQueryIT {
   }
 
   @Test
+  public void outerJoinColumnsAndKeysHaveIndependentRoles() {
+    table("jl", "v x", row(1, 10, 100), row(2, 20, 200));
+    table("jr", "v y", row(2, 10, 300), row(3, 30, 400));
+    String full = " FROM jl FULL JOIN jr USING (v)";
+    Object[][] rows = {row(10, 100, 300), row(20, 200, null), row(30, null, 400)};
+    check("SELECT *" + full, "jl.v jl.x jr.y", rows);
+    check("SELECT * FROM jl NATURAL FULL OUTER JOIN jr", "jl.v jl.x jr.y", rows);
+    ordered("SELECT v,jl.x,jr.y" + full + " ORDER BY v", "v jl.x jr.y", rows);
+    ordered("SELECT v" + full + " ORDER BY jr.v", "v", row(10), row(30), row(20));
+    ordered("SELECT DISTINCT jl.v" + full + " ORDER BY jl.v", "jl.v", row(10), row(20), row(30));
+    check(
+        "SELECT jl.x, COUNT(jr.y) AS n FROM jl NATURAL JOIN jr GROUP BY jl.x ORDER BY jl.x",
+        "jl.x n",
+        row(100, 1));
+    check(
+        "SELECT jl.v, COUNT(jr.y) AS n FROM jl JOIN jr USING v GROUP BY jl.v ORDER BY jl.v",
+        "jl.v n",
+        row(10, 1));
+    check("SELECT jl.v,jr.v" + full, "jl.v", row(10), row(20), row(30));
+    check("SELECT *" + full + " WHERE jr.y>350", "jl.v jr.y", row(30, 400));
+    check("SELECT jr.v FROM jl RIGHT JOIN jr USING v WHERE jl.x>0", "jr.v", row(10));
+    check("SELECT COUNT(v) AS c,SUM(v) AS s" + full, "c s", row(3, 60));
+    empty("SELECT * FROM jl NATURAL FULL JOIN jr WHERE jl.v=30");
+    check("SELECT * FROM jl NATURAL FULL JOIN jr WHERE jr.y>350", "jl.v jr.y", row(30, 400));
+    empty("SELECT * FROM jl JOIN jr ON jl.v=jr.v WHERE jl.key=jr.v");
+    empty("SELECT * FROM jl CROSS JOIN jr WHERE jl.key=jr.key");
+    check("SELECT *" + full + " WHERE v=30", "jl.v jr.y", row(30, 400));
+    check("SELECT *" + full + " WHERE jl.v=30", "jl.v jl.x jr.y");
+    check(
+        "SELECT * FROM jl RIGHT JOIN jr USING v",
+        "jl.x jr.v jr.y",
+        row(100, 10, 300),
+        row(null, 30, 400));
+    check(
+        "SELECT jr.* FROM jl LEFT JOIN jr ON jl.v=jr.v",
+        "jr.v jr.y",
+        row(10, 300),
+        row(null, null));
+    check("SELECT jl.key,jr.key,jl.v FROM jl LEFT JOIN jr ON jl.v=jr.v", "jl.v", row(10), row(20));
+    empty("SELECT * FROM jl LEFT JOIN jr ON jl.v=jr.v WHERE jl.key=2");
+    empty("SELECT * FROM jl JOIN jr USING KEY WHERE jl.x>jr.y");
+    empty("SELECT * FROM jl LEFT JOIN jr USING KEY WHERE jr.y>350");
+    ordered(
+        "SELECT * FROM jl,jr",
+        "K jl.v jl.x jr.v jr.y",
+        row(1, 10, 100, null, null),
+        row(2, 20, 200, 10, 300),
+        row(3, null, null, 30, 400));
+    check("SELECT * FROM jl,jr WHERE jl.v=jr.v", "jl.v jl.x jr.v jr.y", row(10, 100, 10, 300));
+    rejected("SELECT * FROM jl NATURAL JOIN jr USING v");
+    rejected("SELECT * FROM jl JOIN jr ON jl.x>jr.missing", "jr.missing");
+    rejected("SELECT * FROM jl JOIN jr ON jl.key=jr.key");
+    rejected("SELECT jl.x FROM jl JOIN jr ON jl.v=jr.missing", "jr.missing");
+    check("SELECT jl.x FROM jl LEFT JOIN jmissing ON jl.v=jmissing.v", "jl.x", row(100), row(200));
+    for (String join :
+        Arrays.asList(
+            "FULL JOIN jmissing USING v",
+            "NATURAL FULL JOIN jmissing",
+            "FULL JOIN jmissing ON jl.v=jmissing.v")) {
+      check("SELECT * FROM jl " + join + " WHERE KEY>0", "jl.v jl.x");
+      check(
+          "SELECT * FROM jl " + join + " WHERE KEY>0 OR jl.v>0",
+          "jl.v jl.x",
+          row(10, 100),
+          row(20, 200));
+    }
+    rejected("SELECT * FROM (SELECT KEY FROM jl) l FULL JOIN jr USING v WHERE KEY>0", "l.v");
+  }
+
+  @Test
+  public void optimizationPreservesOnValidationAndWhereSemantics() {
+    table("jq", "v x s", row(1, 10, 100, "'one'"), row(2, 20, 200, "'two'"));
+    table("jp", "v y", row(2, 10, 300), row(3, 30, 400));
+    try {
+      for (String enabled : Arrays.asList("off", "on")) {
+        query("SET RULES FilterPushDownRule=" + enabled);
+        rejected("SELECT * FROM jq JOIN jp ON jq.v=jq.s", "Incomparable");
+        rejected("SELECT * FROM jq JOIN jp ON jq.key=jp.v", "jq.key");
+        empty("SELECT * FROM jq CROSS JOIN jp WHERE jq.s=jp.v");
+        empty("SELECT * FROM jq JOIN jp ON jq.v=jp.v WHERE jq.key=jp.v");
+        empty("SELECT * FROM jq CROSS JOIN jp WHERE jq.key=jp.key");
+        check("SELECT * FROM jq FULL JOIN jp USING v WHERE jp.y>350", "jp.y jq.v", row(400, 30));
+        check("SELECT jp.v FROM jq RIGHT JOIN jp USING v WHERE jq.x>0", "jp.v", row(10));
+      }
+    } finally {
+      query("SET RULES FilterPushDownRule=off");
+    }
+  }
+
+  @Test
+  public void chainedJoinsMatchOnlyVisibleColumnsAndKeepDuplicateRows() {
+    table("jx", "v x", row(1, 10, 100), row(2, 10, 200));
+    table("jy", "v y", row(1, 10, 150), row(2, 10, 250), row(3, 30, 350));
+    table("jz", "v z", row(1, 10, 500), row(2, 30, 600));
+    check(
+        "SELECT * FROM jx FULL JOIN jy ON jx.v=jy.v AND jx.x>jy.y",
+        "jx.v jx.x jy.v jy.y",
+        row(10, 100, null, null),
+        row(10, 200, 10, 150),
+        row(null, null, 10, 250),
+        row(null, null, 30, 350));
+    check(
+        "SELECT * FROM jx FULL JOIN jy USING v JOIN jz USING v",
+        "jx.v jx.x jy.y jz.z",
+        row(10, 100, 150, 500),
+        row(10, 100, 250, 500),
+        row(10, 200, 150, 500),
+        row(10, 200, 250, 500),
+        row(30, null, 350, 600));
+    rejected("SELECT * FROM jx JOIN jy ON jx.v=jy.v JOIN jz USING v", "Ambiguous join column");
+    check(
+        "SELECT * FROM jx JOIN jy USING KEY JOIN jz ON jx.v=jz.v",
+        "jx.v jx.x jy.v jy.y jz.v jz.z",
+        row(10, 100, 10, 150, 10, 500),
+        row(10, 200, 10, 250, 10, 500));
+    check(
+        "SELECT * FROM jx JOIN jy USING (KEY,v) JOIN jz USING (KEY,v)",
+        "K jx.v jx.x jy.y jz.z",
+        row(1, 10, 100, 150, 500));
+    check(
+        "SELECT * FROM jx FULL JOIN jy USING (KEY,v) WHERE jy.y>300",
+        "K jx.v jy.y",
+        row(3, 30, 350));
+    empty("SELECT * FROM jx FULL JOIN jy USING (KEY,v) WHERE jx.v=30");
+    empty("SELECT * FROM jx FULL JOIN jy USING v FULL JOIN jz USING v WHERE jx.v=30");
+    check(
+        "SELECT jx.x,jy.y,jz.z FROM jx FULL JOIN jy USING v JOIN jz ON jy.v=jz.v",
+        "jx.x jy.y jz.z",
+        row(100, 150, 500),
+        row(100, 250, 500),
+        row(200, 150, 500),
+        row(200, 250, 500),
+        row(null, 350, 600));
+    rejected("SELECT * FROM jx JOIN jy ON jx.v=jy.v JOIN jz USING KEY");
+  }
+
+  @Test
   public void nullsMatchNoOtherValueInUsing() {
     String sources = "(SELECT x,y FROM sparse) AS l %s JOIN (SELECT x,y FROM sparse) AS h USING ";
     String keyed = "SELECT * FROM " + sources + "(KEY,x)";
