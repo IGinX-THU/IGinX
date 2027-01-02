@@ -38,7 +38,6 @@ import cn.edu.tsinghua.iginx.engine.shared.function.system.Last;
 import cn.edu.tsinghua.iginx.engine.shared.operator.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Limit;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
-import cn.edu.tsinghua.iginx.engine.shared.operator.tag.AndTagFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.source.ConstantSource;
@@ -61,8 +60,6 @@ import org.slf4j.LoggerFactory;
 public class ColumnPruningRule extends Rule {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(ColumnPruningRule.class);
-
-  private static final FunctionManager functionManager = FunctionManager.getInstance();
 
   public ColumnPruningRule() {
     /*
@@ -159,11 +156,9 @@ public class ColumnPruningRule extends Rule {
         }
         Collections.sort(patterns);
         project.setPatterns(patterns);
-        if (tagFilter == null) {
-          tagFilter = project.getTagFilter();
-        } else if (!Objects.equals(tagFilter.toString(), project.getTagFilter().toString())) {
-          tagFilter = new AndTagFilter(Arrays.asList(tagFilter, project.getTagFilter()));
-        }
+        // 下层只需要满足该Project自身的TagFilter。上层的TagFilter作用于该Project的结果，不能再传给下层，
+        // 否则会提前去掉中间节点（如Select）还要用到的列
+        tagFilter = project.getTagFilter();
       }
     } else if (operator.getType() == OperatorType.Rename) {
       Rename rename = (Rename) operator;
@@ -177,11 +172,15 @@ public class ColumnPruningRule extends Rule {
       for (Expression groupByExpr : groupBy.getGroupByExpressions()) {
         functionCallList.add(
             new FunctionCall(
-                functionManager.getFunction(ARITHMETIC_EXPR), new FunctionParams(groupByExpr)));
+                FunctionManager.getInstance().getFunction(ARITHMETIC_EXPR),
+                new FunctionParams(groupByExpr)));
       }
     } else if (operator.getType() == OperatorType.Downsample) {
       Downsample downsample = (Downsample) operator;
       functionCallList = downsample.getFunctionCallList();
+    } else if (operator.getType() == OperatorType.Distinct && !columns.isEmpty()) {
+      // 去重比较的是所有的列，裁剪掉其中的列会多去掉行
+      columns.addAll(((Distinct) operator).getPatterns());
     } else if (operator.getType() == OperatorType.Limit && !columns.isEmpty()) {
       columns.addAll(((Limit) operator).getGroupByColumns());
     } else if (operator.getType() == OperatorType.Sort && !columns.isEmpty()) {
@@ -191,7 +190,8 @@ public class ColumnPruningRule extends Rule {
         if (!(sortByExpr instanceof KeyExpression)) {
           functionCallList.add(
               new FunctionCall(
-                  functionManager.getFunction(ARITHMETIC_EXPR), new FunctionParams(sortByExpr)));
+                  FunctionManager.getInstance().getFunction(ARITHMETIC_EXPR),
+                  new FunctionParams(sortByExpr)));
         }
       }
     } else if (operator.getType() == OperatorType.AddSchemaPrefix) {
@@ -245,7 +245,9 @@ public class ColumnPruningRule extends Rule {
 
       // 如果有新列，且该节点的父节点不是Project,
       // 说明我们应该在该节点上方加入一个Project节点，来裁剪掉不需要的列
-      if (!visitedOperators.isEmpty() && !removeCoveredColumnList.isEmpty()) {
+      if (!visitedOperators.isEmpty()
+          && !removeCoveredColumnList.isEmpty()
+          && !isAboveFunction(operator)) {
         Operator parent = visitedOperators.get(visitedOperators.size() - 1);
         if (parent.getType() != OperatorType.Project && parent.getType() != OperatorType.Reorder) {
           Project project =
@@ -336,6 +338,8 @@ public class ColumnPruningRule extends Rule {
         MarkJoin markJoin = (MarkJoin) operator;
         // 在columns中找到&mark的列，删除，这是由于MarkFilter引入的列，不用于后续计算
         columns.removeIf(column -> column.startsWith(MarkJoin.MARK_PREFIX));
+        // 除标记列外，MarkJoin只输出左侧的列，因此上层需要的列都来自左侧，即使右侧有同名的列
+        leftColumns.addAll(columns);
         // MarkJoin的左侧是普通子树，右侧是WHERE关联子查询子树，我们只处理左侧，裁剪右侧的列会导致语义变化
         filter = markJoin.getFilter();
         extraJoinPath.addAll(markJoin.getExtraJoinPrefix());
@@ -425,31 +429,17 @@ public class ColumnPruningRule extends Rule {
     } else if (OperatorType.isSetOperator(operator.getType())) {
       Pair<List<String>, List<String>> orderPair = getSetOperatorOrder(operator);
       List<String> leftOrder = orderPair.getK(), rightOrder = orderPair.getV();
-      // 如果左侧将要替换的columns和右侧order有*的话，我们无法确定具体*对应的列数，因此不裁剪，继续往下递归
-      // 左侧有*时同样无法确定行键在右侧对应的位置
-      boolean isFixed =
-          !hasWildCard(leftOrder) || leftOrder.stream().noneMatch(KeyClause::isInternal);
-      if (hasPatternOperator(visitedOperators)
-          && isFixed
-          && !(columns.isEmpty() || hasWildCard(columns) || hasWildCard(rightOrder))) {
-        // SetOperator要求左右两侧的列数相同，我们只对左侧进行列裁剪，然后右侧相应减少对应的列（有顺序要求）
-        List<String> newLeftOrder = new ArrayList<>();
-        List<String> newRightOrder = new ArrayList<>();
-        if (hasWildCard(leftOrder)) {
-          newLeftOrder = getOrderListFromColumns(columns, leftOrder);
-          // 去除右侧，索引超出左侧的列
-          for (int i = 0; i < newLeftOrder.size(); i++) {
-            newRightOrder.add(rightOrder.get(i));
-          }
-        } else {
-          // 去除右侧相同位置的列，两侧的行键必须都保留
-          for (int i = 0; i < leftOrder.size(); i++) {
-            if (columns.contains(leftOrder.get(i)) || KeyClause.isInternal(leftOrder.get(i))) {
-              newLeftOrder.add(leftOrder.get(i));
-              newRightOrder.add(rightOrder.get(i));
-            }
-          }
-        }
+      // SetOperator按位置对应左右两侧的列，因此裁剪左侧的列时，右侧要去掉相同位置的列
+      List<Integer> neededPositions =
+          hasPatternOperator(visitedOperators)
+                  && canPruneSetOperator(operator, columns, leftOrder, rightOrder)
+              ? getNeededPositions(columns, leftOrder)
+              : Collections.emptyList();
+      if (!neededPositions.isEmpty()) {
+        List<String> newLeftOrder =
+            neededPositions.stream().map(leftOrder::get).collect(Collectors.toList());
+        List<String> newRightOrder =
+            neededPositions.stream().map(rightOrder::get).collect(Collectors.toList());
         setSetOperatorOrder(operator, newLeftOrder, newRightOrder);
         leftColumns.addAll(newLeftOrder);
         rightColumns.addAll(newRightOrder);
@@ -622,29 +612,43 @@ public class ColumnPruningRule extends Rule {
   }
 
   /**
-   * 裁剪order中的列，如果order中的列在columns中，保留，如果带*，则找到columns中能匹配的列，并按字典序排序
+   * 检查SetOperator的列能否裁剪
    *
-   * @param columns 列列表
-   * @param order SetOperator中提取的order列表
-   * @return 裁剪后的order列表
+   * @param operator SetOperator
+   * @param columns 上层需要的列
+   * @param leftOrder 左侧的列
+   * @param rightOrder 右侧的列
+   * @return 能否裁剪
    */
-  private static List<String> getOrderListFromColumns(Set<String> columns, List<String> order) {
-    List<String> result = new ArrayList<>();
-    for (String orderColumn : order) {
-      if (columns.contains(orderColumn)) {
-        result.add(orderColumn);
-      } else if (orderColumn.contains("*")) {
-        List<String> columnsList = new ArrayList<>();
-        for (String column : columns) {
-          if (StringUtils.match(column, orderColumn)) {
-            columnsList.add(column);
-          }
-        }
-        Collections.sort(columnsList);
-        result.addAll(columnsList);
+  private static boolean canPruneSetOperator(
+      Operator operator, Set<String> columns, List<String> leftOrder, List<String> rightOrder) {
+    // 除了UNION ALL，其他SetOperator都要比较整行，裁剪列会改变去重和匹配的结果
+    if (operator.getType() != OperatorType.Union || ((Union) operator).isDistinct()) {
+      return false;
+    }
+    // 有通配符时，无法确定左右两侧的列如何对应
+    return !columns.isEmpty()
+        && leftOrder.size() == rightOrder.size()
+        && !hasWildCard(columns)
+        && !hasWildCard(leftOrder)
+        && !hasWildCard(rightOrder);
+  }
+
+  /**
+   * 获取上层需要的列在order中的位置，两侧的行键必须都保留
+   *
+   * @param columns 上层需要的列
+   * @param order SetOperator中提取的order列表
+   * @return 需要保留的位置，从小到大排列
+   */
+  private static List<Integer> getNeededPositions(Set<String> columns, List<String> order) {
+    List<Integer> positions = new ArrayList<>();
+    for (int i = 0; i < order.size(); i++) {
+      if (columns.contains(order.get(i)) || KeyClause.isInternal(order.get(i))) {
+        positions.add(i);
       }
     }
-    return result;
+    return positions;
   }
 
   private static void setSetOperatorOrder(
@@ -678,6 +682,36 @@ public class ColumnPruningRule extends Rule {
       return new Pair<>(except.getLeftOrder(), except.getRightOrder());
     } else {
       throw new IllegalArgumentException("Operator is not a SetOperator");
+    }
+  }
+
+  /**
+   * 判断Select的输入是否为聚合等函数节点的结果，如HAVING对应的Select
+   *
+   * <p>此时上层收集到的是函数的参数（如t.v），而不是Select实际输出的结果列（如sum(t.v)），不能据此裁剪Select的输出
+   */
+  private static boolean isAboveFunction(Operator operator) {
+    while (operator.getType() == OperatorType.Select
+        || operator.getType() == OperatorType.MarkJoin
+        || operator.getType() == OperatorType.SingleJoin) {
+      Source source =
+          OperatorType.isUnaryOperator(operator.getType())
+              ? ((UnaryOperator) operator).getSource()
+              : ((BinaryOperator) operator).getSourceA();
+      if (!(source instanceof OperatorSource)) {
+        return false;
+      }
+      operator = ((OperatorSource) source).getOperator();
+    }
+    switch (operator.getType()) {
+      case GroupBy:
+      case Downsample:
+      case SetTransform:
+      case RowTransform:
+      case MappingTransform:
+        return true;
+      default:
+        return false;
     }
   }
 
