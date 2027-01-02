@@ -20,8 +20,13 @@
 package cn.edu.tsinghua.iginx.auth;
 
 import cn.edu.tsinghua.iginx.metadata.entity.UserMeta;
+import cn.edu.tsinghua.iginx.resource.QueryResourceManager;
 import cn.edu.tsinghua.iginx.security.SecurityConfig;
 import cn.edu.tsinghua.iginx.thrift.AuthType;
+import cn.edu.tsinghua.iginx.thrift.OpenSessionReq;
+import cn.edu.tsinghua.iginx.thrift.OpenSessionResp;
+import cn.edu.tsinghua.iginx.thrift.rpcConstants;
+import cn.edu.tsinghua.iginx.utils.RpcUtils;
 import cn.edu.tsinghua.iginx.utils.SnowFlakeUtils;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -33,6 +38,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import org.apache.thrift.TApplicationException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -84,6 +90,28 @@ public class SessionManager {
     return createSession(userMeta.copy());
   }
 
+  /** Every remote client must speak the protocol of this server. */
+  public static void checkProtocolVersion(OpenSessionReq req) throws TApplicationException {
+    if (req.getProtocolVersion() != rpcConstants.PROTOCOL_VERSION) {
+      // An exception, not a status: released Java clients ignore a failed status here and carry on.
+      throw new TApplicationException(
+          TApplicationException.UNSUPPORTED_CLIENT_TYPE,
+          String.format(
+              "Client version mismatch: IGinX uses protocol version %d and the client %s. "
+                  + "Use the client released with this version of IGinX.",
+              rpcConstants.PROTOCOL_VERSION,
+              req.isSetProtocolVersion() ? "version " + req.getProtocolVersion() : "an older one"));
+    }
+  }
+
+  public OpenSessionResp openSession(OpenSessionReq req) {
+    long id = openSession(req.getUsername(), req.getPassword());
+    if (id == 0) {
+      return new OpenSessionResp(RpcUtils.WRONG_USERNAME_OR_PASSWORD).setSessionId(0);
+    }
+    return new OpenSessionResp(RpcUtils.SUCCESS).setSessionId(id);
+  }
+
   public synchronized long openSession(String username, String password) {
     UserMeta user = users.apply(username);
     if (user == null) return 0;
@@ -118,8 +146,8 @@ public class SessionManager {
     if (!secure) LOGGER.info("session id {} is removed.", sessionId);
     sessionIds.remove(sessionId);
     identities.remove(sessionId);
+    QueryResourceManager.getInstance().releaseSession(sessionId);
     if (secure) {
-      cn.edu.tsinghua.iginx.resource.QueryResourceManager.getInstance().releaseSession(sessionId);
       UploadRegistry.getInstance().releaseSession(sessionId);
     }
   }

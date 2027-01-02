@@ -19,19 +19,87 @@
  */
 package cn.edu.tsinghua.iginx.engine.logical.generator;
 
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.exception.UnconnectedStorageException;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.ColumnDataView;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RawData;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RowDataView;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Insert;
+import cn.edu.tsinghua.iginx.engine.shared.source.FragmentSource;
+import cn.edu.tsinghua.iginx.engine.shared.source.OperatorSource;
+import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import cn.edu.tsinghua.iginx.metadata.entity.ColumnsInterval;
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.KeyInterval;
+import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
+import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 
 /** Slices the data of an insert by the fragments it is written to. */
 final class InsertSections {
 
-  private InsertSections() {}
+  private final RawData data;
+  private final InsertStatement statement;
+  private final BitSet[] remaining;
+
+  private InsertSections(InsertStatement statement) {
+    this.data = statement.getRawData();
+    this.statement = statement;
+    // The same index space as the original bitmap, not the compacted non-null value array.
+    remaining = new BitSet[data.getBitmaps().size()];
+    for (int i = 0; i < remaining.length; i++) {
+      remaining[i] = BitSet.valueOf(data.getBitmaps().get(i).getBytes());
+    }
+  }
+
+  static List<Source> plan(
+      InsertStatement statement, Iterable<List<FragmentMeta>> groups, WritePreflight preflight)
+      throws PhysicalException {
+    InsertSections sections = new InsertSections(statement);
+    List<Source> sources = new ArrayList<>();
+    for (List<FragmentMeta> group : groups) {
+      for (FragmentMeta fragment : group) {
+        DataView view = sections.slice(fragment, preflight);
+        if (view != null) {
+          sources.add(new OperatorSource(new Insert(new FragmentSource(fragment), view)));
+        }
+      }
+    }
+    sections.requireCovered();
+    return sources;
+  }
+
+  private void requireCovered() throws PhysicalException {
+    for (int i = 0; i < remaining.length; i++) {
+      int j = remaining[i].nextSetBit(0);
+      if (j >= 0 && j < data.getBitmaps().get(i).getSize()) {
+        int row = data.isRowData() ? i : j;
+        int column = data.isRowData() ? j : i;
+        throw new PhysicalException(
+            "No fragment covers "
+                + data.getPaths().get(column)
+                + " at "
+                + statement.describeKey(row));
+      }
+    }
+  }
+
+  private boolean claim(int row, int column) throws PhysicalException {
+    int i = data.isRowData() ? row : column;
+    int j = data.isRowData() ? column : row;
+    if (!data.getBitmaps().get(i).get(j)) return false;
+    if (!remaining[i].get(j)) {
+      throw new PhysicalException(
+          "Overlapping fragments cover "
+              + data.getPaths().get(column)
+              + " at "
+              + statement.describeKey(row));
+    }
+    remaining[i].clear(j);
+    return true;
+  }
 
   /**
    * The part of the data that falls in the fragment, or null if there is none.
@@ -42,11 +110,11 @@ final class InsertSections {
    * keys. Such a fragment gets no section; an empty view is invalid for the storage engines (a
    * bitmap view over zero paths or keys throws IllegalArgumentException).
    */
-  static DataView of(FragmentMeta meta, RawData rawData) {
+  private DataView slice(FragmentMeta meta, WritePreflight preflight) throws PhysicalException {
     KeyInterval keyInterval = meta.getKeyInterval();
     ColumnsInterval columnsInterval = meta.getColumnsInterval();
-    List<Long> insertTimes = rawData.getKeys();
-    List<String> paths = rawData.getPaths();
+    List<Long> insertTimes = data.getKeys();
+    List<String> paths = data.getPaths();
 
     // time overlap doesn't exist.
     if (keyInterval.getStartKey() > insertTimes.get(insertTimes.size() - 1)
@@ -86,10 +154,30 @@ final class InsertSections {
       return null;
     }
 
-    if (rawData.isRowData()) {
-      return new RowDataView(rawData, startPathIndex, endPathIndex, startKeyIndex, endKeyIndex);
+    // A key may have values only on another column shard. Never expose an unsupported
+    // leading timestamp to a driver that validates the entire view before looking at NULLs.
+    int first = endKeyIndex;
+    int last = startKeyIndex;
+    for (int row = startKeyIndex; row < endKeyIndex; row++) {
+      for (int column = startPathIndex; column < endPathIndex; column++) {
+        if (claim(row, column)) {
+          first = Math.min(first, row);
+          last = row + 1;
+        }
+      }
+    }
+    if (first >= last) return null;
+    try {
+      preflight.insert(meta, insertTimes.get(first), insertTimes.get(last - 1));
+    } catch (UnconnectedStorageException e) {
+      throw e;
+    } catch (PhysicalException e) {
+      throw new PhysicalException(e.getMessage() + " (" + statement.describeKey(first) + ")", e);
+    }
+    if (data.isRowData()) {
+      return new RowDataView(data, startPathIndex, endPathIndex, first, last);
     } else {
-      return new ColumnDataView(rawData, startPathIndex, endPathIndex, startKeyIndex, endKeyIndex);
+      return new ColumnDataView(data, startPathIndex, endPathIndex, first, last);
     }
   }
 }

@@ -20,8 +20,11 @@
 package cn.edu.tsinghua.iginx.sql.statement.frompart;
 
 import cn.edu.tsinghua.iginx.sql.statement.frompart.join.JoinCondition;
+import cn.edu.tsinghua.iginx.sql.statement.select.SubQueryAlias;
 import cn.edu.tsinghua.iginx.utils.Pair;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 public interface FromPart {
 
@@ -30,6 +33,11 @@ public interface FromPart {
   List<Pair<String, String>> getAliasList();
 
   boolean hasAlias();
+
+  /** Whether the columns of this source have other names in the query than in the source. */
+  default boolean isRenamed() {
+    return hasAlias();
+  }
 
   boolean hasSinglePrefix();
 
@@ -44,4 +52,15 @@ public interface FromPart {
   void setJoinCondition(JoinCondition joinCondition);
 
   List<String> getFreeVariables();
+
+  /** Whether every row of this source has a row key. */
+  boolean hasRowKey();
+
+  /** Report a reference to a column that this source cannot have, or has more than once. */
+  default void checkColumn(String path) {}
+
+  /** The references to check again when the columns are known, see {@link SubQueryAlias}. */
+  default Map<String, String> getReferences() {
+    return Collections.emptyMap();
+  }
 }

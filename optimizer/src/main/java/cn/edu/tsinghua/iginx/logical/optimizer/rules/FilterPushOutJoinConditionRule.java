@@ -100,6 +100,10 @@ public class FilterPushOutJoinConditionRule extends Rule {
           || join.getType() == OperatorType.SingleJoin) {
         // 如果是MarkJoin或者SingleJoin，左表是保留表，有关的filter不能下推
         filterA = new BoolFilter(true);
+        if (join.getType() == OperatorType.MarkJoin) {
+          // 条件的结果可能是未知（例如右表的值为空），提前过滤右表会把未知变成假
+          filterB = new BoolFilter(true);
+        }
       }
 
       // 如果处理后的filter不是bool类型，那就可以下推

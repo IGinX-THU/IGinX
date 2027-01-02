@@ -31,7 +31,7 @@
     "ZkSecurityAcceptanceIT",
     "UserChangeTrackerTest",
     "ZooKeeperMembershipTest",
-    "MemTableQueueNotificationTest",
+    "FileLsmReliabilityTest",
     "PhysicalTaskCancellationTest",
     "InFlightRevocationAcceptanceIT"
   ],

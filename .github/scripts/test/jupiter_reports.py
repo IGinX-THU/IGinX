@@ -4,6 +4,17 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 REFERENCE = Path(__file__).with_name("jupiter-baseline.json")
+# JUnit 5 classes that joined this job after the baseline.
+ADDED = ("FileTreeConfigTest", "FileTreeParquetDummyTest", "StorageEngineClassLoaderTest",
+         "HostUtilsTest", "FormatUtilsTest")
+
+
+def jupiter_classes(reference=None):
+    """The classes to run now that all tests use JUnit 5; includes replaced ones, which must be gone."""
+    reference = reference or json.loads(REFERENCE.read_text(encoding="utf-8"))
+    replaced = reference.get("replaced", {})
+    methods = [*reference["result"]["methods"], *reference["required_current"], *replaced, *replaced.values()]
+    return sorted({method.split("#")[0].rsplit(".", 1)[1] for method in methods} | set(ADDED))
 
 
 def clear_reports(root):
@@ -38,9 +49,15 @@ def verify_jupiter(before, after, reference=None):
         raise ValueError("Original Jupiter evidence changed or is incomplete")
     if after["failures"]:
         raise ValueError("Current Jupiter failures/errors: " + json.dumps(after["failures"], sort_keys=True))
-    required = (set(before["methods"]) - {reference["abstract_fixture"]}) | set(reference["required_current"])
+    # A method that tested a removed storage structure must run on its replacement instead.
+    replaced = reference.get("replaced", {})
+    required = ((set(before["methods"]) - {reference["abstract_fixture"]} - set(replaced))
+                | set(replaced.values()) | set(reference["required_current"]))
     missing = required - set(after["methods"])
     if missing:
         raise ValueError("Missing current Jupiter methods: " + ", ".join(sorted(missing)))
+    stale = set(replaced) & set(after["methods"])
+    if stale:
+        raise ValueError("Replaced Jupiter methods still ran: " + ", ".join(sorted(stale)))
     if reference["abstract_fixture"] in after["methods"]:
         raise ValueError("The abstract fixture must only run through concrete subclasses")

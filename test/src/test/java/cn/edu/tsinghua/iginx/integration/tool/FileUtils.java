@@ -20,10 +20,10 @@
 package cn.edu.tsinghua.iginx.integration.tool;
 
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -38,7 +38,7 @@ import org.slf4j.LoggerFactory;
 public class FileUtils {
   private static final Logger LOGGER = LoggerFactory.getLogger(FileUtils.class);
 
-  private static final int HTTP_OK = 200;
+  private static final int DOWNLOAD_ATTEMPTS = 4;
 
   /**
    * 复制文件夹
@@ -89,34 +89,37 @@ public class FileUtils {
       return file.getAbsolutePath();
     }
 
-    URL url = new URL(fileURL);
-    HttpURLConnection httpConn = (HttpURLConnection) url.openConnection();
-    int responseCode = httpConn.getResponseCode();
-    String ret;
+    Path savePath = Paths.get(saveDir);
+    if (!Files.exists(savePath)) {
+      Files.createDirectories(savePath);
+    }
+    try (InputStream inputStream = openDownload(fileURL)) {
+      Files.copy(inputStream, file.toPath());
+    }
+    LOGGER.info("文件下载成功: {}", file.getAbsolutePath());
+    return file.getAbsolutePath();
+  }
 
-    if (responseCode == HTTP_OK) {
-      Path savePath = Paths.get(saveDir);
-      if (!Files.exists(savePath)) {
-        Files.createDirectories(savePath);
-      }
-
-      try (InputStream inputStream = httpConn.getInputStream();
-          FileOutputStream outputStream =
-              new FileOutputStream(savePath.resolve(fileName).toFile())) {
-
-        byte[] buffer = new byte[4096];
-        int bytesRead;
-        while ((bytesRead = inputStream.read(buffer)) != -1) {
-          outputStream.write(buffer, 0, bytesRead);
+  /** GitHub answers some of the many parallel CI jobs with 503, so wait and ask again. */
+  static InputStream openDownload(String fileURL) throws IOException {
+    for (int attempt = 1; ; attempt++) {
+      try {
+        return new URL(fileURL).openStream();
+      } catch (FileNotFoundException e) {
+        throw e;
+      } catch (IOException e) {
+        if (attempt == DOWNLOAD_ATTEMPTS) {
+          throw e;
+        }
+        LOGGER.warn("Download attempt {} failed, trying again", attempt, e);
+        try {
+          Thread.sleep(10_000L * attempt);
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+          throw e;
         }
       }
-      ret = savePath.resolve(fileName).toAbsolutePath().toString();
-      LOGGER.info("文件下载成功: {}", ret);
-    } else {
-      throw new IOException("No file to download. Server replied HTTP code: " + responseCode);
     }
-    httpConn.disconnect();
-    return ret;
   }
 
   /**

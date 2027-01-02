@@ -23,9 +23,11 @@ import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import com.typesafe.config.Config;
+import com.typesafe.config.ConfigValueType;
 import java.io.Closeable;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +38,23 @@ public interface FileFormat {
   String getName();
 
   List<String> getExtensions();
+
+  /** Validate options without opening a file, including when a mount has no matching files. */
+  default void validate(Config config) throws IOException {}
+
+  static void checkOptions(Config config, String... supported) throws IOException {
+    List<String> names = Arrays.asList(supported);
+    for (String key : config.root().keySet()) {
+      if (!names.contains(key) || config.root().get(key).valueType() == ConfigValueType.NULL)
+        throw new IOException("Unknown or null format option " + key);
+    }
+  }
+
+  static void checkNested(Config config) throws IOException {
+    String mode = config.hasPath("nested") ? config.getString("nested") : "SKIP";
+    if (!"FAIL".equalsIgnoreCase(mode) && !"SKIP".equalsIgnoreCase(mode))
+      throw new IOException("nested must be FAIL or SKIP");
+  }
 
   Reader newReader(@Nullable String prefix, Path path, Config config) throws IOException;
 

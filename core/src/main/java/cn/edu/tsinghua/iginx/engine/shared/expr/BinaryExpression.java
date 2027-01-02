@@ -25,6 +25,7 @@ public class BinaryExpression implements Expression {
   private Expression rightExpression;
   private Operator op;
   private String alias;
+  private boolean exact;
 
   public BinaryExpression(Expression leftExpression, Expression rightExpression, Operator op) {
     this(leftExpression, rightExpression, op, "");
@@ -60,6 +61,15 @@ public class BinaryExpression implements Expression {
 
   public void setOp(Operator op) {
     this.op = op;
+  }
+
+  /** Whether an integer overflow is an error instead of wrapping around. */
+  public boolean isExact() {
+    return exact;
+  }
+
+  public void setExact(boolean exact) {
+    this.exact = exact;
   }
 
   @Override

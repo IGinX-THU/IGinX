@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.metadata.storage.etcd;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageUnitMeta;
@@ -27,6 +27,7 @@ import cn.edu.tsinghua.iginx.metadata.entity.UserMeta;
 import cn.edu.tsinghua.iginx.security.SecurityConfig;
 import cn.edu.tsinghua.iginx.thrift.AuthType;
 import cn.edu.tsinghua.iginx.thrift.UserType;
+import cn.edu.tsinghua.iginx.utils.ServerFolder;
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
 import java.net.ServerSocket;
@@ -42,11 +43,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import org.junit.After;
-import org.junit.AfterClass;
-import org.junit.Before;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /**
  * Two {@link ETCDMetaStorage} instances (two IGinX nodes) on one private etcd with authentication:
@@ -54,6 +56,8 @@ import org.junit.Test;
  * explicitly with {@code IGINX_TEST_ETCD=/path/to/etcd mvn test -Dtest=ETCDMetaStorageWatchIT}.
  */
 public class ETCDMetaStorageWatchIT {
+
+  @RegisterExtension public static ServerFolder temp = new ServerFolder();
 
   private static final String PASSWORD = "test-only-password-123456789";
 
@@ -124,7 +128,11 @@ public class ETCDMetaStorageWatchIT {
         Thread.sleep(50);
       }
     }
-    throw new AssertionError("etcd not ready: " + directory.resolve("etcd.log"));
+    // The log is deleted with the directory, so report its content.
+    throw new AssertionError(
+        "etcd not ready:\n"
+            + new String(
+                Files.readAllBytes(directory.resolve("etcd.log")), StandardCharsets.UTF_8));
   }
 
   private static void stopEtcd() throws Exception {
@@ -143,11 +151,11 @@ public class ETCDMetaStorageWatchIT {
     return Client.builder().endpoints(endpoint()).user(b("iginx")).password(b(PASSWORD)).build();
   }
 
-  @BeforeClass
+  @BeforeAll
   public static void startCluster() throws Exception {
     executable = System.getProperty("iginx.test.etcd", System.getenv("IGINX_TEST_ETCD"));
-    assertNotNull("Set IGINX_TEST_ETCD to an etcd 3.5 executable", executable);
-    directory = Files.createTempDirectory("iginx-etcd-watch-it-");
+    assertNotNull(executable, "Set IGINX_TEST_ETCD to an etcd 3.5 executable");
+    directory = temp.getRoot();
     clientPort = port();
     peerPort = port();
     startEtcd();
@@ -168,14 +176,14 @@ public class ETCDMetaStorageWatchIT {
     }
   }
 
-  @AfterClass
+  @AfterAll
   public static void stopCluster() throws Exception {
     if (etcd != null) {
       stopEtcd();
     }
   }
 
-  @Before
+  @BeforeEach
   public void openNodes() {
     reader = new ETCDMetaStorage(iginx());
     writer = new ETCDMetaStorage(iginx());
@@ -188,7 +196,7 @@ public class ETCDMetaStorageWatchIT {
         (name, user, revision) -> received.add((user == null ? "drop " : "user ") + name));
   }
 
-  @After
+  @AfterEach
   public void closeNodes() throws Exception {
     reader.close();
     writer.close();

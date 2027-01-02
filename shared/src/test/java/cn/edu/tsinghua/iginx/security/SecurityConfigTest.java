@@ -19,31 +19,32 @@
  */
 package cn.edu.tsinghua.iginx.security;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.*;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class SecurityConfigTest {
+  @TempDir Path temp;
+
   private Path file(String content) throws Exception {
-    Path file = Files.createTempFile("iginx-security-", ".properties");
+    Path file = Files.createTempFile(temp, null, null);
     if (Files.getFileStore(file).supportsFileAttributeView("posix"))
       Files.setPosixFilePermissions(
           file, EnumSet.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE));
     Files.write(file, content.getBytes(StandardCharsets.UTF_8));
-    file.toFile().deleteOnExit();
     return file;
   }
 
   @Test
   public void absentFileMeansDisabled() throws Exception {
-    assertFalse(
-        SecurityConfig.load(
-                Files.createTempDirectory("absent-security-").resolve("security.properties"))
-            .isEnabled());
+    assertFalse(SecurityConfig.load(temp.resolve("security.properties")).isEnabled());
     SecurityConfig empty = SecurityConfig.load(file(""));
     assertTrue(empty.isEnabled());
     assertNull(empty.get("internal.auth"));

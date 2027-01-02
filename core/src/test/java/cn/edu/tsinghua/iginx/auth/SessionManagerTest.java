@@ -19,14 +19,14 @@
  */
 package cn.edu.tsinghua.iginx.auth;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.metadata.entity.UserMeta;
 import cn.edu.tsinghua.iginx.thrift.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class SessionManagerTest {
   private UserMeta user(String name, String password) {
@@ -151,7 +151,7 @@ public class SessionManagerTest {
     assertTrue(manager.checkSession(id, AuthType.Read));
   }
 
-  @org.junit.Test
+  @org.junit.jupiter.api.Test
   public void recreatedAccountInvalidatesSessionEvenWhenPasswordAndPermissionsMatch() {
     java.util.Map<String, UserMeta> users = new java.util.HashMap<>();
     UserMeta original = user("u", "password");
@@ -163,10 +163,10 @@ public class SessionManagerTest {
     noOpUpdate.setRevision(20);
     users.put("u", noOpUpdate);
     manager.invalidateUser("u", noOpUpdate);
-    org.junit.Assert.assertTrue(manager.isValidSession(session));
+    org.junit.jupiter.api.Assertions.assertTrue(manager.isValidSession(session));
     UserMeta recreated = original.copy();
     recreated.setIncarnation(30);
     users.put("u", recreated);
-    org.junit.Assert.assertFalse(manager.isValidSession(session));
+    org.junit.jupiter.api.Assertions.assertFalse(manager.isValidSession(session));
   }
 }

@@ -24,7 +24,8 @@ import static cn.edu.tsinghua.iginx.integration.controller.Controller.clearAllDa
 import static cn.edu.tsinghua.iginx.integration.tool.TestUtils.downloadFile;
 import static cn.edu.tsinghua.iginx.utils.FileUtils.appendFile;
 import static cn.edu.tsinghua.iginx.utils.FileUtils.deleteFileOrDir;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.constant.GlobalConstant;
 import cn.edu.tsinghua.iginx.exception.SessionException;
@@ -36,7 +37,7 @@ import cn.edu.tsinghua.iginx.session.Session;
 import cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult;
 import cn.edu.tsinghua.iginx.thrift.*;
 import cn.edu.tsinghua.iginx.utils.*;
-import com.icegreen.greenmail.junit4.GreenMailRule;
+import com.icegreen.greenmail.junit5.GreenMailExtension;
 import com.icegreen.greenmail.util.ServerSetup;
 import com.icegreen.greenmail.util.ServerSetupTest;
 import java.io.*;
@@ -54,7 +55,16 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import javax.mail.MessagingException;
 import org.apache.commons.lang3.RandomStringUtils;
-import org.junit.*;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -151,7 +161,7 @@ public class TransformIT {
         OUTPUT_DIR_PREFIX + File.separator + "transformer_invalid_output.py");
   }
 
-  @BeforeClass
+  @BeforeAll
   public static void setUp() throws SessionException {
     ConfLoader conf = new ConfLoader(Controller.CONFIG_FILE);
     if (!SUPPORT_KEY.get(conf.getStorageType()) && conf.isScaling()) {
@@ -161,14 +171,14 @@ public class TransformIT {
     session.openSession();
   }
 
-  @AfterClass
+  @AfterAll
   public static void tearDown() throws SessionException {
     dropAllTask();
     clearAllData(session);
     session.closeSession();
   }
 
-  @Before
+  @BeforeEach
   public void insertData() {
     List<String> pathList =
         new ArrayList<String>() {
@@ -213,7 +223,7 @@ public class TransformIT {
     Controller.after(session);
   }
 
-  @After
+  @AfterEach
   public void clearData() {
     Controller.clearData(session);
   }
@@ -690,13 +700,13 @@ public class TransformIT {
 
   @Test
   public void emptyAggregateResultTest() {
-    // an aggregation over no data has no column at all and is passed on as an empty key-only table
+    // an aggregation over no data returns one row, whose only column has no value
     List<String> lines =
         runEmptyResultTransform(
             "aggregate",
             sqlTransformTask("SELECT avg(s1) FROM us.d1 WHERE key >= 100000000;"),
             pythonTransformTask("CountTransformer", DataFlowType.STREAM));
-    assertEquals(countLines(GlobalConstant.KEY_NAME, 1), lines);
+    assertEquals(Arrays.asList("count,columns", "1,avg(us.d1.s1)"), lines);
   }
 
   @Test
@@ -792,7 +802,7 @@ public class TransformIT {
     runEmptyResultTransform(name, ExportType.IGINX, tasks);
     try {
       SessionExecuteSqlResult result = session.executeSql("SELECT * FROM transform;");
-      assertTrue("IGinX export should insert no row", result.getValues().isEmpty());
+      assertTrue(result.getValues().isEmpty(), "IGinX export should insert no row");
     } catch (SessionException e) {
       LOGGER.error("Fail to query exported result: {}", name, e);
       fail(e.toString());
@@ -806,9 +816,9 @@ public class TransformIT {
   /** Runs the job once and returns all lines of the exported file, or nothing for other exports. */
   private List<String> runEmptyResultTransform(
       String name, ExportType exportType, TaskInfo... tasks) {
-    Assume.assumeTrue(
-        "This storage configuration does not support deterministic key comparisons",
-        needCompareResult);
+    Assumptions.assumeTrue(
+        needCompareResult,
+        "This storage configuration does not support deterministic key comparisons");
     Path outputFile = Paths.get(OUTPUT_DIR_PREFIX, "export_file_empty_" + name + ".txt");
     try {
       Files.deleteIfExists(outputFile);
@@ -940,7 +950,7 @@ public class TransformIT {
     verifySinglePythonJob(outputFileName, 10); // verify 2nd try result
   }
 
-  @Ignore // this test takes too much time(> 1 minute) because the smallest time unit in cron is
+  @Disabled // this test takes too much time(> 1 minute) because the smallest time unit in cron is
   // minute. This test has been tested locally before committed
   @Test
   public void commitScheduledYamlTestByCronAndCancel() {
@@ -1054,12 +1064,13 @@ public class TransformIT {
       lineCount = countFileLines(filename);
     }
     assertTrue(
+        lineCount >= minLineCount,
         String.format(
-            "Expected at least %d lines in %s, got %d.", minLineCount, filename, lineCount),
-        lineCount >= minLineCount);
+            "Expected at least %d lines in %s, got %d.", minLineCount, filename, lineCount));
   }
 
-  @Ignore // the time system on github action is somehow bugged, thus it cannot be tested in action
+  @Disabled // the time system on github action is somehow bugged, thus it cannot be tested in
+  // action
   // It has passed local test
   @Test
   public void commitScheduledYamlTestAt10sFromNow() {
@@ -1472,9 +1483,9 @@ public class TransformIT {
           Object actual = transformedRow.get(columnIndex + 1);
           String message =
               String.format("binary content differs at row %d, column %d", rowIndex, columnIndex);
-          assertTrue(message + ": original value is not byte[]", expected instanceof byte[]);
-          assertTrue(message + ": transformed value is not byte[]", actual instanceof byte[]);
-          assertArrayEquals(message, (byte[]) expected, (byte[]) actual);
+          assertTrue(expected instanceof byte[], message + ": original value is not byte[]");
+          assertTrue(actual instanceof byte[], message + ": transformed value is not byte[]");
+          assertArrayEquals((byte[]) expected, (byte[]) actual, message);
         }
       }
     } catch (SessionException | InterruptedException | IOException e) {
@@ -1827,9 +1838,9 @@ public class TransformIT {
 
   private void verifyScheduledTransformResults(
       String name, List<TaskInfo> tasks, String expectedRow, boolean temporaryTable) {
-    Assume.assumeTrue(
-        "This storage configuration does not support deterministic key comparisons",
-        needCompareResult);
+    Assumptions.assumeTrue(
+        needCompareResult,
+        "This storage configuration does not support deterministic key comparisons");
     Path outputFile = Paths.get(OUTPUT_DIR_PREFIX, "export_file_" + name + ".txt");
     try {
       // FileAppendWriter appends; stale output must never satisfy a new test run.
@@ -1844,9 +1855,9 @@ public class TransformIT {
           waitForScheduledFileResults(jobId, outputFile, execution, temporaryTable);
           waitForJobState(jobId, JobState.JOB_IDLE, 30000L);
           assertEquals(
-              name + ": unexpected output after execution " + execution,
               Collections.nCopies(execution, expectedRow),
-              readScheduledFileResults(outputFile, temporaryTable, true));
+              readScheduledFileResults(outputFile, temporaryTable, true),
+              name + ": unexpected output after execution " + execution);
         }
       } finally {
         JobState state = session.queryTransformJobStatus(jobId);
@@ -1858,9 +1869,9 @@ public class TransformIT {
       }
       // Once the trigger has stopped, also reject duplicates and an incomplete final row.
       assertEquals(
-          name + ": unexpected output after cancellation",
           Collections.nCopies(3, expectedRow),
-          readScheduledFileResults(outputFile, temporaryTable, true));
+          readScheduledFileResults(outputFile, temporaryTable, true),
+          name + ": unexpected output after cancellation");
     } catch (SessionException | InterruptedException | IOException e) {
       LOGGER.error("Scheduled transform verification failed: {}", name, e);
       fail(e.toString());
@@ -1879,9 +1890,9 @@ public class TransformIT {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
     while (readScheduledFileResults(outputFile, temporaryTable, false).size() < expectedCount) {
       JobState state = session.queryTransformJobStatus(jobId);
-      assertNotEquals("Scheduled transform failed", JobState.JOB_FAILED, state);
-      assertNotEquals("Scheduled transform partially failed", JobState.JOB_PARTIALLY_FAILED, state);
-      assertTrue("Timed out waiting for execution " + expectedCount, System.nanoTime() < deadline);
+      assertNotEquals(JobState.JOB_FAILED, state, "Scheduled transform failed");
+      assertNotEquals(JobState.JOB_PARTIALLY_FAILED, state, "Scheduled transform partially failed");
+      assertTrue(System.nanoTime() < deadline, "Timed out waiting for execution " + expectedCount);
       Thread.sleep(50L);
     }
   }
@@ -1896,7 +1907,7 @@ public class TransformIT {
     // During polling the writer may still be appending the last line.
     int lastNewline = content.lastIndexOf('\n');
     if (writerClosed) {
-      assertEquals("Incomplete final output line", content.length() - 1, lastNewline);
+      assertEquals(content.length() - 1, lastNewline, "Incomplete final output line");
     }
     if (lastNewline < 0) {
       return rows;
@@ -1908,7 +1919,7 @@ public class TransformIT {
       if (temporaryTable) {
         // A temporary table adds a generated key before the Python output columns.
         int firstComma = line.indexOf(',');
-        assertTrue("Missing temporary-table key: " + line, firstComma > 0);
+        assertTrue(firstComma > 0, "Missing temporary-table key: " + line);
         Long.parseLong(line.substring(0, firstComma));
         line = line.substring(firstComma + 1);
       }
@@ -1922,8 +1933,8 @@ public class TransformIT {
     long deadline = System.currentTimeMillis() + timeoutMs;
     JobState state = session.queryTransformJobStatus(jobId);
     while (state != expectedState && System.currentTimeMillis() < deadline) {
-      assertNotEquals("Scheduled transform failed", JobState.JOB_FAILED, state);
-      assertNotEquals("Scheduled transform partially failed", JobState.JOB_PARTIALLY_FAILED, state);
+      assertNotEquals(JobState.JOB_FAILED, state, "Scheduled transform failed");
+      assertNotEquals(JobState.JOB_PARTIALLY_FAILED, state, "Scheduled transform partially failed");
       Thread.sleep(50L);
       state = session.queryTransformJobStatus(jobId);
     }
@@ -1931,7 +1942,8 @@ public class TransformIT {
   }
 
   // The default 2s startup limit is too short on busy CI runners (seen on Windows).
-  @Rule public final GreenMailRule greenMail = new GreenMailRule(smtpsWithLongerStartup());
+  @RegisterExtension
+  public final GreenMailExtension greenMail = new GreenMailExtension(smtpsWithLongerStartup());
 
   private static ServerSetup smtpsWithLongerStartup() {
     ServerSetup setup = ServerSetupTest.SMTPS.createCopy();
@@ -1950,7 +1962,7 @@ public class TransformIT {
 
       verifyJobFinishedBlocked(jobId);
 
-      Assert.assertTrue(greenMail.waitForIncomingEmail(20 * 1000, 2));
+      Assertions.assertTrue(greenMail.waitForIncomingEmail(20 * 1000, 2));
 
       assertEquals(2, greenMail.getReceivedMessages().length);
       assertEquals("Job " + jobId + " is created", greenMail.getReceivedMessages()[0].getSubject());
@@ -1964,8 +1976,8 @@ public class TransformIT {
 
   private static void assertNoExport(Path output) throws IOException {
     assertTrue(
-        "Cancelled/timed-out execution exported data",
-        !Files.exists(output) || Files.size(output) == 0);
+        !Files.exists(output) || Files.size(output) == 0,
+        "Cancelled/timed-out execution exported data");
   }
 
   private Future<Void> cancelFromAnotherSession(long jobId, ExecutorService executor) {
@@ -1984,15 +1996,16 @@ public class TransformIT {
 
   private static void requireStandalonePostgres() throws Exception {
     ConfLoader config = new ConfLoader(Controller.CONFIG_FILE);
-    Assume.assumeTrue(
-        "Requires a dedicated standalone PostgreSQL test instance",
+    Assumptions.assumeTrue(
         "PostgreSQL".equals(config.getStorageType())
             && !config.isScaling()
             && ("true".equals(System.getenv("GITHUB_ACTIONS"))
-                || Boolean.getBoolean("iginx.test.postgres.locks")));
+                || Boolean.getBoolean("iginx.test.postgres.locks")),
+        "Requires a dedicated standalone PostgreSQL test instance");
   }
 
-  @Test(timeout = 60000)
+  @Test
+  @Timeout(value = 60, threadMode = SEPARATE_THREAD)
   public void blockedSqlCancelsBeforeLockRelease() throws Exception {
     requireStandalonePostgres();
     Path output =
@@ -2011,7 +2024,7 @@ public class TransformIT {
       Future<Void> cancelled = cancelFromAnotherSession(jobId, cancellation);
       cancelled.get(10, TimeUnit.SECONDS);
       assertFalse(
-          "Physical query must be cancelled while the lock is still held", lock.isActive(backend));
+          lock.isActive(backend), "Physical query must be cancelled while the lock is still held");
       assertNoExport(output);
       assertEquals(JobState.JOB_CLOSED, session.queryTransformJobStatus(jobId));
       assertFalse(lock.isBlocked(backend));
@@ -2037,7 +2050,11 @@ public class TransformIT {
       IService.Client client =
           new IService.Client(new org.apache.thrift.protocol.TBinaryProtocol(socket));
       OpenSessionResp opened =
-          client.openSession(new OpenSessionReq().setUsername("root").setPassword("root"));
+          client.openSession(
+              new OpenSessionReq()
+                  .setProtocolVersion(rpcConstants.PROTOCOL_VERSION)
+                  .setUsername("root")
+                  .setPassword("root"));
       assertEquals(RpcUtils.SUCCESS.code, opened.getStatus().code);
       try {
         ExecuteStatementReq request =
@@ -2050,7 +2067,8 @@ public class TransformIT {
     }
   }
 
-  @Test(timeout = 60000)
+  @Test
+  @Timeout(value = 60, threadMode = SEPARATE_THREAD)
   public void sqlRequestDeadlineCancelsBlockedBackendWhileLockRemainsHeld() throws Exception {
     requireStandalonePostgres();
     ExecutorService queries = Executors.newSingleThreadExecutor();
@@ -2061,11 +2079,11 @@ public class TransformIT {
       ExecuteStatementResp response = query.get(8, TimeUnit.SECONDS);
       assertNotEquals(RpcUtils.SUCCESS.code, response.getStatus().code);
       assertTrue(
-          String.valueOf(response.getStatus()),
-          response.getStatus().getMessage().toLowerCase().contains("timed out"));
+          response.getStatus().getMessage().toLowerCase().contains("timed out"),
+          String.valueOf(response.getStatus()));
       long stop = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
       while (lock.isActive(backend) && System.nanoTime() < stop) Thread.sleep(25);
-      assertFalse("Timeout must stop actual PostgreSQL work before unlock", lock.isActive(backend));
+      assertFalse(lock.isActive(backend), "Timeout must stop actual PostgreSQL work before unlock");
       assertEquals(RpcUtils.SUCCESS.code, rawQuery("SELECT 1;", null, 10).getStatus().code);
       lock.release();
       assertEquals(
@@ -2076,7 +2094,8 @@ public class TransformIT {
     }
   }
 
-  @Test(timeout = 60000)
+  @Test
+  @Timeout(value = 60, threadMode = SEPARATE_THREAD)
   public void omittedSqlTimeoutRemainsUnlimitedUntilTheLockIsReleased() throws Exception {
     requireStandalonePostgres();
     ExecutorService queries = Executors.newSingleThreadExecutor();
@@ -2085,7 +2104,7 @@ public class TransformIT {
           queries.submit(() -> rawQuery(EMPTY_RESULT_THREE_ROWS_SQL, null, 10));
       int backend = lock.awaitBlockedQuery(15000);
       Thread.sleep(2200);
-      assertFalse("No timeout was configured", query.isDone());
+      assertFalse(query.isDone(), "No timeout was configured");
       assertTrue(lock.isBlocked(backend));
       lock.release();
       assertEquals(RpcUtils.SUCCESS.code, query.get(8, TimeUnit.SECONDS).getStatus().code);
@@ -2095,7 +2114,8 @@ public class TransformIT {
     }
   }
 
-  @Test(timeout = 60000)
+  @Test
+  @Timeout(value = 60, threadMode = SEPARATE_THREAD)
   public void transformSqlDeadlineStopsBlockedQueryBeforePublishingFailure() throws Exception {
     requireStandalonePostgres();
     Path output =
@@ -2111,7 +2131,7 @@ public class TransformIT {
               Collections.singletonList(sql), ExportType.FILE, output.toString());
       int backend = lock.awaitBlockedQuery(15000);
       waitForJobState(jobId, JobState.JOB_FAILED, 10000);
-      assertFalse("Terminal job state requires physical cleanup", lock.isActive(backend));
+      assertFalse(lock.isActive(backend), "Terminal job state requires physical cleanup");
       assertNoExport(output);
     } finally {
       if (jobId >= 0 && session.queryTransformJobStatus(jobId) == JobState.JOB_RUNNING)

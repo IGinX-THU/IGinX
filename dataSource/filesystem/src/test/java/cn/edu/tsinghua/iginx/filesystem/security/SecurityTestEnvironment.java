@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.security;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.thrift.*;
 import cn.edu.tsinghua.iginx.utils.RpcUtils;
@@ -35,7 +35,10 @@ import org.apache.thrift.protocol.TBinaryProtocol;
 import org.apache.thrift.transport.TSocket;
 import org.apache.zookeeper.server.*;
 
-/** Independent JVMs, real public protocols, retained logs, no changes to a developer deployment. */
+/**
+ * Independent JVMs, real public protocols, retained logs, no changes to a developer deployment. The
+ * metadata databases are large and no evidence, so closing deletes them.
+ */
 final class SecurityTestEnvironment implements AutoCloseable {
   static final String SECRET = "acceptance-test-only-01234567890123456789";
   private static final Set<Integer> allocatedPorts = new HashSet<>();
@@ -133,11 +136,11 @@ final class SecurityTestEnvironment implements AutoCloseable {
   }
 
   static void ok(Status status) {
-    assertEquals(status.toString(), RpcUtils.SUCCESS.code, status.code);
+    assertEquals(RpcUtils.SUCCESS.code, status.code, status.toString());
   }
 
   static void denied(Status status) {
-    assertEquals(status.toString(), RpcUtils.ACCESS_DENY.code, status.code);
+    assertEquals(RpcUtils.ACCESS_DENY.code, status.code, status.toString());
   }
 
   static String secure(String acl, String internal) {
@@ -195,7 +198,8 @@ final class SecurityTestEnvironment implements AutoCloseable {
               + "#filesystem#iginx_port="
               + rpc
               + "#dir="
-              + home.resolve("data").toString().replace('\\', '/'));
+              + home.resolve("data").toString().replace('\\', '/')
+              + System.getProperty("iginx.test.filesystem.options", ""));
       config.setProperty("replicaNum", "" + replicas);
       config.setProperty("queryOptimizer", "rbo");
       config.setProperty("useStreamExecutor", "false");
@@ -327,7 +331,10 @@ final class SecurityTestEnvironment implements AutoCloseable {
       Connection connection = new Connection(rpc);
       OpenSessionResp response =
           connection.client.openSession(
-              new OpenSessionReq().setUsername(user).setPassword(password));
+              new OpenSessionReq()
+                  .setProtocolVersion(rpcConstants.PROTOCOL_VERSION)
+                  .setUsername(user)
+                  .setPassword(password));
       if (response.status.code != RpcUtils.SUCCESS.code) {
         connection.close();
         throw new IOException(response.status.toString());
@@ -474,7 +481,7 @@ final class SecurityTestEnvironment implements AutoCloseable {
 
     ExecuteSqlResp execute(String sql) throws Exception {
       ExecuteSqlResp r = sql(sql);
-      assertEquals(sql + ": " + r.status, 200, r.status.code);
+      assertEquals(200, r.status.code, sql + ": " + r.status);
       return r;
     }
 
@@ -499,6 +506,13 @@ final class SecurityTestEnvironment implements AutoCloseable {
       }
     factory.shutdown();
     zk.shutdown();
+    try {
+      zk.getZKDatabase().close(); // shutdown() leaves the transaction log open
+      ServerFolder.delete(directory.resolve("snap"));
+      ServerFolder.delete(directory.resolve("log"));
+    } catch (Exception e) {
+      if (failure == null) failure = e;
+    }
     if (failure != null) throw failure;
   }
 }

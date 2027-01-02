@@ -19,17 +19,20 @@
  */
 package cn.edu.tsinghua.iginx.engine.shared.data.read;
 
-import static cn.edu.tsinghua.iginx.engine.shared.Constants.KEY;
 import static cn.edu.tsinghua.iginx.engine.shared.Constants.RESERVED_COLS;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
-import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailureException;
-import cn.edu.tsinghua.iginx.engine.shared.Constants;
+import cn.edu.tsinghua.iginx.engine.shared.expr.KeyExpression;
+import cn.edu.tsinghua.iginx.engine.shared.operator.MarkJoin;
+import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.utils.StringUtils;
 import java.util.*;
+import java.util.function.Predicate;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 public final class Header {
 
@@ -45,7 +48,13 @@ public final class Header {
 
   private final List<Field> fields;
 
+  private final List<ColumnRole> columnRoles;
+
+  private final boolean retainAllNullRows;
+
   private final Map<String, Integer> indexMap;
+
+  private final Map<Field, List<Integer>> duplicateIndexes;
 
   private final Map<String, List<Integer>> patternIndexCache;
 
@@ -56,17 +65,71 @@ public final class Header {
   }
 
   public Header(Field key, List<Field> fields) {
+    this(key, fields, null);
+  }
+
+  public Header(Field key, List<Field> fields, List<ColumnRole> columnRoles) {
+    // An empty storage fragment (including one filtered by tags) is not SELECT KEY.
+    // Only an explicit key projection may retain rows with no value columns.
+    this(key, fields, columnRoles, columnRoles != null && key != null && fields.isEmpty());
+  }
+
+  /** Each ROW_KEY references Row.key; all other positions consume one field in order. */
+  public Header(
+      Field key, List<Field> fields, List<ColumnRole> columnRoles, boolean retainAllNullRows) {
     this.key = key;
-    this.fields = fields;
+    this.retainAllNullRows = retainAllNullRows;
+    List<ColumnRole> roles = new ArrayList<>();
+    if (columnRoles == null) {
+      if (key != null) {
+        roles.add(ColumnRole.ROW_KEY);
+      }
+      this.fields = fields;
+      for (Field field : fields) {
+        roles.add(field.getRole());
+      }
+    } else {
+      roles.addAll(columnRoles);
+      int keyCount = Collections.frequency(roles, ColumnRole.ROW_KEY);
+      if (roles.contains(null)
+          || (keyCount > 0) != (key != null)
+          || roles.size() - keyCount != fields.size()) {
+        throw new IllegalArgumentException("Column roles do not match the row key and fields");
+      }
+      this.fields = new ArrayList<>(fields.size());
+      for (ColumnRole role : roles) {
+        if (role != ColumnRole.ROW_KEY) {
+          this.fields.add(fields.get(this.fields.size()).withRole(role));
+        }
+      }
+    }
+    this.columnRoles = Collections.unmodifiableList(roles);
     this.indexMap = new HashMap<>();
     for (int i = 0; i < fields.size(); i++) {
       this.indexMap.put(fields.get(i).getFullName(), i);
+    }
+    if (indexMap.size() == fields.size()) {
+      duplicateIndexes = Collections.emptyMap();
+    } else {
+      duplicateIndexes = new HashMap<>();
+      for (int i = 0; i < this.fields.size(); i++) {
+        Field field = this.fields.get(i);
+        duplicateIndexes.computeIfAbsent(field, ignored -> new ArrayList<>()).add(i);
+      }
     }
     this.patternIndexCache = new HashMap<>();
   }
 
   public Field getKey() {
     return key;
+  }
+
+  public List<ColumnRole> getColumnRoles() {
+    return columnRoles;
+  }
+
+  public boolean isRetainAllNullRows() {
+    return retainAllNullRows;
   }
 
   public List<Field> getFields() {
@@ -93,22 +156,69 @@ public final class Header {
     return key != null;
   }
 
+  /** Match equal fields across fragments, keeping every occurrence within each input. */
+  public static Header mergeFragments(List<Header> headers) {
+    List<Field> fields = new ArrayList<>();
+    Map<Field, Integer> counts = new HashMap<>();
+    boolean retainAllNullRows = false;
+    for (Header header : headers) {
+      retainAllNullRows |= header.isRetainAllNullRows();
+      Map<Field, Integer> seen = new HashMap<>();
+      for (Field field : header.getFields()) {
+        int occurrence = seen.merge(field, 1, Integer::sum);
+        if (occurrence > counts.getOrDefault(field, 0)) {
+          fields.add(field);
+          counts.put(field, occurrence);
+        }
+      }
+    }
+    return new Header(headers.get(0).getKey(), fields, null, retainAllNullRows);
+  }
+
   public int indexOf(Field field) {
-    String name = field.getFullName();
-    int index = indexMap.getOrDefault(name, -1);
-    if (index == -1) {
-      return -1;
+    List<Integer> duplicates = duplicateIndexes.get(field);
+    if (duplicates != null) {
+      for (int index : duplicates) {
+        if (fields.get(index) == field) {
+          return index;
+        }
+      }
+      return duplicates.get(0);
     }
-    Field targetField = fields.get(index);
-    if (targetField.equals(field)) {
-      return index;
-    } else {
-      return -1;
+    int index = indexOf(field.getFullName());
+    return index >= 0 && fields.get(index).equals(field) ? index : -1;
+  }
+
+  /** Match the nth occurrence of an equal field across fragments, including repeated slots. */
+  public int matchingIndex(Header source, int sourceIndex) {
+    Field field = source.getField(sourceIndex);
+    List<Integer> from = source.duplicateIndexes.get(field);
+    int occurrence = from == null ? 0 : Collections.binarySearch(from, sourceIndex);
+    List<Integer> to = duplicateIndexes.get(field);
+    if (to == null) {
+      return occurrence == 0 ? indexOf(field) : -1;
     }
+    return occurrence < to.size() ? to.get(occurrence) : -1;
   }
 
   public int indexOf(String name) {
     return indexMap.getOrDefault(name, -1);
+  }
+
+  /** Only explicit re-keying can retain an old key alongside a current row key. */
+  public boolean isJoinKey(Field field) {
+    return !hasKey() && field.getRole() == ColumnRole.SOURCE_KEY;
+  }
+
+  /** Columns that a plan adds for its own use are only selected by their full names. */
+  private static boolean isInternal(Field field) {
+    return field.getName().startsWith(KeyExpression.KEY_PREFIX)
+        || field.getName().startsWith(MarkJoin.MARK_PREFIX)
+        || field.getName().startsWith(MarkJoin.RENAMED_PREFIX);
+  }
+
+  private static boolean matches(Predicate<String> pattern, String text, Field field) {
+    return pattern.test(field.getName()) && !(isInternal(field) && StringUtils.isPattern(text));
   }
 
   public List<Integer> patternIndexOf(String pattern) {
@@ -116,12 +226,12 @@ public final class Header {
       return patternIndexCache.get(pattern);
     } else {
       List<Integer> indexList = new ArrayList<>();
-      fields.forEach(
-          field -> {
-            if (Pattern.matches(StringUtils.reformatPath(pattern), field.getName())) {
-              indexList.add(indexOf(field.getFullName()));
-            }
-          });
+      Predicate<String> matches = StringUtils.toColumnMatcher(pattern);
+      for (int i = 0; i < fields.size(); i++) {
+        if (!isJoinKey(fields.get(i)) && matches(matches, pattern, fields.get(i))) {
+          indexList.add(i);
+        }
+      }
       patternIndexCache.put(pattern, indexList);
       return indexList;
     }
@@ -148,6 +258,8 @@ public final class Header {
     Header header = (Header) o;
     return Objects.equals(key, header.key)
         && Objects.equals(fields, header.fields)
+        && columnRoles.equals(header.columnRoles)
+        && retainAllNullRows == header.retainAllNullRows
         && Objects.equals(indexMap, header.indexMap);
   }
 
@@ -161,122 +273,149 @@ public final class Header {
   public Pair<Header, List<Integer>> projectedHeader(List<String> patterns, boolean isRemainKey) {
     List<Field> targetFields = new ArrayList<>();
     List<Integer> indexList = new ArrayList<>();
+    List<Predicate<String>> matchers = new ArrayList<>();
+    for (String pattern : patterns) {
+      matchers.add(StringUtils.toColumnMatcher(pattern));
+    }
     for (int i = 0; i < fields.size(); i++) {
       Field field = getField(i);
-      if (isRemainKey && field.getName().endsWith("." + KEY)) {
+      // Physical JOIN slots are not selectable, including by '*' and qualified paths.
+      if (isJoinKey(field)) continue;
+      if (isRemainKey && field.getRole() == ColumnRole.SOURCE_KEY) {
         targetFields.add(field);
         indexList.add(i);
         continue;
       }
-      for (String pattern : patterns) {
-        if (!StringUtils.isPattern(pattern)) {
-          if (pattern.equals(field.getName())) {
-            targetFields.add(field);
-            indexList.add(i);
-          }
-        } else {
-          if (Pattern.matches(StringUtils.reformatPath(pattern), field.getName())) {
-            targetFields.add(field);
-            indexList.add(i);
-          }
+      for (int j = 0; j < matchers.size(); j++) {
+        if (matches(matchers.get(j), patterns.get(j), field)
+            || patterns.get(j).equals(field.getFullName())) {
+          targetFields.add(field);
+          indexList.add(i);
+          break;
         }
       }
     }
-    return new Pair<>(new Header(key, targetFields), indexList);
+    return new Pair<>(withFields(targetFields), indexList);
+  }
+
+  /** Drop the other fields. The row key and the remaining fields keep their order. */
+  public Header retainFields(Set<Integer> indexes) {
+    List<Field> retained = new ArrayList<>(indexes.size());
+    List<ColumnRole> roles = new ArrayList<>();
+    int index = 0;
+    for (ColumnRole role : columnRoles) {
+      if (role == ColumnRole.ROW_KEY) {
+        roles.add(role);
+      } else if (indexes.contains(index++)) {
+        retained.add(fields.get(index - 1));
+        roles.add(role);
+      }
+    }
+    return new Header(key, retained, roles, retainAllNullRows);
+  }
+
+  private Header withFields(List<Field> targetFields) {
+    return fields.equals(targetFields) ? this : withDefaultRoles(targetFields);
+  }
+
+  private Header withDefaultRoles(List<Field> targetFields) {
+    // Dropping internal JOIN slots must not drop a matched or NULL-padded result row.
+    boolean retain =
+        retainAllNullRows || (!hasKey() && columnRoles.contains(ColumnRole.SOURCE_KEY));
+    return new Header(key, targetFields, null, retain);
+  }
+
+  public Header withSchemaPrefix(String prefix) {
+    if (prefix == null) {
+      return this;
+    }
+    List<Field> prefixed = new ArrayList<>(fields.size());
+    for (Field field : fields) {
+      prefixed.add(field.renamed(prefix + "." + field.getName()));
+    }
+    return new Header(key, prefixed, columnRoles, retainAllNullRows);
   }
 
   /**
-   * 根据Rename算子的aliasList和ignorePatterns计算重命名后的header和要升级成key列的普通列的下标
+   * 根据Rename算子的aliasList和ignorePatterns计算重命名后的header
    *
-   * @param aliasList Rename算子参数
-   * @param ignorePatterns Rename算子参数
-   * @return pair.k表示重命名后的header;pair.v表示要升级成key列的普通列的下标,为-1时表示没有列需要升级成key列
+   * @param aliasList 旧列名和新列名，都可以含通配符；同一列出现多次时，依次使用它的下一个新列名
+   * @param ignorePatterns 不重命名的列名或列名模式
+   * @return 重命名后的header
    */
-  public Pair<Header, Integer> renamedHeader(
-      List<Pair<String, String>> aliasList, List<String> ignorePatterns) throws PhysicalException {
-    List<Field> newFields = new ArrayList<>();
-    int size = getFieldSize();
-    int colIndex = -1;
-    scanFields:
-    for (int i = 0; i < size; i++) {
-      Field field = fields.get(i);
-      // 如果列名在ignorePatterns中，对该列不执行rename
-      boolean ignore = false;
-      for (String ignorePattern : ignorePatterns) {
-        if (StringUtils.match(field.getName(), ignorePattern)) {
-          newFields.add(field);
-          ignore = true;
-          break;
-        }
+  public Header renamedHeader(List<Pair<String, String>> aliasList, List<String> ignorePatterns)
+      throws PhysicalException {
+    Map<String, List<Integer>> exactAliases = new HashMap<>();
+    List<Integer> wildcardAliases = new ArrayList<>();
+    String prefixForOthers = "";
+    for (int i = 0; i < aliasList.size(); i++) {
+      Pair<String, String> pair = aliasList.get(i);
+      if (pair.k.equals("*") && pair.v.endsWith(".*")) {
+        prefixForOthers = pair.v.substring(0, pair.v.length() - 1);
+      } else if (StringUtils.isPattern(pair.k)) {
+        wildcardAliases.add(i);
+      } else {
+        exactAliases.computeIfAbsent(pair.k, ignored -> new ArrayList<>()).add(i);
       }
-      if (ignore) {
+    }
+    Map<String, Integer> counts = new HashMap<>();
+    fields.forEach(field -> counts.merge(field.getFullName(), 1, Integer::sum));
+
+    Map<String, Integer> positions = new HashMap<>();
+    List<Field> newFields = new ArrayList<>();
+    for (Field field : fields) {
+      String name = field.getName();
+      // 如果列名在ignorePatterns中，对该列不执行rename
+      if (ignorePatterns.stream().anyMatch(pattern -> StringUtils.match(name, pattern))) {
+        newFields.add(field);
         continue;
       }
-      String alias = "";
-      for (Pair<String, String> pair : aliasList) {
-        String oldPattern = pair.k;
-        String newPattern = pair.v;
-        if (oldPattern.equals("*") && newPattern.endsWith(".*")) {
-          String newPrefix = newPattern.substring(0, newPattern.length() - 1);
-          alias = newPrefix + field.getName();
-        } else if (oldPattern.endsWith(".*") && newPattern.endsWith(".*")) {
-          String oldPrefix = oldPattern.substring(0, oldPattern.length() - 1);
-          String newPrefix = newPattern.substring(0, newPattern.length() - 1);
-          if (field.getName().startsWith(oldPrefix)) {
-            alias = field.getName().replaceFirst(oldPrefix, newPrefix);
-          }
-          break;
-        } else if (oldPattern.equals(field.getName())) {
-          if (newPattern.equals(Constants.KEY)) {
-            if (colIndex != -1) {
-              throw new PhysicalTaskExecuteFailureException(
-                  "only one column can transform to key in each select");
-            }
-            colIndex = i;
-            continue scanFields;
-          }
-          alias = newPattern;
-          Set<Map<String, String>> tagSet = new HashSet<>();
-          Field nextField = i < size - 1 ? fields.get(i + 1) : null;
-          tagSet.add(field.getTags());
-          // 处理同一列但不同tag的情况
-          while (nextField != null
-              && oldPattern.equals(nextField.getName())
-              && !tagSet.contains(nextField.getTags())) {
-            newFields.add(new Field(alias, field.getType(), field.getTags()));
-            field = nextField;
-            i++;
-            nextField = i < size - 1 ? fields.get(i + 1) : null;
-            tagSet.add(field.getTags());
-          }
-          aliasList.remove(pair);
-          break;
-        } else {
-          if (StringUtils.match(field.getName(), oldPattern)) {
-            if (newPattern.endsWith("." + oldPattern)) {
-              String prefix = newPattern.substring(0, newPattern.length() - oldPattern.length());
-              alias = prefix + field.getName();
-            } else {
-              alias = newPattern;
-            }
-            break;
+      List<Integer> aliases =
+          new ArrayList<>(exactAliases.getOrDefault(name, Collections.emptyList()));
+      // SELECT *, v AS x: the first v is one of the columns behind the wildcard
+      if (!isInternal(field) && aliases.size() < counts.get(field.getFullName())) {
+        for (int i : wildcardAliases) {
+          if (StringUtils.match(name, aliasList.get(i).k)) {
+            aliases.add(i);
           }
         }
+        Collections.sort(aliases);
       }
-      if (alias.isEmpty()) {
-        newFields.add(field);
+      int position = positions.merge(field.getFullName(), 1, Integer::sum) - 1;
+      if (position < aliases.size()) {
+        Pair<String, String> pair = aliasList.get(aliases.get(position));
+        newFields.add(field.renamed(renameByPattern(name, pair.k, pair.v)));
+      } else if (!prefixForOthers.isEmpty() && !isInternal(field)) {
+        newFields.add(field.renamed(prefixForOthers + name));
       } else {
-        newFields.add(new Field(alias, field.getType(), field.getTags()));
+        newFields.add(field);
       }
     }
 
-    Header newHeader;
-    if (!hasKey() && colIndex != -1) {
-      newHeader = new Header(Field.KEY, newFields);
-    } else {
-      newHeader = new Header(getKey(), newFields);
+    // Renaming does not move or collapse repeated ROW_KEY display positions.
+    return new Header(key, newFields, columnRoles, retainAllNullRows);
+  }
+
+  /** Every wildcard of the new pattern stands for the text that the same wildcard matched. */
+  private static String renameByPattern(String name, String oldPattern, String newPattern) {
+    if (!StringUtils.isPattern(oldPattern) || oldPattern.equals(newPattern)) {
+      return StringUtils.isPattern(oldPattern) ? name : newPattern;
     }
-    return new Pair<>(newHeader, colIndex);
+    String[] oldParts = oldPattern.split("[*]", -1);
+    String[] newParts = newPattern.split("[*]", -1);
+    if (oldParts.length != newParts.length) {
+      return newPattern;
+    }
+    String regex = Arrays.stream(oldParts).map(Pattern::quote).collect(Collectors.joining("(.*)"));
+    Matcher matcher = Pattern.compile(regex, Pattern.DOTALL).matcher(name);
+    if (!matcher.matches()) {
+      return newPattern;
+    }
+    StringBuilder renamed = new StringBuilder(newParts[0]);
+    for (int i = 1; i < newParts.length; i++) {
+      renamed.append(matcher.group(i)).append(newParts[i]);
+    }
+    return renamed.toString();
   }
 
   public static class ReorderedHeaderWrapped {
@@ -304,24 +443,32 @@ public final class Header {
     }
   }
 
+  public static String ambiguousColumnMessage(String name) {
+    return String.format("Column '%s' is ambiguous.", name);
+  }
+
   /**
    * 获取重新排序后的header和辅助结果，以排序数据本体
    *
    * @param patterns 需要保留的列名或列名模式
    * @param isPyUDFList 指示每列是否是udf返回的，是则不排序
+   * @param excluded 不属于任何列名模式的列，例如表达式"n.v + 1"不属于"n.*"
    * @return 排序后的ReorderedHeaderWrapped类，包含header（排序后）、targetFields（保留的列的列表）、reorderMap（保留列新索引：旧索引）
    */
   public ReorderedHeaderWrapped reorderedHeaderWrapped(
-      List<String> patterns, List<Boolean> isPyUDFList) throws PhysicalException {
+      List<String> patterns, List<Boolean> isPyUDFList, Set<String> excluded)
+      throws PhysicalException {
     List<Field> targetFields = new ArrayList<>();
     Map<Integer, Integer> reorderMap = new HashMap<>();
+    Set<Integer> reserved = new HashSet<>();
 
-    // 保留关键字列
+    // 保留关键字列，只出现一次
     for (int i = 0; i < fields.size(); i++) {
       Field field = getField(i);
-      if (RESERVED_COLS.contains(field.getName())) {
+      if (!isJoinKey(field) && RESERVED_COLS.contains(field.getName())) {
         reorderMap.put(targetFields.size(), i);
         targetFields.add(field);
+        reserved.add(i);
       }
     }
 
@@ -331,7 +478,11 @@ public final class Header {
       if (StringUtils.isPattern(pattern)) {
         for (int i = 0; i < fields.size(); i++) {
           Field field = getField(i);
-          if (StringUtils.match(field.getName(), pattern)) {
+          if (!isJoinKey(field)
+              && !isInternal(field)
+              && !reserved.contains(i)
+              && !excluded.contains(field.getName())
+              && StringUtils.match(field.getName(), pattern)) {
             matchedFields.add(new Pair<>(field, i));
           }
         }
@@ -339,9 +490,9 @@ public final class Header {
         Set<String> patternSet = new HashSet<>();
         for (int i = 0; i < fields.size(); i++) {
           Field field = getField(i);
-          if (pattern.equals(field.getName())) {
+          if (pattern.equals(field.getName()) && !isJoinKey(field) && !reserved.contains(i)) {
             if (patternSet.contains(field.getFullName())) {
-              throw new PhysicalException(String.format("Column '%s' is ambiguous.", pattern));
+              throw new PhysicalException(ambiguousColumnMessage(pattern));
             }
             matchedFields.add(new Pair<>(field, i));
             patternSet.add(field.getFullName());
@@ -361,7 +512,11 @@ public final class Header {
       }
     }
 
-    return new ReorderedHeaderWrapped(new Header(getKey(), targetFields), targetFields, reorderMap);
+    // Only a query that selects KEY shows the row key at another place than before the columns.
+    boolean showsKey =
+        patterns.stream().anyMatch(pattern -> pattern.startsWith(KeyExpression.KEY_PREFIX));
+    Header target = showsKey ? withFields(targetFields) : withDefaultRoles(targetFields);
+    return new ReorderedHeaderWrapped(target, targetFields, reorderMap);
   }
 
   /**
@@ -373,11 +528,25 @@ public final class Header {
    */
   public Header reorderedHeader(List<String> patterns, List<Boolean> isPyUDFList)
       throws PhysicalException {
-    return reorderedHeaderWrapped(patterns, isPyUDFList).getHeader();
+    return reorderedHeaderWrapped(patterns, isPyUDFList, Collections.emptySet()).getHeader();
+  }
+
+  /** A column that the result of a query has more than once, null if there is none. */
+  public String getRepeatedColumn() {
+    if (duplicateIndexes.isEmpty()) {
+      return null;
+    }
+    Set<String> names = new HashSet<>();
+    for (Field field : fields) {
+      if (!isJoinKey(field) && !names.add(field.getFullName())) {
+        return field.getName();
+      }
+    }
+    return null;
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(key, fields, indexMap);
+    return Objects.hash(key, fields, columnRoles, retainAllNullRows, indexMap);
   }
 }

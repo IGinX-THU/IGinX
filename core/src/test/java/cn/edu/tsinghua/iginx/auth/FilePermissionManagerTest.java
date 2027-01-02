@@ -21,7 +21,7 @@ package cn.edu.tsinghua.iginx.auth;
 
 import static cn.edu.tsinghua.iginx.auth.utils.FilePermissionRuleNameFilters.defaultRules;
 import static cn.edu.tsinghua.iginx.auth.utils.FilePermissionRuleNameFilters.udfRulesWithDefault;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.auth.entity.FileAccessType;
 import cn.edu.tsinghua.iginx.conf.FilePermissionConfig;
@@ -29,7 +29,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Optional;
 import org.apache.commons.configuration2.ex.ConfigurationException;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class FilePermissionManagerTest {
 

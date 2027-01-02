@@ -20,6 +20,7 @@
 package cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.GroupLimiter;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
@@ -29,11 +30,16 @@ public class LimitLazyStream extends UnaryLazyStream {
 
   private final Limit limit;
 
+  private final GroupLimiter limiter;
+
   private int index = 0;
+
+  private Row nextRow;
 
   public LimitLazyStream(Limit limit, RowStream stream) {
     super(stream);
     this.limit = limit;
+    this.limiter = limit.getGroupByColumns().isEmpty() ? null : new GroupLimiter(limit);
   }
 
   @Override
@@ -43,6 +49,13 @@ public class LimitLazyStream extends UnaryLazyStream {
 
   @Override
   public boolean hasNext() throws PhysicalException {
+    if (limiter != null) {
+      while (nextRow == null && stream.hasNext()) {
+        Row row = stream.next();
+        nextRow = limiter.accepts(row) ? row : null;
+      }
+      return nextRow != null;
+    }
     while (index < limit.getOffset() && stream.hasNext()) {
       stream.next();
       index++;
@@ -56,6 +69,11 @@ public class LimitLazyStream extends UnaryLazyStream {
       throw new IllegalStateException("row stream doesn't have more data!");
     }
     index++;
+    if (limiter != null) {
+      Row row = nextRow;
+      nextRow = null;
+      return row;
+    }
     return stream.next();
   }
 }

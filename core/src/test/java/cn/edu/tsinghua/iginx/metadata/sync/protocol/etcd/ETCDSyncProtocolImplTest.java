@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.metadata.sync.protocol.etcd;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.metadata.sync.proposal.ProposalListener;
 import cn.edu.tsinghua.iginx.metadata.sync.proposal.SyncProposal;
@@ -27,6 +28,7 @@ import cn.edu.tsinghua.iginx.metadata.sync.proposal.SyncVote;
 import cn.edu.tsinghua.iginx.metadata.sync.proposal.VoteListener;
 import cn.edu.tsinghua.iginx.metadata.sync.protocol.SyncProtocol;
 import cn.edu.tsinghua.iginx.utils.JsonUtils;
+import com.google.common.util.concurrent.MoreExecutors;
 import com.google.protobuf.ByteString;
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
@@ -60,6 +62,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -67,19 +70,21 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.ReentrantLock;
-import org.junit.After;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class ETCDSyncProtocolImplTest {
 
   private final ExecutorService watchExecutor = Executors.newCachedThreadPool();
 
-  @After
+  @AfterEach
   public void tearDown() {
     watchExecutor.shutdownNow();
   }
 
-  @Test(timeout = 15000)
+  @Test
+  @Timeout(value = 15, threadMode = SEPARATE_THREAD)
   public void testProposalWatchDeferredUntilListenerRegisteredAndReplaysFromAnchoredRevision()
       throws Exception {
     FakeEtcdCluster etcd = new FakeEtcdCluster(watchExecutor);
@@ -124,7 +129,8 @@ public class ETCDSyncProtocolImplTest {
     }
   }
 
-  @Test(timeout = 15000)
+  @Test
+  @Timeout(value = 15, threadMode = SEPARATE_THREAD)
   public void testVoteWrittenBeforeVoteWatchActivatesIsReplayed() throws Exception {
     FakeEtcdCluster etcd = new FakeEtcdCluster(watchExecutor);
     Client client = etcd.newClient(true);
@@ -164,7 +170,8 @@ public class ETCDSyncProtocolImplTest {
     }
   }
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void testTwoNodeDecisionWithReadyBarrierCompletesUnderStartupSkew() throws Exception {
     for (int round = 0; round < 5; round++) {
       FakeEtcdCluster etcd = new FakeEtcdCluster(watchExecutor);
@@ -221,7 +228,7 @@ public class ETCDSyncProtocolImplTest {
                   });
 
               ready.countDown();
-              assertTrue("Participants did not become ready", ready.await(10, TimeUnit.SECONDS));
+              assertTrue(ready.await(10, TimeUnit.SECONDS), "Participants did not become ready");
 
               SyncProposal proposal = new SyncProposal(id, initialContent);
               protocol.startProposal(
@@ -254,8 +261,8 @@ public class ETCDSyncProtocolImplTest {
                   });
 
               assertTrue(
-                  "Decision was not delivered to every participant",
-                  completed.await(10, TimeUnit.SECONDS));
+                  completed.await(10, TimeUnit.SECONDS),
+                  "Decision was not delivered to every participant");
             } finally {
               protocol.close();
             }
@@ -276,8 +283,8 @@ public class ETCDSyncProtocolImplTest {
       nodeB.start();
       nodeA.join(15000);
       nodeB.join(15000);
-      assertFalse("Participant A did not stop", nodeA.isAlive());
-      assertFalse("Participant B did not stop", nodeB.isAlive());
+      assertFalse(nodeA.isAlive(), "Participant A did not stop");
+      assertFalse(nodeB.isAlive(), "Participant B did not stop");
       if (failure.get() != null) {
         throw new AssertionError("Participant failed in round " + round, failure.get());
       }
@@ -323,7 +330,6 @@ public class ETCDSyncProtocolImplTest {
 
     PutResponse put(String key, String value) {
       EventRecord record;
-      List<RegisteredWatch> targets;
       synchronized (this) {
         KeyValue prev = store.get(key);
         long rev = ++revision;
@@ -344,10 +350,11 @@ public class ETCDSyncProtocolImplTest {
         }
         record = new EventRecord(key, rev, eventBuilder.build());
         history.add(record);
-        targets = new ArrayList<>(watches);
-      }
-      for (RegisteredWatch watch : targets) {
-        watch.deliverIfMatches(record);
+        // Enqueue under the revision lock. If a newer put overtakes this one, a watch
+        // can discard a valid vote as a duplicate. Callbacks still run asynchronously.
+        for (RegisteredWatch watch : watches) {
+          watch.deliverIfMatches(record);
+        }
       }
       return new PutResponse(
           io.etcd.jetcd.api.PutResponse.newBuilder()
@@ -392,7 +399,6 @@ public class ETCDSyncProtocolImplTest {
 
       Runnable activate =
           () -> {
-            List<EventRecord> replay = new ArrayList<>();
             synchronized (FakeEtcdCluster.this) {
               if (closed.get()) {
                 return;
@@ -400,13 +406,11 @@ public class ETCDSyncProtocolImplTest {
               long effectiveStart = startRev > 0 ? startRev : revision + 1;
               for (EventRecord rec : history) {
                 if (rec.revision >= effectiveStart) {
-                  replay.add(rec);
+                  registered.deliverIfMatches(rec);
                 }
               }
+              // Queue all historical revisions before accepting live events.
               watches.add(registered);
-            }
-            for (EventRecord rec : replay) {
-              registered.deliverIfMatches(rec);
             }
           };
 
@@ -579,7 +583,7 @@ public class ETCDSyncProtocolImplTest {
     private final long startRevision;
     private final Watch.Listener listener;
     private final AtomicBoolean closed;
-    private final ExecutorService executor;
+    private final Executor executor;
     private long lastDeliveredRevision = 0L;
 
     RegisteredWatch(
@@ -594,7 +598,8 @@ public class ETCDSyncProtocolImplTest {
       this.startRevision = startRevision;
       this.listener = listener;
       this.closed = closed;
-      this.executor = executor;
+      // Each watch has its own ordered stream. Different participants can vote concurrently.
+      this.executor = MoreExecutors.newSequentialExecutor(executor);
     }
 
     void deliverIfMatches(EventRecord record) {
@@ -607,19 +612,16 @@ public class ETCDSyncProtocolImplTest {
       if (startRevision > 0 && record.revision < startRevision) {
         return;
       }
-      synchronized (this) {
-        if (record.revision <= lastDeliveredRevision) {
-          return;
-        }
-        lastDeliveredRevision = record.revision;
-      }
+      // Both replay and live delivery hold the cluster monitor.
+      assertTrue(record.revision > lastDeliveredRevision, "Watch revisions must increase");
+      lastDeliveredRevision = record.revision;
       WatchResponse response =
           new WatchResponse(
               io.etcd.jetcd.api.WatchResponse.newBuilder()
                   .setHeader(ResponseHeader.newBuilder().setRevision(record.revision).build())
                   .addAllEvents(Collections.singletonList(record.event))
                   .build());
-      executor.submit(
+      executor.execute(
           () -> {
             if (!closed.get()) {
               listener.onNext(response);

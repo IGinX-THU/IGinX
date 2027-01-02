@@ -160,7 +160,7 @@ public abstract class AbstractPhysicalTask implements PhysicalTask {
     closeDiscarded(value.getRowStream());
   }
 
-  private static void closeDiscarded(RowStream stream) {
+  protected static void closeDiscarded(RowStream stream) {
     if (stream == null) return;
     try {
       stream.close();

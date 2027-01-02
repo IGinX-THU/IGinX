@@ -31,12 +31,53 @@ import cn.edu.tsinghua.iginx.engine.shared.expr.UnaryExpression;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
 import cn.edu.tsinghua.iginx.engine.shared.function.MappingType;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
+import cn.edu.tsinghua.iginx.sql.statement.select.subclause.KeyClause;
+import cn.edu.tsinghua.iginx.utils.StringUtils;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
 public class ExpressionUtils {
+
+  public static boolean isWildcard(Expression expression) {
+    return expression.getType() == Expression.ExpressionType.Base
+        && StringUtils.isPattern(expression.getColumnName());
+  }
+
+  /** Whether the wildcard in an expression also stands for the column of another expression. */
+  public static boolean covers(Expression wildcard, Expression expression) {
+    if (wildcard.getType() != expression.getType()) {
+      return false;
+    }
+    if (wildcard.getType() == Expression.ExpressionType.Base) {
+      String column = expression.getColumnName();
+      return isWildcard(wildcard)
+          && !wildcard.equalExceptAlias(expression)
+          && !KeyClause.isInternal(column)
+          && StringUtils.match(column, wildcard.getColumnName());
+    }
+    if (wildcard.getType() != Expression.ExpressionType.Function) {
+      return false;
+    }
+    FuncExpression function = (FuncExpression) wildcard;
+    FuncExpression other = (FuncExpression) expression;
+    if (!function.hasSameFunction(other)
+        || function.getExpressions().size() != other.getExpressions().size()) {
+      return false;
+    }
+    boolean covers = false;
+    for (int i = 0; i < function.getExpressions().size(); i++) {
+      Expression parameter = function.getExpressions().get(i);
+      Expression otherParameter = other.getExpressions().get(i);
+      if (covers(parameter, otherParameter)) {
+        covers = true;
+      } else if (!parameter.equalExceptAlias(otherParameter)) {
+        return false;
+      }
+    }
+    return covers;
+  }
 
   public static boolean isConstantArithmeticExpr(Expression expression) {
     switch (expression.getType()) {

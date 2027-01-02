@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.integration.mds;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.metadata.sync.proposal.ProposalListener;
 import cn.edu.tsinghua.iginx.metadata.sync.proposal.SyncProposal;
@@ -42,8 +43,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.After;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -62,7 +64,7 @@ public class ETCDSyncProtocolTest extends SyncProtocolTest {
     return client;
   }
 
-  @After
+  @AfterEach
   public void closeClients() {
     clients.forEach(Client::close);
   }
@@ -72,7 +74,8 @@ public class ETCDSyncProtocolTest extends SyncProtocolTest {
     return new ETCDSyncProtocolImpl(category, newClient());
   }
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void proposalWrittenBeforeWatchRegistrationIsDelivered() throws Exception {
     Client client = newClient();
     DelayedWatch delayed = new DelayedWatch(client.getWatchClient());
@@ -109,7 +112,8 @@ public class ETCDSyncProtocolTest extends SyncProtocolTest {
     }
   }
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void voteWrittenBeforeWatchRegistrationIsDelivered() throws Exception {
     Client client = newClient();
     DelayedWatch delayed = new DelayedWatch(client.getWatchClient());

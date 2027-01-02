@@ -38,9 +38,12 @@ import cn.edu.tsinghua.iginx.engine.ContextBuilder;
 import cn.edu.tsinghua.iginx.engine.StatementExecutor;
 import cn.edu.tsinghua.iginx.engine.logical.optimizer.IRuleCollection;
 import cn.edu.tsinghua.iginx.engine.physical.PhysicalEngineImpl;
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.storage.IStorage;
 import cn.edu.tsinghua.iginx.engine.physical.storage.StorageManager;
 import cn.edu.tsinghua.iginx.engine.shared.RequestContext;
+import cn.edu.tsinghua.iginx.engine.shared.Result;
+import cn.edu.tsinghua.iginx.engine.shared.exception.UncheckedExecutionException;
 import cn.edu.tsinghua.iginx.engine.shared.function.manager.FunctionManager;
 import cn.edu.tsinghua.iginx.exception.StatusCode;
 import cn.edu.tsinghua.iginx.metadata.DefaultMetaManager;
@@ -60,7 +63,9 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import org.apache.thrift.TApplicationException;
 import org.apache.thrift.TException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -157,23 +162,9 @@ public class IginxWorker implements IService.Iface {
   }
 
   @Override
-  public OpenSessionResp openSession(OpenSessionReq req) {
-    String username = req.getUsername();
-    String password = req.getPassword();
-    if (!userManager.checkUser(username, password)) {
-      OpenSessionResp resp = new OpenSessionResp(RpcUtils.WRONG_USERNAME_OR_PASSWORD);
-      resp.setSessionId(0L);
-      return resp;
-    }
-    long sessionId =
-        SecurityConfig.getInstance().isEnabled()
-            ? sessionManager.openSession(username, password)
-            : sessionManager.openSession(username);
-    if (sessionId == 0)
-      return new OpenSessionResp(RpcUtils.WRONG_USERNAME_OR_PASSWORD).setSessionId(0);
-    OpenSessionResp resp = new OpenSessionResp(RpcUtils.SUCCESS);
-    resp.setSessionId(sessionId);
-    return resp;
+  public OpenSessionResp openSession(OpenSessionReq req) throws TApplicationException {
+    SessionManager.checkProtocolVersion(req);
+    return sessionManager.openSession(req);
   }
 
   @Override
@@ -207,9 +198,7 @@ public class IginxWorker implements IService.Iface {
       LOGGER.error("Insert paths must have more than one sub paths.");
       return RpcUtils.FAILURE;
     }
-    RequestContext ctx = contextBuilder.build(req);
-    executor.execute(ctx);
-    return ctx.getResult().getStatus();
+    return executeInsert(() -> contextBuilder.build(req));
   }
 
   @Override
@@ -222,9 +211,7 @@ public class IginxWorker implements IService.Iface {
       LOGGER.error("Insert paths must have more than one sub paths.");
       return RpcUtils.FAILURE;
     }
-    RequestContext ctx = contextBuilder.build(req);
-    executor.execute(ctx);
-    return ctx.getResult().getStatus();
+    return executeInsert(() -> contextBuilder.build(req));
   }
 
   @Override
@@ -237,9 +224,7 @@ public class IginxWorker implements IService.Iface {
       LOGGER.error("Insert paths must have more than one sub paths.");
       return RpcUtils.FAILURE;
     }
-    RequestContext ctx = contextBuilder.build(req);
-    executor.execute(ctx);
-    return ctx.getResult().getStatus();
+    return executeInsert(() -> contextBuilder.build(req));
   }
 
   @Override
@@ -252,7 +237,16 @@ public class IginxWorker implements IService.Iface {
       LOGGER.error("Insert paths must have more than one sub paths.");
       return RpcUtils.FAILURE;
     }
-    RequestContext ctx = contextBuilder.build(req);
+    return executeInsert(() -> contextBuilder.build(req));
+  }
+
+  private Status executeInsert(Supplier<RequestContext> request) {
+    RequestContext ctx;
+    try {
+      ctx = request.get();
+    } catch (UncheckedExecutionException e) {
+      return RpcUtils.ErrorStatus(e.getMessage());
+    }
     executor.execute(ctx);
     return ctx.getResult().getStatus();
   }
@@ -390,6 +384,12 @@ public class IginxWorker implements IService.Iface {
             status,
             String.format("normal storage engine %s should not be read-only.", storageEngine));
         continue;
+      }
+      if (isEmbeddedStorageEngine(type)) {
+        // ADD defaults to a read-only history mount, unlike a storageEngineList entry.
+        extraParams = new HashMap<>(extraParams);
+        extraParams.put(Constants.HAS_DATA, Boolean.toString(hasData));
+        extraParams.put(Constants.IS_READ_ONLY, Boolean.toString(readOnly));
       }
       if (!checkEmbeddedStorageExtraParams(type, extraParams)) { // 参数不合法
         partialFailAndLog(
@@ -546,22 +546,28 @@ public class IginxWorker implements IService.Iface {
       // 为什么本地文件系统必须先init instance，再加入meta，storageManager：当数据源信息被加入meta，集群内其他节点都会立刻去尝试连接本地文件引擎的服务
       // 因此必须先init开启服务，然后在加入meta时获取唯一数据源id，再将id和引擎送入storageManager进行登记
       // 其他类型的引擎也需要先init初始化，以在修改元数据前确保引擎可用
-      IStorage storage = StorageManager.initStorageInstance(meta);
-      if (storage == null) {
-        partialFailAndLog(status, String.format("init storage engine %s failed", meta));
-        iterator.remove();
-        continue;
-      }
-      if (storageEnginesExistInMeta.contains(meta)) {
-        storageManager.addStorage(meta, storage);
-        metaManager.addStorageConnection(Collections.singletonList(meta));
-      } else if (metaManager.addStorageEngines(Collections.singletonList(meta))) {
-        storageManager.addStorage(meta, storage);
-        metaManager.updateStorageConnection(Collections.singletonList(meta));
+      boolean existing = storageEnginesExistInMeta.contains(meta);
+      if (existing) {
+        if (storageManager.addStorage(meta)) {
+          metaManager.addStorageConnection(Collections.singletonList(meta));
+          continue;
+        }
       } else {
-        partialFailAndLog(status, String.format("add storage engine %s failed.", meta));
-        iterator.remove();
+        IStorage storage = StorageManager.initStorageInstance(meta);
+        if (storage == null) {
+          partialFailAndLog(status, String.format("init storage engine %s failed", meta));
+          iterator.remove();
+          continue;
+        }
+        if (!metaManager.addStorageEngines(Collections.singletonList(meta))) {
+          StorageManager.releaseUnregisteredStorage(storage);
+        } else if (storageManager.addStorage(meta, storage)) {
+          metaManager.updateStorageConnection(Collections.singletonList(meta));
+          continue;
+        }
       }
+      partialFailAndLog(status, String.format("add storage engine %s failed.", meta));
+      iterator.remove();
     }
     if (status.isSetSubStatus()) {
       if (storageEngineMetas.isEmpty()) {
@@ -585,10 +591,15 @@ public class IginxWorker implements IService.Iface {
       return true;
     }
     String dataPrefix = meta.getDataPrefix();
+    return setDummyBoundary(meta, id, StorageManager.getBoundaryOfStorage(meta, dataPrefix));
+  }
+
+  private static boolean setDummyBoundary(
+      StorageEngineMeta meta, long id, Pair<ColumnsInterval, KeyInterval> boundary) {
+    String dataPrefix = meta.getDataPrefix();
     String schemaPrefix = meta.getSchemaPrefix();
-    StorageUnitMeta dummyStorageUnit = new StorageUnitMeta(generateDummyStorageUnitId(0), id);
-    Pair<ColumnsInterval, KeyInterval> boundary =
-        StorageManager.getBoundaryOfStorage(meta, dataPrefix);
+    StorageUnitMeta dummyStorageUnit = new StorageUnitMeta(generateDummyStorageUnitId(id), id);
+    dummyStorageUnit.setMasterId(dummyStorageUnit.getId());
     if (boundary == null) {
       return false;
     }
@@ -651,9 +662,11 @@ public class IginxWorker implements IService.Iface {
     }
 
     // update meta info: reject immutable params (single source of truth from Constants)
+    boolean filesystem = isEmbeddedStorageEngine(targetMeta.getStorageEngine());
     List<String> disallowed =
         newParams.keySet().stream()
-            .filter(k -> Constants.ALTER_ENGINE_IMMUTABLE_PARAMS.contains(k.toLowerCase()))
+            .filter(
+                k -> Constants.ALTER_ENGINE_IMMUTABLE_PARAMS.contains(k.toLowerCase(Locale.ROOT)))
             .sorted()
             .collect(Collectors.toList());
     if (!disallowed.isEmpty()) {
@@ -664,7 +677,53 @@ public class IginxWorker implements IService.Iface {
               + ". Removing and adding a new engine is recommended.");
       return status;
     }
-    targetMeta.updateExtraParams(newParams);
+    Map<String, String> options = new HashMap<>(targetMeta.getExtraParams());
+    options.putAll(newParams);
+    if (filesystem) {
+      // A changed root gets its own default prefix unless the caller set a custom prefix.
+      if (newParams.containsKey(Constants.DUMMY_DIR)
+          && !newParams.containsKey(Constants.EMBEDDED_PREFIX)
+          && Objects.equals(
+              options.get(Constants.EMBEDDED_PREFIX),
+              StorageEngineMeta.extractEmbeddedPrefix(
+                  targetMeta.getExtraParams().get(Constants.DUMMY_DIR)))) {
+        options.remove(Constants.EMBEDDED_PREFIX);
+      }
+      options.put(Constants.HAS_DATA, "true");
+      options.put(Constants.IS_READ_ONLY, "true");
+      if (!checkEmbeddedStorageExtraParams(targetMeta.getStorageEngine(), options)) {
+        return new Status(RpcUtils.FAILURE.code)
+            .setMessage(
+                "Invalid filesystem directories or permissions. The original mount is unchanged.");
+      }
+      StorageEngineMeta candidate = targetMeta.newMount(options);
+      try {
+        if (!isLocal(targetMeta) || !isLocal(candidate)) {
+          return new Status(RpcUtils.FAILURE.code)
+              .setMessage(
+                  "Reload the filesystem mount on its serving IGinX node with its local iginx_port.");
+        }
+        Pair<IStorage, ?> local =
+            PhysicalEngineImpl.getInstance().getStorageManager().getStorage(targetId);
+        if (local != null
+            && local.k.reloadReadOnly(
+                candidate,
+                boundary ->
+                    setDummyBoundary(candidate, targetId, boundary)
+                        && DefaultMetaManager.getInstance().replaceReadOnlyStorage(candidate))) {
+          return status;
+        }
+        return new Status(RpcUtils.FAILURE.code)
+            .setMessage("Mount unavailable or changed concurrently. Refresh SHOW CLUSTER INFO.");
+      } catch (Exception ex) {
+        LOGGER.warn(
+            "Cannot reload filesystem mount {} ({})", targetId, ex.getClass().getSimpleName());
+        return new Status(RpcUtils.FAILURE.code)
+            .setMessage(
+                "Invalid filesystem options or unavailable data. The original mount is unchanged.");
+      }
+    }
+    StorageEngineMeta updated = targetMeta.newMount(options);
 
     // remove, then add
     if (!metaManager.removeDummyStorageEngine(targetId, true, true)) {
@@ -674,7 +733,7 @@ public class IginxWorker implements IService.Iface {
       return status;
     }
 
-    addStorageEngineMetas(Collections.singletonList(targetMeta), status, true);
+    addStorageEngineMetas(new ArrayList<>(Collections.singletonList(updated)), status, true);
     return status;
   }
 
@@ -695,7 +754,12 @@ public class IginxWorker implements IService.Iface {
         req.getSessionId(), "downsampleQuery")) {
       return new DownsampleQueryResp(RpcUtils.ACCESS_DENY);
     }
-    RequestContext ctx = contextBuilder.build(req);
+    RequestContext ctx;
+    try {
+      ctx = contextBuilder.build(req);
+    } catch (UncheckedExecutionException e) {
+      return new DownsampleQueryResp(RpcUtils.ErrorStatus(e.getMessage()));
+    }
     executor.execute(ctx);
     return ctx.getResult().getDownSampleQueryResp();
   }
@@ -735,6 +799,10 @@ public class IginxWorker implements IService.Iface {
     }
     executor.execute(ctx);
     return ctx.getResult().getExecuteSqlResp();
+  }
+
+  private static boolean sqlSucceeded(Status status) {
+    return status.code == RpcUtils.SUCCESS.code || status.code == RpcUtils.PARTIAL_SUCCESS.code;
   }
 
   @Override
@@ -925,31 +993,51 @@ public class IginxWorker implements IService.Iface {
 
   @Override
   public ExecuteStatementResp executeStatement(ExecuteStatementReq req) {
-    if (SecurityConfig.getInstance().isEnabled()
-        && !sessionManager.isValidSession(req.getSessionId())) {
+    boolean sessionBound = sessionManager.isValidSession(req.getSessionId());
+    if (SecurityConfig.getInstance().isEnabled() && !sessionBound) {
       return new ExecuteStatementResp(RpcUtils.ACCESS_DENY, SqlType.Unknown);
     }
-    StatementExecutor executor = StatementExecutor.getInstance();
+    // Validate before execution: executeStatement may also have write side effects.
+    int fetchSize = Result.resolveFetchSize(req.isSetFetchSize(), req.getFetchSize());
+    if (fetchSize <= 0) {
+      return new ExecuteStatementResp(Result.invalidFetchSize(), SqlType.Unknown);
+    }
     RequestContext ctx = contextBuilder.build(req);
-    executor.execute(ctx);
-    if (SecurityConfig.getInstance().isEnabled()
-        && !sessionManager.isValidSession(req.getSessionId())) {
+    boolean closeStream = true;
+    try {
+      executor.execute(ctx);
+      if (sessionBound && !sessionManager.isValidSession(req.getSessionId())) {
+        return new ExecuteStatementResp(RpcUtils.ACCESS_DENY, SqlType.Unknown);
+      }
+      // Do not publish a cursor until its layout is accepted and the first page is ready.
+      Result result = ctx.getResult();
+      ExecuteStatementResp resp = result.getExecuteStatementResp(fetchSize);
+      if (!resp.isSetQueryId()) {
+        return resp;
+      }
+      if (!sqlSucceeded(resp.getStatus())) {
+        // Layout rejection closes the stream and fails the Result. A read error fails only resp.
+        closeStream = sqlSucceeded(result.getStatus());
+        resp.unsetQueryId();
+        return resp;
+      }
       queryManager.registerQuery(ctx.getId(), ctx);
-      queryManager.releaseQuery(ctx.getId());
-      return new ExecuteStatementResp(RpcUtils.ACCESS_DENY, SqlType.Unknown);
-    }
-    if (!SecurityConfig.getInstance().isEnabled()
-        || (ctx.getResult().getStatus().getCode() == RpcUtils.SUCCESS.getCode()
-            && sessionManager.isValidSession(req.getSessionId()))) {
-      queryManager.registerQuery(ctx.getId(), ctx);
-      // A concurrent revoke may have run between the validity check and registration.
-      if (SecurityConfig.getInstance().isEnabled()
-          && !sessionManager.isValidSession(req.getSessionId())) {
+      closeStream = false;
+      // Session close or revocation may have raced with first-page preparation.
+      if (sessionBound && !sessionManager.isValidSession(req.getSessionId())) {
         queryManager.releaseQuery(ctx.getId());
         return new ExecuteStatementResp(RpcUtils.ACCESS_DENY, SqlType.Unknown);
       }
+      return resp;
+    } finally {
+      if (closeStream && ctx.getResult() != null && ctx.getResult().getResultStream() != null) {
+        try {
+          ctx.getResult().getResultStream().close();
+        } catch (PhysicalException e) {
+          LOGGER.warn("Could not close query result", e);
+        }
+      }
     }
-    return ctx.getResult().getExecuteStatementResp(req.getFetchSize());
   }
 
   @Override
@@ -959,11 +1047,24 @@ public class IginxWorker implements IService.Iface {
             || !queryManager.ownsQuery(req.getSessionId(), req.getQueryId()))) {
       return new FetchResultsResp(RpcUtils.ACCESS_DENY, false);
     }
+    int fetchSize = Result.resolveFetchSize(req.isSetFetchSize(), req.getFetchSize());
+    if (fetchSize <= 0) {
+      // A malformed request must not advance or discard the caller's cursor.
+      return new FetchResultsResp(Result.invalidFetchSize(), false);
+    }
     RequestContext context = queryManager.getQuery(req.queryId);
     if (context == null) {
       return new FetchResultsResp(RpcUtils.SUCCESS, false);
     }
-    return context.getResult().fetch(req.getFetchSize());
+    FetchResultsResp resp = null;
+    try {
+      resp = context.getResult().fetch(fetchSize);
+      return resp;
+    } finally {
+      if (resp == null || !sqlSucceeded(resp.getStatus())) {
+        queryManager.releaseQuery(req.queryId);
+      }
+    }
   }
 
   @Override

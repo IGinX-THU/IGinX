@@ -19,13 +19,13 @@
  */
 package cn.edu.tsinghua.iginx.auth;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.sql.statement.StatementType;
 import cn.edu.tsinghua.iginx.thrift.*;
 import java.lang.reflect.Method;
 import java.util.*;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class StatementAuthTableTest {
   @Test
@@ -48,7 +48,7 @@ public class StatementAuthTableTest {
     assertEquals(34, appendix.size());
     for (StatementType type : StatementType.values()) {
       if (type == StatementType.NULL) assertNull(StatementPermissions.required(type));
-      else assertEquals(type.name(), appendix.get(type), StatementPermissions.required(type));
+      else assertEquals(appendix.get(type), StatementPermissions.required(type), type.name());
     }
     assertEquals(
         EnumSet.of(AuthType.Read, AuthType.Write),
@@ -139,7 +139,7 @@ public class StatementAuthTableTest {
     rpc.put("debugInfo", null);
     assertEquals(actual, rpc.keySet());
     for (String method : actual)
-      assertEquals(method, rpc.get(method), StatementPermissions.requiredRpc(method));
+      assertEquals(rpc.get(method), StatementPermissions.requiredRpc(method), method);
     assertNull(StatementPermissions.required(null));
     assertNull(StatementPermissions.requiredRpc("newUnreviewedEndpoint"));
   }
@@ -165,20 +165,20 @@ public class StatementAuthTableTest {
             "indagent.t.a{k=v}",
             "indagent.*",
             "sys.blob",
-            "sys.blob.x")) assertTrue(path, PathAuthorizer.isReserved(path, prefixes));
+            "sys.blob.x")) assertTrue(PathAuthorizer.isReserved(path, prefixes), path);
     for (String path :
         Arrays.asList(
             "indagentx.a", "a.indagent.b", "sys", "sys.blobx", "sys.other.x", "*", "in*", "sys.*"))
-      assertFalse(path, PathAuthorizer.isReserved(path, prefixes));
+      assertFalse(PathAuthorizer.isReserved(path, prefixes), path);
     for (String pattern :
         Arrays.asList(
             "*", "*.ctl", "in*", "indagent*", "ind*.ctl.*", "sys.*", "sys.*.x", "`in*`.t.a"))
-      assertTrue(pattern, PathAuthorizer.needsExpansion(pattern, prefixes));
+      assertTrue(PathAuthorizer.needsExpansion(pattern, prefixes), pattern);
     for (String pattern : Arrays.asList("a.*", "x*.y", "sys.other.*", "business.a"))
-      assertFalse(pattern, PathAuthorizer.needsExpansion(pattern, prefixes));
+      assertFalse(PathAuthorizer.needsExpansion(pattern, prefixes), pattern);
     for (String pattern : Arrays.asList("indagent.*", "indagent.t.*", "sys.blob.*"))
       assertTrue(
-          "Explicit reserved reference: " + pattern, PathAuthorizer.isReserved(pattern, prefixes));
+          PathAuthorizer.isReserved(pattern, prefixes), "Explicit reserved reference: " + pattern);
     assertFalse(PathAuthorizer.isReserved("indagent.x", Collections.emptyList()));
     assertFalse(PathAuthorizer.needsExpansion("*", Collections.emptyList()));
   }

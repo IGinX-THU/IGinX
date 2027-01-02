@@ -20,7 +20,7 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import java.net.*;
 import java.nio.file.*;
@@ -29,17 +29,19 @@ import java.util.concurrent.TimeUnit;
 final class EtcdTestServer implements AutoCloseable {
   final Process process;
   final String endpoint;
+  private final Path data;
 
   EtcdTestServer(Path home) throws Exception {
     String binary = System.getProperty("iginx.test.etcd", System.getenv("IGINX_TEST_ETCD"));
-    assertNotNull("Set IGINX_TEST_ETCD to etcd 3.5.13", binary);
+    assertNotNull(binary, "Set IGINX_TEST_ETCD to etcd 3.5.13");
     int client = port(), peer = port();
     endpoint = "http://127.0.0.1:" + client;
+    data = home.resolve("etcd-data");
     process =
         new ProcessBuilder(
                 binary,
                 "--data-dir",
-                home.resolve("etcd-data").toString(),
+                data.toString(),
                 "--listen-client-urls",
                 endpoint,
                 "--advertise-client-urls",
@@ -70,5 +72,6 @@ final class EtcdTestServer implements AutoCloseable {
       process.destroyForcibly();
       assertTrue(process.waitFor(5, TimeUnit.SECONDS));
     }
+    ServerFolder.delete(data);
   }
 }

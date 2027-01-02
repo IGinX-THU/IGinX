@@ -21,7 +21,7 @@ package cn.edu.tsinghua.iginx.integration.func.optimizer;
 
 import static cn.edu.tsinghua.iginx.integration.controller.Controller.SUPPORT_KEY;
 import static cn.edu.tsinghua.iginx.integration.controller.Controller.clearAllData;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.integration.controller.Controller;
@@ -30,6 +30,7 @@ import cn.edu.tsinghua.iginx.integration.tool.*;
 import cn.edu.tsinghua.iginx.pool.IginxInfo;
 import cn.edu.tsinghua.iginx.pool.SessionPool;
 import cn.edu.tsinghua.iginx.session.Session;
+import cn.edu.tsinghua.iginx.session.SessionExecuteSqlResult;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.ArrayList;
@@ -39,7 +40,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.RandomStringUtils;
-import org.junit.*;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -105,11 +112,11 @@ public class OptimizerIT {
 
     String rules = executor.execute("SHOW RULES;");
     this.isOptimizerOpen = rules.contains("FilterPushDownRule|    ON|");
-    Assume.assumeTrue(isOptimizerOpen);
+    Assumptions.assumeTrue(isOptimizerOpen);
     ruleList = getRuleList();
   }
 
-  @BeforeClass
+  @BeforeAll
   public static void setUp() throws SessionException {
     dummyNoData = true;
     if (isForSession) {
@@ -147,13 +154,13 @@ public class OptimizerIT {
     executor.open();
   }
 
-  @AfterClass
+  @AfterAll
   public static void tearDown() throws SessionException {
     clearAllData(session);
     executor.close();
   }
 
-  @Before
+  @BeforeEach
   public void insertData() {
     generateData(startKey, endKey);
     Controller.after(session);
@@ -170,7 +177,7 @@ public class OptimizerIT {
     return ruleList;
   }
 
-  @Before
+  @BeforeEach
   public void closeAllRules() {
     StringBuilder sb = new StringBuilder();
     for (String rule : ruleList) {
@@ -181,7 +188,7 @@ public class OptimizerIT {
     executor.execute("SET RULES AllowNullColumnRule=on;");
   }
 
-  @After
+  @AfterEach
   public void openAllRules() {
     StringBuilder sb = new StringBuilder();
     for (String rule : ruleList) {
@@ -239,7 +246,7 @@ public class OptimizerIT {
     dummyNoData = false;
   }
 
-  @After
+  @AfterEach
   public void clearData() {
     String clearData = "CLEAR DATA;";
     executor.execute(clearData);
@@ -679,12 +686,41 @@ public class OptimizerIT {
     }
   }
 
+  private void assertJoinKeyFilter() {
+    String query = "SELECT us.d1.s1 FROM us.d1 JOIN us.d2 WHERE key < 100;";
+    String plan = executor.execute("EXPLAIN " + query);
+    assertTrue(
+        Pattern.compile("\\| *AllKeys *\\| *us\\.d1#\\d+, us\\.d2#\\d+ *\\|").matcher(plan).find(),
+        plan);
+    assertTrue(Pattern.compile("\\| *Residual *\\| *KEY<100 *\\|").matcher(plan).find(), plan);
+    SessionException error =
+        assertThrows(
+            SessionException.class,
+            () -> session.executeSql("EXPLAIN SELECT s1 FROM us.d1 JOIN us.d2 WHERE key < 100;"));
+    assertTrue(error.getMessage().contains("Column 's1' is ambiguous."), error.getMessage());
+
+    SessionExecuteSqlResult result = executor.getSessionExecuteSqlResult(query);
+    assertFalse(result.hasRowKey());
+    assertEquals(Arrays.asList("us.d1.s1"), result.getPaths());
+    assertEquals(10000, result.getValues().size());
+    int[] counts = new int[100];
+    for (List<Object> row : result.getValues()) {
+      assertEquals(1, row.size());
+      long value = (Long) row.get(0);
+      assertTrue(value >= 0 && value < counts.length);
+      counts[(int) value]++;
+    }
+    for (int count : counts) {
+      assertEquals(100, count);
+    }
+  }
+
   @Test
   public void testFilterFragmentOptimizer() {
-    Assume.assumeFalse(isScaling);
+    Assumptions.assumeFalse(isScaling);
 
     String policy = executor.execute("SHOW CONFIG \"policyClassName\";");
-    Assume.assumeTrue(policy.contains("KeyRangeTestPolicy"));
+    Assumptions.assumeTrue(policy.contains("KeyRangeTestPolicy"));
 
     String insert =
         "INSERT INTO us.d2(key, c) VALUES (1, \"asdas\"), (2, \"sadaa\"), (3, \"sadada\"), (4, \"asdad\"), (5, \"deadsa\"), (6, \"dasda\"), (7, \"asdsad\"), (8, \"frgsa\"), (9, \"asdad\");";
@@ -707,36 +743,11 @@ public class OptimizerIT {
     // 开启filter_fragment
     String statement = "SET RULES FragmentPruningByFilterRule=ON;";
     executor.execute(statement);
+    assertJoinKeyFilter();
 
     // 这里的测例是包含了filter_fragment不能处理的节点，因此开不开filter_fragment都是一样的结果
     List<Pair<String, String>> statementsAndExpectResNoChange =
         Arrays.asList(
-            new Pair<>(
-                "EXPLAIN SELECT s1 FROM us.d1 JOIN us.d2 WHERE key < 100;",
-                "ResultSets:\n"
-                    + "+------------------------+-------------+------------------------------------------------+\n"
-                    + "|            Logical Tree|Operator Type|                                   Operator Info|\n"
-                    + "+------------------------+-------------+------------------------------------------------+\n"
-                    + "|Reorder                 |      Reorder|                                       Order: s1|\n"
-                    + "|  +--Project            |      Project|                                    Patterns: s1|\n"
-                    + "|    +--Select           |       Select|                               Filter: key < 100|\n"
-                    + "|      +--InnerJoin      |    InnerJoin|PrefixA: us.d1, PrefixB: us.d2, IsNatural: false|\n"
-                    + "|        +--PathUnion    |    PathUnion|                                                |\n"
-                    + "|          +--Join       |         Join|                                     JoinBy: key|\n"
-                    + "|            +--Join     |         Join|                                     JoinBy: key|\n"
-                    + "|              +--Project|      Project|    Patterns: us.d1.*, Target DU: unit0000000000|\n"
-                    + "|              +--Project|      Project|    Patterns: us.d1.*, Target DU: unit0000000002|\n"
-                    + "|            +--Project  |      Project|    Patterns: us.d1.*, Target DU: unit0000000004|\n"
-                    + "|          +--Join       |         Join|                                     JoinBy: key|\n"
-                    + "|            +--Join     |         Join|                                     JoinBy: key|\n"
-                    + "|              +--Project|      Project|    Patterns: us.d1.*, Target DU: unit0000000001|\n"
-                    + "|              +--Project|      Project|    Patterns: us.d1.*, Target DU: unit0000000003|\n"
-                    + "|            +--Project  |      Project|    Patterns: us.d1.*, Target DU: unit0000000005|\n"
-                    + "|        +--PathUnion    |    PathUnion|                                                |\n"
-                    + "|          +--Project    |      Project|    Patterns: us.d2.*, Target DU: unit0000000002|\n"
-                    + "|          +--Project    |      Project|    Patterns: us.d2.*, Target DU: unit0000000003|\n"
-                    + "+------------------------+-------------+------------------------------------------------+\n"
-                    + "Total line number = 18\n"),
             new Pair<>(
                 "EXPLAIN SELECT avg(bb) FROM (SELECT a as aa, b as bb FROM us.d2) WHERE key > 2 GROUP BY aa;",
                 "ResultSets:\n"
@@ -814,6 +825,7 @@ public class OptimizerIT {
     // 关闭filter_fragment
     statement = "SET RULES FragmentPruningByFilterRule=OFF;";
     executor.execute(statement);
+    assertJoinKeyFilter();
 
     List<Pair<String, String>> statementsAndExpectResBeforeOptimize =
         Arrays.asList(
@@ -881,7 +893,7 @@ public class OptimizerIT {
 
   @Test
   public void testColumnPruningAndFragmentPruning() {
-    Assume.assumeFalse(isScaling);
+    Assumptions.assumeFalse(isScaling);
 
     StringBuilder insert =
         new StringBuilder(
@@ -1394,7 +1406,7 @@ public class OptimizerIT {
 
   @Test
   public void testJoinFactorizationRule() {
-    Assume.assumeFalse(isScaling);
+    Assumptions.assumeFalse(isScaling);
 
     String openRule = "SET RULES JoinFactorizationRule=on;";
     String closeRule = "SET RULES JoinFactorizationRule=off;";
@@ -1797,7 +1809,7 @@ public class OptimizerIT {
             + "|        Logical Tree|Operator Type|                                                                                            Operator Info|\n"
             + "+--------------------+-------------+---------------------------------------------------------------------------------------------------------+\n"
             + "|Reorder             |      Reorder|                                                                                          Order: sum(aaa)|\n"
-            + "|  +--Rename         |       Rename|                                     AliasList: (test.a.a, aaa),(test.a.b, bbb),(sum(test.a.a), sum(aaa))|\n"
+            + "|  +--Rename         |       Rename|                                                     AliasList: (test.a.b, bbb),(sum(test.a.a), sum(aaa))|\n"
             + "|    +--Reorder      |      Reorder|                                                                            Order: test.a.b,sum(test.a.a)|\n"
             + "|      +--Project    |      Project|                                                                         Patterns: test.a.b,sum(test.a.a)|\n"
             + "|        +--GroupBy  |      GroupBy|GroupByCols: test.a.b, FuncList(Name, FuncType): (sum, System), MappingType: SetMapping isDistinct: false|\n"
@@ -1914,45 +1926,35 @@ public class OptimizerIT {
     explain = "EXPLAIN " + statement;
     expected =
         "ResultSets:\n"
-            + "+--------------------------+-------------+--------------------------------------------------------------------------------------------------------------------------------+\n"
-            + "|              Logical Tree|Operator Type|                                                                                                                   Operator Info|\n"
-            + "+--------------------------+-------------+--------------------------------------------------------------------------------------------------------------------------------+\n"
-            + "|Reorder                   |      Reorder|                                                                        Order: count(distinct test.a.b),count(distinct test.b.b)|\n"
-            + "|  +--Reorder              |      Reorder|                                                               Order: test.a.a,count(distinct test.a.b),count(distinct test.b.b)|\n"
-            + "|    +--Project            |      Project|                                                            Patterns: test.a.a,count(distinct test.a.b),count(distinct test.b.b)|\n"
-            + "|      +--Rename           |       Rename|AliasList: (count(distinct count_test_a_b), count(distinct test.a.b)),(count(distinct count_test_b_b), count(distinct test.b.b))|\n"
-            + "|        +--GroupBy        |      GroupBy|      GroupByCols: test.a.a, FuncList(Name, FuncType): (count, System),(count, System), MappingType: SetMapping isDistinct: true|\n"
-            + "|          +--InnerJoin    |    InnerJoin|                                                PrefixA: test.a, PrefixB: test.b, IsNatural: false, Filter: test.a.a == test.b.a|\n"
-            + "|            +--Rename     |       Rename|                                                                           AliasList: (count(distinct test.a.b), count_test_a_b)|\n"
-            + "|              +--GroupBy  |      GroupBy|                      GroupByCols: test.a.a, FuncList(Name, FuncType): (count, System), MappingType: SetMapping isDistinct: true|\n"
-            + "|                +--Project|      Project|                                                                                   Patterns: test.a.*, Target DU: unit0000000002|\n"
-            + "|            +--Rename     |       Rename|                                                                           AliasList: (count(distinct test.b.b), count_test_b_b)|\n"
-            + "|              +--GroupBy  |      GroupBy|                      GroupByCols: test.b.a, FuncList(Name, FuncType): (count, System), MappingType: SetMapping isDistinct: true|\n"
-            + "|                +--Project|      Project|                                                                                   Patterns: test.b.*, Target DU: unit0000000002|\n"
-            + "+--------------------------+-------------+--------------------------------------------------------------------------------------------------------------------------------+\n"
-            + "Total line number = 12\n";
+            + "+--------------------+-------------+--------------------------------------------------------------------------------------------------------------------------+\n"
+            + "|        Logical Tree|Operator Type|                                                                                                             Operator Info|\n"
+            + "+--------------------+-------------+--------------------------------------------------------------------------------------------------------------------------+\n"
+            + "|Reorder             |      Reorder|                                                                  Order: count(distinct test.a.b),count(distinct test.b.b)|\n"
+            + "|  +--Reorder        |      Reorder|                                                         Order: test.a.a,count(distinct test.a.b),count(distinct test.b.b)|\n"
+            + "|    +--Project      |      Project|                                                      Patterns: test.a.a,count(distinct test.a.b),count(distinct test.b.b)|\n"
+            + "|      +--GroupBy    |      GroupBy|GroupByCols: test.a.a, FuncList(Name, FuncType): (count, System),(count, System), MappingType: SetMapping isDistinct: true|\n"
+            + "|        +--InnerJoin|    InnerJoin|                                          PrefixA: test.a, PrefixB: test.b, IsNatural: false, Filter: test.a.a == test.b.a|\n"
+            + "|          +--Project|      Project|                                                                             Patterns: test.a.*, Target DU: unit0000000002|\n"
+            + "|          +--Project|      Project|                                                                             Patterns: test.b.*, Target DU: unit0000000002|\n"
+            + "+--------------------+-------------+--------------------------------------------------------------------------------------------------------------------------+\n"
+            + "Total line number = 7\n";
     executor.execute(openRule);
     executor.executeAndCompare(explain, expected);
     openRes = executor.execute(statement);
     expected =
         "ResultSets:\n"
-            + "+--------------------------+-------------+--------------------------------------------------------------------------------------------------------------------------------+\n"
-            + "|              Logical Tree|Operator Type|                                                                                                                   Operator Info|\n"
-            + "+--------------------------+-------------+--------------------------------------------------------------------------------------------------------------------------------+\n"
-            + "|Reorder                   |      Reorder|                                                                        Order: count(distinct test.a.b),count(distinct test.b.b)|\n"
-            + "|  +--Reorder              |      Reorder|                                                               Order: test.a.a,count(distinct test.a.b),count(distinct test.b.b)|\n"
-            + "|    +--Project            |      Project|                                                            Patterns: test.a.a,count(distinct test.a.b),count(distinct test.b.b)|\n"
-            + "|      +--Rename           |       Rename|AliasList: (count(distinct count_test_a_b), count(distinct test.a.b)),(count(distinct count_test_b_b), count(distinct test.b.b))|\n"
-            + "|        +--GroupBy        |      GroupBy|      GroupByCols: test.a.a, FuncList(Name, FuncType): (count, System),(count, System), MappingType: SetMapping isDistinct: true|\n"
-            + "|          +--InnerJoin    |    InnerJoin|                                                PrefixA: test.a, PrefixB: test.b, IsNatural: false, Filter: test.a.a == test.b.a|\n"
-            + "|            +--Rename     |       Rename|                                                                           AliasList: (count(distinct test.a.b), count_test_a_b)|\n"
-            + "|              +--GroupBy  |      GroupBy|                      GroupByCols: test.a.a, FuncList(Name, FuncType): (count, System), MappingType: SetMapping isDistinct: true|\n"
-            + "|                +--Project|      Project|                                                                                   Patterns: test.a.*, Target DU: unit0000000002|\n"
-            + "|            +--Rename     |       Rename|                                                                           AliasList: (count(distinct test.b.b), count_test_b_b)|\n"
-            + "|              +--GroupBy  |      GroupBy|                      GroupByCols: test.b.a, FuncList(Name, FuncType): (count, System), MappingType: SetMapping isDistinct: true|\n"
-            + "|                +--Project|      Project|                                                                                   Patterns: test.b.*, Target DU: unit0000000002|\n"
-            + "+--------------------------+-------------+--------------------------------------------------------------------------------------------------------------------------------+\n"
-            + "Total line number = 12\n";
+            + "+--------------------+-------------+--------------------------------------------------------------------------------------------------------------------------+\n"
+            + "|        Logical Tree|Operator Type|                                                                                                             Operator Info|\n"
+            + "+--------------------+-------------+--------------------------------------------------------------------------------------------------------------------------+\n"
+            + "|Reorder             |      Reorder|                                                                  Order: count(distinct test.a.b),count(distinct test.b.b)|\n"
+            + "|  +--Reorder        |      Reorder|                                                         Order: test.a.a,count(distinct test.a.b),count(distinct test.b.b)|\n"
+            + "|    +--Project      |      Project|                                                      Patterns: test.a.a,count(distinct test.a.b),count(distinct test.b.b)|\n"
+            + "|      +--GroupBy    |      GroupBy|GroupByCols: test.a.a, FuncList(Name, FuncType): (count, System),(count, System), MappingType: SetMapping isDistinct: true|\n"
+            + "|        +--InnerJoin|    InnerJoin|                                          PrefixA: test.a, PrefixB: test.b, IsNatural: false, Filter: test.a.a == test.b.a|\n"
+            + "|          +--Project|      Project|                                                                             Patterns: test.a.*, Target DU: unit0000000002|\n"
+            + "|          +--Project|      Project|                                                                             Patterns: test.b.*, Target DU: unit0000000002|\n"
+            + "+--------------------+-------------+--------------------------------------------------------------------------------------------------------------------------+\n"
+            + "Total line number = 7\n";
     executor.executeAndCompare(explain, expected);
     closeRes = executor.execute(statement);
     executor.execute(closeRule);
@@ -1970,7 +1972,7 @@ public class OptimizerIT {
     executor.execute(openRule);
     String openExplain = executor.execute("EXPLAIN " + statement);
     LOGGER.info("openExplain: \n" + openExplain);
-    Assert.assertFalse(openExplain.contains("RemoveNullColumn"));
+    Assertions.assertFalse(openExplain.contains("RemoveNullColumn"));
 
     executor.executeAndCompare(
         "select avg(*), sum(*), count(*) from test where key < 3;",
@@ -1995,7 +1997,7 @@ public class OptimizerIT {
     executor.execute(closeRule);
     String closeExplain = executor.execute("EXPLAIN " + statement);
     LOGGER.info("closeExplain: \n" + closeExplain);
-    Assert.assertTrue(closeExplain.contains("RemoveNullColumn"));
+    Assertions.assertTrue(closeExplain.contains("RemoveNullColumn"));
 
     executor.executeAndCompare(
         "select avg(*), sum(*), count(*) from test where key < 3;",

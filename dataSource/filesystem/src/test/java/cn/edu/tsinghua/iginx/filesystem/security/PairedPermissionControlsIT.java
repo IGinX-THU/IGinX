@@ -20,18 +20,21 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.sql.statement.StatementType;
 import cn.edu.tsinghua.iginx.thrift.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /** Identical valid requests against independently compiled original and current server JVMs. */
 public class PairedPermissionControlsIT {
-  @Test(timeout = 600000)
+  @Test
+  @Timeout(value = 600, threadMode = SEPARATE_THREAD)
   public void everyDeniedSqlAndRpcCellHasAPairedRuntimeControl() throws Exception {
     boolean baseline = System.getProperty("iginx.acceptance.baselineRoot") != null;
     String phase = baseline ? "before" : "after";
@@ -64,14 +67,14 @@ public class PairedPermissionControlsIT {
                   InterpreterLifecycleProbe.class.getName()),
               "interpreter-lifecycle");
       assertTrue(node.process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS));
-      assertEquals(node.logs(), baseline ? 1 : 0, node.process.exitValue());
+      assertEquals(baseline ? 1 : 0, node.process.exitValue(), node.logs());
       assertTrue(
-          node.logs(),
           node.logs()
               .contains(
                   baseline
                       ? "The python interpreter has not been started"
-                      : "caller interpreter remains usable"));
+                      : "caller interpreter remains usable"),
+          node.logs());
     }
   }
 
@@ -79,15 +82,17 @@ public class PairedPermissionControlsIT {
       java.io.BufferedWriter report, String phase, boolean storageControls) throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment()) {
       PermissionMatrixIT.node = env.node(0, secure("creator", "required"));
-      // Match conf/config.properties in both phases. These controls verify authorization
-      // and immediate readback, not crash durability. The original synchronous-flush
-      // notification race must not hang fixture seeding after repeated CLEAR DATA calls;
-      // default synchronous mode remains covered by PermissionMatrixIT and the dedicated
-      // MemTableQueueNotificationTest regression in the current acceptance suite.
+      // These controls verify authorization and immediate readback, not crash durability.
+      // The baseline server only provides LegacyParquet and the current one only FileLsm, so
+      // each phase names its own engine. Both use the release write buffer, so that seeding
+      // the fixture after repeated CLEAR DATA calls does not commit every insert. The default
+      // synchronous mode remains covered by PermissionMatrixIT.
       PermissionMatrixIT.node.config.setProperty(
           "storageEngineList",
           PermissionMatrixIT.node.config.getProperty("storageEngineList")
-              + "#data.config.write.buffer.timeout=1s");
+              + (System.getProperty("iginx.acceptance.baselineRoot") != null
+                  ? "#data.struct=LegacyParquet#data.config.write.buffer.timeout=1s"
+                  : "#data.struct=FileLsm#data.config.db.memtable.timeout=1s"));
       PermissionMatrixIT.node.start();
       for (Map.Entry<String, Set<AuthType>> role : PermissionMatrixIT.ROLES.entrySet())
         PermissionMatrixIT.node.user(role.getKey(), role.getValue().toArray(new AuthType[0]));
@@ -156,10 +161,10 @@ public class PairedPermissionControlsIT {
     out.newLine();
     out.flush();
     if (phase.equals("after")) {
-      assertEquals(id + " " + status, 101, status.code);
+      assertEquals(101, status.code, id + " " + status);
       assertTrue(
-          id + " denied operation changed data, users, functions, storage or configuration",
-          unchanged);
+          unchanged,
+          id + " denied operation changed data, users, functions, storage or configuration");
     }
   }
 }
