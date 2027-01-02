@@ -176,7 +176,7 @@ public class LogicalFilterUtils {
     List<Filter> newChildren = new ArrayList<>();
     children.forEach(
         child -> {
-          Filter newChild = toDNF(child);
+          Filter newChild = toCNF(child);
           if (FilterType.isLeafFilter(newChild.getType())
               || newChild.getType().equals(FilterType.Or)) {
             newChildren.add(newChild);
@@ -207,7 +207,7 @@ public class LogicalFilterUtils {
             if (FilterType.isLeafFilter(child.getType())) {
               newChildren.add(child);
             } else {
-              newChildren.addAll(((AndFilter) child).getChildren());
+              newChildren.addAll(((OrFilter) child).getChildren());
             }
           });
       return new OrFilter(newChildren);
@@ -932,10 +932,20 @@ public class LogicalFilterUtils {
     return paths;
   }
 
+  /** 展开成CNF后最多允许的条件数。展开的大小随OR的分支数指数增长，N个键范围用OR连接时有N * 2^N个条件 */
+  private static final long MAX_CNF_CONDITIONS = 10_000;
+
   /**
    * 将Filter分解为一系列AND连接的子条件，如果顶层Filter不是AND连接的话，转换为CNF再分解
    *
-   * @param filter 待分解的Filter
+   * <p>拆分是为了把只涉及一部分列的子条件分别下推。以下两种OR不拆分，作为一个子条件返回：
+   *
+   * <ul>
+   *   <li>只涉及KEY或同一个列，拆分后每个子条件涉及的列仍然相同，不会多下推任何条件；
+   *   <li>转换为CNF后超过{@link #MAX_CNF_CONDITIONS}个条件。
+   * </ul>
+   *
+   * @param filter 待分解的Filter，不会被修改
    * @return 分解后的子条件列表
    */
   public static List<Filter> splitFilter(Filter filter) {
@@ -945,7 +955,12 @@ public class LogicalFilterUtils {
 
     List<Filter> splitFilter = new ArrayList<>();
     if (filter.getType() != FilterType.And) {
-      filter = toCNF(filter.copy());
+      filter = removeSingleFilter(removeNot(filter.copy()));
+      if (filter.getType() == FilterType.Or
+          && !isOnSingleColumn(filter)
+          && cnfSize(filter).conditions <= MAX_CNF_CONDITIONS) {
+        filter = toCNF(filter);
+      }
     }
 
     if (filter.getType() != FilterType.And) {
@@ -957,6 +972,73 @@ public class LogicalFilterUtils {
           .forEach(splitFilter::addAll);
     }
     return splitFilter;
+  }
+
+  /** 判断Filter是否只涉及KEY，或者只涉及同一个列。表达式和两列之间的比较都不算 */
+  private static boolean isOnSingleColumn(Filter filter) {
+    Set<String> columns = new HashSet<>();
+    return collectColumns(filter, columns) && columns.size() == 1;
+  }
+
+  private static boolean collectColumns(Filter filter, Set<String> columns) {
+    switch (filter.getType()) {
+      case Key:
+        columns.add(null); // 列名不会是null，不与任何列混淆
+        return true;
+      case Value:
+        columns.add(((ValueFilter) filter).getPath());
+        return true;
+      case In:
+        columns.add(((InFilter) filter).getPath());
+        return true;
+      case And:
+        return ((AndFilter) filter)
+            .getChildren().stream().allMatch(child -> collectColumns(child, columns));
+      case Or:
+        return ((OrFilter) filter)
+            .getChildren().stream().allMatch(child -> collectColumns(child, columns));
+      default:
+        return false;
+    }
+  }
+
+  private static final class CnfSize {
+    private final long clauses;
+    private final long conditions;
+
+    private CnfSize(long clauses, long conditions) {
+      // 只需要知道有没有超过上限，截断后再相乘也不会溢出
+      this.clauses = Math.min(clauses, MAX_CNF_CONDITIONS + 1);
+      this.conditions = Math.min(conditions, MAX_CNF_CONDITIONS + 1);
+    }
+  }
+
+  /**
+   * 计算Filter转换为CNF后的大小，不进行转换。AND的子句数是各分支之和，OR的是各分支之积。
+   *
+   * @param filter 不含NOT的Filter
+   */
+  private static CnfSize cnfSize(Filter filter) {
+    if (filter.getType() == FilterType.And) {
+      CnfSize sum = new CnfSize(0, 0);
+      for (Filter child : ((AndFilter) filter).getChildren()) {
+        CnfSize size = cnfSize(child);
+        sum = new CnfSize(sum.clauses + size.clauses, sum.conditions + size.conditions);
+      }
+      return sum;
+    }
+    if (filter.getType() == FilterType.Or) {
+      CnfSize product = new CnfSize(1, 0);
+      for (Filter child : ((OrFilter) filter).getChildren()) {
+        CnfSize size = cnfSize(child);
+        product =
+            new CnfSize(
+                product.clauses * size.clauses,
+                product.conditions * size.clauses + size.conditions * product.clauses);
+      }
+      return product;
+    }
+    return new CnfSize(1, 1);
   }
 
   /**

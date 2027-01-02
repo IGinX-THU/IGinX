@@ -62,22 +62,7 @@ public final class SegmentIO {
   private final ManifestStore store;
   private final Format format;
   private final boolean cached; // Arrow batches need no decoding, so do not cache them.
-  // Segment names are immutable. Bound the cache by the number of column chunks, not just files.
-  private final Cache<Path, ParquetMetadata> footers =
-      Caffeine.newBuilder()
-          .maximumWeight(4096)
-          .weigher(
-              (Path path, ParquetMetadata footer) ->
-                  16
-                      + footer.getBlocks().stream()
-                          .mapToInt(block -> block.getColumns().size())
-                          .sum())
-          .build();
-  private final Cache<Path, TsFileSegment.Index> indexes =
-      Caffeine.newBuilder()
-          .maximumWeight(4096)
-          .weigher((Path path, TsFileSegment.Index index) -> 16 + index.chunks())
-          .build();
+  private final FooterCache footers = new FooterCache();
   // Immutable small fixed-width projections, before applying version-specific deletions.
   private final Cache<String, Projection> points =
       Caffeine.newBuilder()
@@ -162,8 +147,40 @@ public final class SegmentIO {
 
   public void clearCache() {
     points.invalidateAll();
-    footers.invalidateAll();
-    indexes.invalidateAll();
+    footers.clear();
+  }
+
+  /** Streams that are still open can be read to their end. */
+  public void close() {
+    footers.close();
+  }
+
+  /** Where each column is in a segment. Deletes change neither the columns nor the data file. */
+  Map<Field, Integer> positions(Segment s) throws IOException {
+    return footers.get(
+        "columns of " + s.data.name,
+        () -> {
+          Map<Field, Integer> positions = new HashMap<>();
+          for (int i = 0; i < s.columns.size(); i++) positions.put(s.columns.get(i).field(), i);
+          return positions;
+        },
+        positions -> {
+          long bytes = 128;
+          for (Field field : positions.keySet())
+            bytes += field.getTags().isEmpty() ? 96 : 144 + 2L * field.getFullName().length();
+          return bytes;
+        });
+  }
+
+  /** The wanted columns that have a value in the segment, in the order of the segment. */
+  public List<Field> liveFields(Segment s, Collection<Field> wanted) throws IOException {
+    Map<Field, Integer> positions = positions(s);
+    Map<Integer, Field> live = new TreeMap<>();
+    for (Field field : wanted) {
+      Integer position = positions.get(field);
+      if (position != null && s.columns.get(position).count > 0) live.put(position, field);
+    }
+    return new ArrayList<>(live.values());
   }
 
   public SegmentIO(ManifestStore store, Format format) {
@@ -657,10 +674,8 @@ public final class SegmentIO {
         && fields.size() == 1
         && fields.get(0).getType() != DataType.BINARY
         && (small || (fits && !Filters.isTrue(keyFilter)))) {
-      int index = 0;
-      while (index < s.columns.size() && !fields.get(0).equals(s.columns.get(index).field()))
-        index++;
-      if (index == s.columns.size()) throw new IOException("Unknown projection for " + s.data.name);
+      Integer index = positions(s).get(fields.get(0));
+      if (index == null) throw new IOException("Unknown projection for " + s.data.name);
       String name = "c" + index;
       String key = s.data.name + ":" + name;
       // Read-only mounts must still check path containment and READ permission on a hit.
@@ -687,9 +702,12 @@ public final class SegmentIO {
     }
     Path file = store.path(s.data);
     List<String> names = new ArrayList<>();
-    Map<Field, String> ids = new HashMap<>();
-    for (int i = 0; i < s.columns.size(); i++) ids.put(s.columns.get(i).field(), "c" + i);
-    for (Field field : fields) names.add(ids.get(field));
+    Map<Field, Integer> positions = positions(s);
+    for (Field field : fields) {
+      Integer position = positions.get(field);
+      if (position == null) throw new IOException("Unknown projection for " + s.data.name);
+      names.add("c" + position);
+    }
     if (format == Format.ARROW)
       return new ArrowFormatRowStream(
           file, header, names, Constants.KEY, Filters.toRangeSet(keyFilter), s.batches);
@@ -713,11 +731,9 @@ public final class SegmentIO {
       throws IOException {
     if (format == Format.PARQUET)
       return readParquet(file, header, names, keyFilter, pruneEmpty, capture);
-    TsFileSegment.Index index = indexes.getIfPresent(file);
-    if (index == null) {
-      index = new TsFileSegment.Index(file);
-      indexes.put(file, index);
-    }
+    TsFileSegment.Index index =
+        footers.get(
+            file.toString(), () -> new TsFileSegment.Index(file), TsFileSegment.Index::bytes);
     RowStream rows =
         TsFileSegment.read(file, index, header, names, Filters.toRangeSet(keyFilter), pruneEmpty);
     return capture == null ? rows : capture.wrap(rows);
@@ -744,12 +760,11 @@ public final class SegmentIO {
       boolean pruneEmpty,
       Capture capture)
       throws IOException {
-    Set<String> columns = new HashSet<>(names);
-    ParquetMetadata footer = footers.getIfPresent(file);
-    if (footer == null) {
-      footer = IParquetReader.builder(file).footer();
-      footers.put(file, footer);
-    }
+    Set<String> columns = new LinkedHashSet<>(names);
+    ParquetMetadata footer =
+        footers
+            .get(file.toString(), () -> ParquetFooter.read(file), ParquetFooter::bytes)
+            .project(columns);
     // Point caches validate every physical key, including rows with null values.
     if (pruneEmpty && footer.getBlocks().size() > 1) {
       List<BlockMetaData> groups = new ArrayList<>();

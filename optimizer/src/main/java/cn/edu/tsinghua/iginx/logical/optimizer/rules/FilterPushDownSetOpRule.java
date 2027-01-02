@@ -35,8 +35,9 @@ public class FilterPushDownSetOpRule extends Rule {
   static final Set<Class> validSetOps =
       new HashSet<>(Arrays.asList(Union.class, Intersect.class, Except.class));
 
-  // 部分情况下Select只能超集下推，这时候需要记录该Select有没有超集下推过，如果有，下次就不能再下推了
-  static final Map<AbstractBinaryOperator, Set<Select>> selectMap = new HashMap<>();
+  // 部分情况下Select只能下推到左侧，原位置的Select要保留，这时需要记录该Select，避免重复下推。使用弱引用，查询结束后可以被回收
+  private static final Set<Select> remainedSelects =
+      Collections.newSetFromMap(Collections.synchronizedMap(new WeakHashMap<>()));
 
   public FilterPushDownSetOpRule() {
     /*
@@ -53,14 +54,11 @@ public class FilterPushDownSetOpRule extends Rule {
 
   @Override
   public boolean matches(RuleCall call) {
-    // 如果节点是SetOp, 且该Select没有被下推过（即不在selectMap中），那么可以进行下推
+    // 如果节点是SetOp, 且该Select没有被下推过（即不在remainedSelects中），那么可以进行下推
     Select select = (Select) call.getMatchedRoot();
     AbstractBinaryOperator operator =
         (AbstractBinaryOperator) ((OperatorSource) select.getSource()).getOperator();
-    if (!selectMap.containsKey(operator)) {
-      selectMap.put(operator, new HashSet<>());
-    }
-    return validSetOps.contains(operator.getClass()) && !selectMap.get(operator).contains(select);
+    return validSetOps.contains(operator.getClass()) && !remainedSelects.contains(select);
   }
 
   @Override
@@ -103,7 +101,7 @@ public class FilterPushDownSetOpRule extends Rule {
       Select leftSelect =
           new Select(setOp.getSourceA(), select.getFilter().copy(), select.getTagFilter().copy());
       setOp.setSourceA(new OperatorSource(leftSelect));
-      selectMap.get(setOp).add(select);
+      remainedSelects.add(select);
       call.transformTo(setOp);
     }
   }

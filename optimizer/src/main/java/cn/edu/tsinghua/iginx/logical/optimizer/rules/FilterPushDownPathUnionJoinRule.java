@@ -48,7 +48,9 @@ public class FilterPushDownPathUnionJoinRule extends Rule {
   private static final Set<OperatorType> needRemain =
       new HashSet<>(Arrays.asList(OperatorType.Join, OperatorType.PathUnion));
 
-  private static final Map<Select, String> selectMap = new HashMap<>();
+  // 记录已经下推过、原地还保留着Filter的Select。规则由所有查询共用，只能弱引用，否则查询结束后计划也不会释放
+  private static final Map<Select, String> selectMap =
+      Collections.synchronizedMap(new WeakHashMap<>());
 
   public FilterPushDownPathUnionJoinRule() {
     /*
@@ -71,9 +73,9 @@ public class FilterPushDownPathUnionJoinRule extends Rule {
     Select select = (Select) call.getMatchedRoot();
     AbstractBinaryOperator operator =
         (AbstractBinaryOperator) call.getChildrenIndex().get(select).get(0);
+    String pushed = selectMap.get(select);
     if (!validOps.contains(operator.getType())
-        || selectMap.containsKey(select)
-            && selectMap.get(select).equals(select.getFilter().toString())) {
+        || pushed != null && pushed.equals(select.getFilter().toString())) {
       return false;
     }
 

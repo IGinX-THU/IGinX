@@ -122,9 +122,7 @@ public final class Tombstones {
     Map<Integer, RangeSet<Long>> hidden = load(segment);
     if (hidden.isEmpty()) return io.read(segment, fields, keys, fits);
     List<RangeSet<Long>> masks = new ArrayList<>();
-    Map<Field, Integer> positions = new HashMap<>();
-    for (int i = 0; i < segment.columns.size(); i++)
-      positions.put(segment.columns.get(i).field(), i);
+    Map<Field, Integer> positions = io.positions(segment);
     for (Field f : fields) masks.add(hidden.get(positions.get(f)));
     RowStream input = io.read(segment, fields, keys, fits);
     return new RowStream() {

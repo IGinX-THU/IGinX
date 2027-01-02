@@ -269,6 +269,11 @@ final class TsFileSegment {
     int chunks() {
       return keys.size() + values.stream().mapToInt(Map::size).sum();
     }
+
+    /** The heap this index takes, roughly. */
+    long bytes() {
+      return 2048 + 576L * chunks();
+    }
   }
 
   private static TsFileSequenceReader open(Path file, boolean footer) throws IOException {

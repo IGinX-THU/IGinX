@@ -24,6 +24,7 @@ import cn.edu.tsinghua.iginx.engine.physical.storage.utils.TagKVUtils;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
+import cn.edu.tsinghua.iginx.engine.shared.operator.tag.TagFilter;
 import cn.edu.tsinghua.iginx.filesystem.common.*;
 import cn.edu.tsinghua.iginx.filesystem.struct.DataTarget;
 import cn.edu.tsinghua.iginx.filesystem.struct.lsm.FileLsmConfig;
@@ -130,10 +131,11 @@ public final class OneTierDB implements Closeable {
     return result;
   }
 
-  private static boolean matches(Field field, DataTarget target) {
-    return Patterns.match(target.getPatterns(), field.getName())
-        && (target.getTagFilter() == null
-            || TagKVUtils.match(field.getTags(), target.getTagFilter()));
+  private static Predicate<Field> matcher(DataTarget target) {
+    Predicate<String> names = Patterns.matcher(target.getPatterns());
+    TagFilter tags = target.getTagFilter();
+    return field ->
+        names.test(field.getName()) && (tags == null || TagKVUtils.match(field.getTags(), tags));
   }
 
   private void writable() throws IOException {
@@ -570,7 +572,7 @@ public final class OneTierDB implements Closeable {
   public synchronized void delete(DataTarget target) throws IOException {
     writable();
     RangeSet<Long> ranges = Filters.toRangeSet(target.getFilter());
-    Predicate<Field> matches = field -> matches(field, target);
+    Predicate<Field> matches = matcher(target);
     MemTable buffered = memory, retained = buffered.delete(matches, ranges);
     long sequence = ++version;
     boolean changed;
@@ -629,10 +631,12 @@ public final class OneTierDB implements Closeable {
           Filters.isTrue(filter) || Filters.isFalse(filter)
               ? Collections.emptySet()
               : Filters.getPaths(filter);
+      Predicate<Field> matches = matcher(target);
+      Predicate<String> needed = Patterns.matcher(conditions);
       for (Field field : schema(manifest, mem).values()) {
-        boolean visible = matches(field, target);
+        boolean visible = matches.test(field);
         if (visible) output.add(field);
-        if (visible || Patterns.match(conditions, field.getName())) selected.add(field);
+        if (visible || needed.test(field.getName())) selected.add(field);
       }
       if (output.isEmpty() || Filters.isFalse(filter))
         return RowStreams.empty(new Header(Field.KEY, output));
@@ -642,8 +646,7 @@ public final class OneTierDB implements Closeable {
       boolean fits = io.fitsCache(manifest.segments, selected.size());
       for (Segment segment : manifest.segments) {
         if (!ranges.intersects(Range.closed(segment.first, segment.last))) continue;
-        List<Field> fields = segment.liveFields();
-        fields.retainAll(selected);
+        List<Field> fields = io.liveFields(segment, selected);
         if (!fields.isEmpty())
           scan.add(segment.first, () -> tombstones.apply(segment, fields, keyFilter, fits));
       }
@@ -673,6 +676,7 @@ public final class OneTierDB implements Closeable {
     sorted.sort(Comparator.comparingLong(s -> s.first));
     Map<String, Field> fields = new TreeMap<>();
     Map<Field, Long> counts = new HashMap<>();
+    Predicate<Field> matches = matcher(target);
     Segment previous = null;
     for (Segment segment : sorted) {
       if (!segment.tombstones.isEmpty() || (previous != null && previous.last >= segment.first))
@@ -681,7 +685,7 @@ public final class OneTierDB implements Closeable {
       for (Manifest.Column column : segment.columns) {
         if (column.count == 0) continue;
         Field field = column.field();
-        if (matches(field, target)) {
+        if (matches.test(field)) {
           fields.put(field.getFullName(), field);
           counts.merge(field, column.count, Math::addExact);
         }
@@ -738,6 +742,7 @@ public final class OneTierDB implements Closeable {
       synchronized (snapshots) {
         closed = true;
       }
+      io.close();
       store.closeWriter();
     } finally {
       closing = false;
