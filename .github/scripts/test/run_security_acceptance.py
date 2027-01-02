@@ -14,7 +14,7 @@ GROUPS = {
     "entry": "FileLsmReliabilityTest,SecurityPortTest,SecurityConfigTest,SessionManagerTest,ResultResponseTest,UserChangeTrackerTest,StatementAuthTableTest,UploadRegistryTest,SecurityConfigAcceptanceIT,SqlSecurityAcceptanceIT,PermissionMatrixIT,CodeRegistrationIT,ReservedPrefixAcceptanceIT,InternalRequestIT",
     "gateways": "RestSecurityAcceptanceIT,RootPasswordIT,MqttSecurityAcceptanceIT,MqttLegacyIT",
     "metadata": "ZkAclTest,ZooKeeperMembershipTest,ZkSecurityAcceptanceIT,ZkRollingMigrationIT,StartupScriptIT",
-    "cluster": "PhysicalTaskCancellationTest,InFlightRevocationAcceptanceIT,NaivePolicyReplicaTest,InternalAuthTest,SessionRevokeAcceptanceIT,ClusterRegressionAcceptanceIT,ReplicaNumIT,FsEngineAuthIT",
+    "cluster": "PhysicalTaskCancellationTest,InFlightRevocationAcceptanceIT,NaivePolicyReplicaTest,InternalAuthTest,SessionRevokeAcceptanceIT,ClusterRegressionAcceptanceIT,ReplicaNumIT,FragmentCompactionIT,FsEngineAuthIT",
     "etcd": "InFlightRevocationAcceptanceIT,EtcdAuthIT,EtcdClusterAuthIT,SessionRevokeAcceptanceIT,ClusterRegressionAcceptanceIT",
 }
 MODULES = ["shared", "core", "dataSource/filesystem"]

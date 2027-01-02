@@ -47,8 +47,8 @@ import cn.edu.tsinghua.iginx.utils.Bitmap;
 import cn.edu.tsinghua.iginx.utils.ByteUtils;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 
 public class MigrationPhysicalExecutor {
 
@@ -87,7 +87,9 @@ public class MigrationPhysicalExecutor {
     TaskExecuteResult selectResult = selectPhysicalTask.getResult();
     RowStream selectRowStream = selectResult.getRowStream();
 
+    // 同名的列靠标签区分，因此标签和列名一一对应地传给写入
     List<String> selectResultPaths = new ArrayList<>();
+    List<Map<String, String>> selectResultTags = new ArrayList<>();
     List<DataType> selectResultTypes = new ArrayList<>();
     selectRowStream
         .getHeader()
@@ -95,6 +97,7 @@ public class MigrationPhysicalExecutor {
         .forEach(
             field -> {
               selectResultPaths.add(field.getName());
+              selectResultTags.add(field.getTags());
               selectResultTypes.add(field.getType());
             });
 
@@ -131,8 +134,9 @@ public class MigrationPhysicalExecutor {
             bitmapBufferList,
             toMigrateFragment,
             selectResultPaths,
+            selectResultTags,
             selectResultTypes,
-            targetStorageUnitMeta.getId(),
+            targetStorageUnitMeta,
             storageTaskExecutor);
         timestampList.clear();
         valuesList.clear();
@@ -148,8 +152,9 @@ public class MigrationPhysicalExecutor {
         bitmapBufferList,
         toMigrateFragment,
         selectResultPaths,
+        selectResultTags,
         selectResultTypes,
-        targetStorageUnitMeta.getId(),
+        targetStorageUnitMeta,
         storageTaskExecutor);
     return selectResult.getRowStream();
   }
@@ -162,15 +167,16 @@ public class MigrationPhysicalExecutor {
       List<ByteBuffer> bitmapBufferList,
       FragmentMeta toMigrateFragment,
       List<String> selectResultPaths,
+      List<Map<String, String>> selectResultTags,
       List<DataType> selectResultTypes,
-      String storageUnitId,
+      StorageUnitMeta targetStorageUnitMeta,
       StoragePhysicalTaskExecutor storageTaskExecutor)
       throws PhysicalException {
     // 按行批量插入数据
     RawData rowData =
         new RawData(
             selectResultPaths,
-            Collections.emptyList(),
+            selectResultTags,
             timestampList,
             ByteUtils.getRowValuesByDataType(valuesList, selectResultTypes, bitmapBufferList),
             selectResultTypes,
@@ -178,13 +184,22 @@ public class MigrationPhysicalExecutor {
             RawDataType.NonAlignedRow);
     RowDataView rowDataView =
         new RowDataView(rowData, 0, selectResultPaths.size(), 0, timestampList.size());
-    List<Operator> insertOperators = new ArrayList<>();
-    insertOperators.add(new Insert(new FragmentSource(toMigrateFragment), rowDataView));
-    StoragePhysicalTask insertPhysicalTask = new StoragePhysicalTask(insertOperators, ctx);
-    storageTaskExecutor.commitWithTargetStorageUnitId(insertPhysicalTask, storageUnitId);
-    TaskExecuteResult insertResult = insertPhysicalTask.getResult();
-    if (insertResult.getException() != null) {
-      throw insertResult.getException();
+    // 目标的副本也要写入。等所有写入都成功才返回，因为调用方随后会把分片指向目标，并复用这些列表
+    List<StorageUnitMeta> storageUnits = new ArrayList<>(targetStorageUnitMeta.getReplicas());
+    storageUnits.add(targetStorageUnitMeta);
+    List<StoragePhysicalTask> insertPhysicalTasks = new ArrayList<>();
+    for (StorageUnitMeta storageUnit : storageUnits) {
+      List<Operator> insertOperators = new ArrayList<>();
+      insertOperators.add(new Insert(new FragmentSource(toMigrateFragment), rowDataView));
+      StoragePhysicalTask insertPhysicalTask = new StoragePhysicalTask(insertOperators, ctx);
+      storageTaskExecutor.commitWithTargetStorageUnitId(insertPhysicalTask, storageUnit.getId());
+      insertPhysicalTasks.add(insertPhysicalTask);
+    }
+    for (StoragePhysicalTask insertPhysicalTask : insertPhysicalTasks) {
+      TaskExecuteResult insertResult = insertPhysicalTask.getResult();
+      if (insertResult.getException() != null) {
+        throw insertResult.getException();
+      }
     }
   }
 }
