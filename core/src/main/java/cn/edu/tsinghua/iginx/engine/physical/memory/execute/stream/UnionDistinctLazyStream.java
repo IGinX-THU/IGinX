@@ -44,7 +44,7 @@ public class UnionDistinctLazyStream extends BinaryLazyStream {
 
   private boolean hasKey;
 
-  private boolean needTypeCast;
+  private boolean[] needTypeCast;
 
   private boolean hasInitialized = false;
 
@@ -112,7 +112,8 @@ public class UnionDistinctLazyStream extends BinaryLazyStream {
     } else {
       targetRow = new Row(header, row.getValues());
     }
-    rowsExist.add(targetRow);
+    // 右侧的行换成左侧的表头后，列的类型可能与值不一致，因此用原来的行参与后续的比较
+    rowsExist.add(row);
     cache.addLast(targetRow);
   }
 
