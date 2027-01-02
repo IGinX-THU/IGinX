@@ -3291,6 +3291,31 @@ public class SQLSessionIT {
   }
 
   @Test
+  public void testJoinMergedColumnsAndSourceValues() {
+    executor.execute("INSERT INTO jl(KEY,v,x) VALUES (1,10,100),(2,20,200);");
+    executor.execute("INSERT INTO jr(KEY,v,y) VALUES (2,10,300),(3,30,400);");
+    String expected =
+        "ResultSets:\n"
+            + "+----+----+----+\n"
+            + "|jl.v|jl.x|jr.y|\n"
+            + "+----+----+----+\n"
+            + "|  10| 100| 300|\n"
+            + "|  20| 200|null|\n"
+            + "|  30|null| 400|\n"
+            + "+----+----+----+\n"
+            + "Total line number = 3\n";
+    executor.executeAndCompare("SELECT * FROM jl FULL JOIN jr USING (v) ORDER BY v;", expected);
+    executor.executeAndCompare("SELECT * FROM jl NATURAL FULL OUTER JOIN jr ORDER BY v;", expected);
+    executor.executeAndCompareLineCount("SELECT * FROM jl FULL JOIN jr USING v WHERE jl.v=30;", 0);
+    executor.executeAndCompareLineCount("SELECT * FROM jl FULL JOIN jr USING v WHERE v=30;", 1);
+    executor.executeAndCompareLineCount("SELECT * FROM jl JOIN jr USING (KEY,v);", 0);
+    executor.executeAndCompareLineCount("SELECT * FROM jl FULL JOIN jr USING (KEY,v);", 4);
+    executor.executeAndCompareLineCount("SELECT * FROM jl JOIN jr USING KEY WHERE jl.x>jr.y;", 0);
+    executor.executeAndCompareLineCount("SELECT * FROM jl CROSS JOIN jr WHERE jl.key=jr.key;", 0);
+    executor.executeAndCompareLineCount("SELECT * FROM jl,jr WHERE jl.v=jr.v;", 1);
+  }
+
+  @Test
   public void testJoin() {
     String insert =
         "insert into test(key, a.a, a.b, b.a, b.b) values (1, 1, 1.1, 2, 2.1), (2, 3, 3.1, 3, 3.1), (3, 5, 5.1, 4, 4.1), (4, 7, 7.1, 5, 5.1), (5, 9, 9.1, 6, 6.1);";
@@ -3333,7 +3358,7 @@ public class SQLSessionIT {
             + "|       9|     9.1|    null|    null|\n"
             + "+--------+--------+--------+--------+\n"
             + "Total line number = 5\n";
-    executor.executeAndCompare(statement, expected);
+    executor.executeAndCompare(statement, expected, true);
 
     statement = "select * from test.a left join test.b using a;";
     expected =
@@ -3348,7 +3373,7 @@ public class SQLSessionIT {
             + "|       9|     9.1|    null|\n"
             + "+--------+--------+--------+\n"
             + "Total line number = 5\n";
-    executor.executeAndCompare(statement, expected);
+    executor.executeAndCompare(statement, expected, true);
 
     statement = "select * from test.a right join test.b on test.a.a = test.b.a;";
     expected =
@@ -3363,7 +3388,7 @@ public class SQLSessionIT {
             + "|    null|    null|       6|     6.1|\n"
             + "+--------+--------+--------+--------+\n"
             + "Total line number = 5\n";
-    executor.executeAndCompare(statement, expected);
+    executor.executeAndCompare(statement, expected, true);
 
     statement = "select * from test.a right join test.b using a;";
     expected =
@@ -3378,7 +3403,7 @@ public class SQLSessionIT {
             + "|    null|       6|     6.1|\n"
             + "+--------+--------+--------+\n"
             + "Total line number = 5\n";
-    executor.executeAndCompare(statement, expected);
+    executor.executeAndCompare(statement, expected, true);
 
     statement = "select * from test.a full join test.b on test.a.a = test.b.a;";
     expected =
@@ -3396,7 +3421,7 @@ public class SQLSessionIT {
             + "|    null|    null|       6|     6.1|\n"
             + "+--------+--------+--------+--------+\n"
             + "Total line number = 8\n";
-    executor.executeAndCompare(statement, expected);
+    executor.executeAndCompare(statement, expected, true);
 
     statement = "select * from test.a cross join test.b;";
     expected =
@@ -3845,7 +3870,7 @@ public class SQLSessionIT {
             + "|    null|    null|       6|     eee|\n"
             + "+--------+--------+--------+--------+\n"
             + "Total line number = 8\n";
-    executor.executeAndCompare(statement, expected);
+    executor.executeAndCompare(statement, expected, true);
 
     statement =
         "select * from test.a full join test.b on test.a.a = test.b.a full join test.c on test.b.b = test.c.a;";
@@ -3864,7 +3889,7 @@ public class SQLSessionIT {
             + "|       9|     9.1|    null|    null|    null|    null|\n"
             + "+--------+--------+--------+--------+--------+--------+\n"
             + "Total line number = 8\n";
-    executor.executeAndCompare(statement, expected);
+    executor.executeAndCompare(statement, expected, true);
   }
 
   @Test
@@ -5131,7 +5156,7 @@ public class SQLSessionIT {
             + "|       7|     7.1|    null|\n"
             + "+--------+--------+--------+\n"
             + "Total line number = 6\n";
-    executor.executeAndCompare(statement, expected);
+    executor.executeAndCompare(statement, expected, true);
 
     statement =
         "SELECT * FROM test.a CROSS JOIN (SELECT * FROM (SELECT a FROM test.b WHERE test.b.a < 6) CROSS JOIN (SELECT b FROM test.c WHERE test.c.b = 1)) AS sub;";

@@ -22,7 +22,6 @@ package cn.edu.tsinghua.iginx.engine.physical.memory.execute.naive;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils.calculateHashJoinPath;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils.checkHeadersComparable;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils.constructNewHead;
-import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.checkJoinColumns;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.checkNeedTypeCast;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.combineMultipleColumns;
 import static cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils.equalOnSpecificPaths;
@@ -46,8 +45,11 @@ import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailur
 import cn.edu.tsinghua.iginx.engine.physical.exception.UnexpectedOperatorException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.OperatorMemoryExecutor;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.join.JoinProjectionPlan;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.join.SqlJoinLazyStream;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.AddKeyColumnLazyStream;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.ProjectKeyLazyStream;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.SelectLazyStream;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.StoredColumnLazyStream;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream.ValueRowLazyStream;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
@@ -103,14 +105,11 @@ import cn.edu.tsinghua.iginx.engine.shared.source.ConstantSource;
 import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import cn.edu.tsinghua.iginx.thrift.DataType;
-import cn.edu.tsinghua.iginx.utils.Bitmap;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.utils.StringUtils;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.Arrays;
-import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -129,6 +128,11 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
   @Override
   public RowStream executeUnaryOperator(
       UnaryOperator operator, RowStream stream, RequestContext context) throws PhysicalException {
+    // A residual WHERE (notably a multi-source KEY predicate) must run
+    // after padding, but need not materialize the entire Cartesian product.
+    if (operator instanceof Select && stream instanceof SqlJoinLazyStream) {
+      return transformToTable(new SelectLazyStream((Select) operator, stream));
+    }
     Table table = transformToTable(stream);
     table.setContext(context);
     switch (operator.getType()) {
@@ -211,13 +215,14 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     if (stream instanceof Table) {
       return (Table) stream;
     }
-    Header header = stream.getHeader();
-    List<Row> rows = new ArrayList<>();
-    while (stream.hasNext()) {
-      rows.add(stream.next());
+    try (RowStream input = stream) {
+      Header header = input.getHeader();
+      List<Row> rows = new ArrayList<>();
+      while (input.hasNext()) {
+        rows.add(input.next());
+      }
+      return new Table(header, rows);
     }
-    stream.close();
-    return new Table(header, rows);
   }
 
   private RowStream executeProject(Project project, Table table, RequestContext context)
@@ -544,6 +549,10 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     }
 
     int remainColumnSize = remainIndexes.size();
+    // An absent projection is not a NULL-padded row of known columns.
+    if (fieldSize == 0 && !header.hasKey()) {
+      return table.getEmptyTable();
+    }
     if (remainIndexes.isEmpty()) { // 全是空列，或者没有列
       return header.isRetainAllNullRows() ? table : table.getEmptyTable();
     } else if (remainColumnSize == fieldSize) {
@@ -647,21 +656,9 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     }
   }
 
-  private RowStream executeCrossJoin(CrossJoin crossJoin, Table tableA, Table tableB) {
-    Header newHeader =
-        HeaderUtils.constructNewHead(
-            tableA.getHeader(), tableB.getHeader(), crossJoin.getPrefixA(), crossJoin.getPrefixB());
-
-    List<Row> transformedRows = new ArrayList<>();
-    for (Row rowA : tableA.getRows()) {
-      for (Row rowB : tableB.getRows()) {
-        Row joinedRow =
-            RowUtils.constructNewRow(
-                newHeader, rowA, rowB, crossJoin.getPrefixA(), crossJoin.getPrefixB());
-        transformedRows.add(joinedRow);
-      }
-    }
-    return new Table(newHeader, transformedRows);
+  private RowStream executeCrossJoin(CrossJoin crossJoin, Table tableA, Table tableB)
+      throws PhysicalException {
+    return new SqlJoinLazyStream(crossJoin, tableA, tableB);
   }
 
   private RowStream executeInnerJoin(InnerJoin innerJoin, Table tableA, Table tableB)
@@ -674,26 +671,10 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
               Collections.singletonList(Sort.SortType.ASC));
       tableA = transformToTable(executeSort(sortByKey, tableA));
       tableB = transformToTable(executeSort(sortByKey, tableB));
-      return executeMergeByKey(
-          tableA,
-          tableB,
-          false,
-          false,
-          innerJoin.getPrefixA(),
-          innerJoin.getPrefixB(),
-          innerJoin.getJoinColumns());
+      return executeMergeByKey(tableA, tableB, false, false, innerJoin);
     }
 
-    switch (innerJoin.getJoinAlgType()) {
-      case NestedLoopJoin:
-        return executeNestedLoopInnerJoin(innerJoin, tableA, tableB);
-      case HashJoin:
-        return executeHashInnerJoin(innerJoin, tableA, tableB);
-      case SortedMergeJoin:
-        return executeSortedMergeInnerJoin(innerJoin, tableA, tableB);
-      default:
-        throw new PhysicalException("Unknown join algorithm type: " + innerJoin.getJoinAlgType());
-    }
+    return new SqlJoinLazyStream(innerJoin, tableA, tableB);
   }
 
   private RowStream executeJoinByKey(Table tableA, Table tableB, boolean isLeft, boolean isRight)
@@ -773,44 +754,14 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
 
   /** 按行键连接两个已按行键升序排序的表，结果的行键是两侧共同的行键。与{@link #executeJoinByKey}不同，行键可以重复，并且可以指定其他连接列 */
   private RowStream executeMergeByKey(
-      Table tableA,
-      Table tableB,
-      boolean isLeft,
-      boolean isRight,
-      String prefixA,
-      String prefixB,
-      List<String> joinColumns)
+      Table tableA, Table tableB, boolean isLeft, boolean isRight, AbstractJoin join)
       throws PhysicalException {
-    Header headerA = tableA.getHeader();
-    Header headerB = tableB.getHeader();
-    // 没有数据的一侧可能没有key
-    if ((!headerA.hasKey() && !tableA.isEmpty()) || (!headerB.hasKey() && !tableB.isEmpty())) {
+    if ((!tableA.getHeader().hasKey() && !tableA.isEmpty())
+        || (!tableB.getHeader().hasKey() && !tableB.isEmpty())) {
       throw new InvalidOperatorParameterException(
           "row streams for join operator by key should have key.");
     }
-    checkJoinColumns(joinColumns, headerA, headerB, prefixA, prefixB);
-
-    // 连接列只保留一侧的，另一侧独有的行也在这一列中给出它的值
-    boolean cutRight = isLeft || !isRight;
-    List<Field> fields = new ArrayList<>(headerA.getFields());
-    fields.addAll(headerB.getFields());
-    int[] shared = new int[fields.size()];
-    Arrays.fill(shared, -1);
-    boolean[] removed = new boolean[fields.size()];
-    for (String joinColumn : joinColumns) {
-      int indexA = headerA.indexOf(prefixA + "." + joinColumn);
-      int indexB = headerA.getFieldSize() + headerB.indexOf(prefixB + "." + joinColumn);
-      shared[cutRight ? indexA : indexB] = cutRight ? indexB : indexA;
-      removed[cutRight ? indexB : indexA] = true;
-    }
-    int[] positions = IntStream.range(0, removed.length).filter(i -> !removed[i]).toArray();
-    Header header =
-        new Header(
-            Field.KEY,
-            Arrays.stream(positions).mapToObj(fields::get).collect(Collectors.toList()),
-            null,
-            headerA.isRetainAllNullRows() || headerB.isRetainAllNullRows());
-
+    JoinProjectionPlan plan = new JoinProjectionPlan(join, tableA, tableB);
     List<Row> rows = new ArrayList<>();
     int startA = 0, startB = 0;
     while (startA < tableA.getRowSize() || startB < tableB.getRowSize()) {
@@ -829,25 +780,24 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
         boolean matchedA = false;
         for (int i = 0; i < matchedB.length; i++) {
           Row rowB = rowsB.get(i);
-          if (RowUtils.equalOnSpecificPaths(rowA, rowB, prefixA, prefixB, joinColumns)) {
-            rows.add(mergeRows(header, key, rowA.getValues(), rowB.getValues(), positions, shared));
+          Row merged = plan.project(rowA, rowB);
+          if (merged != null) {
+            rows.add(merged);
             matchedA = true;
             matchedB[i] = true;
           }
         }
         if (!matchedA && isLeft) {
-          Object[] nullValues = new Object[headerB.getFieldSize()];
-          rows.add(mergeRows(header, key, rowA.getValues(), nullValues, positions, shared));
+          rows.add(plan.project(rowA, null));
         }
       }
       for (int i = 0; i < matchedB.length; i++) {
         if (!matchedB[i] && isRight) {
-          Object[] nullValues = new Object[headerA.getFieldSize()];
-          rows.add(mergeRows(header, key, nullValues, rowsB.get(i).getValues(), positions, shared));
+          rows.add(plan.project(null, rowsB.get(i)));
         }
       }
     }
-    return new Table(header, rows);
+    return new Table(plan.getHeader(), rows);
   }
 
   private static List<Row> getRowsWithKey(Table table, int start, long key) {
@@ -856,417 +806,6 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       end++;
     }
     return table.getRows().subList(start, end);
-  }
-
-  private static Row mergeRows(
-      Header header, long key, Object[] valuesA, Object[] valuesB, int[] positions, int[] shared) {
-    Object[] values = new Object[positions.length];
-    for (int i = 0; i < positions.length; i++) {
-      values[i] = getMergedValue(valuesA, valuesB, positions[i]);
-      if (values[i] == null && shared[positions[i]] >= 0) {
-        values[i] = getMergedValue(valuesA, valuesB, shared[positions[i]]);
-      }
-    }
-    return new Row(header, key, values);
-  }
-
-  private static Object getMergedValue(Object[] valuesA, Object[] valuesB, int position) {
-    return position < valuesA.length ? valuesA[position] : valuesB[position - valuesA.length];
-  }
-
-  private RowStream executeNestedLoopInnerJoin(InnerJoin innerJoin, Table tableA, Table tableB)
-      throws PhysicalException {
-    List<String> joinColumns = new ArrayList<>(innerJoin.getJoinColumns());
-
-    // 计算自然连接的连接列名
-    if (innerJoin.isNaturalJoin()) {
-      RowUtils.fillNaturalJoinColumns(
-          joinColumns,
-          tableA.getHeader(),
-          tableB.getHeader(),
-          innerJoin.getPrefixA(),
-          innerJoin.getPrefixB());
-    }
-
-    // 检查连接列名是否合法
-    checkJoinColumns(
-        joinColumns,
-        tableA.getHeader(),
-        tableB.getHeader(),
-        innerJoin.getPrefixA(),
-        innerJoin.getPrefixB());
-
-    // 检查左右两表需要进行额外连接的path
-    List<String> extraJoinPaths = new ArrayList<>();
-    if (!innerJoin.getExtraJoinPrefix().isEmpty()) {
-      extraJoinPaths =
-          getSamePathWithSpecificPrefix(
-              tableA.getHeader(), tableB.getHeader(), innerJoin.getExtraJoinPrefix());
-    }
-
-    // 计算连接之后的header
-    Header newHeader =
-        constructNewHead(
-            tableA.getHeader(),
-            tableB.getHeader(),
-            innerJoin.getPrefixA(),
-            innerJoin.getPrefixB(),
-            true,
-            joinColumns,
-            extraJoinPaths);
-
-    List<Row> transformedRows = new ArrayList<>();
-    for (Row rowA : tableA.getRows()) {
-      for (Row rowB : tableB.getRows()) {
-        if (!equalOnSpecificPaths(rowA, rowB, extraJoinPaths)) {
-          continue;
-        } else if (!equalOnSpecificPaths(
-            rowA, rowB, innerJoin.getPrefixA(), innerJoin.getPrefixB(), joinColumns)) {
-          continue;
-        }
-        Row joinedRow =
-            RowUtils.constructNewRow(
-                newHeader,
-                rowA,
-                rowB,
-                innerJoin.getPrefixA(),
-                innerJoin.getPrefixB(),
-                true,
-                joinColumns,
-                extraJoinPaths);
-        if (innerJoin.getFilter() != null) {
-          if (!FilterUtils.validate(innerJoin.getFilter(), joinedRow)) {
-            continue;
-          }
-        }
-        transformedRows.add(joinedRow);
-      }
-    }
-    return new Table(newHeader, transformedRows);
-  }
-
-  private RowStream executeHashInnerJoin(InnerJoin innerJoin, Table tableA, Table tableB)
-      throws PhysicalException {
-    List<String> joinColumns = new ArrayList<>(innerJoin.getJoinColumns());
-
-    // 计算自然连接的连接列名
-    if (innerJoin.isNaturalJoin()) {
-      RowUtils.fillNaturalJoinColumns(
-          joinColumns,
-          tableA.getHeader(),
-          tableB.getHeader(),
-          innerJoin.getPrefixA(),
-          innerJoin.getPrefixB());
-    }
-
-    // 检查连接列名是否合法
-    checkJoinColumns(
-        joinColumns,
-        tableA.getHeader(),
-        tableB.getHeader(),
-        innerJoin.getPrefixA(),
-        innerJoin.getPrefixB());
-
-    // 检查左右两表需要进行额外连接的path
-    List<String> extraJoinPaths = new ArrayList<>();
-    if (!innerJoin.getExtraJoinPrefix().isEmpty()) {
-      extraJoinPaths =
-          getSamePathWithSpecificPrefix(
-              tableA.getHeader(), tableB.getHeader(), innerJoin.getExtraJoinPrefix());
-    }
-
-    // 计算建立和访问哈希表所用的path
-    Pair<String, String> pair =
-        calculateHashJoinPath(
-            tableA.getHeader(),
-            tableB.getHeader(),
-            innerJoin.getPrefixA(),
-            innerJoin.getPrefixB(),
-            innerJoin.getFilter(),
-            joinColumns,
-            extraJoinPaths);
-    String joinPathA = pair.k;
-    String joinPathB = pair.v;
-
-    // 检查是否需要类型转换
-    boolean needTypeCast =
-        checkNeedTypeCast(tableA.getRows(), tableB.getRows(), joinPathA, joinPathB);
-
-    // 扫描右表建立哈希表
-    HashMap<Integer, List<Row>> rowsBHashMap =
-        establishHashMap(tableB.getRows(), joinPathB, needTypeCast);
-
-    // 计算连接之后的header
-    Header newHeader =
-        constructNewHead(
-            tableA.getHeader(),
-            tableB.getHeader(),
-            innerJoin.getPrefixA(),
-            innerJoin.getPrefixB(),
-            true,
-            joinColumns,
-            extraJoinPaths);
-
-    List<Row> transformedRows = new ArrayList<>();
-    for (Row rowA : tableA.getRows()) {
-      Value value = rowA.getAsValue(joinPathA);
-      if (value.isNull()) {
-        continue;
-      }
-      int hash = getHash(value, needTypeCast);
-
-      if (rowsBHashMap.containsKey(hash)) {
-        for (Row rowB : rowsBHashMap.get(hash)) {
-          if (!equalOnSpecificPaths(rowA, rowB, extraJoinPaths)) {
-            continue;
-          } else if (!equalOnSpecificPaths(
-              rowA, rowB, innerJoin.getPrefixA(), innerJoin.getPrefixB(), joinColumns)) {
-            continue;
-          }
-          Row joinedRow =
-              RowUtils.constructNewRow(
-                  newHeader,
-                  rowA,
-                  rowB,
-                  innerJoin.getPrefixA(),
-                  innerJoin.getPrefixB(),
-                  true,
-                  joinColumns,
-                  extraJoinPaths);
-          if (innerJoin.getFilter() != null) {
-            if (!FilterUtils.validate(innerJoin.getFilter(), joinedRow)) {
-              continue;
-            }
-          }
-          transformedRows.add(joinedRow);
-        }
-      }
-    }
-    return new Table(newHeader, transformedRows);
-  }
-
-  private RowStream executeSortedMergeInnerJoin(InnerJoin innerJoin, Table tableA, Table tableB)
-      throws PhysicalException {
-    Filter filter = innerJoin.getFilter();
-    List<String> joinColumns = new ArrayList<>(innerJoin.getJoinColumns());
-    if (innerJoin.isNaturalJoin()) {
-      RowUtils.fillNaturalJoinColumns(
-          joinColumns,
-          tableA.getHeader(),
-          tableB.getHeader(),
-          innerJoin.getPrefixA(),
-          innerJoin.getPrefixB());
-    }
-    if ((filter == null && joinColumns.isEmpty()) || (filter != null && !joinColumns.isEmpty())) {
-      throw new InvalidOperatorParameterException(
-          "using(or natural) and on operator cannot be used at the same time");
-    }
-    Header headerA = tableA.getHeader();
-    Header headerB = tableB.getHeader();
-
-    List<Row> rowsA = tableA.getRows();
-    List<Row> rowsB = tableB.getRows();
-    List<String> joinColumnsA = new ArrayList<>(joinColumns);
-    List<String> joinColumnsB = new ArrayList<>(joinColumns);
-    if (filter != null) {
-      joinColumnsA = new ArrayList<>();
-      joinColumnsB = new ArrayList<>();
-      List<Pair<String, String>> pairs = FilterUtils.getJoinColumnsFromFilter(filter);
-      if (pairs.isEmpty()) {
-        throw new InvalidOperatorParameterException(
-            "on condition in join operator has no join columns.");
-      }
-      for (Pair<String, String> p : pairs) {
-        if (headerA.indexOf(p.k) != -1 && headerB.indexOf(p.v) != -1) {
-          joinColumnsA.add(p.k.replaceFirst(innerJoin.getPrefixA() + '.', ""));
-          joinColumnsB.add(p.v.replaceFirst(innerJoin.getPrefixB() + '.', ""));
-        } else if (headerA.indexOf(p.v) != -1 && headerB.indexOf(p.k) != -1) {
-          joinColumnsA.add(p.v.replaceFirst(innerJoin.getPrefixA() + '.', ""));
-          joinColumnsB.add(p.k.replaceFirst(innerJoin.getPrefixB() + '.', ""));
-        } else {
-          throw new InvalidOperatorParameterException("invalid join path filter input.");
-        }
-      }
-    }
-
-    boolean isAscendingSorted;
-    int flagA = RowUtils.checkRowsSortedByColumns(rowsA, innerJoin.getPrefixA(), joinColumnsA);
-    int flagB = RowUtils.checkRowsSortedByColumns(rowsB, innerJoin.getPrefixB(), joinColumnsB);
-    if (flagA == -1 || flagB == -1) {
-      throw new InvalidOperatorParameterException("input rows in merge join haven't be sorted.");
-    } else if (flagA + flagB == 3) {
-      throw new InvalidOperatorParameterException(
-          "input two rows in merge join shouldn't have different sort order.");
-    } else if ((flagA == flagB)) {
-      isAscendingSorted = flagA == 0 || flagA == 1;
-    } else {
-      isAscendingSorted = flagA == 1 || flagB == 1;
-    }
-    if (!isAscendingSorted) {
-      for (int index = 0; index < rowsA.size(); index++) {
-        rowsA.set(index, tableA.getRow(rowsA.size() - index - 1));
-      }
-      for (int index = 0; index < rowsB.size(); index++) {
-        rowsB.set(index, tableB.getRow(rowsB.size() - index - 1));
-      }
-    }
-
-    Header newHeader;
-    List<Row> transformedRows = new ArrayList<>();
-    if (filter != null) {
-      newHeader =
-          HeaderUtils.constructNewHead(
-              headerA, headerB, innerJoin.getPrefixA(), innerJoin.getPrefixB());
-      int indexA = 0;
-      int indexB = 0;
-      int startIndexOfContinuousEqualValuesB = 0;
-      while (indexA < rowsA.size() && indexB < rowsB.size()) {
-        int flagAEqualB =
-            RowUtils.compareRowsSortedByColumns(
-                rowsA.get(indexA),
-                rowsB.get(indexB),
-                innerJoin.getPrefixA(),
-                innerJoin.getPrefixB(),
-                joinColumnsA,
-                joinColumnsB);
-        if (flagAEqualB == 0) {
-          Row joinedRow =
-              RowUtils.constructNewRow(
-                  newHeader,
-                  rowsA.get(indexA),
-                  rowsB.get(indexB),
-                  innerJoin.getPrefixA(),
-                  innerJoin.getPrefixB());
-          if (FilterUtils.validate(filter, joinedRow)) {
-            transformedRows.add(joinedRow);
-          }
-
-          if (indexA + 1 == rowsA.size()) {
-            if (indexB + 1 == rowsB.size()) {
-              break;
-            } else {
-              indexB++;
-            }
-          } else {
-            if (indexB + 1 == rowsB.size()) {
-              indexA++;
-              indexB = startIndexOfContinuousEqualValuesB;
-            } else {
-              int flagAEqualNextA =
-                  RowUtils.compareRowsSortedByColumns(
-                      rowsA.get(indexA),
-                      rowsA.get(indexA + 1),
-                      innerJoin.getPrefixA(),
-                      innerJoin.getPrefixA(),
-                      joinColumnsA,
-                      joinColumnsA);
-              int flagBEqualNextB =
-                  RowUtils.compareRowsSortedByColumns(
-                      rowsB.get(indexB),
-                      rowsB.get(indexB + 1),
-                      innerJoin.getPrefixB(),
-                      innerJoin.getPrefixB(),
-                      joinColumnsB,
-                      joinColumnsB);
-              if (flagBEqualNextB == 0) {
-                indexB++;
-              } else {
-                indexA++;
-                if (flagAEqualNextA != 0) {
-                  indexB++;
-                  startIndexOfContinuousEqualValuesB = indexB;
-                } else {
-                  indexB = startIndexOfContinuousEqualValuesB;
-                }
-              }
-            }
-          }
-        } else if (flagAEqualB == -1) {
-          indexA++;
-        } else {
-          indexB++;
-          startIndexOfContinuousEqualValuesB = indexB;
-        }
-      }
-    } else { // Join condition: natural or using
-      Pair<int[], Header> pair =
-          HeaderUtils.constructNewHead(
-              headerA, headerB, innerJoin.getPrefixA(), innerJoin.getPrefixB(), joinColumns, true);
-      int[] indexOfJoinColumnInTableB = pair.getK();
-      newHeader = pair.getV();
-      int indexA = 0;
-      int indexB = 0;
-      int startIndexOfContinuousEqualValuesB = 0;
-      while (indexA < rowsA.size() && indexB < rowsB.size()) {
-        int flagAEqualB =
-            RowUtils.compareRowsSortedByColumns(
-                rowsA.get(indexA),
-                rowsB.get(indexB),
-                innerJoin.getPrefixA(),
-                innerJoin.getPrefixB(),
-                joinColumnsA,
-                joinColumnsB);
-        if (flagAEqualB == 0) {
-          Row joinedRow =
-              RowUtils.constructNewRow(
-                  newHeader, rowsA.get(indexA), rowsB.get(indexB), indexOfJoinColumnInTableB, true);
-          transformedRows.add(joinedRow);
-
-          if (indexA + 1 == rowsA.size()) {
-            if (indexB + 1 == rowsB.size()) {
-              break;
-            } else {
-              indexB++;
-            }
-          } else {
-            if (indexB + 1 == rowsB.size()) {
-              indexA++;
-              indexB = startIndexOfContinuousEqualValuesB;
-            } else {
-              int flagAEqualNextA =
-                  RowUtils.compareRowsSortedByColumns(
-                      rowsA.get(indexA),
-                      rowsA.get(indexA + 1),
-                      innerJoin.getPrefixA(),
-                      innerJoin.getPrefixA(),
-                      joinColumnsA,
-                      joinColumnsA);
-              int flagBEqualNextB =
-                  RowUtils.compareRowsSortedByColumns(
-                      rowsB.get(indexB),
-                      rowsB.get(indexB + 1),
-                      innerJoin.getPrefixB(),
-                      innerJoin.getPrefixB(),
-                      joinColumnsB,
-                      joinColumnsB);
-              if (flagBEqualNextB == 0) {
-                indexB++;
-              } else {
-                indexA++;
-                if (flagAEqualNextA != 0) {
-                  indexB++;
-                  startIndexOfContinuousEqualValuesB = indexB;
-                } else {
-                  indexB = startIndexOfContinuousEqualValuesB;
-                }
-              }
-            }
-          }
-        } else if (flagAEqualB == -1) {
-          indexA++;
-        } else {
-          indexB++;
-          startIndexOfContinuousEqualValuesB = indexB;
-        }
-      }
-    }
-    List<Row> reverseRows = new ArrayList<>(transformedRows);
-    if (!isAscendingSorted) {
-      for (int index = 0; index < reverseRows.size(); index++) {
-        transformedRows.set(index, reverseRows.get(reverseRows.size() - index - 1));
-      }
-    }
-    return new Table(newHeader, transformedRows);
   }
 
   private RowStream executeOuterJoin(OuterJoin outerJoin, Table tableA, Table tableB)
@@ -1281,621 +820,12 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
       tableB = transformToTable(executeSort(sortByKey, tableB));
       boolean isLeft = outerJoin.getOuterJoinType() != OuterJoinType.RIGHT;
       boolean isRight = outerJoin.getOuterJoinType() != OuterJoinType.LEFT;
-      return executeMergeByKey(
-          tableA,
-          tableB,
-          isLeft,
-          isRight,
-          outerJoin.getPrefixA(),
-          outerJoin.getPrefixB(),
-          outerJoin.getJoinColumns());
+      return executeMergeByKey(tableA, tableB, isLeft, isRight, outerJoin);
     }
 
-    switch (outerJoin.getJoinAlgType()) {
-      case NestedLoopJoin:
-        return executeNestedLoopOuterJoin(outerJoin, tableA, tableB);
-      case HashJoin:
-        return executeHashOuterJoin(outerJoin, tableA, tableB);
-      case SortedMergeJoin:
-        return executeSortedMergeOuterJoin(outerJoin, tableA, tableB);
-      default:
-        throw new PhysicalException("Unknown join algorithm type: " + outerJoin.getJoinAlgType());
-    }
+    return new SqlJoinLazyStream(outerJoin, tableA, tableB);
   }
 
-  private RowStream executeNestedLoopOuterJoin(OuterJoin outerJoin, Table tableA, Table tableB)
-      throws PhysicalException {
-    OuterJoinType outerType = outerJoin.getOuterJoinType();
-    List<String> joinColumns = new ArrayList<>(outerJoin.getJoinColumns());
-
-    // 计算自然连接的连接列名
-    if (outerJoin.isNaturalJoin()) {
-      RowUtils.fillNaturalJoinColumns(
-          joinColumns,
-          tableA.getHeader(),
-          tableB.getHeader(),
-          outerJoin.getPrefixA(),
-          outerJoin.getPrefixB());
-    }
-
-    // 检查连接列名是否合法
-    checkJoinColumns(
-        joinColumns,
-        tableA.getHeader(),
-        tableB.getHeader(),
-        outerJoin.getPrefixA(),
-        outerJoin.getPrefixB());
-
-    // 检查左右两表需要进行额外连接的path
-    List<String> extraJoinPaths = new ArrayList<>();
-    if (!outerJoin.getExtraJoinPrefix().isEmpty()) {
-      extraJoinPaths =
-          getSamePathWithSpecificPrefix(
-              tableA.getHeader(), tableB.getHeader(), outerJoin.getExtraJoinPrefix());
-    }
-
-    List<Row> rowsA = tableA.getRows();
-    List<Row> rowsB = tableB.getRows();
-    Bitmap bitmapA = new Bitmap(rowsA.size());
-    Bitmap bitmapB = new Bitmap(rowsB.size());
-
-    boolean cutRight = !outerJoin.getOuterJoinType().equals(OuterJoinType.RIGHT);
-
-    // 计算连接之后的header
-    Header newHeader =
-        constructNewHead(
-            tableA.getHeader(),
-            tableB.getHeader(),
-            outerJoin.getPrefixA(),
-            outerJoin.getPrefixB(),
-            cutRight,
-            joinColumns,
-            extraJoinPaths);
-
-    List<Row> transformedRows = new ArrayList<>();
-    for (int indexA = 0; indexA < rowsA.size(); indexA++) {
-      for (int indexB = 0; indexB < rowsB.size(); indexB++) {
-        if (!equalOnSpecificPaths(rowsA.get(indexA), rowsB.get(indexB), extraJoinPaths)) {
-          continue;
-        } else if (!equalOnSpecificPaths(
-            rowsA.get(indexA),
-            rowsB.get(indexB),
-            outerJoin.getPrefixA(),
-            outerJoin.getPrefixB(),
-            joinColumns)) {
-          continue;
-        }
-        Row joinedRow =
-            RowUtils.constructNewRow(
-                newHeader,
-                rowsA.get(indexA),
-                rowsB.get(indexB),
-                outerJoin.getPrefixA(),
-                outerJoin.getPrefixB(),
-                cutRight,
-                joinColumns,
-                extraJoinPaths);
-        if (outerJoin.getFilter() != null) {
-          if (!FilterUtils.validate(outerJoin.getFilter(), joinedRow)) {
-            continue;
-          }
-        }
-        if (!bitmapA.get(indexA)) {
-          bitmapA.mark(indexA);
-        }
-        if (!bitmapB.get(indexB)) {
-          bitmapB.mark(indexB);
-        }
-        transformedRows.add(joinedRow);
-      }
-    }
-    if (outerType == OuterJoinType.FULL || outerType == OuterJoinType.LEFT) {
-      int anotherRowSize =
-          tableB.getHeader().hasKey() && outerJoin.getPrefixB() != null
-              ? rowsB.get(0).getValues().length + 1
-              : rowsB.get(0).getValues().length;
-      anotherRowSize -= joinColumns.size();
-      anotherRowSize -= extraJoinPaths.size();
-
-      for (int i = 0; i < rowsA.size(); i++) {
-        if (!bitmapA.get(i)) {
-          Row unmatchedRow =
-              RowUtils.constructUnmatchedRow(
-                  newHeader, rowsA.get(i), outerJoin.getPrefixA(), anotherRowSize, true);
-          transformedRows.add(unmatchedRow);
-        }
-      }
-    }
-    if (outerType == OuterJoinType.FULL || outerType == OuterJoinType.RIGHT) {
-      int anotherRowSize =
-          tableA.getHeader().hasKey() && outerJoin.getPrefixA() != null
-              ? rowsA.get(0).getValues().length + 1
-              : rowsA.get(0).getValues().length;
-      anotherRowSize -= joinColumns.size();
-      anotherRowSize -= extraJoinPaths.size();
-
-      for (int i = 0; i < rowsB.size(); i++) {
-        if (!bitmapB.get(i)) {
-          Row unmatchedRow =
-              RowUtils.constructUnmatchedRow(
-                  newHeader, rowsB.get(i), outerJoin.getPrefixB(), anotherRowSize, false);
-          transformedRows.add(unmatchedRow);
-        }
-      }
-    }
-    return new Table(newHeader, transformedRows);
-  }
-
-  private RowStream executeHashOuterJoin(OuterJoin outerJoin, Table tableA, Table tableB)
-      throws PhysicalException {
-    OuterJoinType outerType = outerJoin.getOuterJoinType();
-    List<String> joinColumns = new ArrayList<>(outerJoin.getJoinColumns());
-
-    // 计算自然连接的连接列名
-    if (outerJoin.isNaturalJoin()) {
-      RowUtils.fillNaturalJoinColumns(
-          joinColumns,
-          tableA.getHeader(),
-          tableB.getHeader(),
-          outerJoin.getPrefixA(),
-          outerJoin.getPrefixB());
-    }
-
-    // 检查连接列名是否合法
-    checkJoinColumns(
-        joinColumns,
-        tableA.getHeader(),
-        tableB.getHeader(),
-        outerJoin.getPrefixA(),
-        outerJoin.getPrefixB());
-
-    // 检查左右两表需要进行额外连接的path
-    List<String> extraJoinPaths = new ArrayList<>();
-    if (!outerJoin.getExtraJoinPrefix().isEmpty()) {
-      extraJoinPaths =
-          getSamePathWithSpecificPrefix(
-              tableA.getHeader(), tableB.getHeader(), outerJoin.getExtraJoinPrefix());
-    }
-
-    // 计算建立和访问哈希表所用的path
-    Pair<String, String> pair =
-        calculateHashJoinPath(
-            tableA.getHeader(),
-            tableB.getHeader(),
-            outerJoin.getPrefixA(),
-            outerJoin.getPrefixB(),
-            outerJoin.getFilter(),
-            joinColumns,
-            extraJoinPaths);
-    String joinPathA = pair.k;
-    String joinPathB = pair.v;
-
-    // 检查是否需要类型转换
-    boolean needTypeCast =
-        checkNeedTypeCast(tableA.getRows(), tableB.getRows(), joinPathA, joinPathB);
-
-    List<Row> rowsA = tableA.getRows();
-    List<Row> rowsB = tableB.getRows();
-    Bitmap bitmapA = new Bitmap(rowsA.size());
-    Bitmap bitmapB = new Bitmap(rowsB.size());
-
-    HashMap<Integer, List<Row>> rowsBHashMap = new HashMap<>();
-    HashMap<Integer, List<Integer>> indexOfRowBHashMap = new HashMap<>();
-    for (int indexB = 0; indexB < rowsB.size(); indexB++) {
-      Value value = rowsB.get(indexB).getAsValue(joinPathB);
-      if (value.isNull()) {
-        continue;
-      }
-      int hash = getHash(value, needTypeCast);
-      List<Row> l = rowsBHashMap.computeIfAbsent(hash, k -> new ArrayList<>());
-      List<Integer> il = indexOfRowBHashMap.computeIfAbsent(hash, k -> new ArrayList<>());
-      l.add(rowsB.get(indexB));
-      il.add(indexB);
-    }
-
-    boolean cutRight = !outerJoin.getOuterJoinType().equals(OuterJoinType.RIGHT);
-
-    // 计算连接之后的header
-    Header newHeader =
-        constructNewHead(
-            tableA.getHeader(),
-            tableB.getHeader(),
-            outerJoin.getPrefixA(),
-            outerJoin.getPrefixB(),
-            cutRight,
-            joinColumns,
-            extraJoinPaths);
-
-    List<Row> transformedRows = new ArrayList<>();
-
-    for (int indexA = 0; indexA < rowsA.size(); indexA++) {
-      Value value = rowsA.get(indexA).getAsValue(joinPathA);
-      if (value.isNull()) {
-        continue;
-      }
-      int hash = getHash(value, needTypeCast);
-
-      if (rowsBHashMap.containsKey(hash)) {
-        List<Row> hashRowsB = rowsBHashMap.get(hash);
-        List<Integer> hashIndexB = indexOfRowBHashMap.get(hash);
-        for (int i = 0; i < hashRowsB.size(); i++) {
-          int indexB = hashIndexB.get(i);
-          if (!equalOnSpecificPaths(rowsA.get(indexA), hashRowsB.get(i), extraJoinPaths)) {
-            continue;
-          } else if (!equalOnSpecificPaths(
-              rowsA.get(indexA),
-              hashRowsB.get(i),
-              outerJoin.getPrefixA(),
-              outerJoin.getPrefixB(),
-              joinColumns)) {
-            continue;
-          }
-          Row joinedRow =
-              RowUtils.constructNewRow(
-                  newHeader,
-                  rowsA.get(indexA),
-                  hashRowsB.get(i),
-                  outerJoin.getPrefixA(),
-                  outerJoin.getPrefixB(),
-                  cutRight,
-                  joinColumns,
-                  extraJoinPaths);
-          if (outerJoin.getFilter() != null) {
-            if (!FilterUtils.validate(outerJoin.getFilter(), joinedRow)) {
-              continue;
-            }
-          }
-          if (!bitmapA.get(indexA)) {
-            bitmapA.mark(indexA);
-          }
-          if (!bitmapB.get(indexB)) {
-            bitmapB.mark(indexB);
-          }
-          transformedRows.add(joinedRow);
-        }
-      }
-    }
-    if (outerType == OuterJoinType.FULL || outerType == OuterJoinType.LEFT) {
-      int anotherRowSize =
-          tableB.getHeader().hasKey() && outerJoin.getPrefixB() != null
-              ? rowsB.get(0).getValues().length + 1
-              : rowsB.get(0).getValues().length;
-      anotherRowSize -= joinColumns.size();
-      anotherRowSize -= extraJoinPaths.size();
-
-      for (int i = 0; i < rowsA.size(); i++) {
-        if (!bitmapA.get(i)) {
-          Row unMatchedRow =
-              RowUtils.constructUnmatchedRow(
-                  newHeader, rowsA.get(i), outerJoin.getPrefixA(), anotherRowSize, true);
-          transformedRows.add(unMatchedRow);
-        }
-      }
-    }
-    if (outerType == OuterJoinType.FULL || outerType == OuterJoinType.RIGHT) {
-      int anotherRowSize =
-          tableA.getHeader().hasKey() && outerJoin.getPrefixA() != null
-              ? rowsA.get(0).getValues().length + 1
-              : rowsA.get(0).getValues().length;
-      anotherRowSize -= joinColumns.size();
-      anotherRowSize -= extraJoinPaths.size();
-
-      for (int i = 0; i < rowsB.size(); i++) {
-        if (!bitmapB.get(i)) {
-          Row unMatchedRow =
-              RowUtils.constructUnmatchedRow(
-                  newHeader, rowsB.get(i), outerJoin.getPrefixB(), anotherRowSize, false);
-          transformedRows.add(unMatchedRow);
-        }
-      }
-    }
-    return new Table(newHeader, transformedRows);
-  }
-
-  private RowStream executeSortedMergeOuterJoin(OuterJoin outerJoin, Table tableA, Table tableB)
-      throws PhysicalException {
-    OuterJoinType outerType = outerJoin.getOuterJoinType();
-    Filter filter = outerJoin.getFilter();
-    List<String> joinColumns = new ArrayList<>(outerJoin.getJoinColumns());
-    List<Field> fieldsA = new ArrayList<>(tableA.getHeader().getFields());
-    List<Field> fieldsB = new ArrayList<>(tableB.getHeader().getFields());
-    if (outerJoin.isNaturalJoin()) {
-      if (!joinColumns.isEmpty()) {
-        throw new InvalidOperatorParameterException(
-            "natural inner join operator should not have using operator");
-      }
-      for (Field fieldA : fieldsA) {
-        for (Field fieldB : fieldsB) {
-          String joinColumnA = fieldA.getName().replaceFirst(outerJoin.getPrefixA() + '.', "");
-          String joinColumnB = fieldB.getName().replaceFirst(outerJoin.getPrefixB() + '.', "");
-          if (joinColumnA.equals(joinColumnB)) {
-            joinColumns.add(joinColumnA);
-          }
-        }
-      }
-      if (joinColumns.isEmpty()) {
-        throw new PhysicalException("natural join has no matching columns");
-      }
-    }
-    if ((filter == null && joinColumns.isEmpty()) || (filter != null && !joinColumns.isEmpty())) {
-      throw new InvalidOperatorParameterException(
-          "using(or natural) and on operator cannot be used at the same time");
-    }
-    Header headerA = tableA.getHeader();
-    Header headerB = tableB.getHeader();
-
-    List<Row> rowsA = tableA.getRows();
-    List<Row> rowsB = tableB.getRows();
-    List<String> joinColumnsA = new ArrayList<>(joinColumns);
-    List<String> joinColumnsB = new ArrayList<>(joinColumns);
-    if (filter != null) {
-      joinColumnsA = new ArrayList<>();
-      joinColumnsB = new ArrayList<>();
-      List<Pair<String, String>> pairs = FilterUtils.getJoinColumnsFromFilter(filter);
-      if (pairs.isEmpty()) {
-        throw new InvalidOperatorParameterException(
-            "on condition in join operator has no join columns.");
-      }
-      for (Pair<String, String> p : pairs) {
-        if (headerA.indexOf(p.k) != -1 && headerB.indexOf(p.v) != -1) {
-          joinColumnsA.add(p.k.replaceFirst(outerJoin.getPrefixA() + '.', ""));
-          joinColumnsB.add(p.v.replaceFirst(outerJoin.getPrefixB() + '.', ""));
-        } else if (headerA.indexOf(p.v) != -1 && headerB.indexOf(p.k) != -1) {
-          joinColumnsA.add(p.v.replaceFirst(outerJoin.getPrefixA() + '.', ""));
-          joinColumnsB.add(p.k.replaceFirst(outerJoin.getPrefixB() + '.', ""));
-        } else {
-          throw new InvalidOperatorParameterException("invalid join path filter input.");
-        }
-      }
-    }
-
-    boolean isAscendingSorted;
-    int flagA = RowUtils.checkRowsSortedByColumns(rowsA, outerJoin.getPrefixA(), joinColumnsA);
-    int flagB = RowUtils.checkRowsSortedByColumns(rowsB, outerJoin.getPrefixB(), joinColumnsB);
-    if (flagA == -1 || flagB == -1) {
-      throw new InvalidOperatorParameterException("input rows in merge join haven't be sorted.");
-    } else if (flagA + flagB == 3) {
-      throw new InvalidOperatorParameterException(
-          "input two rows in merge join shouldn't have different sort order.");
-    } else if ((flagA == flagB)) {
-      isAscendingSorted = flagA == 0 || flagA == 1;
-    } else {
-      isAscendingSorted = flagA == 1 || flagB == 1;
-    }
-    if (!isAscendingSorted) {
-      for (int index = 0; index < rowsA.size(); index++) {
-        rowsA.set(index, tableA.getRow(rowsA.size() - index - 1));
-      }
-      for (int index = 0; index < rowsB.size(); index++) {
-        rowsB.set(index, tableB.getRow(rowsB.size() - index - 1));
-      }
-    }
-
-    Bitmap bitmapA = new Bitmap(rowsA.size());
-    Bitmap bitmapB = new Bitmap(rowsB.size());
-
-    Header newHeader;
-    List<Row> transformedRows = new ArrayList<>();
-    if (filter != null) {
-      newHeader =
-          HeaderUtils.constructNewHead(
-              headerA, headerB, outerJoin.getPrefixA(), outerJoin.getPrefixB());
-      int indexA = 0;
-      int indexB = 0;
-      int startIndexOfContinuousEqualValuesB = 0;
-      while (indexA < rowsA.size() && indexB < rowsB.size()) {
-        int flagAEqualB =
-            RowUtils.compareRowsSortedByColumns(
-                rowsA.get(indexA),
-                rowsB.get(indexB),
-                outerJoin.getPrefixA(),
-                outerJoin.getPrefixB(),
-                joinColumnsA,
-                joinColumnsB);
-        if (flagAEqualB == 0) {
-          Row joinedRow =
-              RowUtils.constructNewRow(
-                  newHeader,
-                  rowsA.get(indexA),
-                  rowsB.get(indexB),
-                  outerJoin.getPrefixA(),
-                  outerJoin.getPrefixB());
-          if (FilterUtils.validate(filter, joinedRow)) {
-            if (!bitmapA.get(indexA)) {
-              bitmapA.mark(indexA);
-            }
-            if (!bitmapB.get(indexB)) {
-              bitmapB.mark(indexB);
-            }
-            transformedRows.add(joinedRow);
-          }
-
-          if (indexA + 1 == rowsA.size()) {
-            if (indexB + 1 == rowsB.size()) {
-              break;
-            } else {
-              indexB++;
-            }
-          } else {
-            if (indexB + 1 == rowsB.size()) {
-              indexA++;
-              indexB = startIndexOfContinuousEqualValuesB;
-            } else {
-              int flagAEqualNextA =
-                  RowUtils.compareRowsSortedByColumns(
-                      rowsA.get(indexA),
-                      rowsA.get(indexA + 1),
-                      outerJoin.getPrefixA(),
-                      outerJoin.getPrefixA(),
-                      joinColumnsA,
-                      joinColumnsA);
-              int flagBEqualNextB =
-                  RowUtils.compareRowsSortedByColumns(
-                      rowsB.get(indexB),
-                      rowsB.get(indexB + 1),
-                      outerJoin.getPrefixB(),
-                      outerJoin.getPrefixB(),
-                      joinColumnsB,
-                      joinColumnsB);
-              if (flagBEqualNextB == 0) {
-                indexB++;
-              } else {
-                indexA++;
-                if (flagAEqualNextA != 0) {
-                  indexB++;
-                  startIndexOfContinuousEqualValuesB = indexB;
-                } else {
-                  indexB = startIndexOfContinuousEqualValuesB;
-                }
-              }
-            }
-          }
-        } else if (flagAEqualB == -1) {
-          indexA++;
-        } else {
-          indexB++;
-          startIndexOfContinuousEqualValuesB = indexB;
-        }
-      }
-    } else { // Join condition: natural or using
-      Pair<int[], Header> pair;
-      if (outerType == OuterJoinType.RIGHT) {
-        pair =
-            HeaderUtils.constructNewHead(
-                headerA,
-                headerB,
-                outerJoin.getPrefixA(),
-                outerJoin.getPrefixB(),
-                joinColumns,
-                false);
-      } else {
-        pair =
-            HeaderUtils.constructNewHead(
-                headerA,
-                headerB,
-                outerJoin.getPrefixA(),
-                outerJoin.getPrefixB(),
-                joinColumns,
-                true);
-      }
-      int[] indexOfJoinColumnInTable = pair.getK();
-      newHeader = pair.getV();
-      int indexA = 0;
-      int indexB = 0;
-      int startIndexOfContinuousEqualValuesB = 0;
-      while (indexA < rowsA.size() && indexB < rowsB.size()) {
-        int flagAEqualB =
-            RowUtils.compareRowsSortedByColumns(
-                rowsA.get(indexA),
-                rowsB.get(indexB),
-                outerJoin.getPrefixA(),
-                outerJoin.getPrefixB(),
-                joinColumnsA,
-                joinColumnsB);
-        if (flagAEqualB == 0) {
-          Row joinedRow;
-          if (outerType == OuterJoinType.RIGHT) {
-            joinedRow =
-                RowUtils.constructNewRow(
-                    newHeader,
-                    rowsA.get(indexA),
-                    rowsB.get(indexB),
-                    indexOfJoinColumnInTable,
-                    false);
-          } else {
-            joinedRow =
-                RowUtils.constructNewRow(
-                    newHeader,
-                    rowsA.get(indexA),
-                    rowsB.get(indexB),
-                    indexOfJoinColumnInTable,
-                    true);
-          }
-
-          if (!bitmapA.get(indexA)) {
-            bitmapA.mark(indexA);
-          }
-          if (!bitmapB.get(indexB)) {
-            bitmapB.mark(indexB);
-          }
-          transformedRows.add(joinedRow);
-
-          int flagAEqualNextA =
-              RowUtils.compareRowsSortedByColumns(
-                  rowsA.get(indexA),
-                  rowsA.get(indexA + 1),
-                  outerJoin.getPrefixA(),
-                  outerJoin.getPrefixA(),
-                  joinColumnsA,
-                  joinColumnsA);
-          int flagBEqualNextB =
-              RowUtils.compareRowsSortedByColumns(
-                  rowsB.get(indexB),
-                  rowsB.get(indexB + 1),
-                  outerJoin.getPrefixB(),
-                  outerJoin.getPrefixB(),
-                  joinColumnsB,
-                  joinColumnsB);
-          if (flagBEqualNextB == 0) {
-            indexB++;
-          } else {
-            indexA++;
-            if (flagAEqualNextA != 0) {
-              indexB++;
-              startIndexOfContinuousEqualValuesB = indexB;
-            } else {
-              indexB = startIndexOfContinuousEqualValuesB;
-            }
-          }
-        } else if (flagAEqualB == -1) {
-          indexA++;
-        } else {
-          indexB++;
-          startIndexOfContinuousEqualValuesB = indexB;
-        }
-      }
-    }
-    List<Row> reverseRows = new ArrayList<>(transformedRows);
-    if (!isAscendingSorted) {
-      for (int index = 0; index < reverseRows.size(); index++) {
-        transformedRows.set(index, reverseRows.get(reverseRows.size() - index - 1));
-      }
-    }
-
-    if (outerType == OuterJoinType.FULL || outerType == OuterJoinType.LEFT) {
-      int anotherRowSize =
-          headerB.hasKey() ? rowsB.get(0).getValues().length + 1 : rowsB.get(0).getValues().length;
-      if (filter == null) {
-        anotherRowSize -= joinColumns.size();
-      }
-      for (int i = 0; i < rowsA.size(); i++) {
-        if (!bitmapA.get(i)) {
-          Row unMatchedRow =
-              RowUtils.constructUnmatchedRow(
-                  newHeader, rowsA.get(i), outerJoin.getPrefixA(), anotherRowSize, true);
-          transformedRows.add(unMatchedRow);
-        }
-      }
-    }
-    if (outerType == OuterJoinType.FULL || outerType == OuterJoinType.RIGHT) {
-      int anotherRowSize =
-          headerA.hasKey() ? rowsA.get(0).getValues().length + 1 : rowsA.get(0).getValues().length;
-      if (filter == null) {
-        anotherRowSize -= joinColumns.size();
-      }
-      for (int i = 0; i < rowsB.size(); i++) {
-        if (!bitmapB.get(i)) {
-          Row unMatchedRow =
-              RowUtils.constructUnmatchedRow(
-                  newHeader, rowsB.get(i), outerJoin.getPrefixB(), anotherRowSize, false);
-          transformedRows.add(unMatchedRow);
-        }
-      }
-    }
-    return new Table(newHeader, transformedRows);
-  }
-
-  /** 没有数据的一侧可能缺少连接列，此时无法使用哈希连接 */
   private static JoinAlgType chooseJoinAlg(AbstractJoin join, Table tableA, Table tableB) {
     return tableA.isEmpty() || tableB.isEmpty()
         ? JoinAlgType.NestedLoopJoin

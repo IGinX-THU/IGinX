@@ -56,6 +56,7 @@ import cn.edu.tsinghua.iginx.engine.shared.file.write.ExportCsv;
 import cn.edu.tsinghua.iginx.engine.shared.file.write.ExportFile;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
 import cn.edu.tsinghua.iginx.engine.shared.function.MappingType;
+import cn.edu.tsinghua.iginx.engine.shared.operator.JoinLogicalSchema;
 import cn.edu.tsinghua.iginx.engine.shared.operator.MarkJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Rename;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
@@ -861,6 +862,10 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
         }
         // inner join and outer join
         JoinType joinType = parseJoinType(joinPartContext.join());
+        if (JoinType.isNaturalJoin(joinType)
+            && (joinPartContext.ON() != null || joinPartContext.USING() != null)) {
+          throw new SQLParserException("NATURAL JOIN cannot specify ON or USING.");
+        }
         Filter filter = null;
         if (joinPartContext.orExpression() != null) {
           // The columns are looked up below, when the joined source is known as well.
@@ -1003,6 +1008,8 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
         return JoinType.LeftNaturalJoin;
       } else if (joinContext.RIGHT() != null) {
         return JoinType.RightNaturalJoin;
+      } else if (joinContext.FULL() != null) {
+        return JoinType.FullNaturalJoin;
       } else {
         return JoinType.InnerNaturalJoin;
       }
@@ -2061,7 +2068,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
   private String findResultColumn(String path, SelectStatement selectStatement) {
     UnarySelectStatement statement = selectStatement.getFirstUnarySelectStatement();
     boolean isAmbiguous = findAliases(path, statement).size() > 1;
-    String fullPath = isAmbiguous ? path : getFullPath(path, statement, Pos.OrderByClause);
+    String fullPath = isAmbiguous ? path : getFullPath(path, statement, Pos.SelectClause);
     Set<String> columns = new HashSet<>();
     for (Expression column : selectStatement.getExpressions()) {
       String name = column.hasAlias() ? column.getAlias() : column.getColumnName();
@@ -2965,11 +2972,53 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     if (isSuffix) {
       return statement.getFromPart(0).getPrefix() + SQLConstant.DOT + path;
     }
+    if (statement.hasJoinParts()) {
+      if (pos == Pos.HavingClause) {
+        for (Expression expression : statement.getExpressions()) {
+          if (expression.hasAlias() && path.equals(expression.getAlias())) {
+            return expression.getColumnName();
+          }
+        }
+      }
+      // A detail sort can still read the pre-merge value. A result sort
+      // (including a grouped or DISTINCT query) sees only the output columns.
+      boolean detailOrder =
+          pos == Pos.OrderByClause
+              && !statement.hasGroupBy()
+              && !statement.isDistinct()
+              && !statement.hasDownsample()
+              && statement.getQueryType() != UnarySelectStatement.QueryType.AggregateQuery;
+      if ((filterPosSet.contains(pos) || detailOrder)
+          && !StringUtils.isPattern(path)
+          && needsJoinSourceValue(statement, path)) {
+        return JoinLogicalSchema.originalPath(path);
+      }
+    }
     List<String> aliases = findAliases(path, statement);
     if (aliases.size() > 1) {
       throw new SQLParserException(Header.ambiguousColumnMessage(path));
     }
     return aliases.isEmpty() ? path : aliases.get(0);
+  }
+
+  // During ON parsing only earlier joins have been added to the FROM list.
+  // NATURAL determines the common columns once both input headers are known.
+  private static boolean needsJoinSourceValue(UnarySelectStatement statement, String path) {
+    for (int source = 0; source < statement.getFromParts().size(); source++) {
+      String prefix = statement.getFromPart(source).getPrefix();
+      if (prefix == null || !path.startsWith(prefix + ".")) {
+        continue;
+      }
+      String relative = path.substring(prefix.length() + 1);
+      for (int i = Math.max(1, source); i < statement.getFromParts().size(); i++) {
+        JoinCondition join = statement.getFromPart(i).getJoinCondition();
+        if (JoinType.isNaturalJoin(join.getJoinType())
+            || join.getJoinColumns().contains(relative)) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   private boolean isUnknown(String path, UnarySelectStatement statement) {

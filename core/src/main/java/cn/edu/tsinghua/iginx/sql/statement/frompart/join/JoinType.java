@@ -32,6 +32,7 @@ public enum JoinType {
   InnerNaturalJoin(10),
   LeftNaturalJoin,
   RightNaturalJoin,
+  FullNaturalJoin,
   ;
 
   private int value;

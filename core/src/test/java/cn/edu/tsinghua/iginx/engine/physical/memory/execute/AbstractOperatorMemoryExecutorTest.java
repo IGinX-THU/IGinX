@@ -126,6 +126,43 @@ public abstract class AbstractOperatorMemoryExecutorTest {
     return new Table(header, rows);
   }
 
+  private static void assertJoinRows(RowStream stream, Table expected) throws PhysicalException {
+    assertFalse(expected.getHeader().hasKey());
+    assertJoinRows(
+        stream,
+        expected.getHeader(),
+        expected.getRows().stream().map(Row::getValues).toArray(Object[][]::new));
+  }
+
+  // SQL without ORDER BY constrains column order and row multiplicities only.
+  static void assertJoinRows(RowStream result, Header expected, Object[]... rows)
+      throws PhysicalException {
+    try (RowStream stream = result) {
+      Header header = stream.getHeader();
+      assertEquals(expected.hasKey(), header.hasKey());
+      assertEquals(expected.getFieldSize(), header.getFieldSize());
+      for (int i = 0; i < expected.getFieldSize(); i++) {
+        assertEquals(expected.getField(i).getFullName(), header.getField(i).getFullName());
+        assertEquals(expected.getField(i).getType(), header.getField(i).getType());
+      }
+      List<List<Object>> remaining = new ArrayList<>();
+      for (Object[] row : rows) {
+        remaining.add(Arrays.asList(row));
+      }
+      while (stream.hasNext()) {
+        Row row = stream.next();
+        List<Object> actual = new ArrayList<>(Arrays.asList(row.getValues()));
+        if (header.hasKey()) {
+          actual.add(0, row.getKey());
+        }
+        assertTrue(
+            "Unexpected row " + actual + ", remaining " + remaining, remaining.remove(actual));
+      }
+      assertTrue("Missing rows " + remaining, remaining.isEmpty());
+      assertFalse(stream.hasNext());
+    }
+  }
+
   private void assertStreamEqual(RowStream a, RowStream b) throws PhysicalException {
     Header headerA = a.getHeader();
     Header headerB = b.getHeader();
@@ -520,7 +557,7 @@ public abstract class AbstractOperatorMemoryExecutorTest {
               JoinAlgType.NestedLoopJoin);
 
       RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, leftTarget);
+      assertJoinRows(stream, leftTarget);
     }
 
     {
@@ -542,7 +579,7 @@ public abstract class AbstractOperatorMemoryExecutorTest {
               JoinAlgType.HashJoin);
 
       RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, leftTarget);
+      assertJoinRows(stream, leftTarget);
     }
 
     {
@@ -564,7 +601,7 @@ public abstract class AbstractOperatorMemoryExecutorTest {
               JoinAlgType.SortedMergeJoin);
 
       RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, leftTarget);
+      assertJoinRows(stream, leftTarget);
     }
 
     {
@@ -586,7 +623,7 @@ public abstract class AbstractOperatorMemoryExecutorTest {
               JoinAlgType.NestedLoopJoin);
 
       RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, rightTarget);
+      assertJoinRows(stream, rightTarget);
     }
 
     {
@@ -608,7 +645,7 @@ public abstract class AbstractOperatorMemoryExecutorTest {
               JoinAlgType.HashJoin);
 
       RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, rightTarget);
+      assertJoinRows(stream, rightTarget);
     }
 
     {
@@ -630,7 +667,7 @@ public abstract class AbstractOperatorMemoryExecutorTest {
               JoinAlgType.SortedMergeJoin);
 
       RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, rightTarget);
+      assertJoinRows(stream, rightTarget);
     }
 
     {
@@ -652,7 +689,7 @@ public abstract class AbstractOperatorMemoryExecutorTest {
               JoinAlgType.NestedLoopJoin);
 
       RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, fullTarget);
+      assertJoinRows(stream, fullTarget);
     }
 
     {
@@ -674,7 +711,7 @@ public abstract class AbstractOperatorMemoryExecutorTest {
               JoinAlgType.HashJoin);
 
       RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, fullTarget);
+      assertJoinRows(stream, fullTarget);
     }
 
     {
@@ -696,7 +733,7 @@ public abstract class AbstractOperatorMemoryExecutorTest {
               JoinAlgType.SortedMergeJoin);
 
       RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, fullTarget);
+      assertJoinRows(stream, fullTarget);
     }
   }
 
@@ -863,7 +900,7 @@ public abstract class AbstractOperatorMemoryExecutorTest {
               JoinAlgType.NestedLoopJoin);
 
       RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, leftTarget);
+      assertJoinRows(stream, leftTarget);
     }
 
     {
@@ -885,7 +922,7 @@ public abstract class AbstractOperatorMemoryExecutorTest {
               JoinAlgType.HashJoin);
 
       RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, leftTarget);
+      assertJoinRows(stream, leftTarget);
     }
 
     {
@@ -907,7 +944,7 @@ public abstract class AbstractOperatorMemoryExecutorTest {
               JoinAlgType.SortedMergeJoin);
 
       RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, leftTarget);
+      assertJoinRows(stream, leftTarget);
     }
 
     {
@@ -929,7 +966,7 @@ public abstract class AbstractOperatorMemoryExecutorTest {
               JoinAlgType.NestedLoopJoin);
 
       RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, rightTarget);
+      assertJoinRows(stream, rightTarget);
     }
 
     {
@@ -951,7 +988,7 @@ public abstract class AbstractOperatorMemoryExecutorTest {
               JoinAlgType.HashJoin);
 
       RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, rightTarget);
+      assertJoinRows(stream, rightTarget);
     }
 
     {
@@ -973,7 +1010,7 @@ public abstract class AbstractOperatorMemoryExecutorTest {
               JoinAlgType.SortedMergeJoin);
 
       RowStream stream = getExecutor().executeBinaryOperator(outerJoin, tableA, tableB, null);
-      assertStreamEqual(stream, rightTarget);
+      assertJoinRows(stream, rightTarget);
     }
   }
 

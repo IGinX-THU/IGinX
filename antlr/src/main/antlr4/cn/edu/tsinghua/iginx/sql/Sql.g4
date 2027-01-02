@@ -295,7 +295,7 @@ colList
 join
    : INNER? JOIN
    | (LEFT | RIGHT | FULL) OUTER? JOIN
-   | NATURAL ((LEFT | RIGHT) OUTER?)? JOIN
+   | NATURAL ((LEFT | RIGHT | FULL) OUTER?)? JOIN
    ;
 
 specialClause

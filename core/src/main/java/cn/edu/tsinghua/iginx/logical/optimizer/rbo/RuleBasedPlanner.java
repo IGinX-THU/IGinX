@@ -106,7 +106,8 @@ public class RuleBasedPlanner implements Planner {
 
           Operand expected = rule.getOperand();
 
-          if (!matchOperand(expected, op)) {
+          if (!matchOperand(expected, op)
+              || !JoinRuleGuard.allows(rule, op, parentIndex, childrenIndex.get(op))) {
             continue;
           }
 

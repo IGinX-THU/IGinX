@@ -557,7 +557,7 @@ public class OptimizerIT {
                     + "+----------------------+-------------+--------------------------------------------------------------------------------+\n"
                     + "|Reorder               |      Reorder|                                                                        Order: *|\n"
                     + "|  +--Project          |      Project|                                                                     Patterns: *|\n"
-                    + "|    +--InnerJoin      |    InnerJoin|PrefixA: us.d2, PrefixB: us.d3, IsNatural: false, Filter: (us.d2.s1 == us.d3.s1)|\n"
+                    + "|    +--InnerJoin      |    InnerJoin| PrefixA: null, PrefixB: us.d3, IsNatural: false, Filter: (us.d2.s1 == us.d3.s1)|\n"
                     + "|      +--InnerJoin    |    InnerJoin|PrefixA: us.d1, PrefixB: us.d2, IsNatural: false, Filter: (us.d1.s1 == us.d2.s1)|\n"
                     + "|        +--Join       |         Join|                                                                     JoinBy: key|\n"
                     + "|          +--Join     |         Join|                                                                     JoinBy: key|\n"
@@ -678,22 +678,44 @@ public class OptimizerIT {
 
       assertEquals(expectRes, res);
     }
+    executor.execute("INSERT INTO ja(key,v,x) VALUES (1,10,100),(2,20,200);");
+    executor.execute("INSERT INTO jb(key,v,y) VALUES (2,10,300),(3,30,400);");
+    assertJoinPlan("SELECT * FROM ja JOIN jb USING v WHERE ja.x > 150;", "InnerJoin", 0);
+    assertJoinPlan("SELECT * FROM ja JOIN jb USING KEY WHERE ja.x > jb.y;", "InnerJoin", 0);
+    assertJoinPlan("SELECT * FROM ja LEFT JOIN jb USING KEY WHERE jb.y > 350;", "InnerJoin", 0);
+    assertJoinPlan(
+        "SELECT * FROM ja FULL JOIN jb USING KEY WHERE KEY >= 2;", "OuterJoinType: FULL", 2);
+    assertJoinPlan(
+        "SELECT * FROM ja FULL JOIN jb USING v WHERE jb.y > 350;", "OuterJoinType: FULL", 1);
+  }
+
+  private void assertJoinPlan(String query, String expectedOperator, int rows) {
+    String plan = executor.execute("EXPLAIN " + query);
+    assertTrue(plan, plan.contains(expectedOperator));
+    assertFalse(plan, plan.contains("CrossJoin"));
+    executor.executeAndCompareLineCount(query, rows);
   }
 
   private void assertJoinKeyFilter() {
     String query = "SELECT us.d1.s1 FROM us.d1 JOIN us.d2 WHERE key < 100;";
     String plan = executor.execute("EXPLAIN " + query);
-    assertTrue(
-        plan,
-        Pattern.compile("\\| *AllKeys *\\| *us\\.d1#\\d+, us\\.d2#\\d+ *\\|").matcher(plan).find());
-    assertTrue(plan, Pattern.compile("\\| *Residual *\\| *KEY<100 *\\|").matcher(plan).find());
+    assertTrue(plan, plan.contains("Filter: (&key@0 < 100 && &key@1 < 100)"));
+    assertFalse(plan, plan.contains("ProjectKey"));
+    // Only explicit aliases of anonymous sources introduce these short names.
     SessionException error =
         assertThrows(
             SessionException.class,
-            () -> session.executeSql("EXPLAIN SELECT s1 FROM us.d1 JOIN us.d2 WHERE key < 100;"));
-    assertTrue(error.getMessage(), error.getMessage().contains("Column 's1' is ambiguous."));
+            () ->
+                session.executeSql(
+                    "EXPLAIN SELECT s FROM (SELECT s1 AS s FROM us.d1)"
+                        + " JOIN (SELECT s1 AS s FROM us.d2) WHERE key < 100;"));
+    assertTrue(error.getMessage(), error.getMessage().contains("Column 's' is ambiguous."));
 
-    SessionExecuteSqlResult result = executor.getSessionExecuteSqlResult(query);
+    // Keep values on both sides of the boundary without materializing 15000 x 15000 rows.
+    String bounded =
+        "SELECT us.d1.s1 FROM (SELECT s1 FROM us.d1 WHERE KEY < 102)"
+            + " JOIN (SELECT s1 FROM us.d2 WHERE KEY < 102) WHERE KEY < 100;";
+    SessionExecuteSqlResult result = executor.getSessionExecuteSqlResult(bounded);
     assertFalse(result.hasRowKey());
     assertEquals(Arrays.asList("us.d1.s1"), result.getPaths());
     assertEquals(10000, result.getValues().size());
@@ -1491,20 +1513,20 @@ public class OptimizerIT {
             + "|  +--Project                |      Project|                                             Patterns: t1.c1,t2.c2|\n"
             + "|    +--Select               |       Select|                             Filter: (t1.c1 == t2.c1 && t1.c1 > 1)|\n"
             + "|      +--CrossJoin          |    CrossJoin|                                        PrefixA: t1, PrefixB: null|\n"
-            + "|        +--Project          |      Project|                        Patterns: t1.c1, Target DU: unit0000000002|\n"
+            + "|        +--Project          |      Project|                         Patterns: t1.*, Target DU: unit0000000002|\n"
             + "|        +--Union            |        Union|LeftOrder: t2.c2,t2.c1, RightOrder: t2.c2,t2.c1, isDistinct: false|\n"
             + "|          +--Reorder        |      Reorder|                                                Order: t2.c2,t2.c1|\n"
             + "|            +--Project      |      Project|                                             Patterns: t2.c2,t2.c1|\n"
             + "|              +--Select     |       Select|                            Filter: (t2.c2 == 2 && t2.c2 == t3.c2)|\n"
-            + "|                +--CrossJoin|    CrossJoin|                                          PrefixA: t2, PrefixB: t3|\n"
-            + "|                  +--Project|      Project|                  Patterns: t2.c1,t2.c2, Target DU: unit0000000002|\n"
-            + "|                  +--Project|      Project|                        Patterns: t3.c2, Target DU: unit0000000002|\n"
+            + "|                +--CrossJoin|    CrossJoin|                                        PrefixA: null, PrefixB: t3|\n"
+            + "|                  +--Project|      Project|                         Patterns: t2.*, Target DU: unit0000000002|\n"
+            + "|                  +--Project|      Project|                         Patterns: t3.*, Target DU: unit0000000002|\n"
             + "|          +--Reorder        |      Reorder|                                                Order: t2.c2,t2.c1|\n"
             + "|            +--Project      |      Project|                                             Patterns: t2.c2,t2.c1|\n"
             + "|              +--Select     |       Select|                                          Filter: (t2.c1 == t4.c1)|\n"
-            + "|                +--CrossJoin|    CrossJoin|                                          PrefixA: t2, PrefixB: t4|\n"
-            + "|                  +--Project|      Project|                  Patterns: t2.c1,t2.c2, Target DU: unit0000000002|\n"
-            + "|                  +--Project|      Project|                        Patterns: t4.c1, Target DU: unit0000000002|\n"
+            + "|                +--CrossJoin|    CrossJoin|                                        PrefixA: null, PrefixB: t4|\n"
+            + "|                  +--Project|      Project|                         Patterns: t2.*, Target DU: unit0000000002|\n"
+            + "|                  +--Project|      Project|                         Patterns: t4.*, Target DU: unit0000000002|\n"
             + "+----------------------------+-------------+------------------------------------------------------------------+\n"
             + "Total line number = 18\n";
     assertEquals(expect, executor.execute("EXPLAIN " + statement));
@@ -1520,19 +1542,19 @@ public class OptimizerIT {
             + "|  +--Reorder          |      Reorder|                                                   Order: t1.c1,t2.c2|\n"
             + "|    +--Project        |      Project|                                                Patterns: t2.c2,t1.c1|\n"
             + "|      +--Select       |       Select|Filter: (t1.c1 == t2.c1 && t1.c1 > 1 && t2.c2 == 2 && t2.c2 == t3.c2)|\n"
-            + "|        +--CrossJoin  |    CrossJoin|                                             PrefixA: t2, PrefixB: t3|\n"
+            + "|        +--CrossJoin  |    CrossJoin|                                           PrefixA: null, PrefixB: t3|\n"
             + "|          +--CrossJoin|    CrossJoin|                                             PrefixA: t1, PrefixB: t2|\n"
-            + "|            +--Project|      Project|                           Patterns: t1.c1, Target DU: unit0000000002|\n"
-            + "|            +--Project|      Project|                     Patterns: t2.c1,t2.c2, Target DU: unit0000000002|\n"
-            + "|          +--Project  |      Project|                           Patterns: t3.c2, Target DU: unit0000000002|\n"
+            + "|            +--Project|      Project|                            Patterns: t1.*, Target DU: unit0000000002|\n"
+            + "|            +--Project|      Project|                            Patterns: t2.*, Target DU: unit0000000002|\n"
+            + "|          +--Project  |      Project|                            Patterns: t3.*, Target DU: unit0000000002|\n"
             + "|  +--Reorder          |      Reorder|                                                   Order: t1.c1,t2.c2|\n"
             + "|    +--Project        |      Project|                                                Patterns: t2.c2,t1.c1|\n"
             + "|      +--Select       |       Select|              Filter: (t1.c1 == t2.c1 && t1.c1 > 1 && t2.c1 == t4.c1)|\n"
-            + "|        +--CrossJoin  |    CrossJoin|                                             PrefixA: t2, PrefixB: t4|\n"
+            + "|        +--CrossJoin  |    CrossJoin|                                           PrefixA: null, PrefixB: t4|\n"
             + "|          +--CrossJoin|    CrossJoin|                                             PrefixA: t1, PrefixB: t2|\n"
-            + "|            +--Project|      Project|                           Patterns: t1.c1, Target DU: unit0000000002|\n"
-            + "|            +--Project|      Project|                     Patterns: t2.c1,t2.c2, Target DU: unit0000000002|\n"
-            + "|          +--Project  |      Project|                           Patterns: t4.c1, Target DU: unit0000000002|\n"
+            + "|            +--Project|      Project|                            Patterns: t1.*, Target DU: unit0000000002|\n"
+            + "|            +--Project|      Project|                            Patterns: t2.*, Target DU: unit0000000002|\n"
+            + "|          +--Project  |      Project|                            Patterns: t4.*, Target DU: unit0000000002|\n"
             + "+----------------------+-------------+---------------------------------------------------------------------+\n"
             + "Total line number = 17\n";
     assertEquals(expect, executor.execute("EXPLAIN " + statement));
@@ -1570,16 +1592,16 @@ public class OptimizerIT {
             + "|  +--Project              |      Project|                                             Patterns: t1.c2,t2.c2|\n"
             + "|    +--Select             |       Select|                                          Filter: (t1.c1 == t2.c1)|\n"
             + "|      +--CrossJoin        |    CrossJoin|                                        PrefixA: t2, PrefixB: null|\n"
-            + "|        +--Project        |      Project|                  Patterns: t2.c1,t2.c2, Target DU: unit0000000002|\n"
+            + "|        +--Project        |      Project|                         Patterns: t2.*, Target DU: unit0000000002|\n"
             + "|        +--Union          |        Union|LeftOrder: t1.c2,t1.c1, RightOrder: t1.c2,t1.c1, isDistinct: false|\n"
             + "|          +--Reorder      |      Reorder|                                                Order: t1.c2,t1.c1|\n"
             + "|            +--Project    |      Project|                                             Patterns: t1.c2,t1.c1|\n"
             + "|              +--Select   |       Select|                                              Filter: (t1.c1 == 1)|\n"
-            + "|                +--Project|      Project|                  Patterns: t1.c1,t1.c2, Target DU: unit0000000002|\n"
+            + "|                +--Project|      Project|                         Patterns: t1.*, Target DU: unit0000000002|\n"
             + "|          +--Reorder      |      Reorder|                                                Order: t1.c2,t1.c1|\n"
             + "|            +--Project    |      Project|                                             Patterns: t1.c2,t1.c1|\n"
             + "|              +--Select   |       Select|                                              Filter: (t1.c1 == 2)|\n"
-            + "|                +--Project|      Project|                  Patterns: t1.c1,t1.c2, Target DU: unit0000000002|\n"
+            + "|                +--Project|      Project|                         Patterns: t1.*, Target DU: unit0000000002|\n"
             + "+--------------------------+-------------+------------------------------------------------------------------+\n"
             + "Total line number = 14\n";
     assertEquals(expect, executor.execute("EXPLAIN " + statement));
@@ -1596,14 +1618,14 @@ public class OptimizerIT {
             + "|    +--Project      |      Project|                                             Patterns: t2.c2,t1.c2|\n"
             + "|      +--Select     |       Select|                            Filter: (t1.c1 == t2.c1 && t1.c1 == 1)|\n"
             + "|        +--CrossJoin|    CrossJoin|                                          PrefixA: t1, PrefixB: t2|\n"
-            + "|          +--Project|      Project|                  Patterns: t1.c1,t1.c2, Target DU: unit0000000002|\n"
-            + "|          +--Project|      Project|                  Patterns: t2.c1,t2.c2, Target DU: unit0000000002|\n"
+            + "|          +--Project|      Project|                         Patterns: t1.*, Target DU: unit0000000002|\n"
+            + "|          +--Project|      Project|                         Patterns: t2.*, Target DU: unit0000000002|\n"
             + "|  +--Reorder        |      Reorder|                                                Order: t1.c2,t2.c2|\n"
             + "|    +--Project      |      Project|                                             Patterns: t2.c2,t1.c2|\n"
             + "|      +--Select     |       Select|                            Filter: (t1.c1 == t2.c1 && t1.c1 == 2)|\n"
             + "|        +--CrossJoin|    CrossJoin|                                          PrefixA: t1, PrefixB: t2|\n"
-            + "|          +--Project|      Project|                  Patterns: t1.c1,t1.c2, Target DU: unit0000000002|\n"
-            + "|          +--Project|      Project|                  Patterns: t2.c1,t2.c2, Target DU: unit0000000002|\n"
+            + "|          +--Project|      Project|                         Patterns: t1.*, Target DU: unit0000000002|\n"
+            + "|          +--Project|      Project|                         Patterns: t2.*, Target DU: unit0000000002|\n"
             + "+--------------------+-------------+------------------------------------------------------------------+\n"
             + "Total line number = 13\n";
     assertEquals(expect, executor.execute("EXPLAIN " + statement));
@@ -1660,6 +1682,22 @@ public class OptimizerIT {
     closeExplain = executor.execute("EXPLAIN " + statement);
     assertEquals(openResult, closeResult);
     assertTrue(!openExplain.contains("OuterJoin") && closeExplain.contains("OuterJoin"));
+    executor.execute("INSERT INTO ja(key,v) VALUES (1,10),(2,20);");
+    executor.execute("INSERT INTO jb(key,v) VALUES (1,10),(2,10);");
+    // Eliminating the right input must not suppress diagnostics from ON binding.
+    for (String rule : Arrays.asList(closeRule, openRule)) {
+      executor.execute(rule);
+      SessionException error =
+          assertThrows(
+              SessionException.class,
+              () ->
+                  session.executeSql(
+                      "SELECT DISTINCT ja.v FROM ja LEFT JOIN jb ON ja.v=jb.missing;"));
+      assertTrue(error.getMessage(), error.getMessage().contains("jb.missing"));
+    }
+    assertJoinPlan("SELECT ja.v FROM ja LEFT JOIN jb ON ja.v=jb.v;", "OuterJoin", 3);
+    assertJoinPlan(
+        "SELECT DISTINCT ja.v FROM ja LEFT JOIN jb USING v WHERE jb.v=10;", "OuterJoin", 1);
   }
 
   @Test

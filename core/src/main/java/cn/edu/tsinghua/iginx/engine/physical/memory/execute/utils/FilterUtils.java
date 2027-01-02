@@ -289,6 +289,9 @@ public class FilterUtils {
 
   public static List<Pair<String, String>> getJoinColumnsFromFilter(Filter filter) {
     List<Pair<String, String>> l = new ArrayList<>();
+    if (filter == null) {
+      return l;
+    }
     switch (filter.getType()) {
       case And:
         AndFilter andFilter = (AndFilter) filter;
@@ -297,7 +300,10 @@ public class FilterUtils {
         }
         break;
       case Path:
-        l.add(getJoinColumnFromPathFilter((PathFilter) filter));
+        Pair<String, String> pair = getJoinColumnFromPathFilter((PathFilter) filter);
+        if (pair != null) {
+          l.add(pair);
+        }
         break;
       default:
         break;
@@ -352,6 +358,9 @@ public class FilterUtils {
         ValueFilter valueFilter = (ValueFilter) filter;
         paths.add(valueFilter.getPath());
         break;
+      case Not:
+        paths.addAll(getAllPathsFromFilter(((NotFilter) filter).getChild()));
+        break;
       case Path:
         PathFilter pathFilter = (PathFilter) filter;
         paths.add(pathFilter.getPathA());
@@ -392,8 +401,7 @@ public class FilterUtils {
         }
         return false;
       case Not:
-        NotFilter notFilter = (NotFilter) filter;
-        return canUseHashJoin(notFilter.getChild());
+        return false;
       case Path:
         PathFilter pathFilter = (PathFilter) filter;
         return isEqualOp(pathFilter.getOp());

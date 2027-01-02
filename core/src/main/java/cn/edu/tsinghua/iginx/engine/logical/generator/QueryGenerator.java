@@ -482,8 +482,6 @@ public class QueryGenerator extends AbstractGenerator {
     if (!selectStatement.hasJoinParts()) {
       return null;
     }
-    TagFilter tagFilter = selectStatement.getTagFilter();
-
     List<Operator> joinList = new ArrayList<>();
     // 1. get all data of single prefix like a.* or b.*
     selectStatement
@@ -493,23 +491,12 @@ public class QueryGenerator extends AbstractGenerator {
               Operator root;
               switch (fromPart.getType()) {
                 case Path:
-                  PathFromPart pathFromPart = (PathFromPart) fromPart;
-                  List<String> pathList;
-                  List<String> pathSet = new ArrayList<>(selectStatement.getPathSet());
-                  if (pathSet.stream()
-                      .anyMatch(path -> path.startsWith("*") || path.endsWith("*"))) {
-                    pathList = Collections.singletonList(pathFromPart.getOriginPrefix() + ".*");
-                  } else {
-                    pathList =
-                        pathSet.stream()
-                            .filter(path -> path.startsWith(pathFromPart.getOriginPrefix() + "."))
-                            .collect(Collectors.toList());
-                  }
-                  if (pathList.isEmpty()) {
-                    // 没有用到该部分的任何列，但它的行仍参与连接
-                    pathList = Collections.singletonList(pathFromPart.getOriginPrefix() + ".*");
-                  }
-                  root = filterAndMergeFragments(selectStatement, pathList);
+                  int index = joinList.size();
+                  JoinLogicalSchema schema =
+                      selectStatement.getJoinLogicalSchema(Math.max(1, index));
+                  root =
+                      filterAndMergeFragments(
+                          selectStatement, new ArrayList<>(schema.getInputScan(index == 0).paths));
                   break;
                 case SubQuery:
                   SubQueryFromPart subQueryFromPart = (SubQueryFromPart) fromPart;
@@ -537,11 +524,11 @@ public class QueryGenerator extends AbstractGenerator {
     List<String> keyColumns = selectStatement.getKeyClause().getSourceColumns();
     int keyCount = 0;
     Operator left = joinList.get(0);
-    String prefixA = selectStatement.getFromPart(0).getPrefix();
     for (int i = 1; i < joinList.size(); i++) {
       JoinCondition joinCondition = selectStatement.getFromPart(i).getJoinCondition();
       Operator right = joinList.get(i);
 
+      String prefixA = i == 1 ? selectStatement.getFromPart(0).getPrefix() : null;
       String prefixB = selectStatement.getFromPart(i).getPrefix();
 
       Filter filter = joinCondition.getFilter();
@@ -555,13 +542,6 @@ public class QueryGenerator extends AbstractGenerator {
           left = addKeyColumn(left, keyColumns.get(keyCount++), selectStatement, 0, i);
         }
         right = addKeyColumn(right, keyColumns.get(keyCount++), selectStatement, i, i + 1);
-      }
-
-      if (!joinColumns.isEmpty() || isNaturalJoin) {
-        if (prefixA == null || prefixB == null) {
-          throw new RuntimeException(
-              "A natural join or a join with USING should have two public prefix");
-        }
       }
 
       JoinAlgType joinAlgType = JoinAlgType.chooseJoinAlg(filter, isNaturalJoin, joinColumns);
@@ -592,6 +572,7 @@ public class QueryGenerator extends AbstractGenerator {
         case RightNaturalJoin:
           outerJoinType = outerJoinType == null ? OuterJoinType.RIGHT : outerJoinType;
         case FullOuterJoin:
+        case FullNaturalJoin:
           outerJoinType = outerJoinType == null ? OuterJoinType.FULL : outerJoinType;
           left =
               new OuterJoin(
@@ -614,7 +595,9 @@ public class QueryGenerator extends AbstractGenerator {
           detectAndTranslateCorrelatedVariables(
               selectStatement.getFromPart(i).getFreeVariables(), selectStatement, i, left);
 
-      prefixA = prefixB;
+      if (left instanceof AbstractJoin) {
+        ((AbstractJoin) left).setJoinLogicalSchema(selectStatement.getJoinLogicalSchema(i));
+      }
     }
     return left;
   }
@@ -699,7 +682,10 @@ public class QueryGenerator extends AbstractGenerator {
       // 排序用到的列可能没有被选中
       ExpressionUtils.getBaseExpressionList(selectStatement.getOrderByExpressions(), false).stream()
           .map(BaseExpression::getPathName)
-          .filter(path -> selectedPath.stream().noneMatch(p -> StringUtils.match(path, p)))
+          .filter(
+              path ->
+                  path.startsWith(AbstractJoin.RENAMED_PREFIX)
+                      || selectedPath.stream().noneMatch(p -> StringUtils.match(path, p)))
           .collect(Collectors.toList())
           .forEach(selectedPath::add);
     }

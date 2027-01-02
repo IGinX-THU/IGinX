@@ -117,6 +117,12 @@ public final class Header {
         duplicateIndexes.computeIfAbsent(field, ignored -> new ArrayList<>()).add(i);
       }
     }
+    for (int i = 0; i < fields.size(); i++) {
+      String alias = fields.get(i).getJoinAlias();
+      if (alias != null) {
+        indexMap.putIfAbsent(alias, i);
+      }
+    }
     this.patternIndexCache = new HashMap<>();
   }
 
@@ -141,7 +147,7 @@ public final class Header {
   }
 
   public Field getFieldByName(String name) {
-    int index = indexMap.getOrDefault(name, -1);
+    int index = indexOf(name);
     if (index == -1) {
       return null;
     }
@@ -202,7 +208,8 @@ public final class Header {
   }
 
   public int indexOf(String name) {
-    return indexMap.getOrDefault(name, -1);
+    int index = indexMap.getOrDefault(name, -1);
+    return index >= 0 && isJoinKey(fields.get(index)) ? -1 : index;
   }
 
   /** Only explicit re-keying can retain an old key alongside a current row key. */
@@ -211,14 +218,15 @@ public final class Header {
   }
 
   /** Columns that a plan adds for its own use are only selected by their full names. */
-  private static boolean isInternal(Field field) {
+  public static boolean isInternal(Field field) {
     return field.getName().startsWith(KeyExpression.KEY_PREFIX)
         || field.getName().startsWith(MarkJoin.MARK_PREFIX)
         || field.getName().startsWith(MarkJoin.RENAMED_PREFIX);
   }
 
   private static boolean matches(Predicate<String> pattern, String text, Field field) {
-    return pattern.test(field.getName()) && !(isInternal(field) && StringUtils.isPattern(text));
+    return text.equals(field.getJoinAlias())
+        || (pattern.test(field.getName()) && !(isInternal(field) && StringUtils.isPattern(text)));
   }
 
   public List<Integer> patternIndexOf(String pattern) {
@@ -315,7 +323,17 @@ public final class Header {
   }
 
   private Header withFields(List<Field> targetFields) {
-    return fields.equals(targetFields) ? this : withDefaultRoles(targetFields);
+    if (!fields.equals(targetFields)) {
+      return withDefaultRoles(targetFields);
+    }
+    // A JOIN alias belongs to this query block only. Field equality describes
+    // physical columns and deliberately does not include lookup aliases.
+    for (int i = 0; i < fields.size(); i++) {
+      if (!Objects.equals(fields.get(i).getJoinAlias(), targetFields.get(i).getJoinAlias())) {
+        return new Header(key, targetFields, columnRoles, retainAllNullRows);
+      }
+    }
+    return this;
   }
 
   private Header withDefaultRoles(List<Field> targetFields) {
@@ -490,6 +508,9 @@ public final class Header {
         Set<String> patternSet = new HashSet<>();
         for (int i = 0; i < fields.size(); i++) {
           Field field = getField(i);
+          if (pattern.equals(field.getJoinAlias())) {
+            field = field.renamed(pattern);
+          }
           if (pattern.equals(field.getName()) && !isJoinKey(field) && !reserved.contains(i)) {
             if (patternSet.contains(field.getFullName())) {
               throw new PhysicalException(ambiguousColumnMessage(pattern));
@@ -507,7 +528,9 @@ public final class Header {
         matchedFields.forEach(
             pair -> {
               reorderMap.put(targetFields.size(), pair.getV());
-              targetFields.add(pair.getK());
+              Field selected = pair.getK();
+              targetFields.add(
+                  selected.getJoinAlias() == null ? selected : selected.withJoinAlias(null));
             });
       }
     }

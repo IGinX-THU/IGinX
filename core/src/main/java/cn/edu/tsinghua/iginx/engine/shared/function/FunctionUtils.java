@@ -211,7 +211,11 @@ public class FunctionUtils {
     List<Integer> indices = new ArrayList<>();
     for (int i = 0; i < fields.size(); i++) {
       Field field = fields.get(i);
-      if (table.getHeader().isJoinKey(field)) continue;
+      if (table.getHeader().isJoinKey(field)
+          || (Header.isInternal(field) && StringUtils.isPattern(target))) continue;
+      if (target.equals(field.getJoinAlias())) {
+        field = field.renamed(target);
+      }
       Pattern pattern = field.getTags().isEmpty() ? patternNormal : patternTagKV;
       if (pattern.matcher(field.getFullName()).matches()) {
         String name = function.getIdentifier() + "(";
@@ -258,7 +262,9 @@ public class FunctionUtils {
     Set<Integer> indices = new HashSet<>();
     for (int i = 0; i < table.getHeader().getFieldSize(); i++) {
       Field field = table.getHeader().getField(i);
-      if (pattern.matcher(field.getFullName()).matches()) {
+      if (table.getHeader().isJoinKey(field)
+          || (Header.isInternal(field) && StringUtils.isPattern(target))) continue;
+      if (target.equals(field.getJoinAlias()) || pattern.matcher(field.getFullName()).matches()) {
         indices.add(i);
       }
     }
