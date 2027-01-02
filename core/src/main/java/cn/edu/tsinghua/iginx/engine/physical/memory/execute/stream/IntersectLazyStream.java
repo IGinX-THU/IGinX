@@ -51,7 +51,7 @@ public class IntersectLazyStream extends BinaryLazyStream {
 
   private boolean hasKey;
 
-  private boolean needTypeCast;
+  private boolean[] needTypeCast;
 
   private boolean hasInitialized = false;
 
