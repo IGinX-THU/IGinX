@@ -105,6 +105,9 @@ public class Constants {
 
   public static final int MILVUS_INDEX_PARAM_NLIST = 8;
 
+  /** 服务端的错误码：collection 没有索引。 */
+  public static final int MILVUS_INDEX_NOT_FOUND = 700;
+
   public static final long MILVUS_BATCH_SIZE = 10000L;
 
   /** 带 Int8 数组字段的 collection 每批 upsert 的估算大小上限，要低于 gRPC 默认 64 MiB 的单条消息上限，否则写入会失败。 */

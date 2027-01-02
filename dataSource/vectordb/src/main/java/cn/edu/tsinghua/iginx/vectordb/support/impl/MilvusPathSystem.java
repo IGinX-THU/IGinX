@@ -35,9 +35,9 @@ public class MilvusPathSystem implements PathSystem {
   private static final String END = "$$END$$";
   private static final String STAR = "*";
 
-  private boolean inited = false;
+  private volatile boolean inited = false;
 
-  /** 存储所有路径 key 为完整路径，未转义，带TagKV及版本号，value 为TagKV */
+  /** 存储所有路径 key 为完整路径，未转义，带TagKV及版本号，value 为TagKV。内层是普通的 HashMap，所以读写这棵树的方法都要加锁：一次写入会并行创建多列。 */
   private final Map<String, Map<String, ?>> paths = new ConcurrentHashMap<>();
 
   /** 存储所有路径对应的列信息 key 为完整路径，未转义，带TagKV及版本号 */
@@ -57,7 +57,7 @@ public class MilvusPathSystem implements PathSystem {
   }
 
   // 添加路径到存储中
-  public void addPath(String path, boolean isDummy, DataType type) {
+  public synchronized void addPath(String path, boolean isDummy, DataType type) {
     String[] parts = path.split("\\" + Constants.PATH_SEPARATOR);
     Map<String, Map<String, ?>> currentLevel = paths;
     Pair<String, Map<String, String>> pair = null;
@@ -91,7 +91,7 @@ public class MilvusPathSystem implements PathSystem {
    * @param tagFilter
    * @return
    */
-  public List<String> findPaths(String pattern, TagFilter tagFilter) {
+  public synchronized List<String> findPaths(String pattern, TagFilter tagFilter) {
     String[] parts = pattern.split("\\" + Constants.PATH_SEPARATOR);
     return findRecursive(parts, 0, "", paths, tagFilter);
   }
@@ -219,13 +219,13 @@ public class MilvusPathSystem implements PathSystem {
     return allPaths;
   }
 
-  public String findPath(String path, Map<String, String> tags) {
+  public synchronized String findPath(String path, Map<String, String> tags) {
     String[] parts = path.split("\\" + Constants.PATH_SEPARATOR);
     return findPathRecursive(parts, 0, "", paths, tags);
   }
 
   @Override
-  public String findCollection(String path) {
+  public synchronized String findCollection(String path) {
     String[] parts = path.split("\\" + Constants.PATH_SEPARATOR);
     return findCollectionRecursive(parts, 0, "", paths);
   }

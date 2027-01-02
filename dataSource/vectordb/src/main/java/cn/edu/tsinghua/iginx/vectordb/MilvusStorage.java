@@ -57,6 +57,7 @@ import io.milvus.v2.client.MilvusClientV2;
 import io.milvus.v2.service.vector.request.UpsertReq;
 import io.milvus.v2.service.vector.response.UpsertResp;
 import io.reactivex.rxjava3.core.Flowable;
+import java.io.UnsupportedEncodingException;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Predicate;
@@ -76,6 +77,12 @@ public class MilvusStorage implements IStorage {
   }
 
   private int topK = 1;
+
+  /** 创建新列时最多额外借用多少个客户端。在限制为 4 个 CPU 的 Milvus 2.5.0 上，借用 7 个和 3 个没有明显差别。 */
+  private static final int MAX_CREATE_HELPERS = 3;
+
+  /** 同时进行的写入共用的名额，借用客户端帮忙创建新列前要先取得，见 {@link #createCollections}。 */
+  private final Semaphore createHelpers;
 
   /**
    * 构造函数，用于初始化 MilvusStorage 实例。
@@ -107,6 +114,72 @@ public class MilvusStorage implements IStorage {
             minIdle,
             maxTotal);
     this.milvusConnectPool = config.milvusConnectPool();
+    // A helper keeps its client until the last column is created. That can take much longer than
+    // the 3 s that other tasks wait for a client, so most of the pool has to stay free.
+    this.createHelpers = new Semaphore(Math.max(0, Math.min(MAX_CREATE_HELPERS, maxTotal / 4)));
+  }
+
+  /**
+   * 创建一次写入缺少的列。调用线程用自己的客户端创建，同时最多有 {@link #MAX_CREATE_HELPERS} 个任务各借一个客户端帮忙；名额被其他写入占用时就少用或不用。
+   *
+   * <p>任何一列创建失败时不再开始创建其他列，等正在创建的列结束后抛出异常。
+   */
+  private void createCollections(
+      MilvusClientV2 client,
+      String databaseName,
+      Map<String, DataType> missing,
+      PathSystem pathSystem)
+      throws Exception {
+    Queue<Map.Entry<String, DataType>> remaining = new ConcurrentLinkedQueue<>(missing.entrySet());
+    List<Future<?>> helpers = new ArrayList<>();
+    while (helpers.size() < remaining.size() - 1 && createHelpers.tryAcquire()) {
+      Callable<Void> helper =
+          () -> {
+            try (MilvusPoolClient milvusPoolClient = new MilvusPoolClient(this.milvusConnectPool)) {
+              if (!remaining.isEmpty()) {
+                MilvusClientV2 c = milvusPoolClient.getClient();
+                MilvusClientUtils.switchDatabase(c, databaseName);
+                createRemaining(c, databaseName, remaining, pathSystem);
+              }
+              return null;
+            } catch (Exception e) {
+              remaining.clear();
+              throw e;
+            } finally {
+              createHelpers.release();
+            }
+          };
+      helpers.add(TaskExecutor.getExecutorService().submit(helper));
+    }
+
+    Exception failure = null;
+    try {
+      createRemaining(client, databaseName, remaining, pathSystem);
+    } catch (Exception e) {
+      remaining.clear();
+      failure = e;
+    }
+    for (Future<?> helper : helpers) {
+      try {
+        helper.get();
+      } catch (ExecutionException e) {
+        if (failure == null) failure = e;
+      }
+    }
+    if (failure != null) throw failure;
+  }
+
+  private static void createRemaining(
+      MilvusClientV2 client,
+      String databaseName,
+      Queue<Map.Entry<String, DataType>> remaining,
+      PathSystem pathSystem)
+      throws UnsupportedEncodingException {
+    Map.Entry<String, DataType> column;
+    while ((column = remaining.poll()) != null) {
+      MilvusClientUtils.createCollection(
+          client, databaseName, column.getKey(), DataType.LONG, column.getValue(), pathSystem);
+    }
   }
 
   private Exception insertRecords(MilvusClientV2 client, String databaseName, DataView data) {
@@ -117,10 +190,8 @@ public class MilvusStorage implements IStorage {
       PathSystem pathSystem =
           pathSystemMap.computeIfAbsent(databaseName, s -> new MilvusPathSystem(databaseName));
 
-      int colIndex[] = new int[data.getKeySize()];
-      ExecutorCompletionService<UpsertResp> completionService =
-          new ExecutorCompletionService<>(TaskExecutor.getExecutorService());
-      int taskCount = 0;
+      String[] collectionNames = new String[data.getPathNum()];
+      Map<String, DataType> missing = new LinkedHashMap<>();
       for (int j = 0; j < data.getPathNum(); j++) {
         String path = data.getPaths().get(j);
         Map<String, String> tags = new HashMap<>();
@@ -130,14 +201,25 @@ public class MilvusStorage implements IStorage {
         Pair<String, String> collectionAndField =
             PathUtils.getCollectionAndFieldByPath(path, tags, false);
         DataType dataType = data.getDataType(j);
-        String collectionName =
+        collectionNames[j] =
             collectionAndField.getK() + "." + collectionAndField.getV() + "[[" + dataType + "]]";
-
-        String collectionNameEscaped = NameUtils.escape(collectionName);
-        if (!collections.contains(collectionNameEscaped)) {
-          MilvusClientUtils.createCollection(
-              client, databaseName, collectionName, DataType.LONG, data.getDataType(j), pathSystem);
+        if (!collections.contains(NameUtils.escape(collectionNames[j]))) {
+          missing.put(collectionNames[j], dataType);
+        } else if (pathSystem.getColumn(collectionNames[j]) == null) {
+          // Created by another node, or by an insert that did not get the reply. Without its path
+          // the column would be missing from every result.
+          pathSystem.addPath(collectionNames[j], false, dataType);
         }
+      }
+      createCollections(client, databaseName, missing, pathSystem);
+
+      int colIndex[] = new int[data.getKeySize()];
+      ExecutorCompletionService<UpsertResp> completionService =
+          new ExecutorCompletionService<>(TaskExecutor.getExecutorService());
+      int taskCount = 0;
+      for (int j = 0; j < data.getPathNum(); j++) {
+        DataType dataType = data.getDataType(j);
+        String collectionNameEscaped = NameUtils.escape(collectionNames[j]);
         boolean withBinaryField =
             dataType == DataType.BINARY
                 && BinaryFieldUtils.hasBinaryField(client, databaseName, collectionNameEscaped);
@@ -189,7 +271,7 @@ public class MilvusStorage implements IStorage {
                   try (MilvusPoolClient milvusPoolClient =
                       new MilvusPoolClient(this.milvusConnectPool)) {
                     MilvusClientV2 c = milvusPoolClient.getClient();
-                    c.useDatabase(NameUtils.escape(databaseName));
+                    MilvusClientUtils.switchDatabase(c, databaseName);
                     return c.upsert(
                         UpsertReq.builder()
                             .collectionName(collectionNameEscaped)
