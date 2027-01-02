@@ -207,7 +207,7 @@ public class LogicalFilterUtils {
             if (FilterType.isLeafFilter(child.getType())) {
               newChildren.add(child);
             } else {
-              newChildren.addAll(((AndFilter) child).getChildren());
+              newChildren.addAll(((OrFilter) child).getChildren());
             }
           });
       return new OrFilter(newChildren);
@@ -345,7 +345,7 @@ public class LogicalFilterUtils {
         ((InFilter) filter).reverseFunc();
         return filter;
       case Bool:
-        return filter;
+        return new BoolFilter(!((BoolFilter) filter).isTrue());
       case And:
         List<Filter> andChildren = ((AndFilter) filter).getChildren();
         for (int i = 0; i < andChildren.size(); i++) {
