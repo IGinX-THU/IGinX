@@ -47,7 +47,7 @@ public final class ManifestStore {
   public static final ObjectMapper JSON = new ObjectMapper();
   public static final String CURRENT = "MANIFEST";
   private static final String PREVIOUS = "MANIFEST.previous", LAYOUT = "LAYOUT";
-  private static final String FILE = "table[0-9]{19}/[a-f0-9-]+\\.(parquet|arrow|tombstone)";
+  private static final String FILE = "table[0-9]{19}/[a-f0-9-]+\\.(parquet|arrow|tsfile|tombstone)";
   private static final byte[] MAGIC = "IGinX FileLsm 1\n".getBytes(StandardCharsets.US_ASCII);
   private static final java.util.regex.Pattern SEGMENT_PATH = java.util.regex.Pattern.compile(FILE);
   private final Path root;
@@ -73,7 +73,7 @@ public final class ManifestStore {
   private static volatile boolean defaultStreamUnsupported;
   private static final java.util.regex.Pattern DIRECT =
       java.util.regex.Pattern.compile(
-          "d1-[a-f0-9]{12}4[a-f0-9]{3}[89ab][a-f0-9]{15}\\.(parquet|arrow|tombstone)");
+          "d1-[a-f0-9]{12}4[a-f0-9]{3}[89ab][a-f0-9]{15}\\.(parquet|arrow|tsfile|tombstone)");
   private FileChannel writer;
   private final Set<String> staged = new HashSet<>();
   private boolean publishing;
@@ -292,7 +292,7 @@ public final class ManifestStore {
         if (segment.rows <= 0
             || segment.first > segment.last
             || segment.columns.isEmpty()
-            || !segment.data.name.endsWith(manifest.format == Format.ARROW ? ".arrow" : ".parquet"))
+            || !segment.data.name.endsWith("." + manifest.format.extension))
           throw new IOException("Malformed FileLsm segment in " + root);
         refs.add(segment.data);
         for (Column c : segment.columns) {

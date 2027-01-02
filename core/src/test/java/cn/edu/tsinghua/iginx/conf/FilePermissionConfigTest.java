@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.conf;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.auth.entity.FileAccessType;
 import cn.edu.tsinghua.iginx.conf.entity.FilePermissionDescriptor;
@@ -36,10 +36,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.apache.commons.configuration2.ImmutableConfiguration;
 import org.apache.commons.configuration2.ex.ConfigurationException;
-import org.junit.After;
-import org.junit.Assert;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 public class FilePermissionConfigTest {
 
@@ -48,7 +48,7 @@ public class FilePermissionConfigTest {
       "conf/file-permission-test-chinese.properties";
   private static final String PERMISSION_CONFIG_TEMP = "target/permission-test-temp.properties";
 
-  @Before
+  @BeforeEach
   public void setup() throws IOException {
     try (InputStream stream =
         FilePermissionConfig.class.getClassLoader().getResourceAsStream(PERMISSION_CONFIG_FILE)) {
@@ -57,7 +57,7 @@ public class FilePermissionConfigTest {
     }
   }
 
-  @After
+  @AfterEach
   public void cleanup() throws IOException {
     Files.deleteIfExists(Paths.get(PERMISSION_CONFIG_TEMP));
   }
@@ -68,12 +68,16 @@ public class FilePermissionConfigTest {
     config.close();
   }
 
-  @Test(expected = ConfigurationException.class)
+  @Test
   public void testNoSuchFile() throws ConfigurationException {
-    try (FilePermissionConfig config =
-        new FilePermissionConfig(PERMISSION_CONFIG_FILE + "-no-such-file")) {
-      config.reload();
-    }
+    assertThrows(
+        ConfigurationException.class,
+        () -> {
+          try (FilePermissionConfig config =
+              new FilePermissionConfig(PERMISSION_CONFIG_FILE + "-no-such-file")) {
+            config.reload();
+          }
+        });
   }
 
   @Test
@@ -122,12 +126,12 @@ public class FilePermissionConfigTest {
     try (FilePermissionConfig config = new FilePermissionConfig(PERMISSION_CONFIG_TEMP)) {
       assertNull(config.getReloadInterval());
       config.reload();
-      Assert.assertEquals(100, config.getReloadInterval().longValue());
+      Assertions.assertEquals(100, config.getReloadInterval().longValue());
       try (RandomAccessFile file = new RandomAccessFile(PERMISSION_CONFIG_TEMP, "rw")) {
         file.write("#".getBytes());
       }
       config.reload();
-      Assert.assertEquals(5000, config.getReloadInterval().longValue());
+      Assertions.assertEquals(5000, config.getReloadInterval().longValue());
     }
   }
 
@@ -136,13 +140,13 @@ public class FilePermissionConfigTest {
     try (FilePermissionConfig config = new FilePermissionConfig(PERMISSION_CONFIG_TEMP)) {
       assertNull(config.getReloadInterval());
       config.reload();
-      Assert.assertEquals(100, config.getReloadInterval().longValue());
+      Assertions.assertEquals(100, config.getReloadInterval().longValue());
       try (RandomAccessFile file = new RandomAccessFile(PERMISSION_CONFIG_TEMP, "rw")) {
         file.seek("refreshInterval=".length());
         file.write("200".getBytes());
       }
       config.reload();
-      Assert.assertEquals(200, config.getReloadInterval().longValue());
+      Assertions.assertEquals(200, config.getReloadInterval().longValue());
     }
   }
 
@@ -173,7 +177,7 @@ public class FilePermissionConfigTest {
     try (FilePermissionConfig config = new FilePermissionConfig(PERMISSION_CONFIG_TEMP)) {
       assertNull(config.getReloadInterval());
       config.reload();
-      Assert.assertEquals(100, config.getReloadInterval().longValue());
+      Assertions.assertEquals(100, config.getReloadInterval().longValue());
       CountDownLatch reloaded = new CountDownLatch(1);
       config.onReload(
           () -> {
@@ -194,9 +198,9 @@ public class FilePermissionConfigTest {
             temp, FileTime.fromMillis(Files.getLastModifiedTime(original).toMillis() + 2000));
         Files.move(temp, original, StandardCopyOption.REPLACE_EXISTING);
         assertTrue(
-            "Scheduled reload did not observe the updated file",
-            reloaded.await(5, TimeUnit.SECONDS));
-        Assert.assertEquals(10, config.getReloadInterval().longValue());
+            reloaded.await(5, TimeUnit.SECONDS),
+            "Scheduled reload did not observe the updated file");
+        Assertions.assertEquals(10, config.getReloadInterval().longValue());
       } finally {
         Files.deleteIfExists(temp);
       }
@@ -214,7 +218,7 @@ public class FilePermissionConfigTest {
     try (FilePermissionConfig config = new FilePermissionConfig(PERMISSION_CONFIG_TEMP)) {
       assertNull(config.getReloadInterval());
       config.reload();
-      Assert.assertEquals(100, config.getReloadInterval().longValue());
+      Assertions.assertEquals(100, config.getReloadInterval().longValue());
     }
   }
 

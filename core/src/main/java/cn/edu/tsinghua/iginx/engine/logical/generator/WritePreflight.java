@@ -19,6 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.engine.logical.generator;
 
+import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.physical.PhysicalEngineImpl;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.UnconnectedStorageException;
@@ -36,16 +37,27 @@ import java.util.function.LongFunction;
 final class WritePreflight {
   private final LongFunction<StorageEngineMeta> engines;
   private final LongFunction<IStorage> storages;
+  private final boolean rejectUnconnectedReplica;
 
-  WritePreflight(LongFunction<StorageEngineMeta> engines, LongFunction<IStorage> storages) {
+  /**
+   * @param rejectUnconnectedReplica whether a replica whose storage is not connected refuses the
+   *     plan, as the master always does. If not, the replica is left out of the check: the write
+   *     goes to the master, and the replica is marked as having missed it and repaired later.
+   */
+  WritePreflight(
+      LongFunction<StorageEngineMeta> engines,
+      LongFunction<IStorage> storages,
+      boolean rejectUnconnectedReplica) {
     this.engines = engines;
     this.storages = storages;
+    this.rejectUnconnectedReplica = rejectUnconnectedReplica;
   }
 
   static WritePreflight create(IMetaManager metaManager) {
     return new WritePreflight(
         metaManager::getStorageEngine,
-        PhysicalEngineImpl.getInstance().getStoragePhysicalTaskExecutor()::getStorageForWrite);
+        PhysicalEngineImpl.getInstance().getStoragePhysicalTaskExecutor()::getStorageForWrite,
+        ConfigDescriptor.getInstance().getConfig().isRejectWriteOnReplicaUnreachable());
   }
 
   /** The keys are the inclusive bounds of the values routed to the fragment. */
@@ -63,17 +75,23 @@ final class WritePreflight {
     if (!fragment.isValid() || fragment.isDummyFragment() || master == null) {
       throw new PhysicalException("Cannot modify a historical or unresolved fragment.");
     }
-    checkTarget(master, type, check);
+    checkTarget(master, type, check, true);
     for (StorageUnitMeta replica : master.getReplicas()) {
-      checkTarget(replica, type, check);
+      checkTarget(replica, type, check, rejectUnconnectedReplica);
     }
   }
 
-  private void checkTarget(StorageUnitMeta unit, OperatorType type, Check check)
+  private void checkTarget(
+      StorageUnitMeta unit, OperatorType type, Check check, boolean rejectUnconnected)
       throws PhysicalException {
     long id = writable(unit).getId();
     IStorage storage = storages.apply(id);
     if (storage == null) {
+      if (!rejectUnconnected) {
+        // It cannot be asked whether it could do its part. It will not get the write: the
+        // executor marks the replica STALE once the master has it.
+        return;
+      }
       throw new UnconnectedStorageException(type, id);
     }
     try {

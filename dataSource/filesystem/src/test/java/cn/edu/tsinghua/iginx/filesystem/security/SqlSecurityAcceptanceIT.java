@@ -20,7 +20,7 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.thrift.*;
 import java.lang.reflect.*;
@@ -31,7 +31,10 @@ import java.util.*;
 import org.apache.thrift.*;
 import org.apache.thrift.meta_data.*;
 import org.apache.thrift.protocol.TType;
-import org.junit.*;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 /** IGT-10,12,13,14,15: assertions cross the public Thrift boundary. */
 public class SqlSecurityAcceptanceIT {
@@ -39,7 +42,7 @@ public class SqlSecurityAcceptanceIT {
   static SecurityTestEnvironment.Node node;
   static Connection root, read, write, admin;
 
-  @BeforeClass
+  @BeforeAll
   public static void start() throws Exception {
     env = new SecurityTestEnvironment();
     node = env.node(0, secure("creator", "required"));
@@ -53,12 +56,12 @@ public class SqlSecurityAcceptanceIT {
     admin = node.connect("matrix_admin", "password");
   }
 
-  @AfterClass
+  @AfterAll
   public static void stop() throws Exception {
     if (env != null) env.close();
   }
 
-  @Before
+  @BeforeEach
   public void seed() throws Exception {
     root.execute("CLEAR DATA;");
     root.execute("INSERT INTO business (key,a) VALUES (1,11),(2,22),(3,33);");
@@ -147,7 +150,7 @@ public class SqlSecurityAcceptanceIT {
             }) {
           try (Connection wire = node.raw()) {
             Object result = method.invoke(wire.client, request(method, id, sql));
-            assertEquals(method.getName() + " session=" + id, 101, status(result).code);
+            assertEquals(101, status(result).code, method.getName() + " session=" + id);
           }
         }
       }

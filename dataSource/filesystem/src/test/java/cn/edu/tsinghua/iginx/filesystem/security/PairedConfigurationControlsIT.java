@@ -20,13 +20,16 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import java.util.*;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class PairedConfigurationControlsIT {
-  @Test(timeout = 240000)
+  @Test
+  @Timeout(value = 240, threadMode = SEPARATE_THREAD)
   public void everyInvalidSecurityConfigurationRejectsStartup() throws Exception {
     List<String> invalid =
         Arrays.asList(
@@ -54,7 +57,7 @@ public class PairedConfigurationControlsIT {
             node.start();
           } catch (AssertionError failure) {
             if (report.baseline || node.process == null || node.process.isAlive()) throw failure;
-            assertTrue(node.logs(), node.logs().contains("SecurityConfig"));
+            assertTrue(node.logs().contains("SecurityConfig"), node.logs());
             assertFalse(node.logs().contains(SECRET));
             outcome = "rejected";
           }

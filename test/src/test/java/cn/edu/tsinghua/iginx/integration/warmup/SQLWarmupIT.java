@@ -29,9 +29,9 @@ import java.io.InputStreamReader;
 import java.net.URL;
 import java.util.Arrays;
 import java.util.stream.Collectors;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -52,15 +52,11 @@ public class SQLWarmupIT implements AutoCloseable {
   private final int records;
   private final int repeat;
 
-  protected SQLWarmupIT(Session session, String[] queries, int records, int repeat) {
-    this.session = session;
-    this.records = records;
-    this.queries = queries;
-    this.repeat = repeat;
-  }
-
   public SQLWarmupIT() throws IOException {
-    this(new Session(IP, PORT, USERNAME, PASSWORD), getQueries(SQL), RECORD, WARMUP);
+    this.session = new Session(IP, PORT, USERNAME, PASSWORD);
+    this.queries = getQueries(SQL);
+    this.records = RECORD;
+    this.repeat = WARMUP;
   }
 
   private static String[] getQueries(String name) throws IOException {
@@ -86,7 +82,7 @@ public class SQLWarmupIT implements AutoCloseable {
     }
   }
 
-  @Before
+  @BeforeEach
   public void setup() throws SessionException, IOException {
     session.openSession();
     session.executeSql("CLEAR DATA;");
@@ -122,7 +118,7 @@ public class SQLWarmupIT implements AutoCloseable {
   }
 
   @Override
-  @After
+  @AfterEach
   public void close() throws Exception {
     session.executeSql("CLEAR DATA;");
     session.closeSession();

@@ -22,9 +22,9 @@ package cn.edu.tsinghua.iginx.engine;
 import static cn.edu.tsinghua.iginx.thrift.DataType.LONG;
 import static java.util.Collections.singletonList;
 import static java.util.stream.Collectors.toList;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertThrows;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
@@ -46,8 +46,8 @@ import cn.edu.tsinghua.iginx.utils.SnowFlakeUtils;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.function.Consumer;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 
 public class DeleteSubqueryReaderTest {
 
@@ -56,7 +56,7 @@ public class DeleteSubqueryReaderTest {
   private static final Header KEY_ONLY =
       new Header(Field.KEY, Collections.emptyList(), singletonList(ColumnRole.ROW_KEY));
 
-  @BeforeClass
+  @BeforeAll
   public static void setUp() {
     SnowFlakeUtils.init(0);
   }
@@ -94,15 +94,15 @@ public class DeleteSubqueryReaderTest {
   private static void check(String condition, Table rows, KeyRange... expected) {
     DeleteStatement delete = delete(condition);
     resolve(delete, rows, ctx -> {});
-    assertEquals(condition, Arrays.asList(expected), delete.getKeyRanges());
+    assertEquals(Arrays.asList(expected), delete.getKeyRanges(), condition);
   }
 
   private static void rejected(
       String condition, Table rows, Consumer<RequestContext> close, String message) {
     DeleteStatement delete = delete(condition);
     RuntimeException error =
-        assertThrows(condition, RuntimeException.class, () -> resolve(delete, rows, close));
-    assertTrue(error.getMessage(), error.getMessage().contains(message));
+        assertThrows(RuntimeException.class, () -> resolve(delete, rows, close), condition);
+    assertTrue(error.getMessage().contains(message), error.getMessage());
     assertEquals(State.PENDING, delete.getState());
     assertTrue(delete.getKeyRanges().isEmpty());
     assertThrows(SQLParserException.class, delete::requireExecutable);

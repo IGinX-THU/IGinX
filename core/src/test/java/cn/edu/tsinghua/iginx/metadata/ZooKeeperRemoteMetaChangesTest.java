@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.metadata;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
@@ -48,10 +49,11 @@ import java.util.function.BooleanSupplier;
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.zookeeper.server.ServerCnxnFactory;
 import org.apache.zookeeper.server.ZooKeeperServer;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Rule;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 /** Resharding seen through the listeners of the ZooKeeper meta storage. */
 public class ZooKeeperRemoteMetaChangesTest {
@@ -60,7 +62,7 @@ public class ZooKeeperRemoteMetaChangesTest {
 
   private static final long JOINED_NODE = 2;
 
-  @Rule public ServerFolder temp = new ServerFolder();
+  @RegisterExtension public ServerFolder temp = new ServerFolder();
 
   private final Config config = ConfigDescriptor.getInstance().getConfig();
 
@@ -74,9 +76,9 @@ public class ZooKeeperRemoteMetaChangesTest {
 
   private ZooKeeperMetaStorage reader;
 
-  @Before
+  @BeforeEach
   public void start() throws Exception {
-    Path directory = temp.getRoot().toPath();
+    Path directory = temp.getRoot();
     server =
         new ZooKeeperServer(
             directory.resolve("snap").toFile(), directory.resolve("log").toFile(), 2000);
@@ -88,7 +90,7 @@ public class ZooKeeperRemoteMetaChangesTest {
     reader = new ZooKeeperMetaStorage();
   }
 
-  @After
+  @AfterEach
   public void stop() throws Exception {
     config.setZookeeperConnectionString(configuredConnection);
     for (ZooKeeperMetaStorage storage : new ZooKeeperMetaStorage[] {writer, reader}) {
@@ -128,13 +130,14 @@ public class ZooKeeperRemoteMetaChangesTest {
   private static void await(String what, BooleanSupplier condition) throws Exception {
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
     while (!condition.getAsBoolean()) {
-      assertTrue("timed out waiting for " + what, System.nanoTime() < end);
+      assertTrue(System.nanoTime() < end, "timed out waiting for " + what);
       Thread.sleep(10);
     }
   }
 
   /** The node that creates the initial fragments loads the units twice while it initializes. */
-  @Test(timeout = 60000)
+  @Test
+  @Timeout(value = 60, threadMode = SEPARATE_THREAD)
   public void unitChangeIsDeliveredOnceAfterTheUnitsWereLoadedTwice() throws Exception {
     List<String> delivered = new CopyOnWriteArrayList<>();
     reader.registerStorageUnitChangeHook((id, unit) -> delivered.add(id));
@@ -153,7 +156,8 @@ public class ZooKeeperRemoteMetaChangesTest {
    * A listener first reports every fragment that was just loaded. A node that joined (or restarted)
    * after a resharding must not keep a second copy: the next resharding would end only one of them.
    */
-  @Test(timeout = 60000)
+  @Test
+  @Timeout(value = 60, threadMode = SEPARATE_THREAD)
   public void nodeJoinedAfterAReshardingFollowsTheNextOne() throws Exception {
     writer.loadStorageUnit(); // creates the parent nodes, as the first node does
     writer.loadFragment();

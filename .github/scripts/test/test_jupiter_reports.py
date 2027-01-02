@@ -20,6 +20,11 @@ class JupiterReportTests(unittest.TestCase):
         reports.verify_jupiter(self.before, self.after)
         self.assertIn("cn.edu.tsinghua.iginx.filesystem.service.remote.FileLsmRemoteServiceTest#testInsertAndClear", self.after["methods"])
 
+    def test_every_compared_class_is_selected(self):
+        selected = reports.jupiter_classes()
+        for method in self.before["methods"] + self.after["methods"]:
+            self.assertIn(method.split("#")[0].rsplit(".", 1)[1], selected)
+
     def test_removed_structure_tests_must_run_on_their_replacement(self):
         self.assertEqual(5, len(self.replaced))
         for old, new in self.replaced.items():

@@ -21,7 +21,7 @@ package cn.edu.tsinghua.iginx.integration.func.optimizer;
 
 import static cn.edu.tsinghua.iginx.integration.controller.Controller.SUPPORT_KEY;
 import static cn.edu.tsinghua.iginx.integration.controller.Controller.clearAllData;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.integration.controller.Controller;
@@ -40,7 +40,13 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.RandomStringUtils;
-import org.junit.*;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -106,11 +112,11 @@ public class OptimizerIT {
 
     String rules = executor.execute("SHOW RULES;");
     this.isOptimizerOpen = rules.contains("FilterPushDownRule|    ON|");
-    Assume.assumeTrue(isOptimizerOpen);
+    Assumptions.assumeTrue(isOptimizerOpen);
     ruleList = getRuleList();
   }
 
-  @BeforeClass
+  @BeforeAll
   public static void setUp() throws SessionException {
     dummyNoData = true;
     if (isForSession) {
@@ -148,13 +154,13 @@ public class OptimizerIT {
     executor.open();
   }
 
-  @AfterClass
+  @AfterAll
   public static void tearDown() throws SessionException {
     clearAllData(session);
     executor.close();
   }
 
-  @Before
+  @BeforeEach
   public void insertData() {
     generateData(startKey, endKey);
     Controller.after(session);
@@ -171,7 +177,7 @@ public class OptimizerIT {
     return ruleList;
   }
 
-  @Before
+  @BeforeEach
   public void closeAllRules() {
     StringBuilder sb = new StringBuilder();
     for (String rule : ruleList) {
@@ -182,7 +188,7 @@ public class OptimizerIT {
     executor.execute("SET RULES AllowNullColumnRule=on;");
   }
 
-  @After
+  @AfterEach
   public void openAllRules() {
     StringBuilder sb = new StringBuilder();
     for (String rule : ruleList) {
@@ -240,7 +246,7 @@ public class OptimizerIT {
     dummyNoData = false;
   }
 
-  @After
+  @AfterEach
   public void clearData() {
     String clearData = "CLEAR DATA;";
     executor.execute(clearData);
@@ -684,14 +690,14 @@ public class OptimizerIT {
     String query = "SELECT us.d1.s1 FROM us.d1 JOIN us.d2 WHERE key < 100;";
     String plan = executor.execute("EXPLAIN " + query);
     assertTrue(
-        plan,
-        Pattern.compile("\\| *AllKeys *\\| *us\\.d1#\\d+, us\\.d2#\\d+ *\\|").matcher(plan).find());
-    assertTrue(plan, Pattern.compile("\\| *Residual *\\| *KEY<100 *\\|").matcher(plan).find());
+        Pattern.compile("\\| *AllKeys *\\| *us\\.d1#\\d+, us\\.d2#\\d+ *\\|").matcher(plan).find(),
+        plan);
+    assertTrue(Pattern.compile("\\| *Residual *\\| *KEY<100 *\\|").matcher(plan).find(), plan);
     SessionException error =
         assertThrows(
             SessionException.class,
             () -> session.executeSql("EXPLAIN SELECT s1 FROM us.d1 JOIN us.d2 WHERE key < 100;"));
-    assertTrue(error.getMessage(), error.getMessage().contains("Column 's1' is ambiguous."));
+    assertTrue(error.getMessage().contains("Column 's1' is ambiguous."), error.getMessage());
 
     SessionExecuteSqlResult result = executor.getSessionExecuteSqlResult(query);
     assertFalse(result.hasRowKey());
@@ -711,10 +717,10 @@ public class OptimizerIT {
 
   @Test
   public void testFilterFragmentOptimizer() {
-    Assume.assumeFalse(isScaling);
+    Assumptions.assumeFalse(isScaling);
 
     String policy = executor.execute("SHOW CONFIG \"policyClassName\";");
-    Assume.assumeTrue(policy.contains("KeyRangeTestPolicy"));
+    Assumptions.assumeTrue(policy.contains("KeyRangeTestPolicy"));
 
     String insert =
         "INSERT INTO us.d2(key, c) VALUES (1, \"asdas\"), (2, \"sadaa\"), (3, \"sadada\"), (4, \"asdad\"), (5, \"deadsa\"), (6, \"dasda\"), (7, \"asdsad\"), (8, \"frgsa\"), (9, \"asdad\");";
@@ -887,7 +893,7 @@ public class OptimizerIT {
 
   @Test
   public void testColumnPruningAndFragmentPruning() {
-    Assume.assumeFalse(isScaling);
+    Assumptions.assumeFalse(isScaling);
 
     StringBuilder insert =
         new StringBuilder(
@@ -1420,7 +1426,7 @@ public class OptimizerIT {
 
   @Test
   public void testJoinFactorizationRule() {
-    Assume.assumeFalse(isScaling);
+    Assumptions.assumeFalse(isScaling);
 
     String openRule = "SET RULES JoinFactorizationRule=on;";
     String closeRule = "SET RULES JoinFactorizationRule=off;";
@@ -1986,7 +1992,7 @@ public class OptimizerIT {
     executor.execute(openRule);
     String openExplain = executor.execute("EXPLAIN " + statement);
     LOGGER.info("openExplain: \n" + openExplain);
-    Assert.assertFalse(openExplain.contains("RemoveNullColumn"));
+    Assertions.assertFalse(openExplain.contains("RemoveNullColumn"));
 
     executor.executeAndCompare(
         "select avg(*), sum(*), count(*) from test where key < 3;",
@@ -2011,7 +2017,7 @@ public class OptimizerIT {
     executor.execute(closeRule);
     String closeExplain = executor.execute("EXPLAIN " + statement);
     LOGGER.info("closeExplain: \n" + closeExplain);
-    Assert.assertTrue(closeExplain.contains("RemoveNullColumn"));
+    Assertions.assertTrue(closeExplain.contains("RemoveNullColumn"));
 
     executor.executeAndCompare(
         "select avg(*), sum(*), count(*) from test where key < 3;",

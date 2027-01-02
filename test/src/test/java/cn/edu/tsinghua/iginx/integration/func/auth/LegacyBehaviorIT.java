@@ -19,20 +19,22 @@
  */
 package cn.edu.tsinghua.iginx.integration.func.auth;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.thrift.*;
 import cn.edu.tsinghua.iginx.utils.RpcUtils;
 import java.util.*;
 import org.apache.thrift.protocol.TBinaryProtocol;
 import org.apache.thrift.transport.TSocket;
-import org.junit.*;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 
 /** Pins legacy behavior only when security.properties is absent. */
 public class LegacyBehaviorIT {
-  @BeforeClass
+  @BeforeAll
   public static void legacyOnly() {
-    Assume.assumeFalse("true".equalsIgnoreCase(System.getenv("IGINX_TEST_SECURITY")));
+    Assumptions.assumeFalse("true".equalsIgnoreCase(System.getenv("IGINX_TEST_SECURITY")));
   }
 
   @Test
@@ -118,6 +120,6 @@ public class LegacyBehaviorIT {
   }
 
   private static void ok(Status status) {
-    assertEquals(status.toString(), RpcUtils.SUCCESS.code, status.code);
+    assertEquals(RpcUtils.SUCCESS.code, status.code, status.toString());
   }
 }

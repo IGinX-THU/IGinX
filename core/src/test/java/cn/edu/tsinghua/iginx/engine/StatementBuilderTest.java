@@ -19,9 +19,9 @@
  */
 package cn.edu.tsinghua.iginx.engine;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertThrows;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.edu.tsinghua.iginx.sql.SQLParseError;
 import cn.edu.tsinghua.iginx.sql.SqlLexer;
@@ -36,7 +36,7 @@ import org.antlr.v4.runtime.atn.PredictionMode;
 import org.antlr.v4.runtime.misc.ParseCancellationException;
 import org.antlr.v4.runtime.tree.ParseTree;
 import org.antlr.v4.runtime.tree.Trees;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class StatementBuilderTest {
 
@@ -78,7 +78,7 @@ public class StatementBuilderTest {
   public void parseReturnsTheSameTreeAsFullLL() {
     for (List<String> sqls : Arrays.asList(CASE_WHEN_SQLS, OTHER_VALID_SQLS)) {
       for (String sql : sqls) {
-        assertEquals(sql, toString(parseWithLL(sql)), toString(StatementBuilder.parse(sql)));
+        assertEquals(toString(parseWithLL(sql)), toString(StatementBuilder.parse(sql)), sql);
       }
     }
   }
@@ -109,7 +109,7 @@ public class StatementBuilderTest {
     parser.setProfile(true);
     parser.sqlStatement();
     for (DecisionInfo decision : parser.getParseInfo().getDecisionInfo()) {
-      assertTrue(decision.toString(), decision.ambiguities.isEmpty());
+      assertTrue(decision.ambiguities.isEmpty(), decision.toString());
     }
   }
 
@@ -137,11 +137,11 @@ public class StatementBuilderTest {
 
   private static void assertSameError(String sql) {
     String expected =
-        assertThrows(sql, ParseCancellationException.class, () -> parseWithLL(sql)).getMessage();
+        assertThrows(ParseCancellationException.class, () -> parseWithLL(sql), sql).getMessage();
     String actual =
-        assertThrows(sql, ParseCancellationException.class, () -> StatementBuilder.parse(sql))
+        assertThrows(ParseCancellationException.class, () -> StatementBuilder.parse(sql), sql)
             .getMessage();
-    assertEquals(sql, expected, actual);
+    assertEquals(expected, actual, sql);
   }
 
   private static ParseTree parseWithLL(String sql) {

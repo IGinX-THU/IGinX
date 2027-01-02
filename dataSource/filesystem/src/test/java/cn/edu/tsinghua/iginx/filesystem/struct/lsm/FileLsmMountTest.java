@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.struct.lsm;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
@@ -33,20 +33,23 @@ import com.typesafe.config.*;
 import java.io.IOException;
 import java.nio.charset.*;
 import java.nio.file.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.stream.*;
-import org.junit.*;
-import org.junit.rules.TemporaryFolder;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class FileLsmMountTest {
-  @Rule public TemporaryFolder temp = new TemporaryFolder();
+  @TempDir Path temp;
   private Path root;
   private static final DataUnit DUMMY = new DataUnit(true);
   private static final DataTarget ALL = new DataTarget(null, null, null);
 
-  @Before
+  @BeforeEach
   public void setup() throws Exception {
-    root = temp.newFolder("dir.v1").toPath();
+    root = Files.createDirectory(temp.resolve("dir.v1"));
   }
 
   private StorageService mount(String structure, String config) throws Exception {
@@ -110,23 +113,27 @@ public class FileLsmMountTest {
   public void mixedFormatsKeepTagsKeysAndContents() throws Exception {
     create("one", "PARQUET", 0);
     create("two", "ARROW", 100);
+    create("three", "TSFILE", 200);
+    Map<String, Integer> bases = new HashMap<>();
+    bases.put("one", 0);
+    bases.put("two", 100);
+    bases.put("three", 200);
     Files.write(root.resolve("iginx_one/table.tmp"), new byte[] {1});
     Map<Path, Integer> before = snapshot();
     for (String structure : Arrays.asList("FileLsm", "FileTree", "FileLsm")) {
       try (StorageService fs = mount(structure, "");
           RowStream rows = fs.query(DUMMY, ALL, null)) {
         Header header = rows.getHeader();
-        assertEquals(2, header.getFieldSize());
+        assertEquals(3, header.getFieldSize());
         assertEquals(
             structure.equals("FileTree") ? "dir\\.v1.a.x" : "a.x", header.getField(0).getName());
-        assertNotEquals(header.getField(0).getTags(), header.getField(1).getTags());
+        assertEquals(3, header.getFields().stream().map(Field::getTags).distinct().count());
         for (long key : new long[] {10, 30, 40}) {
           Row row = rows.next();
           assertEquals(key, row.getKey());
-          for (int i = 0; i < 2; i++)
+          for (int i = 0; i < 3; i++)
             assertEquals(
-                key + ("two".equals(header.getField(i).getTags().get("site")) ? 100 : 0),
-                row.getValues()[i]);
+                key + bases.get(header.getField(i).getTags().get("site")), row.getValues()[i]);
         }
         assertFalse(rows.hasNext());
         if (structure.equals("FileLsm")) {
@@ -197,14 +204,14 @@ public class FileLsmMountTest {
     StorageConfig config = new StorageConfig(root.toString(), FileLsm.NAME, ConfigFactory.empty());
     FileSystemException error =
         assertThrows(FileSystemException.class, () -> new StorageService(config, null));
-    assertTrue(error.getMessage(), error.getMessage().contains("LegacyParquet unit"));
+    assertTrue(error.getMessage().contains("LegacyParquet unit"), error.getMessage());
     assertArrayEquals(new byte[] {4, 9}, Files.readAllBytes(bytes));
     try (Stream<Path> paths = Files.walk(root)) {
       assertEquals(
           new HashSet<>(Arrays.asList(root, empty, unit, tables, bytes)),
           paths.collect(Collectors.toSet()));
     }
-    Path other = temp.newFolder("unrelated").toPath();
+    Path other = Files.createDirectory(temp.resolve("unrelated"));
     Files.createFile(other.resolve("notes.txt"));
     StorageConfig unknown =
         new StorageConfig(other.toString(), FileLsm.NAME, ConfigFactory.empty());
@@ -235,7 +242,7 @@ public class FileLsmMountTest {
       for (Path path :
           (Iterable<Path>) files.filter(p -> p.toString().endsWith(".java"))::iterator) {
         String body = new String(Files.readAllBytes(path), StandardCharsets.UTF_8);
-        assertFalse(path.toString(), body.contains("filesystem.struct.legacy."));
+        assertFalse(body.contains("filesystem.struct.legacy."), path.toString());
       }
     }
     assertNull(
@@ -293,7 +300,7 @@ public class FileLsmMountTest {
         assertThrows(
             cn.edu.tsinghua.iginx.engine.physical.exception.StorageInitializationException.class,
             () -> new cn.edu.tsinghua.iginx.filesystem.FileSystemStorage(meta));
-    assertTrue(error.getMessage(), error.getMessage().contains("FileTree"));
+    assertTrue(error.getMessage().contains("FileTree"), error.getMessage());
 
     // LegacyParquet is rejected by name on the side that would be opened, and only there.
     for (boolean readOnly : new boolean[] {true, false}) {
@@ -316,8 +323,8 @@ public class FileLsmMountTest {
           assertThrows(
               cn.edu.tsinghua.iginx.engine.physical.exception.StorageInitializationException.class,
               () -> new cn.edu.tsinghua.iginx.filesystem.FileSystemStorage(retired));
-      assertTrue(removed.getMessage(), removed.getMessage().contains("has been removed"));
-      assertTrue(removed.getMessage(), removed.getMessage().contains("FileLsm"));
+      assertTrue(removed.getMessage().contains("has been removed"), removed.getMessage());
+      assertTrue(removed.getMessage().contains("FileLsm"), removed.getMessage());
     }
   }
 

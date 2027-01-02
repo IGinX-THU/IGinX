@@ -21,7 +21,7 @@ package cn.edu.tsinghua.iginx.sql;
 
 import static java.util.Collections.emptyList;
 import static java.util.Collections.singletonList;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
@@ -36,7 +36,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.LongStream;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class DeleteSubqueryTest {
   private static final String Q = "(SELECT p FROM b)";
@@ -77,7 +77,7 @@ public class DeleteSubqueryTest {
     assertNull(statement.getPendingDelete());
     assertEquals(singletonList("a.key"), statement.getPaths());
     assertNotNull(statement.getTagFilter());
-    assertEquals(where, Arrays.asList(expected), statement.getKeyRanges());
+    assertEquals(Arrays.asList(expected), statement.getKeyRanges(), where);
   }
 
   @Test
@@ -161,14 +161,14 @@ public class DeleteSubqueryTest {
             "a.v WHERE KEY IN (SELECT custom_func(p) FROM b)")) {
       DeleteStatement stmt = pending(sql);
       assertThrows(
-          sql,
           SQLParserException.class,
           () ->
               DeletePredicate.resolve(
                   stmt,
                   query -> {
                     throw new AssertionError(sql);
-                  }));
+                  }),
+          sql);
       assertEquals(State.PENDING, stmt.getState());
       assertThrows(SQLParserException.class, stmt::requireExecutable);
     }

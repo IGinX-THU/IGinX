@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.function.manager.ThreadInterpreterManager;
 import java.util.List;
@@ -28,13 +28,13 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.After;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
 import pemja.core.PythonInterpreterConfig;
 
 public class AbstractTaskThreadPoolExecutorTest {
 
-  @After
+  @AfterEach
   public void tearDown() {
     ThreadInterpreterManager.cleanupInterpreter();
   }
@@ -59,11 +59,11 @@ public class AbstractTaskThreadPoolExecutorTest {
     assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
 
     assertFalse(
-        "Pool shutdown must not clean up the caller thread's interpreter",
-        cleanedThreads.contains(Thread.currentThread()));
+        cleanedThreads.contains(Thread.currentThread()),
+        "Pool shutdown must not clean up the caller thread's interpreter");
     assertTrue(
-        "Caller thread ThreadLocal config should remain intact",
-        ThreadInterpreterManager.isConfigSet());
+        ThreadInterpreterManager.isConfigSet(),
+        "Caller thread ThreadLocal config should remain intact");
   }
 
   @Test
@@ -99,11 +99,11 @@ public class AbstractTaskThreadPoolExecutorTest {
     assertNotNull(workerThread.get());
     assertNotEquals(Thread.currentThread(), workerThread.get());
     assertTrue(
-        "Worker thread must clean up its own interpreter on exit",
-        cleanedThreads.contains(workerThread.get()));
+        cleanedThreads.contains(workerThread.get()),
+        "Worker thread must clean up its own interpreter on exit");
     assertFalse(
-        "Caller thread must not be cleaned up by pool shutdown",
-        cleanedThreads.contains(Thread.currentThread()));
+        cleanedThreads.contains(Thread.currentThread()),
+        "Caller thread must not be cleaned up by pool shutdown");
     assertTrue(ThreadInterpreterManager.isConfigSet());
   }
 

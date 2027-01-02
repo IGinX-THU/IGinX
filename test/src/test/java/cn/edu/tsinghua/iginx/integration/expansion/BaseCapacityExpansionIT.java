@@ -22,7 +22,7 @@ package cn.edu.tsinghua.iginx.integration.expansion;
 import static cn.edu.tsinghua.iginx.integration.controller.Controller.SUPPORT_KEY;
 import static cn.edu.tsinghua.iginx.integration.expansion.constant.Constant.*;
 import static cn.edu.tsinghua.iginx.integration.expansion.utils.SQLTestTools.executeShellScript;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.exception.SessionException;
@@ -42,10 +42,10 @@ import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
-import org.junit.After;
-import org.junit.AfterClass;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -359,7 +359,7 @@ public abstract class BaseCapacityExpansionIT {
     return statement.toString();
   }
 
-  @BeforeClass
+  @BeforeAll
   public static void setUp() {
     try {
       session = new Session("127.0.0.1", 6888, "root", "root");
@@ -369,7 +369,7 @@ public abstract class BaseCapacityExpansionIT {
     }
   }
 
-  @AfterClass
+  @AfterAll
   public static void tearDown() {
     try {
       session.closeSession();
@@ -378,7 +378,7 @@ public abstract class BaseCapacityExpansionIT {
     }
   }
 
-  @After
+  @AfterEach
   public void clearData() {
     Controller.clearData(session);
   }
@@ -607,7 +607,7 @@ public abstract class BaseCapacityExpansionIT {
         break;
       }
     }
-    assertTrue("read-only engine should exist", id != -1);
+    assertTrue(id != -1, "read-only engine should exist");
 
     // 修改 schema_prefix / data_prefix 应报错
     try {
@@ -617,8 +617,8 @@ public abstract class BaseCapacityExpansionIT {
     } catch (SessionException e) {
       String msg = e.getMessage();
       assertTrue(
-          "Message should mention that options cannot be altered: " + msg,
-          msg != null && (msg.contains("cannot be altered") || msg.contains("schema_prefix")));
+          msg != null && (msg.contains("cannot be altered") || msg.contains("schema_prefix")),
+          "Message should mention that options cannot be altered: " + msg);
     }
     // 修改 has_data 应报错
     try {
@@ -627,8 +627,8 @@ public abstract class BaseCapacityExpansionIT {
     } catch (SessionException e) {
       String msg = e.getMessage();
       assertTrue(
-          "Message should mention that options cannot be altered (e.g. has_data): " + msg,
-          msg != null && (msg.contains("cannot be altered") || msg.contains("has_data")));
+          msg != null && (msg.contains("cannot be altered") || msg.contains("has_data")),
+          "Message should mention that options cannot be altered (e.g. has_data): " + msg);
     }
     // 修改 is_read_only 为 false 应报错
     try {
@@ -637,8 +637,8 @@ public abstract class BaseCapacityExpansionIT {
     } catch (SessionException e) {
       String msg = e.getMessage();
       assertTrue(
-          "Message should mention that options cannot be altered (e.g. is_read_only): " + msg,
-          msg != null && (msg.contains("cannot be altered") || msg.contains("is_read_only")));
+          msg != null && (msg.contains("cannot be altered") || msg.contains("is_read_only")),
+          "Message should mention that options cannot be altered (e.g. is_read_only): " + msg);
     }
   }
 
@@ -656,7 +656,7 @@ public abstract class BaseCapacityExpansionIT {
         break;
       }
     }
-    assertTrue("engine (has_data=true, is_read_only=false) should exist", id != -1);
+    assertTrue(id != -1, "engine (has_data=true, is_read_only=false) should exist");
 
     try {
       session.executeSql(String.format(ALTER_ENGINE_STRING, id, "username 'other'"));
@@ -665,8 +665,8 @@ public abstract class BaseCapacityExpansionIT {
     } catch (SessionException e) {
       String msg = e.getMessage();
       assertTrue(
-          "Message should mention that only read-only engines can be altered: " + msg,
-          msg != null && (msg.contains("read-only") || msg.contains("cannot be altered")));
+          msg != null && (msg.contains("read-only") || msg.contains("cannot be altered")),
+          "Message should mention that only read-only engines can be altered: " + msg);
     }
   }
 

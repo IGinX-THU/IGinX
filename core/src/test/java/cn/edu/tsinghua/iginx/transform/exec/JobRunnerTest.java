@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.transform.exec;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.metadata.IMetaManager;
 import cn.edu.tsinghua.iginx.thrift.CommitTransformJobReq;
@@ -37,9 +38,10 @@ import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.quartz.*;
 import org.quartz.impl.StdSchedulerFactory;
 import org.quartz.listeners.JobListenerSupport;
@@ -57,7 +59,7 @@ public class JobRunnerTest {
   private final AtomicInteger cleanupCount = new AtomicInteger();
   private final AtomicReference<JobExecutionContext> context = new AtomicReference<>();
 
-  @Before
+  @BeforeEach
   public void setUp() throws Exception {
     Properties properties = new Properties();
     properties.setProperty(
@@ -121,7 +123,7 @@ public class JobRunnerTest {
     ((Map<Long, Object>) field.get(manager)).put(job.getJobId(), value);
   }
 
-  @After
+  @AfterEach
   public void tearDown() throws Exception {
     cleanupRelease.countDown();
     acquiredRelease.countDown();
@@ -132,7 +134,8 @@ public class JobRunnerTest {
     assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
   }
 
-  @Test(timeout = 15000)
+  @Test
+  @Timeout(value = 15, threadMode = SEPARATE_THREAD)
   public void closeWaitsForTemporaryTableCleanup() throws Exception {
     scheduler.start();
     await(cleanupEntered);
@@ -152,7 +155,8 @@ public class JobRunnerTest {
     assertEquals(JobState.JOB_CLOSED, manager.queryJobState(job.getJobId()));
   }
 
-  @Test(timeout = 15000)
+  @Test
+  @Timeout(value = 15, threadMode = SEPARATE_THREAD)
   public void idleIsPublishedAfterCleanup() throws Exception {
     scheduler.start();
     await(cleanupEntered);
@@ -163,7 +167,8 @@ public class JobRunnerTest {
     assertFalse(job.getActive().get());
   }
 
-  @Test(timeout = 15000)
+  @Test
+  @Timeout(value = 15, threadMode = SEPARATE_THREAD)
   public void acquiredTriggerCannotStartAfterClose() throws Exception {
     CountDownLatch acquired = new CountDownLatch(1);
     scheduler
@@ -191,7 +196,8 @@ public class JobRunnerTest {
     assertEquals(JobState.JOB_CLOSED, job.getState());
   }
 
-  @Test(timeout = 15000)
+  @Test
+  @Timeout(value = 15, threadMode = SEPARATE_THREAD)
   public void interruptedCloseCanBeRetriedWithoutStartingAnotherExecution() throws Exception {
     scheduler.start();
     await(cleanupEntered);
@@ -227,7 +233,8 @@ public class JobRunnerTest {
     assertEquals(JobState.JOB_CLOSED, manager.queryJobState(job.getJobId()));
   }
 
-  @Test(timeout = 20000)
+  @Test
+  @Timeout(value = 20, threadMode = SEPARATE_THREAD)
   public void timedOutCloseCanBeRetriedAfterCleanup() throws Exception {
     scheduler.start();
     await(cleanupEntered);
@@ -245,7 +252,8 @@ public class JobRunnerTest {
     assertEquals(JobState.JOB_CLOSED, manager.queryJobState(job.getJobId()));
   }
 
-  @Test(timeout = 15000)
+  @Test
+  @Timeout(value = 15, threadMode = SEPARATE_THREAD)
   public void schedulerFailureIsReportedToCaller() throws Exception {
     scheduler.shutdown(true);
     try {
@@ -257,7 +265,8 @@ public class JobRunnerTest {
     assertEquals(JobState.JOB_CLOSING, manager.queryJobState(job.getJobId()));
   }
 
-  @Test(timeout = 15000)
+  @Test
+  @Timeout(value = 15, threadMode = SEPARATE_THREAD)
   public void lateCompletionDoesNotOverwriteCancellationState() throws Exception {
     scheduler.start();
     await(cleanupEntered);
@@ -277,7 +286,8 @@ public class JobRunnerTest {
     assertEquals(JobState.JOB_CLOSED, job.getState());
   }
 
-  @Test(timeout = 15000)
+  @Test
+  @Timeout(value = 15, threadMode = SEPARATE_THREAD)
   public void completionCallbackCanCloseItsOwnRunner() throws Exception {
     CountDownLatch callbackComplete = new CountDownLatch(1);
     AtomicReference<Exception> error = new AtomicReference<>();
@@ -323,7 +333,7 @@ public class JobRunnerTest {
 
   private static void await(CountDownLatch latch, int seconds) {
     try {
-      assertTrue("Timed out waiting for test execution", latch.await(seconds, TimeUnit.SECONDS));
+      assertTrue(latch.await(seconds, TimeUnit.SECONDS), "Timed out waiting for test execution");
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new AssertionError(e);
