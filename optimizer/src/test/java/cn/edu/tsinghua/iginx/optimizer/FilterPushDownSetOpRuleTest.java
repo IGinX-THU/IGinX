@@ -19,12 +19,12 @@
  */
 package cn.edu.tsinghua.iginx.optimizer;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotSame;
-import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertSame;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
@@ -60,7 +60,7 @@ import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 /** SetOperator的结果使用左侧的列名，下推到右侧的Filter必须换成右侧对应位置的列，换不了时原位置的Filter必须保留 */
 public class FilterPushDownSetOpRuleTest {
@@ -188,7 +188,7 @@ public class FilterPushDownSetOpRuleTest {
   private void assertPushedToLeftOnly(AbstractBinaryOperator setOp, Filter filter) {
     String expected = filter.toString();
     Operator result = push(setOp, filter, null);
-    assertTrue("filter above the set operator is lost", result instanceof Select);
+    assertTrue(result instanceof Select, "filter above the set operator is lost");
     assertEquals(expected, ((Select) result).getFilter().toString());
     assertSame(setOp, child(((Select) result).getSource()));
     assertFilter(expected, setOp.getSourceA(), scanA);
