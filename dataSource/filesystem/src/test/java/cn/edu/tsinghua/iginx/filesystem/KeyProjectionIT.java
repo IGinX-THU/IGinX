@@ -25,7 +25,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Arrays.asList;
 import static java.util.Collections.emptyList;
 import static java.util.Collections.nCopies;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.IginxWorker;
 import cn.edu.tsinghua.iginx.exception.StatusCode;
@@ -34,15 +34,17 @@ import cn.edu.tsinghua.iginx.utils.ByteUtils;
 import cn.edu.tsinghua.iginx.utils.RpcUtils;
 import java.nio.ByteBuffer;
 import java.util.*;
-import org.junit.*;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 public class KeyProjectionIT {
-  @ClassRule public static final EmbeddedIginx IGINX = new EmbeddedIginx();
+  @RegisterExtension public static final EmbeddedIginx IGINX = new EmbeddedIginx();
 
   private static IginxWorker worker;
   private static long session;
 
-  @BeforeClass
+  @BeforeAll
   public static void insert() {
     worker = IGINX.getWorker();
     session = IGINX.getSession();
@@ -54,7 +56,7 @@ public class KeyProjectionIT {
   }
 
   private static void assertOk(Status status) {
-    assertEquals(status.toString(), RpcUtils.SUCCESS.code, status.code);
+    assertEquals(RpcUtils.SUCCESS.code, status.code, status.toString());
   }
 
   private static ExecuteSqlResp sql(String statement) {
@@ -63,7 +65,7 @@ public class KeyProjectionIT {
 
   private static void rejected(String statement) {
     ExecuteSqlResp response = IGINX.execute(statement);
-    assertNotEquals(statement, RpcUtils.SUCCESS.code, response.getStatus().code);
+    assertNotEquals(RpcUtils.SUCCESS.code, response.getStatus().code, statement);
   }
 
   private static Long[] row(Long... values) {
@@ -76,8 +78,8 @@ public class KeyProjectionIT {
     assertEquals(expected.length, bitmaps.size());
     List<List<Object>> actual = ByteUtils.getValuesFromBufferAndBitmaps(types, values, bitmaps);
     for (int i = 0; i < expected.length; i++) {
-      assertEquals("row " + i, asList(expected[i]), actual.get(i));
-      assertFalse("extra bytes in row " + i, values.get(i).hasRemaining());
+      assertEquals(asList(expected[i]), actual.get(i), "row " + i);
+      assertFalse(values.get(i).hasRemaining(), "extra bytes in row " + i);
       assertEquals((types.size() + 7) / 8, bitmaps.get(i).remaining());
     }
   }
@@ -86,16 +88,16 @@ public class KeyProjectionIT {
   private static void assertQuery(
       String statement, List<String> paths, List<ColumnRole> roles, long[] keys, Long[]... rows) {
     ExecuteSqlResp result = sql(statement);
-    assertTrue(statement, result.isHasRowKey());
-    assertEquals(statement, paths, result.getPaths());
-    assertEquals(statement, roles, result.getColumnRoles());
-    assertEquals(statement, nCopies(paths.size(), DataType.LONG), result.getDataTypeList());
-    assertEquals(statement, paths.size(), result.getTagsListSize());
-    assertEquals(statement, keys.length * Long.BYTES, result.getKeys().length);
-    assertArrayEquals(statement, keys, ByteUtils.getLongArrayFromByteArray(result.getKeys()));
+    assertTrue(result.isHasRowKey(), statement);
+    assertEquals(paths, result.getPaths(), statement);
+    assertEquals(roles, result.getColumnRoles(), statement);
+    assertEquals(nCopies(paths.size(), DataType.LONG), result.getDataTypeList(), statement);
+    assertEquals(paths.size(), result.getTagsListSize(), statement);
+    assertEquals(keys.length * Long.BYTES, result.getKeys().length, statement);
+    assertArrayEquals(keys, ByteUtils.getLongArrayFromByteArray(result.getKeys()), statement);
     QueryDataSet data = result.getQueryDataSet();
-    assertArrayEquals(statement, result.getKeys(), data.getKeys());
-    assertEquals(statement, keys.length, rows.length);
+    assertArrayEquals(result.getKeys(), data.getKeys(), statement);
+    assertEquals(keys.length, rows.length, statement);
     assertRows(result.getDataTypeList(), data.getValuesList(), data.getBitmapList(), rows);
   }
 
@@ -106,15 +108,15 @@ public class KeyProjectionIT {
 
   private static void assertValues(String statement, List<String> paths, Long[]... rows) {
     ExecuteSqlResp result = sql(statement);
-    assertTrue(statement, result.isSetHasRowKey());
-    assertFalse(statement, result.isHasRowKey());
-    assertFalse(statement, result.isSetKeys());
-    assertEquals(statement, paths, result.getPaths());
-    assertEquals(statement, nCopies(paths.size(), VALUE), result.getColumnRoles());
-    assertEquals(statement, nCopies(paths.size(), DataType.LONG), result.getDataTypeList());
-    assertEquals(statement, paths.size(), result.getTagsListSize());
+    assertTrue(result.isSetHasRowKey(), statement);
+    assertFalse(result.isHasRowKey(), statement);
+    assertFalse(result.isSetKeys(), statement);
+    assertEquals(paths, result.getPaths(), statement);
+    assertEquals(nCopies(paths.size(), VALUE), result.getColumnRoles(), statement);
+    assertEquals(nCopies(paths.size(), DataType.LONG), result.getDataTypeList(), statement);
+    assertEquals(paths.size(), result.getTagsListSize(), statement);
     QueryDataSet data = result.getQueryDataSet();
-    assertEquals(statement, 0, data.getKeys().length);
+    assertEquals(0, data.getKeys().length, statement);
     assertRows(result.getDataTypeList(), data.getValuesList(), data.getBitmapList(), rows);
   }
 
@@ -197,8 +199,8 @@ public class KeyProjectionIT {
   }
 
   private static void assertFailed(StatusCode code, String reason, Status status) {
-    assertEquals(status.toString(), code.getStatusCode(), status.code);
-    assertTrue(status.toString(), status.getMessage().contains(reason));
+    assertEquals(code.getStatusCode(), status.code, status.toString());
+    assertTrue(status.getMessage().contains(reason), status.toString());
   }
 
   @Test
@@ -432,11 +434,11 @@ public class KeyProjectionIT {
     for (String mode : asList("LOGICAL", "PHYSICAL")) {
       String plan = explain(mode, "SELECT KEY,`KEY` FROM a WHERE KEY IN (SELECT p FROM b)");
       for (String expected : asList("AddKeyColumn", "a.KEY", "MarkJoin", "ProjectKey")) {
-        assertTrue(plan, plan.contains(expected));
+        assertTrue(plan.contains(expected), plan);
       }
       plan = explain(mode, "SELECT a.v FROM a JOIN b WHERE KeY<4");
-      assertTrue(plan, plan.contains("Filter: (&key@0 < 4 && &key@1 < 4)"));
-      assertFalse(plan, plan.contains("ProjectKey"));
+      assertTrue(plan.contains("Filter: (&key@0 < 4 && &key@1 < 4)"), plan);
+      assertFalse(plan.contains("ProjectKey"), plan);
     }
   }
 
@@ -610,7 +612,7 @@ public class KeyProjectionIT {
     sql("INSERT INTO keepdata(KEY,v) VALUES (0,10),(1,20);");
     String statement = "DELETE FROM keepdata.v WHERE KEY NOT IN (SELECT KEY,typo FROM missing);";
     ExecuteSqlResp response = IGINX.execute(statement);
-    assertNotEquals(statement, RpcUtils.SUCCESS.code, response.getStatus().code);
+    assertNotEquals(RpcUtils.SUCCESS.code, response.getStatus().code, statement);
     assertQuery(
         "SELECT KEY,v FROM keepdata ORDER BY KEY;",
         asList("keepdata.v"),
@@ -788,13 +790,13 @@ public class KeyProjectionIT {
             "KEY NOT IN (SELECT missing FROM b)",
             "KEY NOT IN (SELECT KEY FROM b WHERE missing>0)")) {
       assertNotEquals(
-          predicate,
           RpcUtils.SUCCESS.code,
           worker
               .executeSql(
                   new ExecuteSqlReq(session, "DELETE FROM guarded.v WHERE " + predicate + ";"))
               .getStatus()
-              .code);
+              .code,
+          predicate);
       assertKeys("SELECT KEY FROM guarded ORDER BY KEY;", 1, 2);
     }
   }

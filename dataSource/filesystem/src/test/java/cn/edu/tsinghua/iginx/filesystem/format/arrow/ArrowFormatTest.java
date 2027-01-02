@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.format.arrow;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
@@ -29,6 +29,8 @@ import com.typesafe.config.ConfigFactory;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 import org.apache.arrow.compression.CommonsCompressionFactory;
 import org.apache.arrow.memory.RootAllocator;
@@ -43,14 +45,14 @@ import org.apache.arrow.vector.VectorSchemaRoot;
 import org.apache.arrow.vector.compression.CompressionUtil.CodecType;
 import org.apache.arrow.vector.ipc.*;
 import org.apache.arrow.vector.ipc.message.IpcOption;
-import org.junit.*;
-import org.junit.rules.TemporaryFolder;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class ArrowFormatTest {
-  @Rule public TemporaryFolder temp = new TemporaryFolder();
+  @TempDir Path temp;
 
   private Path write(boolean stream, CodecType codec) throws Exception {
-    Path file = temp.newFile().toPath();
+    Path file = Files.createTempFile(temp, null, null);
     try (RootAllocator allocator = new RootAllocator(16L << 20);
         VectorSchemaRoot root =
             VectorSchemaRoot.of(
@@ -125,7 +127,7 @@ public class ArrowFormatTest {
 
   /** Plain vectors of every type a segment has, with nulls, in batches of different sizes. */
   private Path writeTyped(boolean stream, int[] batches) throws Exception {
-    Path file = temp.newFile().toPath();
+    Path file = Files.createTempFile(temp, null, null);
     try (RootAllocator allocator = new RootAllocator(64L << 20);
         VectorSchemaRoot root =
             VectorSchemaRoot.of(
@@ -191,21 +193,21 @@ public class ArrowFormatTest {
       for (int row = 0; row < rows; row++) {
         long key = keyed ? typedKey(row) : row;
         if (!Filters.toRangeSet(filter).contains(key)) continue;
-        assertTrue(what + ": missing key " + key, stream.hasNext());
+        assertTrue(stream.hasNext(), what + ": missing key " + key);
         Row actual = stream.next();
-        assertEquals(what, key, actual.getKey());
+        assertEquals(key, actual.getKey(), what);
         Object[] expected = typedCells(row);
         for (int i = 0; i < expected.length; i++) {
           if (expected[i] instanceof byte[])
             assertArrayEquals(
-                what + ": key " + key + " cell " + i,
                 (byte[]) expected[i],
-                (byte[]) actual.getValues()[i]);
+                (byte[]) actual.getValues()[i],
+                what + ": key " + key + " cell " + i);
           else
-            assertEquals(what + ": key " + key + " cell " + i, expected[i], actual.getValues()[i]);
+            assertEquals(expected[i], actual.getValues()[i], what + ": key " + key + " cell " + i);
         }
       }
-      assertFalse(what + ": more rows than expected", stream.hasNext());
+      assertFalse(stream.hasNext(), what + ": more rows than expected");
     }
   }
 
@@ -262,7 +264,7 @@ public class ArrowFormatTest {
   @Test
   public void keysOfAKeyColumnAreCheckedEvenIfNoneIsWanted() throws Exception {
     for (boolean stream : new boolean[] {false, true}) {
-      Path file = temp.newFile().toPath();
+      Path file = Files.createTempFile(temp, null, null);
       try (RootAllocator allocator = new RootAllocator(16L << 20);
           VectorSchemaRoot root =
               VectorSchemaRoot.of(
@@ -293,13 +295,13 @@ public class ArrowFormatTest {
         try (FileFormat.Reader reader =
             new ArrowFormat().newReader("f", file, ConfigFactory.parseString("keyColumn=id"))) {
           assertThrows(
-              (stream ? "stream " : "file ") + filter,
               Exception.class,
               () -> {
                 try (RowStream rows = reader.read(Collections.singletonList("f.l"), filter)) {
                   while (rows.hasNext()) rows.next();
                 }
-              });
+              },
+              (stream ? "stream " : "file ") + filter);
         }
       }
     }

@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.engine.shared.file.read;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RawDataType;
 import cn.edu.tsinghua.iginx.sql.statement.InsertStatement;
@@ -31,7 +31,7 @@ import java.util.List;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVParser;
 import org.apache.commons.csv.CSVRecord;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class CsvNullRoundTripTest {
   private final CSVFormat format = new ImportCsv("in.csv").getCSVBuilder().build();

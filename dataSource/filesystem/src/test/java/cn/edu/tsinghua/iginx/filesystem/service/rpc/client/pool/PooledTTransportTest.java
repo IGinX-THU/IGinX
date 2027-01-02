@@ -19,12 +19,12 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.service.rpc.client.pool;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotSame;
-import static org.junit.Assert.assertSame;
-import static org.junit.Assert.assertThrows;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -32,9 +32,9 @@ import java.util.List;
 import org.apache.commons.pool2.impl.GenericObjectPoolConfig;
 import org.apache.thrift.transport.TMemoryBuffer;
 import org.apache.thrift.transport.TTransportException;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 public class PooledTTransportTest {
 
@@ -64,7 +64,7 @@ public class PooledTTransportTest {
   private final List<Connection> created = new ArrayList<>();
   private TTransportPool pool;
 
-  @Before
+  @BeforeEach
   public void setUp() {
     GenericObjectPoolConfig<PooledTTransport> config = new GenericObjectPoolConfig<>();
     config.setMaxTotal(1);
@@ -79,7 +79,7 @@ public class PooledTTransportTest {
             config);
   }
 
-  @After
+  @AfterEach
   public void tearDown() {
     pool.close();
   }

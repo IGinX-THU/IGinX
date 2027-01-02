@@ -21,8 +21,8 @@ package cn.edu.tsinghua.iginx.integration.func.tag;
 
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.CLEAR_DUMMY_DATA_CAUTION;
 import static cn.edu.tsinghua.iginx.integration.controller.Controller.*;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.integration.controller.Controller;
@@ -36,7 +36,11 @@ import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
-import org.junit.*;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -60,20 +64,20 @@ public class TagIT {
     this.isScaling = conf.isScaling();
   }
 
-  @BeforeClass
+  @BeforeAll
   public static void setUp() throws SessionException {
     isAbleToClearData = true;
     session = new Session("127.0.0.1", 6888, "root", "root");
     session.openSession();
   }
 
-  @AfterClass
+  @AfterAll
   public static void tearDown() throws SessionException {
     clearAllData(session);
     session.closeSession();
   }
 
-  @Before
+  @BeforeEach
   public void insertData() throws SessionException {
     //    "insert into ah.hr01 (key, s, v, s[t1=v1, t2=vv1], v[t1=v2, t2=vv1]) values (0, 1, 2, 3,
     // 4), (1, 2, 3, 4, 5), (2, 3, 4, 5, 6), (3, 4, 5, 6, 7);",
@@ -253,7 +257,7 @@ public class TagIT {
     Controller.after(session);
   }
 
-  @After
+  @AfterEach
   public void clearData() {
     Controller.clearData(session);
   }

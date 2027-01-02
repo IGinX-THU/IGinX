@@ -19,12 +19,12 @@
  */
 package cn.edu.tsinghua.iginx.notice;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.thrift.JobState;
 import cn.edu.tsinghua.iginx.transform.pojo.Job;
 import cn.edu.tsinghua.iginx.utils.JobFromYAML;
-import com.icegreen.greenmail.junit4.GreenMailRule;
+import com.icegreen.greenmail.junit5.GreenMailExtension;
 import com.icegreen.greenmail.util.GreenMailUtil;
 import com.icegreen.greenmail.util.ServerSetupTest;
 import java.util.Arrays;
@@ -32,10 +32,10 @@ import java.util.Collections;
 import javax.mail.MessagingException;
 import javax.mail.internet.MimeMessage;
 import org.apache.commons.mail.EmailException;
-import org.junit.Assert;
-import org.junit.Before;
-import org.junit.Rule;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -43,11 +43,12 @@ public class EmailNotifierTest {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(EmailNotifierTest.class);
 
-  @Rule public final GreenMailRule greenMail = new GreenMailRule(ServerSetupTest.SMTPS);
+  @RegisterExtension
+  public final GreenMailExtension greenMail = new GreenMailExtension(ServerSetupTest.SMTPS);
 
   EmailNotifier emailNotifier;
 
-  @Before
+  @BeforeEach
   public void before() {
     greenMail.setUser("from@localhost", "password");
     emailNotifier =
@@ -64,7 +65,7 @@ public class EmailNotifierTest {
   public void testSendEmail() throws MessagingException, EmailException {
     emailNotifier.sendEmail("subject", "body");
 
-    Assert.assertTrue(greenMail.waitForIncomingEmail(10 * 1000, 1));
+    Assertions.assertTrue(greenMail.waitForIncomingEmail(10 * 1000, 1));
 
     assertEquals(1, greenMail.getReceivedMessages().length);
     MimeMessage mimeMessage = greenMail.getReceivedMessages()[0];
@@ -86,7 +87,7 @@ public class EmailNotifierTest {
     job.setEndTime(1716384072743L);
     emailNotifier.send(job);
 
-    Assert.assertTrue(greenMail.waitForIncomingEmail(10 * 1000, 1));
+    Assertions.assertTrue(greenMail.waitForIncomingEmail(10 * 1000, 1));
 
     assertEquals(1, greenMail.getReceivedMessages().length);
     MimeMessage mimeMessage = greenMail.getReceivedMessages()[0];
@@ -110,7 +111,7 @@ public class EmailNotifierTest {
     job.setEndTime(1716384072743L);
     emailNotifier.send(job);
 
-    Assert.assertTrue(greenMail.waitForIncomingEmail(10 * 1000, 1));
+    Assertions.assertTrue(greenMail.waitForIncomingEmail(10 * 1000, 1));
 
     assertEquals(1, greenMail.getReceivedMessages().length);
     MimeMessage mimeMessage = greenMail.getReceivedMessages()[0];

@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.physical.optimizer.naive;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.engine.physical.task.CompletedFoldedPhysicalTask;
 import cn.edu.tsinghua.iginx.engine.physical.task.MemoryPhysicalTask;
@@ -41,19 +42,21 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class ConstantTaskSchedulingTest {
   private RequestContext context;
 
-  @Before
+  @BeforeEach
   public void setUp() {
     SnowFlakeUtils.init(0);
     context = new RequestContext();
   }
 
-  @Test(timeout = 5000)
+  @Test
+  @Timeout(value = 5, threadMode = SEPARATE_THREAD)
   public void planningBuildsTheChainWithoutStartingServices() {
     UnaryMemoryPhysicalTask root = (UnaryMemoryPhysicalTask) plan(reorder(constant(7), "7"));
     PhysicalTask leaf = root.getParentTask();
@@ -62,21 +65,24 @@ public class ConstantTaskSchedulingTest {
     assertNull(root.getFollowerTask());
   }
 
-  @Test(timeout = 5000)
+  @Test
+  @Timeout(value = 5, threadMode = SEPARATE_THREAD)
   public void rootConstantIsCollectedAndExecuted() throws Exception {
     PhysicalTask root = plan(constant(7));
     executeReadyLeaves(root, 1);
     assertValues(root, 7L);
   }
 
-  @Test(timeout = 5000)
+  @Test
+  @Timeout(value = 5, threadMode = SEPARATE_THREAD)
   public void constantChainCompletesWithAnImmediateConsumer() throws Exception {
     PhysicalTask root = plan(reorder(reorder(constant(7), "7"), "7"));
     executeReadyLeaves(root, 1);
     assertValues(root, 7L);
   }
 
-  @Test(timeout = 5000)
+  @Test
+  @Timeout(value = 5, threadMode = SEPARATE_THREAD)
   public void bothConstantBranchesReachTheirSharedFollower() throws Exception {
     Operator union =
         new Union(
@@ -90,7 +96,8 @@ public class ConstantTaskSchedulingTest {
     assertValues(root, 7L, 8L);
   }
 
-  @Test(timeout = 5000)
+  @Test
+  @Timeout(value = 5, threadMode = SEPARATE_THREAD)
   public void rewiredConstantPlanReachesItsFoldedContinuation() throws Exception {
     PhysicalTask root = plan(reorder(constant(7), "7"));
     CompletedFoldedPhysicalTask continuation = new CompletedFoldedPhysicalTask(root, context);
@@ -118,7 +125,7 @@ public class ConstantTaskSchedulingTest {
     List<PhysicalTask> leaves = new ArrayList<>();
     TaskUtils.getBottomTasks(leaves, root);
     assertEquals(
-        "Constant leaves must be submitted with the completed task graph", count, leaves.size());
+        count, leaves.size(), "Constant leaves must be submitted with the completed task graph");
     // Model the fastest possible worker: it finishes each leaf immediately upon submission.
     for (PhysicalTask leaf : leaves) {
       MemoryPhysicalTask current = (MemoryPhysicalTask) leaf;

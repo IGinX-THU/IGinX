@@ -20,7 +20,7 @@
 package cn.edu.tsinghua.iginx.integration.func;
 
 import static cn.edu.tsinghua.iginx.vectordb.tools.Constants.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.integration.controller.Controller;
@@ -48,7 +48,12 @@ import java.util.*;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
-import org.junit.*;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -89,20 +94,20 @@ public class BinaryMixedIT {
     isAbleToClearData = dbConf.getEnumValue(DBConf.DBConfType.isAbleToClearData);
   }
 
-  @BeforeClass
+  @BeforeAll
   public static void setUp() throws SessionException {
     session = new Session("127.0.0.1", 6888, "root", "root");
     session.openSession();
   }
 
-  @AfterClass
+  @AfterAll
   public static void tearDown() throws SessionException {
     session.closeSession();
   }
 
-  @Before
+  @BeforeEach
   public void insertData() throws SessionException {
-    Assume.assumeTrue(isAbleToClearData);
+    Assumptions.assumeTrue(isAbleToClearData);
     Controller.clearData(session);
 
     List<byte[]> initial =
@@ -152,7 +157,7 @@ public class BinaryMixedIT {
     expectedS.put(11L, bytes(0xc3));
   }
 
-  @After
+  @AfterEach
   public void clearData() {
     if (isAbleToClearData) {
       Controller.clearData(session);
@@ -223,7 +228,7 @@ public class BinaryMixedIT {
     if (keys != null) {
       Arrays.stream(keys).forEach(actual::add);
     }
-    assertEquals(sql, expected, actual);
+    assertEquals(expected, actual, sql);
   }
 
   @Test
@@ -242,7 +247,7 @@ public class BinaryMixedIT {
             .count();
     String sql = "SELECT COUNT(n) FROM binmix.d WHERE s != 'hello';";
     SessionExecuteSqlResult result = session.executeSql(sql);
-    assertEquals(sql, expectedCount, ((Number) result.getValues().get(0).get(0)).longValue());
+    assertEquals(expectedCount, ((Number) result.getValues().get(0).get(0)).longValue(), sql);
   }
 
   @Test
@@ -258,7 +263,7 @@ public class BinaryMixedIT {
     SessionExecuteSqlResult result = session.executeSql("SELECT g FROM binmix.d;");
     assertEquals(1, result.getPaths().size());
     String taggedPath = result.getPaths().get(0);
-    assertTrue(taggedPath, taggedPath.startsWith(G));
+    assertTrue(taggedPath.startsWith(G), taggedPath);
     Map<Long, byte[]> expected = new TreeMap<>();
     expected.put(1L, str("tagged"));
     expected.put(2L, bytes(0x80, 0x00));
@@ -268,18 +273,18 @@ public class BinaryMixedIT {
     List<String> paths = result.getPaths();
     for (int i = 0; i < paths.size(); i++) {
       String path = paths.get(i);
-      assertFalse(path, path.contains("$bin"));
-      assertFalse(path, path.contains("VECTORDB"));
+      assertFalse(path.contains("$bin"), path);
+      assertFalse(path.contains("VECTORDB"), path);
       if (!path.startsWith(N)) {
-        assertEquals(path, DataType.BINARY, result.getDataTypeList().get(i));
+        assertEquals(DataType.BINARY, result.getDataTypeList().get(i), path);
       }
     }
-    assertEquals(paths.toString(), 4, paths.size());
+    assertEquals(4, paths.size(), paths.toString());
   }
 
   @Test
   public void testDelete() throws SessionException {
-    Assume.assumeTrue(isAbleToDelete);
+    Assumptions.assumeTrue(isAbleToDelete);
     session.executeSql("DELETE FROM binmix.d.s WHERE key >= 8 AND key < 10;");
     expectedS.remove(8L);
     expectedS.remove(9L);
@@ -298,7 +303,7 @@ public class BinaryMixedIT {
   /** 关系库：先写一个很宽的列把表撑满，使之后补建的影子列（$bin）落到另一张物理表，再验证覆盖写入和不带过滤的查询 */
   @Test
   public void testRelationalShadowAcrossTables() throws SessionException {
-    Assume.assumeTrue(RELATIONAL_ENGINES.contains(engine));
+    Assumptions.assumeTrue(RELATIONAL_ENGINES.contains(engine));
     String path = "binmix.x.s";
     insertRow(path, 1, str("old"));
     insertRow(path, 2, str("keep"));
@@ -336,7 +341,7 @@ public class BinaryMixedIT {
 
   @Test
   public void testRelationalColumnNameLimit() {
-    Assume.assumeTrue(RELATIONAL_ENGINES.contains(engine));
+    Assumptions.assumeTrue(RELATIONAL_ENGINES.contains(engine));
     StringBuilder longName = new StringBuilder("binmix.l.");
     for (int i = 0; i < 125; i++) {
       longName.append('c');
@@ -358,7 +363,7 @@ public class BinaryMixedIT {
 
   @Test
   public void testLargeBinaryOnOracleAndDameng() throws SessionException {
-    Assume.assumeTrue(engine.equals("Oracle") || engine.equals("Dameng"));
+    Assumptions.assumeTrue(engine.equals("Oracle") || engine.equals("Dameng"));
     byte[] large = new byte[5000];
     for (int i = 0; i < large.length; i++) {
       large[i] = (byte) (0x80 | (i % 128));
@@ -370,7 +375,7 @@ public class BinaryMixedIT {
 
   @Test
   public void testVectorDBBinaryLimit() throws SessionException {
-    Assume.assumeTrue(engine.equals("VectorDB"));
+    Assumptions.assumeTrue(engine.equals("VectorDB"));
     byte[] one = bytes(0x80);
     byte[] max = new byte[4096];
     for (int i = 0; i < max.length - 1; i++) {
@@ -387,7 +392,7 @@ public class BinaryMixedIT {
 
   @Test
   public void testVectorDBBatches() throws SessionException {
-    Assume.assumeTrue(engine.equals("VectorDB"));
+    Assumptions.assumeTrue(engine.equals("VectorDB"));
     int rows = 12000;
     long[] keys = new long[rows];
     Object[] binaryValues = new Object[rows];
@@ -437,7 +442,7 @@ public class BinaryMixedIT {
    */
   @Test
   public void testVectorDBLegacyCollection() throws Exception {
-    Assume.assumeTrue(engine.equals("VectorDB"));
+    Assumptions.assumeTrue(engine.equals("VectorDB"));
     String path = "binmix.legacy.s";
     insertRow(path, 1, str("seed"));
 
@@ -476,7 +481,7 @@ public class BinaryMixedIT {
       assertEquals(1, rows.size());
       Map<String, Object> entity = rows.get(0).getEntity();
       assertEquals("text", entity.get(MILVUS_DATA_FIELD_NAME));
-      assertFalse(entity.toString(), entity.containsKey(MILVUS_DATA_BIN_FIELD_NAME));
+      assertFalse(entity.containsKey(MILVUS_DATA_BIN_FIELD_NAME), entity.toString());
 
       assertInsertFails(path, bytes(0x80));
       assertColumn(
@@ -570,7 +575,7 @@ public class BinaryMixedIT {
             .map(Map.Entry::getKey)
             .collect(Collectors.toSet());
     String sql = "SELECT s FROM binmix.d WHERE " + where + ";";
-    assertEquals(sql, expected, queryKeys(sql, S));
+    assertEquals(expected, queryKeys(sql, S), sql);
   }
 
   private void assertPathFilter(String where, Predicate<Integer> predicate)
@@ -582,7 +587,7 @@ public class BinaryMixedIT {
             .map(Map.Entry::getKey)
             .collect(Collectors.toSet());
     String sql = "SELECT s FROM binmix.d WHERE " + where + ";";
-    assertEquals(sql, expected, queryKeys(sql, S));
+    assertEquals(expected, queryKeys(sql, S), sql);
   }
 
   private void assertAggregate(String where, Collection<byte[]> values) throws SessionException {
@@ -591,9 +596,9 @@ public class BinaryMixedIT {
     List<Object> row = result.getValues().get(0);
     byte[] min = values.stream().min(BinaryMixedIT::compare).orElse(null);
     byte[] max = values.stream().max(BinaryMixedIT::compare).orElse(null);
-    assertEquals(sql, (long) values.size(), ((Number) row.get(0)).longValue());
-    assertArrayEquals(sql, min, (byte[]) row.get(1));
-    assertArrayEquals(sql, max, (byte[]) row.get(2));
+    assertEquals((long) values.size(), ((Number) row.get(0)).longValue(), sql);
+    assertArrayEquals(min, (byte[]) row.get(1), sql);
+    assertArrayEquals(max, (byte[]) row.get(2), sql);
   }
 
   private void assertInsertFails(String path, byte[] value) {
@@ -637,10 +642,10 @@ public class BinaryMixedIT {
   private static void assertColumn(
       Map<Long, byte[]> expected, SessionExecuteSqlResult result, String path) {
     Map<Long, byte[]> actual = queryColumn(result, path);
-    assertEquals(path, expected.keySet(), actual.keySet());
+    assertEquals(expected.keySet(), actual.keySet(), path);
     for (Map.Entry<Long, byte[]> entry : expected.entrySet()) {
       assertArrayEquals(
-          path + " key " + entry.getKey(), entry.getValue(), actual.get(entry.getKey()));
+          entry.getValue(), actual.get(entry.getKey()), path + " key " + entry.getKey());
     }
   }
 

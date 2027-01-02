@@ -20,8 +20,8 @@
 package cn.edu.tsinghua.iginx.integration.expansion.filesystem;
 
 import static cn.edu.tsinghua.iginx.thrift.StorageEngineType.filesystem;
-import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.filesystem.format.csv.CsvFormat;
@@ -34,7 +34,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.jetbrains.annotations.NotNull;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -86,6 +86,7 @@ public class FileSystemCapacityExpansionIT extends BaseCapacityExpansionIT {
   protected void startDatabase(int port) {}
 
   @Override
+  @Test
   public void testShowColumns() {
     super.testShowColumns();
 
@@ -161,9 +162,9 @@ public class FileSystemCapacityExpansionIT extends BaseCapacityExpansionIT {
             TempDummyDataSource.DEFAULT_PREFIX,
             getDefaultExternalParams("test/test/a"))) {
       List<String> paths = session.executeSql("SELECT * FROM " + schemaPrefix + ";").getPaths();
-      assertTrue(paths.toString(), paths.contains("mounted.a.e.2\\.txt"));
+      assertTrue(paths.contains("mounted.a.e.2\\.txt"), paths.toString());
       for (String path : paths) {
-        assertTrue(paths.toString(), path.startsWith("mounted.a."));
+        assertTrue(path.startsWith("mounted.a."), paths.toString());
       }
     } catch (SessionException e) {
       LOGGER.error("add or remove read only storage engine failed ", e);

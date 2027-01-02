@@ -23,8 +23,8 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.Operator;
 import cn.edu.tsinghua.iginx.logical.optimizer.rbo.RuleBasedOptimizer;
 import cn.edu.tsinghua.iginx.logical.optimizer.rules.RuleCollection;
 import java.util.List;
-import org.junit.Assert;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 
 public class RBOTest {
 
@@ -38,13 +38,13 @@ public class RBOTest {
     String expected =
         "[Reorder] Order: *\n" + "  [Select] Filter: !(key > 100)\n" + "    [Project] Patterns:\n";
     String actual = TreePrinter.getTreeInfo(root);
-    Assert.assertEquals(expected, actual);
+    Assertions.assertEquals(expected, actual);
 
     Operator rootAfterRBO = rbo.optimize(root);
     expected =
         "[Reorder] Order: *\n" + "  [Select] Filter: key <= 100\n" + "    [Project] Patterns:\n";
     actual = TreePrinter.getTreeInfo(rootAfterRBO);
-    Assert.assertEquals(expected, actual);
+    Assertions.assertEquals(expected, actual);
     ruleCollection.unbanRulesByName(bannedRules);
   }
 
@@ -76,7 +76,7 @@ public class RBOTest {
             + "            [Project] Patterns: test.c, Target DU: fakeUnit200\n"
             + "            [Project] Patterns: test.c, Target DU: fakeUnit300\n";
     String actual = TreePrinter.getTreeInfo(root);
-    Assert.assertEquals(expected, actual);
+    Assertions.assertEquals(expected, actual);
 
     Operator rootAfterRBO = rbo.optimize(root);
     expected =
@@ -84,7 +84,7 @@ public class RBOTest {
             + "  [Select] Filter: (key > 180 && key < 220)\n"
             + "    [Project] Patterns: test.c, Target DU: fakeUnit200\n";
     actual = TreePrinter.getTreeInfo(rootAfterRBO);
-    Assert.assertEquals(expected, actual);
+    Assertions.assertEquals(expected, actual);
 
     // 下面这棵树由于包含无法通过FilterFragmentRule的Matches,包含了不能被优化的节点，不会被优化
     root = TreeBuilder.buildFragmentPruningByFilterRuleTreeContainsInvalidOperator();
@@ -99,11 +99,11 @@ public class RBOTest {
             + "        [Project] Patterns: test.c, Target DU: fakeUnit200\n"
             + "        [Project] Patterns: test.c, Target DU: fakeUnit300\n";
     actual = TreePrinter.getTreeInfo(root);
-    Assert.assertEquals(expected, actual);
+    Assertions.assertEquals(expected, actual);
 
     rootAfterRBO = rbo.optimize(root);
     actual = TreePrinter.getTreeInfo(rootAfterRBO);
-    Assert.assertEquals(expected, actual);
+    Assertions.assertEquals(expected, actual);
 
     ruleCollection.unbanRulesByName(bannedRules);
   }

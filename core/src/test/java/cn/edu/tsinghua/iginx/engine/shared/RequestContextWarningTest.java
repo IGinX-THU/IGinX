@@ -19,13 +19,13 @@
  */
 package cn.edu.tsinghua.iginx.engine.shared;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.edu.tsinghua.iginx.utils.SnowFlakeUtils;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 
 /** Warnings of one request accumulate; the one about missing rows is never pushed out. */
 public class RequestContextWarningTest {
@@ -36,7 +36,7 @@ public class RequestContextWarningTest {
       RequestContext.STALE_REPLICA
           + ": storage unit unit0000000002 may miss writes, master storage 1 is unreachable.";
 
-  @BeforeClass
+  @BeforeAll
   public static void requestIds() {
     SnowFlakeUtils.init(0); // every request context takes an id
   }

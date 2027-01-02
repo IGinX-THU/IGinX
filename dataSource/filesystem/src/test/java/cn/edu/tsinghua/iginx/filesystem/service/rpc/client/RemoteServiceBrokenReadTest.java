@@ -19,9 +19,10 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.service.rpc.client;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertThrows;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.DataView;
@@ -42,6 +43,8 @@ import com.typesafe.config.ConfigFactory;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -51,9 +54,9 @@ import org.apache.commons.pool2.impl.GenericObjectPoolConfig;
 import org.apache.thrift.transport.TSocket;
 import org.apache.thrift.transport.TTransport;
 import org.apache.thrift.transport.TTransportException;
-import org.junit.Rule;
-import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * A read between two nodes that runs out of memory in the middle of a response, over a real server
@@ -62,7 +65,7 @@ import org.junit.rules.TemporaryFolder;
  */
 public class RemoteServiceBrokenReadTest {
 
-  @Rule public TemporaryFolder dir = new TemporaryFolder();
+  @TempDir Path dir;
 
   private final AtomicBoolean outOfMemory = new AtomicBoolean();
 
@@ -129,7 +132,8 @@ public class RemoteServiceBrokenReadTest {
     return result;
   }
 
-  @Test(timeout = 120000)
+  @Test
+  @Timeout(value = 120, threadMode = SEPARATE_THREAD)
   public void connectionLeftInTheMiddleOfAResponseServesNoOtherRequest() throws Exception {
     InetSocketAddress address;
     try (ServerSocket socket = new ServerSocket(0, 0, InetAddress.getLoopbackAddress())) {
@@ -137,7 +141,7 @@ public class RemoteServiceBrokenReadTest {
     }
     StorageConfig config =
         new StorageConfig(
-            dir.newFolder("data").toString(),
+            Files.createDirectory(dir.resolve("data")).toString(),
             "FileLsm",
             ConfigFactory.parseString("db.storage.fileFormat=PARQUET"));
     GenericObjectPoolConfig<PooledTTransport> poolConfig = new GenericObjectPoolConfig<>();

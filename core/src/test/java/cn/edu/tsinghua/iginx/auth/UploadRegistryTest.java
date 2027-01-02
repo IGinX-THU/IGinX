@@ -19,14 +19,14 @@
  */
 package cn.edu.tsinghua.iginx.auth;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.thrift.FileChunk;
 import cn.edu.tsinghua.iginx.utils.RpcUtils;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class UploadRegistryTest {
   @Test
@@ -60,7 +60,7 @@ public class UploadRegistryTest {
     assertEquals(directory, registry.path(2, second).getParent());
 
     registry.release(1, first);
-    assertTrue("Another session still uploads", Files.exists(registry.path(2, second)));
+    assertTrue(Files.exists(registry.path(2, second)), "Another session still uploads");
     registry.releaseSession(2);
     assertFalse(Files.exists(directory));
 

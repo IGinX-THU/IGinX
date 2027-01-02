@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.metadata.storage.zk;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.metadata.entity.IginxMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
@@ -46,21 +47,22 @@ import org.apache.zookeeper.KeeperException;
 import org.apache.zookeeper.ZooDefs;
 import org.apache.zookeeper.server.ServerCnxnFactory;
 import org.apache.zookeeper.server.ZooKeeperServer;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Rule;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 public class ZooKeeperMembershipTest {
-  @Rule public ServerFolder temp = new ServerFolder();
+  @RegisterExtension public ServerFolder temp = new ServerFolder();
 
   private ZooKeeperServer server;
   private ServerCnxnFactory factory;
   private final List<CuratorFramework> clients = new ArrayList<>();
 
-  @Before
+  @BeforeEach
   public void start() throws Exception {
-    Path directory = temp.getRoot().toPath();
+    Path directory = temp.getRoot();
     server =
         new ZooKeeperServer(
             directory.resolve("snap").toFile(), directory.resolve("log").toFile(), 2000);
@@ -78,7 +80,7 @@ public class ZooKeeperMembershipTest {
     return client;
   }
 
-  @After
+  @AfterEach
   public void stop() throws Exception {
     for (CuratorFramework client : clients) client.close();
     if (factory != null) factory.shutdown();
@@ -88,7 +90,8 @@ public class ZooKeeperMembershipTest {
     }
   }
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void departureBetweenListingAndReadingPreservesOtherMembers() throws Exception {
     CuratorFramework observer = client();
     CuratorFramework departing = client();
@@ -110,7 +113,7 @@ public class ZooKeeperMembershipTest {
     departing.close();
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
     while (observer.checkExists().forPath("/iginx/info/node0") != null) {
-      assertTrue("Ephemeral member did not depart", System.nanoTime() < end);
+      assertTrue(System.nanoTime() < end, "Ephemeral member did not depart");
       Thread.sleep(10);
     }
     Map<Long, IginxMeta> members = ZooKeeperMetaStorage.readIginxMembers(observer, snapshot);
@@ -118,7 +121,8 @@ public class ZooKeeperMembershipTest {
     assertEquals(6889, members.get(1L).getPort());
   }
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void permissionFailureIsNotTreatedAsDeparture() throws Exception {
     CuratorFramework owner = client();
     owner
@@ -160,7 +164,7 @@ public class ZooKeeperMembershipTest {
     departing.close();
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
     while (observer.checkExists().forPath(parent + "/node0") != null) {
-      assertTrue("Ephemeral connections did not depart", System.nanoTime() < end);
+      assertTrue(System.nanoTime() < end, "Ephemeral connections did not depart");
       Thread.sleep(10);
     }
     Map<Long, Set<Long>> connections =
@@ -169,12 +173,14 @@ public class ZooKeeperMembershipTest {
     assertEquals(new HashSet<>(Arrays.asList(10L, 11L)), connections.get(1L));
   }
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void storageConnectionsSurviveDepartureDuringSnapshot() throws Exception {
     departedConnectionsAreIgnored("/iginx/connection-storage");
   }
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void peerConnectionsSurviveDepartureDuringSnapshot() throws Exception {
     departedConnectionsAreIgnored("/iginx/connection-iginx");
   }
@@ -201,17 +207,20 @@ public class ZooKeeperMembershipTest {
     }
   }
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void storageConnectionPermissionFailurePropagates() throws Exception {
     unreadableConnectionsFail("/iginx/connection-storage");
   }
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void peerConnectionPermissionFailurePropagates() throws Exception {
     unreadableConnectionsFail("/iginx/connection-iginx");
   }
 
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void storageIdsRemainCanonicalAndSurviveUnsortedLegacyRecords() throws Exception {
     CuratorFramework owner = client();
     ZooKeeperMetaStorage store = new ZooKeeperMetaStorage(owner);
@@ -264,13 +273,14 @@ public class ZooKeeperMembershipTest {
       throws Exception {
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
     while (!condition.call()) {
-      assertTrue(message, System.nanoTime() < end);
+      assertTrue(System.nanoTime() < end, message);
       Thread.sleep(20);
     }
   }
 
   /** The record of a node dies with its session; the node puts it back under the id it has. */
-  @Test(timeout = 60000)
+  @Test
+  @Timeout(value = 60, threadMode = SEPARATE_THREAD)
   public void nodeWhoseSessionExpiredRegistersAgainUnderTheSameId() throws Exception {
     CuratorFramework observerClient = client();
     ZooKeeperMetaStorage observer = new ZooKeeperMetaStorage(observerClient);
@@ -286,13 +296,13 @@ public class ZooKeeperMembershipTest {
     IginxMeta self = node.registerIginx(member(6888));
     String record = String.format("/iginx/info/node%010d", self.getId());
     node.updateAchievableIginx(self, new HashSet<>(Arrays.asList(7L)));
-    assertFalse("a record that is there is left alone", node.ensureIginxRegistered(self));
+    assertFalse(node.ensureIginxRegistered(self), "a record that is there is left alone");
     awaitTrue(
         "the observer did not see the node join", () -> seen.contains("joined " + self.getId()));
 
     long expired = nodeClient.getZookeeperClient().getZooKeeper().getSessionId();
     server.closeSession(expired);
-    assertTrue("the client was not told", restored.await(30, TimeUnit.SECONDS));
+    assertTrue(restored.await(30, TimeUnit.SECONDS), "the client was not told");
     awaitTrue("the record did not go", () -> seen.contains("left " + self.getId()));
     assertNull(observerClient.checkExists().forPath(record));
     seen.clear();
@@ -317,7 +327,8 @@ public class ZooKeeperMembershipTest {
   }
 
   /** It used to create the node each time, and failed the second time. */
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void reachablePeersCanBeRecordedMoreThanOnce() throws Exception {
     ZooKeeperMetaStorage node = new ZooKeeperMetaStorage(client());
     IginxMeta self = node.registerIginx(member(6888));
@@ -331,7 +342,8 @@ public class ZooKeeperMembershipTest {
   }
 
   /** A record left by a session that the server has not expired yet would vanish later. */
-  @Test(timeout = 30000)
+  @Test
+  @Timeout(value = 30, threadMode = SEPARATE_THREAD)
   public void recordOfAnEarlierSessionIsReplaced() throws Exception {
     CuratorFramework earlier = client();
     ZooKeeperMetaStorage before = new ZooKeeperMetaStorage(earlier);

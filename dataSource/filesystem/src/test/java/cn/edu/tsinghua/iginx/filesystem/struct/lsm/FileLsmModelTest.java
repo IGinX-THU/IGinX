@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.struct.lsm;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
@@ -39,25 +39,18 @@ import com.typesafe.config.ConfigFactory;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
-import org.junit.Before;
-import org.junit.Rule;
-import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
-import org.junit.runner.RunWith;
-import org.junit.runners.Parameterized;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.TestTemplate;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Random writes, deletes, flushes and reopenings of a unit that keeps writes in its buffer, checked
  * against a map of what must be visible. Rows therefore reach segments from a buffer that is
  * ordered or not, complete or sparse, and are read back from the buffer and from segments at once.
  */
-@RunWith(Parameterized.class)
+@ExtendWith(EachFormat.class)
 public class FileLsmModelTest {
-  @Parameterized.Parameters(name = "{0}")
-  public static Object[] formats() {
-    return FileLsmConfig.Format.values();
-  }
-
   private static final List<String> PATHS =
       Arrays.asList("d.b0", "d.d1", "d.f2", "d.i3", "d.l4", "d.s5");
   private static final List<DataType> TYPES =
@@ -69,7 +62,7 @@ public class FileLsmModelTest {
           DataType.LONG,
           DataType.BINARY);
 
-  @Rule public TemporaryFolder dir = new TemporaryFolder();
+  @TempDir Path dir;
   private final FileLsmConfig config;
   private Path unit;
 
@@ -80,9 +73,9 @@ public class FileLsmModelTest {
                 "db.storage.fileFormat=" + format + "\ndb.memtable.timeout=1h"));
   }
 
-  @Before
+  @BeforeEach
   public void setup() {
-    unit = dir.getRoot().toPath().resolve("iginx_model");
+    unit = dir.resolve("iginx_model");
   }
 
   private OneTierDB open() throws IOException {
@@ -150,26 +143,26 @@ public class FileLsmModelTest {
         boolean any = false;
         for (Field field : fields) any |= entry.getValue()[PATHS.indexOf(field.getName())] != null;
         if (!any) continue;
-        assertTrue(what + ": missing key " + entry.getKey(), stream.hasNext());
+        assertTrue(stream.hasNext(), what + ": missing key " + entry.getKey());
         Row row = stream.next();
-        assertEquals(what, (long) entry.getKey(), row.getKey());
+        assertEquals((long) entry.getKey(), row.getKey(), what);
         for (int i = 0; i < fields.size(); i++) {
           Object expected = entry.getValue()[PATHS.indexOf(fields.get(i).getName())];
           String cell = what + ": key " + row.getKey() + " " + fields.get(i).getName();
           if (expected instanceof byte[])
-            assertArrayEquals(cell, (byte[]) expected, (byte[]) row.getValues()[i]);
-          else assertEquals(cell, expected, row.getValues()[i]);
+            assertArrayEquals((byte[]) expected, (byte[]) row.getValues()[i], cell);
+          else assertEquals(expected, row.getValues()[i], cell);
         }
       }
-      assertFalse(what + ": more rows than expected", stream.hasNext());
+      assertFalse(stream.hasNext(), what + ": more rows than expected");
     }
   }
 
-  @Test
+  @TestTemplate
   public void randomOperationsMatchTheModel() throws Exception {
     for (int seed = 0; seed < 4; seed++) {
       Random random = new Random(seed);
-      unit = dir.getRoot().toPath().resolve("iginx_model" + seed);
+      unit = dir.resolve("iginx_model" + seed);
       TreeMap<Long, Object[]> model = new TreeMap<>();
       long span = 400;
       OneTierDB db = open();
@@ -238,7 +231,7 @@ public class FileLsmModelTest {
           long expected = 0;
           for (Object[] cells : model.values())
             if (Arrays.stream(cells).anyMatch(Objects::nonNull)) expected++;
-          assertEquals(config.format + " seed " + seed + " after closing", expected, rows);
+          assertEquals(expected, rows, config.format + " seed " + seed + " after closing");
         }
       }
     }

@@ -19,8 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.redis;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.KeyFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Op;
@@ -30,7 +30,7 @@ import cn.edu.tsinghua.iginx.utils.Pair;
 import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.Collections;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class SignedRedisKeysTest {
   @Test

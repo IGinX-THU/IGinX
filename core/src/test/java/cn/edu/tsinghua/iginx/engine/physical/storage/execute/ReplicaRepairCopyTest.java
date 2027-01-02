@@ -19,11 +19,11 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.storage.execute;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotEquals;
-import static org.junit.Assert.assertThrows;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
@@ -50,8 +50,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 /**
  * The copy of a repair: the replica ends up holding what the master holds, and is written to only
@@ -133,7 +133,7 @@ public class ReplicaRepairCopyTest {
   private Unit replica;
   private ReplicaRepairer.Units units;
 
-  @Before
+  @BeforeEach
   public void setUp() {
     master = new Unit();
     replica = new Unit();

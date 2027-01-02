@@ -20,16 +20,16 @@
 package cn.edu.tsinghua.iginx.influxdb;
 
 import static cn.edu.tsinghua.iginx.influxdb.InfluxDBStorage.getDeletedMeasurements;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.BaseTagFilter;
 import cn.edu.tsinghua.iginx.influxdb.exception.InfluxDBTaskExecuteFailureException;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class InfluxDBDeletePatternTest {
 
@@ -59,9 +59,9 @@ public class InfluxDBDeletePatternTest {
         Arrays.asList("a.b", "a.b.*", "*.b", "a*.*", "a", "unit0000000001*", ".*", "a.*b");
     for (String pattern : rejected) {
       assertThrows(
-          pattern,
           InfluxDBTaskExecuteFailureException.class,
-          () -> getDeletedMeasurements(Collections.singletonList(pattern), null));
+          () -> getDeletedMeasurements(Collections.singletonList(pattern), null),
+          pattern);
     }
     // 不包含 "*" 时，只要有一个路径不支持就整体报错，一条数据都不删
     assertThrows(

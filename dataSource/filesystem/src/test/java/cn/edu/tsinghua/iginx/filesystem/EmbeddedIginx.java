@@ -19,12 +19,13 @@
  */
 package cn.edu.tsinghua.iginx.filesystem;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.IginxWorker;
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
 import cn.edu.tsinghua.iginx.engine.physical.PhysicalEngineImpl;
+import cn.edu.tsinghua.iginx.filesystem.security.ServerFolder;
 import cn.edu.tsinghua.iginx.metadata.DefaultMetaManager;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
 import cn.edu.tsinghua.iginx.security.SecurityConfig;
@@ -41,17 +42,18 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.util.*;
 import org.apache.zookeeper.server.ServerCnxnFactory;
 import org.apache.zookeeper.server.ZooKeeperServer;
-import org.junit.rules.ExternalResource;
-import org.junit.rules.TemporaryFolder;
+import org.junit.jupiter.api.extension.AfterAllCallback;
+import org.junit.jupiter.api.extension.BeforeAllCallback;
+import org.junit.jupiter.api.extension.ExtensionContext;
 
 /**
  * An IGinX on an empty FileSystem engine in this process. Use it in a fresh JVM: the worker,
  * configuration and metadata clients are process singletons.
  */
-public class EmbeddedIginx extends ExternalResource {
-  private final TemporaryFolder folder = TemporaryFolder.builder().assureDeletion().build();
+public class EmbeddedIginx implements BeforeAllCallback, AfterAllCallback {
 
   private static final String HOST = "127.0.0.1";
+  private Path home;
   private final Map<String, String> previousProperties = new HashMap<>();
   private ZooKeeperServer zk;
   private ServerCnxnFactory factory;
@@ -73,9 +75,8 @@ public class EmbeddedIginx extends ExternalResource {
   }
 
   @Override
-  protected void before() throws Throwable {
-    folder.create();
-    Path home = folder.getRoot().toPath().toAbsolutePath();
+  public void beforeAll(ExtensionContext context) throws Exception {
+    home = Files.createTempDirectory("iginx").toAbsolutePath();
     property("IGINX_HOME", home.toString());
     property("IGINX_CONF", home.resolve("config.properties").toString());
     property("IGINX_DRIVER", home.resolve("driver").toString());
@@ -134,10 +135,10 @@ public class EmbeddedIginx extends ExternalResource {
     // Fail before worker initialization if another test already loaded a different environment.
     Config loaded = ConfigDescriptor.getInstance().getConfig();
     assertTrue(
-        "Expected the embedded ZooKeeper", zkAddress.equals(loaded.getZookeeperConnectionString()));
+        zkAddress.equals(loaded.getZookeeperConnectionString()), "Expected the embedded ZooKeeper");
     assertTrue(
-        "Expected only the temporary FileSystem",
-        config.getProperty("storageEngineList").equals(loaded.getStorageEngineList()));
+        config.getProperty("storageEngineList").equals(loaded.getStorageEngineList()),
+        "Expected only the temporary FileSystem");
     assertEquals("zookeeper", loaded.getMetaStorage());
     assertEquals(useStreamExecutor, loaded.isUseStreamExecutor());
     assertEquals("creator", SecurityConfig.getInstance().get("zookeeper.acl"));
@@ -155,13 +156,11 @@ public class EmbeddedIginx extends ExternalResource {
   }
 
   @Override
-  protected void after() {
+  public void afterAll(ExtensionContext context) throws Exception {
     try {
       stop();
-    } catch (Exception e) {
-      throw new AssertionError(e);
     } finally {
-      folder.delete();
+      ServerFolder.delete(home);
     }
   }
 
@@ -206,11 +205,11 @@ public class EmbeddedIginx extends ExternalResource {
   public ExecuteSqlResp query(String statement) {
     ExecuteSqlResp response = execute(statement);
     Status status = response.getStatus();
-    assertEquals(statement + " " + status, RpcUtils.SUCCESS.code, status.code);
+    assertEquals(RpcUtils.SUCCESS.code, status.code, statement + " " + status);
     return response;
   }
 
   private static void assertOk(Status status) {
-    assertEquals(status.toString(), RpcUtils.SUCCESS.code, status.code);
+    assertEquals(RpcUtils.SUCCESS.code, status.code, status.toString());
   }
 }

@@ -19,11 +19,12 @@
  */
 package cn.edu.tsinghua.iginx.metadata.storage.etcd;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNull;
-import static org.junit.Assert.assertTrue;
-import static org.junit.Assume.assumeNotNull;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.metadata.entity.IginxMeta;
 import cn.edu.tsinghua.iginx.metadata.entity.StorageEngineMeta;
@@ -44,9 +45,10 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 /**
  * The state of a replica, the repair record, the storage connections and the reachable peers of a
@@ -64,18 +66,18 @@ public class ETCDReplicaStateIT {
   /** Nodes of this run: the etcd may hold what earlier runs left. */
   private final long node = ThreadLocalRandom.current().nextLong(1000, 1000000);
 
-  @Before
+  @BeforeEach
   public void open() {
     String endpoint =
         System.getProperty("iginx.test.etcd.endpoint", System.getenv("IGINX_TEST_ETCD_ENDPOINT"));
-    assumeNotNull("Set iginx.test.etcd.endpoint to a running etcd 3.5", endpoint);
+    assumeTrue(endpoint != null, "Set iginx.test.etcd.endpoint to a running etcd 3.5");
     firstClient = Client.builder().endpoints(endpoint).build();
     secondClient = Client.builder().endpoints(endpoint).build();
     first = new ETCDMetaStorage(firstClient);
     second = new ETCDMetaStorage(secondClient);
   }
 
-  @After
+  @AfterEach
   public void close() {
     if (firstClient != null) firstClient.close();
     if (secondClient != null) secondClient.close();
@@ -126,12 +128,13 @@ public class ETCDReplicaStateIT {
       throws Exception {
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
     while (!condition.call()) {
-      assertTrue(message, System.nanoTime() < end);
+      assertTrue(System.nanoTime() < end, message);
       Thread.sleep(50);
     }
   }
 
-  @Test(timeout = 60000)
+  @Test
+  @Timeout(value = 60, threadMode = SEPARATE_THREAD)
   public void missedWritesAreRecordedOnceAndTheOtherNodeIsTold() throws Exception {
     List<String> seen = new CopyOnWriteArrayList<>();
     second.registerStorageUnitChangeHook((id, unit) -> seen.add(id + " " + unit.state()));
@@ -164,7 +167,8 @@ public class ETCDReplicaStateIT {
   }
 
   /** The record of a repair must not be taken for a storage unit by a node that loads them. */
-  @Test(timeout = 60000)
+  @Test
+  @Timeout(value = 60, threadMode = SEPARATE_THREAD)
   public void repairIsRunByOneNodeAndDoesNotDisturbTheStorageUnits() throws Exception {
     String[] units = addMasterAndReplica(first);
     String replica = units[1];
@@ -184,7 +188,7 @@ public class ETCDReplicaStateIT {
     Map<String, StorageUnitMeta> loaded = second.loadStorageUnit();
     assertTrue(loaded.containsKey(units[0]));
     assertTrue(loaded.containsKey(replica));
-    for (String id : loaded.keySet()) assertTrue(id, id.startsWith("unit"));
+    for (String id : loaded.keySet()) assertTrue(id.startsWith("unit"), id);
 
     first.endStorageUnitRepair(replica);
     assertNull(second.getStorageUnitRepair(replica));
@@ -207,7 +211,8 @@ public class ETCDReplicaStateIT {
    * With etcd a node never leaves the member list, so the record itself must go when the node that
    * runs the repair dies, and what the others said to that repair with it.
    */
-  @Test(timeout = 90000)
+  @Test
+  @Timeout(value = 90, threadMode = SEPARATE_THREAD)
   public void recordOfARepairAndItsAcknowledgementsGoWithTheNode() throws Exception {
     String replica = addMasterAndReplica(first)[1];
     assertTrue(first.beginStorageUnitRepair(replica, node));
@@ -228,7 +233,8 @@ public class ETCDReplicaStateIT {
   }
 
   /** What was said to an earlier repair of the unit does not count for the one that runs now. */
-  @Test(timeout = 60000)
+  @Test
+  @Timeout(value = 60, threadMode = SEPARATE_THREAD)
   public void anAcknowledgementAnswersOneRepairOnly() throws Exception {
     String replica = addMasterAndReplica(first)[1];
     assertTrue(first.beginStorageUnitRepair(replica, node));
@@ -245,7 +251,8 @@ public class ETCDReplicaStateIT {
     assertEquals(0, repairKeys(replica));
   }
 
-  @Test(timeout = 60000)
+  @Test
+  @Timeout(value = 60, threadMode = SEPARATE_THREAD)
   public void lostStorageConnectionLeavesTheRecordOfTheNode() throws Exception {
     long engine = first.addStorageEngine(node, engine(6001));
     long other = first.addStorageEngine(node, engine(6002));
@@ -268,7 +275,8 @@ public class ETCDReplicaStateIT {
     first.removeStorageConnection(node, engine);
   }
 
-  @Test(timeout = 60000)
+  @Test
+  @Timeout(value = 60, threadMode = SEPARATE_THREAD)
   public void reachablePeersAreReplacedNotAccumulated() throws Exception {
     IginxMeta self = new IginxMeta(node, "127.0.0.1", 6888, new HashMap<>());
     first.updateAchievableIginx(self, new HashSet<>(Arrays.asList(3L, 2L)));

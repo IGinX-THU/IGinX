@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.filesystem.struct.lsm.db.buffer;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
@@ -36,7 +36,7 @@ import com.google.common.collect.RangeSet;
 import com.google.common.collect.TreeRangeSet;
 import java.io.IOException;
 import java.util.*;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class MemTableTest {
   private static final String[] PATHS = {"d.b0", "d.d1", "d.f2", "d.i3", "d.l4", "d.s5"};
@@ -172,13 +172,13 @@ public class MemTableTest {
   }
 
   private static void assertRows(String what, List<Object[]> expected, List<Object[]> actual) {
-    assertEquals(what + ": rows", expected.size(), actual.size());
+    assertEquals(expected.size(), actual.size(), what + ": rows");
     for (int r = 0; r < expected.size(); r++) {
       Object[] a = expected.get(r), b = actual.get(r);
       for (int i = 0; i < a.length; i++) {
         if (a[i] instanceof byte[])
-          assertArrayEquals(what + ": row " + r + " cell " + i, (byte[]) a[i], (byte[]) b[i]);
-        else assertEquals(what + ": row " + r + " cell " + i, a[i], b[i]);
+          assertArrayEquals((byte[]) a[i], (byte[]) b[i], what + ": row " + r + " cell " + i);
+        else assertEquals(a[i], b[i], what + ": row " + r + " cell " + i);
       }
     }
   }
@@ -234,12 +234,12 @@ public class MemTableTest {
   private static void check(String what, Model model, MemTable table, Random random)
       throws Exception {
     Set<Field> live = model.live();
-    assertEquals(what, live, new HashSet<>(table.fields()));
-    assertEquals(what, live.isEmpty(), table.empty());
+    assertEquals(live, new HashSet<>(table.fields()), what);
+    assertEquals(live.isEmpty(), table.empty(), what);
     if (live.isEmpty()) return;
-    assertEquals(what, (long) model.written.first(), table.first());
-    assertEquals(what, (long) model.written.last(), table.last());
-    assertEquals(what, model.written.size(), table.physicalRows());
+    assertEquals((long) model.written.first(), table.first(), what);
+    assertEquals((long) model.written.last(), table.last(), what);
+    assertEquals(model.written.size(), table.physicalRows(), what);
     List<Field> all = new ArrayList<>(table.fields());
     assertRows(what + " all fields", model.scan(all), rows(table, all));
     assertRows(what + " all fields as columns", model.scan(all), columns(table, all));
@@ -374,7 +374,7 @@ public class MemTableTest {
     assertSame(first.keys, second.keys);
     assertSame(first.data[0], second.data[0]);
     assertSame(first.data[1], second.data[1]);
-    assertEquals(299 / 2.0, ((double[]) first.data[0])[299], 0);
+    assertEquals(299 / 2.0, ((double[]) first.data[0])[299]);
     assertEquals(299 * 3L, ((long[]) first.data[1])[299]);
   }
 
