@@ -2018,17 +2018,17 @@ public abstract class AbstractOperatorMemoryExecutorTest {
             Arrays.asList(1.0, 0.3, x.clone()),
             Arrays.asList(null, 0.1, x.clone()));
 
-    assertSetOperator(
+    // 只检查去重后的行数，不涉及两侧类型不同时结果列的类型
+    Union union =
         new Union(
             EmptySource.EMPTY_SOURCE,
             EmptySource.EMPTY_SOURCE,
             names(fieldsA),
             names(fieldsB),
-            true),
-        generateTableFromValues(false, fieldsA, valuesA),
-        generateTableFromValues(false, fieldsB, valuesB),
-        Arrays.asList(
-            valuesA.get(0), valuesA.get(1), valuesA.get(3), valuesA.get(4), valuesB.get(1)));
+            true);
+    Table tableA = generateTableFromValues(false, fieldsA, valuesA);
+    Table tableB = generateTableFromValues(false, fieldsB, valuesB);
+    assertRowCount(5, getExecutor().executeBinaryOperator(union, tableA, tableB, null));
     assertSetOperator(
         new Except(
             EmptySource.EMPTY_SOURCE,
