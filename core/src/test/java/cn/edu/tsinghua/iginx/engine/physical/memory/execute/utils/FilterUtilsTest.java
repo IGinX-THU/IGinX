@@ -33,6 +33,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import org.junit.jupiter.api.Test;
 
 public class FilterUtilsTest {
@@ -121,5 +122,14 @@ public class FilterUtilsTest {
       assertTrue(FilterUtils.canUseHashJoin(filter), "" + filter);
     }
     assertFalse(FilterUtils.canUseHashJoin(null));
+  }
+
+  /** 列裁剪用它决定读取哪些列。漏掉NOT中的列时，条件按空值计算，结果会少行 */
+  @Test
+  public void columnsInsideNotAreCollected() {
+    Filter filter = and(A, new NotFilter(or(new PathFilter("a.a", Op.E, "b.a"), new NotFilter(B))));
+    assertEquals(
+        new HashSet<>(Arrays.asList("t.a", "t.b", "a.a", "b.a")),
+        new HashSet<>(FilterUtils.getAllPathsFromFilter(filter)));
   }
 }

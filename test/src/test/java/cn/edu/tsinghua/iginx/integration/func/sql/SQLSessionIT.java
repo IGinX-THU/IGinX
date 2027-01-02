@@ -3916,6 +3916,22 @@ public class SQLSessionIT {
             + "Total line number = 7\n";
     executor.executeAndCompare(statement, expected);
 
+    // 只在NOT中出现的列也要读取
+    statement =
+        "select test.a.b, test.b.c from test.a join test.b on not (test.a.a = test.b.a) and test.a.b < test.b.c order by test.a.b;";
+    expected =
+        "ResultSets:\n"
+            + "+--------+--------+\n"
+            + "|test.a.b|test.b.c|\n"
+            + "+--------+--------+\n"
+            + "|       1|       3|\n"
+            + "|       1|       3|\n"
+            + "|       1|       3|\n"
+            + "|       2|       3|\n"
+            + "+--------+--------+\n"
+            + "Total line number = 4\n";
+    executor.executeAndCompare(statement, expected);
+
     // 等值条件只涉及一张表
     statement =
         "select * from test.a left join test.b on test.a.a = test.a.b and test.a.b < test.b.c order by test.a.a, test.b.a;";
