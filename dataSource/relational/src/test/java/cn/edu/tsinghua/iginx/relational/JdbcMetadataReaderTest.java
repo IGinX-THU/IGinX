@@ -100,6 +100,44 @@ public class JdbcMetadataReaderTest {
   }
 
   @Test
+  public void sessionTerminatedByPostgresqlIsRetriedOnANewConnection() throws Exception {
+    AtomicInteger calls = new AtomicInteger();
+    assertEquals(
+        "fresh metadata",
+        JdbcMetadataReader.read(
+            strategy(),
+            "db",
+            c -> {
+              if (calls.incrementAndGet() == 1)
+                throw new SQLException(
+                    "FATAL: terminating connection due to administrator command", "57P01");
+              return "fresh metadata";
+            }));
+    assertEquals(2, calls.get());
+    assertEquals(2, closed.get());
+    assertEquals(1, evicted.get());
+  }
+
+  @Test
+  public void cancelledQueryIsNotTreatedAsABrokenConnection() {
+    SQLException original =
+        new SQLException("ERROR: canceling statement due to user request", "57014");
+    assertSame(
+        original,
+        assertThrows(
+            SQLException.class,
+            () ->
+                JdbcMetadataReader.read(
+                    strategy(),
+                    "db",
+                    c -> {
+                      throw original;
+                    })));
+    assertEquals(1, opened.get());
+    assertEquals(0, evicted.get());
+  }
+
+  @Test
   public void persistentFailureIsReportedWithBothCauses() {
     SQLException error =
         assertThrows(

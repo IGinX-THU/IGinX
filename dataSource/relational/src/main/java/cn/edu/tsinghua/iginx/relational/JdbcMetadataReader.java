@@ -79,7 +79,10 @@ final class JdbcMetadataReader {
           || cause instanceof IOException) return true;
       if (cause instanceof SQLException) {
         String state = ((SQLException) cause).getSQLState();
-        if (state != null && state.startsWith("08")) return true;
+        // PostgreSQL reports a session ended by the server (pg_terminate_backend, DROP DATABASE
+        // ... WITH (FORCE), shutdown, crash) as 57P0x, not as 08xxx. 57014 is a cancelled query
+        // on a healthy connection and must not match.
+        if (state != null && (state.startsWith("08") || state.startsWith("57P0"))) return true;
       }
     }
     return false;
