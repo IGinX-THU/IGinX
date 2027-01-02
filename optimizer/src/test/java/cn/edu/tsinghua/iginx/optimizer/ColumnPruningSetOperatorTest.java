@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.optimizer;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import cn.edu.tsinghua.iginx.engine.shared.operator.Except;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Intersect;
@@ -35,7 +35,7 @@ import cn.edu.tsinghua.iginx.metadata.entity.FragmentMeta;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 /** SetOperator按位置对应左右两侧的列，裁剪后两侧保留的列必须仍然对应，并且不能改变去重和匹配的结果 */
 public class ColumnPruningSetOperatorTest {
