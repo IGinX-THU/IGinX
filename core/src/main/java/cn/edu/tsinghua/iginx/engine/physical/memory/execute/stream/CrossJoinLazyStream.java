@@ -19,55 +19,13 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream;
 
-import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
-import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils;
-import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils;
-import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
-import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.join.SqlJoinLazyStream;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.CrossJoin;
+import cn.edu.tsinghua.iginx.engine.shared.operator.type.JoinAlgType;
 
-public class CrossJoinLazyStream extends NestedLoopLazyStream {
-
-  private final CrossJoin crossJoin;
-
-  private Header header;
-
-  private boolean hasNextPair = false;
-
-  public CrossJoinLazyStream(CrossJoin crossJoin, RowStream streamA, RowStream streamB) {
-    super(streamA, streamB);
-    this.crossJoin = crossJoin;
-  }
-
-  @Override
-  public Header getHeader() throws PhysicalException {
-    if (header == null) {
-      header =
-          HeaderUtils.constructNewHead(
-              streamA.getHeader(),
-              streamB.getHeader(),
-              crossJoin.getPrefixA(),
-              crossJoin.getPrefixB());
-    }
-    return header;
-  }
-
-  @Override
-  public boolean hasNext() throws PhysicalException {
-    if (!hasNextPair) {
-      hasNextPair = advance();
-    }
-    return hasNextPair;
-  }
-
-  @Override
-  public Row next() throws PhysicalException {
-    if (!hasNext()) {
-      throw new IllegalStateException("row stream doesn't have more data!");
-    }
-    hasNextPair = false;
-    return RowUtils.constructNewRow(
-        getHeader(), nextA, nextB, crossJoin.getPrefixA(), crossJoin.getPrefixB());
+public class CrossJoinLazyStream extends SqlJoinLazyStream {
+  public CrossJoinLazyStream(CrossJoin join, RowStream streamA, RowStream streamB) {
+    super(join, streamA, streamB, JoinAlgType.NestedLoopJoin);
   }
 }

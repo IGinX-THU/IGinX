@@ -39,6 +39,9 @@ public final class Field {
 
   private final ColumnRole role;
 
+  // Relative USING/NATURAL name, valid only inside this query block.
+  private final String joinAlias;
+
   public Field() {
     this(GlobalConstant.KEY_NAME, DataType.LONG, Collections.emptyMap());
   }
@@ -61,6 +64,17 @@ public final class Field {
 
   private Field(
       String name, String fullName, DataType type, Map<String, String> tags, ColumnRole role) {
+    this(name, fullName, type, tags, role, null);
+  }
+
+  private Field(
+      String name,
+      String fullName,
+      DataType type,
+      Map<String, String> tags,
+      ColumnRole role,
+      String joinAlias) {
+    this.joinAlias = joinAlias;
     this.name = Objects.requireNonNull(name);
     this.fullName = Objects.requireNonNull(fullName);
     this.type = Objects.requireNonNull(type);
@@ -72,6 +86,14 @@ public final class Field {
   public static Field sourceKey(String prefix) {
     String name = prefix + "." + GlobalConstant.KEY_NAME;
     return new Field(name, name, DataType.LONG, Collections.emptyMap(), ColumnRole.SOURCE_KEY);
+  }
+
+  public Field withJoinAlias(String alias) {
+    return new Field(name, fullName, type, tags, role, alias);
+  }
+
+  public String getJoinAlias() {
+    return joinAlias;
   }
 
   public ColumnRole getRole() {
