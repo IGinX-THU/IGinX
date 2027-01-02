@@ -2994,6 +2994,36 @@ public class SQLSessionIT {
             + "+-----------+------+\n"
             + "Total line number = 2\n";
     executor.executeAndCompare(query, expected);
+
+    // HAVING中的聚合函数没有出现在SELECT中
+    query = "select b, max(c) from test group by b having avg(a) > 2;";
+    expected =
+        "ResultSets:\n"
+            + "+------+-----------+\n"
+            + "|test.b|max(test.c)|\n"
+            + "+------+-----------+\n"
+            + "|     2|        5.1|\n"
+            + "+------+-----------+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(query, expected);
+
+    query = "select b, max(c) from test group by b having ratio(sum(a), count(a)) < 2;";
+    expected =
+        "ResultSets:\n"
+            + "+------+-----------+\n"
+            + "|test.b|max(test.c)|\n"
+            + "+------+-----------+\n"
+            + "|     3|        2.1|\n"
+            + "+------+-----------+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(query, expected);
+
+    query = "select b, max(c) from test group by b having count(a) in (1, 2);";
+    executor.executeAndCompare(query, expected);
+
+    query =
+        "select b, max(c) from test group by b having case when avg(a) < 2 then 1 else 0 end = 1;";
+    executor.executeAndCompare(query, expected);
   }
 
   @Test
@@ -3868,6 +3898,85 @@ public class SQLSessionIT {
             + "|       9|     9.1|    null|    null|    null|    null|\n"
             + "+--------+--------+--------+--------+--------+--------+\n"
             + "Total line number = 8\n";
+    executor.executeAndCompare(statement, expected);
+  }
+
+  @Test
+  public void testJoinConditions() {
+    executor.execute("insert into test(key, a.a, a.b) values (1, 1, 1), (2, 2, 2), (3, 3, 1);");
+    executor.execute("insert into test(key, b.a, b.c) values (1, 1, 3), (2, 2, 3), (3, 4, 0);");
+
+    // 两个条件的前后顺序不影响结果
+    String statement =
+        "select * from test.a join test.b on test.a.a = test.b.a and test.a.b < test.b.c order by test.a.a;";
+    String expected =
+        "ResultSets:\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.b.c|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       1|       1|       1|       3|\n"
+            + "|       2|       2|       2|       3|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+    statement =
+        "select * from test.a join test.b on test.a.b < test.b.c and test.a.a = test.b.a order by test.a.a;";
+    executor.executeAndCompare(statement, expected);
+
+    // OR和NOT中的等值条件不一定成立
+    statement =
+        "select * from test.a join test.b on (test.a.a = test.b.c or test.a.b < test.b.c) and test.a.a = test.b.a order by test.a.a;";
+    executor.executeAndCompare(statement, expected);
+
+    statement =
+        "select * from test.a join test.b on not (test.a.a = test.b.a) order by test.a.a, test.b.a;";
+    expected =
+        "ResultSets:\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.b.c|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       1|       1|       2|       3|\n"
+            + "|       1|       1|       4|       0|\n"
+            + "|       2|       2|       1|       3|\n"
+            + "|       2|       2|       4|       0|\n"
+            + "|       3|       1|       1|       3|\n"
+            + "|       3|       1|       2|       3|\n"
+            + "|       3|       1|       4|       0|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "Total line number = 7\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 只在NOT中出现的列也要读取
+    statement =
+        "select test.a.b, test.b.c from test.a join test.b on not (test.a.a = test.b.a) and test.a.b < test.b.c order by test.a.b;";
+    expected =
+        "ResultSets:\n"
+            + "+--------+--------+\n"
+            + "|test.a.b|test.b.c|\n"
+            + "+--------+--------+\n"
+            + "|       1|       3|\n"
+            + "|       1|       3|\n"
+            + "|       1|       3|\n"
+            + "|       2|       3|\n"
+            + "+--------+--------+\n"
+            + "Total line number = 4\n";
+    executor.executeAndCompare(statement, expected);
+
+    // 等值条件只涉及一张表
+    statement =
+        "select * from test.a left join test.b on test.a.a = test.a.b and test.a.b < test.b.c order by test.a.a, test.b.a;";
+    expected =
+        "ResultSets:\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|test.a.a|test.a.b|test.b.a|test.b.c|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "|       1|       1|       1|       3|\n"
+            + "|       1|       1|       2|       3|\n"
+            + "|       2|       2|       1|       3|\n"
+            + "|       2|       2|       2|       3|\n"
+            + "|       3|       1|    null|    null|\n"
+            + "+--------+--------+--------+--------+\n"
+            + "Total line number = 5\n";
     executor.executeAndCompare(statement, expected);
   }
 

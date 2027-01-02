@@ -184,6 +184,9 @@ public class SortedMergeOuterJoinLazyStream extends BinaryLazyStream {
     if (!curRowsBHasMatched && !sameValueStreamBRows.isEmpty()) {
       unmatchedStreamBRows.addAll(sameValueStreamBRows);
     }
+    if (nextB == null && streamB.hasNext()) { // streamA没有数据时，还没有读取过streamB
+      nextB = streamB.next();
+    }
     while (nextB != null) {
       unmatchedStreamBRows.add(nextB);
       if (streamB.hasNext()) {

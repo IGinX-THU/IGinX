@@ -19,25 +19,36 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils;
 
-import static cn.edu.tsinghua.iginx.engine.shared.function.system.ArithmeticExpr.ARITHMETIC_EXPR;
+import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_END_COL;
+import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_START_COL;
 import static cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUtils.isNumericType;
 import static cn.edu.tsinghua.iginx.sql.SQLConstant.DOT;
 import static cn.edu.tsinghua.iginx.thrift.DataType.BOOLEAN;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
+import cn.edu.tsinghua.iginx.engine.shared.expr.FuncExpression;
 import cn.edu.tsinghua.iginx.engine.shared.function.Function;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
-import cn.edu.tsinghua.iginx.engine.shared.function.manager.FunctionManager;
+import cn.edu.tsinghua.iginx.engine.shared.function.FunctionType;
+import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
+import cn.edu.tsinghua.iginx.engine.shared.function.SetMappingFunction;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.ArithmeticExpr;
+import cn.edu.tsinghua.iginx.engine.shared.operator.AbstractJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.GroupBy;
+import cn.edu.tsinghua.iginx.engine.shared.operator.InnerJoin;
+import cn.edu.tsinghua.iginx.engine.shared.operator.OuterJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.RowTransform;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
+import cn.edu.tsinghua.iginx.engine.shared.operator.type.JoinAlgType;
 import cn.edu.tsinghua.iginx.engine.shared.source.EmptySource;
+import cn.edu.tsinghua.iginx.sql.utils.ExpressionUtils;
 import cn.edu.tsinghua.iginx.thrift.ColumnRole;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.Pair;
@@ -263,70 +274,70 @@ public class HeaderUtils {
         joinPathA = prefixA + '.' + joinColumns.get(0);
         joinPathB = prefixB + '.' + joinColumns.get(0);
       } else {
-        List<Pair<String, String>> pairs = calculateHashJoinPath(filter);
-        if (pairs == null) {
-          throw new InvalidOperatorParameterException(
-              "filter: " + filter + " can't be used in hash join.");
-        }
-        for (Pair<String, String> pair : pairs) {
-          if (headerA.indexOf(pair.k) != -1 && headerB.indexOf(pair.v) != -1) {
-            joinPathA = pair.k;
-            joinPathB = pair.v;
-            break;
-          } else if (headerA.indexOf(pair.v) != -1 && headerB.indexOf(pair.k) != -1) {
-            joinPathA = pair.v;
-            joinPathB = pair.k;
-            break;
-          }
-        }
-        if (joinPathA == null || joinPathB == null) {
+        Pair<String, String> path = findHashJoinPath(headerA, headerB, filter);
+        if (path == null) {
           throw new InvalidOperatorParameterException(
               String.format(
                   "filter: %s can't be used in hash join, headerA: %s, headerB: %s.",
                   filter, headerA, headerB));
         }
+        return path;
       }
     }
     return new Pair<>(joinPathA, joinPathB);
   }
 
-  private static List<Pair<String, String>> calculateHashJoinPath(Filter filter) {
+  /** 从一定成立的等值条件中，找出两侧各有一列的条件作为哈希键。没有时返回null */
+  private static Pair<String, String> findHashJoinPath(
+      Header headerA, Header headerB, Filter filter) {
     if (filter == null) {
       return null;
     }
-    List<Pair<String, String>> joinPaths = new ArrayList<>();
-    filter.accept(
-        new FilterVisitor() {
-          @Override
-          public void visit(AndFilter filter) {}
+    for (PathFilter equal : FilterUtils.getEqualPathFilter(filter)) {
+      String pathA = equal.getPathA(), pathB = equal.getPathB();
+      if (headerA.indexOf(pathA) != -1 && headerB.indexOf(pathB) != -1) {
+        return new Pair<>(pathA, pathB);
+      } else if (headerA.indexOf(pathB) != -1 && headerB.indexOf(pathA) != -1) {
+        return new Pair<>(pathB, pathA);
+      }
+    }
+    return null;
+  }
 
-          @Override
-          public void visit(OrFilter filter) {}
+  public static JoinAlgType checkJoinAlg(InnerJoin join, Header headerA, Header headerB) {
+    boolean hasJoinColumns = join.isNaturalJoin() || !join.getJoinColumns().isEmpty();
+    return checkJoinAlg(join, hasJoinColumns ? null : join.getFilter(), headerA, headerB);
+  }
 
-          @Override
-          public void visit(NotFilter filter) {}
+  public static JoinAlgType checkJoinAlg(OuterJoin join, Header headerA, Header headerB) {
+    boolean hasJoinColumns = join.isNaturalJoin() || !join.getJoinColumns().isEmpty();
+    return checkJoinAlg(join, hasJoinColumns ? null : join.getFilter(), headerA, headerB);
+  }
 
-          @Override
-          public void visit(KeyFilter filter) {}
+  /**
+   * 生成计划时不知道两侧各有哪些列，只要有等值条件就选择哈希连接。执行前再确认一次：等值条件都只涉及一张表时，没有可用的哈希键，改为逐行比较。条件中有不存在的列时不改变，由哈希连接报错
+   *
+   * @param filter 用来得到哈希键的条件。哈希键来自连接列时为null
+   */
+  public static JoinAlgType checkJoinAlg(
+      AbstractJoin join, Filter filter, Header headerA, Header headerB) {
+    JoinAlgType type = join.getJoinAlgType();
+    if (type != JoinAlgType.HashJoin
+        || filter == null
+        || !join.getExtraJoinPrefix().isEmpty()
+        || findHashJoinPath(headerA, headerB, filter) != null) {
+      return type;
+    }
+    for (PathFilter equal : FilterUtils.getEqualPathFilter(filter)) {
+      if (!hasBothPaths(headerA, equal) && !hasBothPaths(headerB, equal)) {
+        return type;
+      }
+    }
+    return JoinAlgType.NestedLoopJoin;
+  }
 
-          @Override
-          public void visit(ValueFilter filter) {}
-
-          @Override
-          public void visit(PathFilter filter) {
-            joinPaths.add(new Pair<>(filter.getPathA(), filter.getPathB()));
-          }
-
-          @Override
-          public void visit(BoolFilter filter) {}
-
-          @Override
-          public void visit(ExprFilter filter) {}
-
-          @Override
-          public void visit(InFilter filter) {}
-        });
-    return joinPaths;
+  private static boolean hasBothPaths(Header header, PathFilter filter) {
+    return header.indexOf(filter.getPathA()) != -1 && header.indexOf(filter.getPathB()) != -1;
   }
 
   public static void checkHeadersComparable(Header headerA, Header headerB)
@@ -400,9 +411,122 @@ public class HeaderUtils {
     return appendArithExpressions(header, new ArrayList<>(appendExpressions));
   }
 
+  /**
+   * 推断GroupBy没有输入行时的输出表头。此时结果没有行，但仍要带上分组列和聚合列，否则上层的连接等算子会找不到列
+   *
+   * <p>推断不出类型的列不会出现在结果中：没有数据时分组列可能不存在，Python UDF的返回类型执行后才能得到
+   *
+   * @param header GroupBy的输入表头
+   * @param groupBy GroupBy操作符
+   * @return 由分组列和聚合列组成的表头
+   */
+  public static Header inferGroupByHeader(Header header, GroupBy groupBy) throws PhysicalException {
+    List<Field> fields = new ArrayList<>();
+    // 分组表达式会先作为新的列加入输入，聚合函数的通配符参数也能匹配到这些列
+    List<Field> inputFields = new ArrayList<>(header.getFields());
+    for (Expression expression : groupBy.getGroupByExpressions()) {
+      String name = expression.getColumnName();
+      int index = header.indexOf(name);
+      if (index != -1) {
+        fields.add(header.getField(index));
+      } else {
+        addInferredField(fields, header, expression);
+        addInferredField(inputFields, header, expression);
+      }
+    }
+    addInferredFields(fields, new Header(inputFields), groupBy.getFunctionCallList());
+    return new Header(fields);
+  }
+
+  /** 推断Downsample没有输入行时的输出表头，规则与{@link #inferGroupByHeader}相同 */
+  public static Header inferDownsampleHeader(Header header, List<FunctionCall> functionCallList) {
+    List<Field> fields = new ArrayList<>();
+    fields.add(new Field(WINDOW_START_COL, DataType.LONG));
+    fields.add(new Field(WINDOW_END_COL, DataType.LONG));
+    addInferredFields(fields, header, functionCallList);
+    return new Header(Field.KEY, fields);
+  }
+
+  /**
+   * 推断RowTransform没有输入行时的输出表头
+   *
+   * <p>算式引用的列不在输入中时，无法区分列不存在和列暂时没有数据，因此仍保留算式的列，供上层算子引用
+   *
+   * <p>Python UDF的列名执行后才能得到，不会出现在结果中
+   */
+  public static Header inferRowTransformHeader(Header header, List<FunctionCall> functionCallList) {
+    List<Field> fields = new ArrayList<>();
+    for (FunctionCall functionCall : functionCallList) {
+      Function function = functionCall.getFunction();
+      FunctionParams params = functionCall.getParams();
+      if (function.getFunctionType() == FunctionType.UDF) {
+        continue;
+      }
+      if (!(function instanceof ArithmeticExpr)) {
+        addExpressionField(
+            fields,
+            header,
+            new FuncExpression(
+                function.getIdentifier(),
+                params.getExpressions(),
+                params.getArgs() == null ? Collections.emptyList() : params.getArgs(),
+                params.getKwargs() == null ? Collections.emptyMap() : params.getKwargs(),
+                params.isDistinct()));
+      } else if (ExpressionUtils.isWildcard(params.getExpression(0))) {
+        header.patternIndexOf(params.getExpression(0).getColumnName()).stream()
+            .map(header::getField)
+            .forEach(fields::add);
+      } else {
+        addExpressionField(fields, header, params.getExpression(0));
+      }
+    }
+    return new Header(header.getKey(), fields);
+  }
+
+  private static void addInferredFields(
+      List<Field> fields, Header header, List<FunctionCall> functionCallList) {
+    for (FunctionCall functionCall : functionCallList) {
+      SetMappingFunction function = (SetMappingFunction) functionCall.getFunction();
+      if (function.getFunctionType() == FunctionType.UDF) {
+        continue;
+      }
+      FunctionParams params = functionCall.getParams();
+      Header paramHeader = header;
+      if (functionCall.isNeedPreRowTransform()) {
+        List<Field> paramFields = new ArrayList<>();
+        for (Expression expression : params.getExpressions()) {
+          addInferredField(paramFields, header, expression);
+        }
+        paramHeader = new Header(paramFields);
+      }
+      Table emptyTable = new Table(paramHeader, Collections.emptyList());
+      fields.addAll(FunctionUtils.getFieldAndIndices(emptyTable, params, function).k);
+    }
+  }
+
+  private static void addInferredField(List<Field> fields, Header header, Expression expression) {
+    DataType type = ExprUtils.getDataType(header, expression);
+    if (type != null) {
+      fields.add(new Field(expression.getColumnName(), type));
+    }
+  }
+
+  /** 推断不出类型的算式按DOUBLE处理，单独的列与Project一致，不存在时不出现在结果中 */
+  private static void addExpressionField(List<Field> fields, Header header, Expression expression) {
+    DataType type = ExprUtils.getDataType(header, expression);
+    if (type == null && expression instanceof FuncExpression) {
+      type = ExprUtils.getReturnType((FuncExpression) expression);
+    } else if (type == null && !(expression instanceof BaseExpression)) {
+      type = DataType.DOUBLE;
+    }
+    if (type != null) {
+      fields.add(new Field(expression.getColumnName(), type));
+    }
+  }
+
   private static RowTransform appendArithExpressions(Header header, List<Expression> expressions) {
     List<FunctionCall> functionCallList = new ArrayList<>();
-    Function function = FunctionManager.getInstance().getFunction(ARITHMETIC_EXPR);
+    Function function = ArithmeticExpr.getInstance();
     for (Field field : header.getFields()) {
       functionCallList.add(
           new FunctionCall(function, new FunctionParams(new BaseExpression(field.getName()))));
