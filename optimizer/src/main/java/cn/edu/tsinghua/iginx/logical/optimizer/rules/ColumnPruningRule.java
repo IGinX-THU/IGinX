@@ -178,6 +178,9 @@ public class ColumnPruningRule extends Rule {
     } else if (operator.getType() == OperatorType.Downsample) {
       Downsample downsample = (Downsample) operator;
       functionCallList = downsample.getFunctionCallList();
+    } else if (operator.getType() == OperatorType.Distinct && !columns.isEmpty()) {
+      // 去重比较的是所有的列，裁剪掉其中的列会多去掉行
+      columns.addAll(((Distinct) operator).getPatterns());
     } else if (operator.getType() == OperatorType.Limit && !columns.isEmpty()) {
       columns.addAll(((Limit) operator).getGroupByColumns());
     } else if (operator.getType() == OperatorType.Sort && !columns.isEmpty()) {
