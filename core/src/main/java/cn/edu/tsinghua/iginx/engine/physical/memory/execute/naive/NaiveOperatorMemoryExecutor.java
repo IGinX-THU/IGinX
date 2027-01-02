@@ -2405,7 +2405,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     Header targetHeader = tableA.getHeader();
 
     // 检查是否需要类型转换
-    boolean needTypeCast = needTypeCastInSet(tableA.getHeader(), tableB.getHeader());
+    boolean[] needTypeCast = needTypeCastInSet(tableA.getHeader(), tableB.getHeader());
 
     int hash;
     List<Row> targetRows = new ArrayList<>();
@@ -2442,7 +2442,8 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
           hasKey
               ? new Row(targetHeader, rowB.getKey(), rowB.getValues())
               : new Row(targetHeader, rowB.getValues());
-      rowsExist.add(row);
+      // 右侧的行换成左侧的表头后，列的类型可能与值不一致，因此用原来的行参与后续的比较
+      rowsExist.add(rowB);
       targetRows.add(row);
     }
 
@@ -2461,7 +2462,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     checkHeadersComparable(tableA.getHeader(), tableB.getHeader());
 
     // 检查是否需要类型转换
-    boolean needTypeCast = needTypeCastInSet(tableA.getHeader(), tableB.getHeader());
+    boolean[] needTypeCast = needTypeCastInSet(tableA.getHeader(), tableB.getHeader());
 
     boolean isDistinct = except.isDistinct();
     boolean hasKey = tableA.getHeader().hasKey();
@@ -2519,7 +2520,7 @@ public class NaiveOperatorMemoryExecutor implements OperatorMemoryExecutor {
     checkHeadersComparable(tableA.getHeader(), tableB.getHeader());
 
     // 检查是否需要类型转换
-    boolean needTypeCast = needTypeCastInSet(tableA.getHeader(), tableB.getHeader());
+    boolean[] needTypeCast = needTypeCastInSet(tableA.getHeader(), tableB.getHeader());
 
     boolean isDistinct = intersect.isDistinct();
     boolean hasKey = tableA.getHeader().hasKey();
