@@ -71,6 +71,9 @@ public class FilterPushDownPathUnionJoinRule extends Rule {
     Select select = (Select) call.getMatchedRoot();
     AbstractBinaryOperator operator =
         (AbstractBinaryOperator) call.getChildrenIndex().get(select).get(0);
+    if (operator instanceof OuterJoin) {
+      return matchOuterJoin(call, select, (OuterJoin) operator);
+    }
     if (!validOps.contains(operator.getType())
         || selectMap.containsKey(select)
             && selectMap.get(select).equals(select.getFilter().toString())) {
@@ -83,13 +86,9 @@ public class FilterPushDownPathUnionJoinRule extends Rule {
 
     List<ColumnsInterval> leftColumnsIntervals = getColumnIntervals(leftProjects);
     List<ColumnsInterval> rightColumnsIntervals = getColumnIntervals(rightProjects);
-    String prefixA = null, prefixB = null;
     List<String> leftPatterns = new ArrayList<>(), rightPatterns = new ArrayList<>();
 
-    if (operator.getType() == OperatorType.OuterJoin) {
-      prefixA = ((OuterJoin) operator).getPrefixA();
-      prefixB = ((OuterJoin) operator).getPrefixB();
-    } else if (operator.getType() == OperatorType.MarkJoin
+    if (operator.getType() == OperatorType.MarkJoin
         || operator.getType() == OperatorType.SingleJoin) {
       leftPatterns =
           OperatorUtils.findPathList(((OperatorSource) operator.getSourceA()).getOperator());
@@ -103,23 +102,10 @@ public class FilterPushDownPathUnionJoinRule extends Rule {
         rightPushdownFilters = new ArrayList<>(),
         remainFilters = new ArrayList<>();
 
-    boolean joinByKey =
-        operator.getType() == OperatorType.OuterJoin && ((OuterJoin) operator).isJoinByKey();
-
     for (Filter filter : splitFilterList) {
-      // Both sides of a join by key share the key, so a condition on it never excludes the
-      // unmatched rows of one side as a condition on the columns of that side does.
-      if (joinByKey && LogicalFilterUtils.containsMatch(filter, KeyFilter.class::isInstance)) {
-        remainFilters.add(filter);
-        continue;
-      }
-
       // 先根据左右的列范围，对filter进行处理，将不再列范围中的部分设置为true,不影响正确性。
       Filter leftFilter, rightFilter;
-      if (operator.getType() == OperatorType.OuterJoin) {
-        leftFilter = LogicalFilterUtils.getSubFilterFromPrefix(filter.copy(), prefixA);
-        rightFilter = LogicalFilterUtils.getSubFilterFromPrefix(filter.copy(), prefixB);
-      } else if (operator.getType() == OperatorType.MarkJoin
+      if (operator.getType() == OperatorType.MarkJoin
           || operator.getType() == OperatorType.SingleJoin) {
         leftFilter = LogicalFilterUtils.getSubFilterFromPatterns(filter.copy(), leftPatterns);
         rightFilter = LogicalFilterUtils.getSubFilterFromPatterns(filter.copy(), rightPatterns);
@@ -168,6 +154,70 @@ public class FilterPushDownPathUnionJoinRule extends Rule {
     return true;
   }
 
+  private static boolean matchOuterJoin(RuleCall call, Select select, OuterJoin join) {
+    // Narrowing FULL to RIGHT or RIGHT to INNER changes which side names a merged column.
+    // A qualified filter may also depend on the pre-merge value.
+    if (join.isNaturalJoin() || !join.getJoinColumns().isEmpty()) {
+      return false;
+    }
+    List<Filter> left = new ArrayList<>();
+    List<Filter> right = new ArrayList<>();
+    List<Filter> remaining = new ArrayList<>();
+    for (Filter filter : JoinFilterUtils.conjuncts(select.getFilter())) {
+      if (join.isJoinByKey() && filter instanceof KeyFilter) {
+        // The shared key exists on unmatched rows too; this cannot narrow the JOIN type.
+        left.add(filter.copy());
+        right.add(filter.copy());
+        continue;
+      }
+      switch (JoinFilterUtils.target(join, filter)) {
+        case LEFT:
+          left.add(filter);
+          break;
+        case RIGHT:
+          right.add(filter);
+          break;
+        default:
+          remaining.add(filter);
+      }
+    }
+    if (left.isEmpty() && right.isEmpty()) {
+      return false;
+    }
+    call.setContext(new Object[] {left, right, remaining});
+    return true;
+  }
+
+  private static AbstractJoin narrowOuterJoin(
+      OuterJoin join, List<Filter> left, List<Filter> right) {
+    boolean preserveLeft =
+        join.getOuterJoinType() != OuterJoinType.RIGHT
+            && right.stream().allMatch(KeyFilter.class::isInstance);
+    boolean preserveRight =
+        join.getOuterJoinType() != OuterJoinType.LEFT
+            && left.stream().allMatch(KeyFilter.class::isInstance);
+    if (!preserveLeft && !preserveRight) {
+      return join.copySchemaTo(
+          new InnerJoin(
+              join.getSourceA(),
+              join.getSourceB(),
+              join.getPrefixA(),
+              join.getPrefixB(),
+              join.getFilter(),
+              join.getJoinColumns(),
+              join.isNaturalJoin(),
+              join.isJoinByKey(),
+              join.getJoinAlgType(),
+              join.getExtraJoinPrefix()));
+    }
+    if (!preserveLeft) {
+      join.setOuterJoinType(OuterJoinType.RIGHT);
+    } else if (!preserveRight) {
+      join.setOuterJoinType(OuterJoinType.LEFT);
+    }
+    return join;
+  }
+
   @Override
   public void onMatch(RuleCall call) {
     // 获取matches里计算出的结果，然后根据左、右、保留的filter，进行下推
@@ -179,66 +229,28 @@ public class FilterPushDownPathUnionJoinRule extends Rule {
     AbstractBinaryOperator operator =
         (AbstractBinaryOperator) call.getChildrenIndex().get(select).get(0);
 
-    // 如果OuterJoin的某侧下推，说明filter可以把那一侧的null行都过滤掉，那么OuterJoin会进行相应转换。
-    // 例如FULL OUTER JOIN，如果左侧下推，那么左侧NULL行都会被过滤掉，那么就变成了LEFT OUTER JOIN
-    // 例如LEFT OUTER JOIN，如果右侧下推，那么右侧NULL行都会被过滤掉，那么就变成了INNER JOIN
-
     select.setFilter(new AndFilter(remainFilters));
     if (!leftFilters.isEmpty()) {
       Select leftSelect =
           new Select(operator.getSourceA(), new AndFilter(leftFilters), select.getTagFilter());
       operator.setSourceA(new OperatorSource(leftSelect));
-
-      if (operator.getType() == OperatorType.OuterJoin) {
-        OuterJoin outerJoin = (OuterJoin) operator;
-        if (outerJoin.getOuterJoinType() == OuterJoinType.RIGHT) {
-          operator =
-              new InnerJoin(
-                  outerJoin.getSourceA(),
-                  outerJoin.getSourceB(),
-                  outerJoin.getPrefixA(),
-                  outerJoin.getPrefixB(),
-                  outerJoin.getFilter(),
-                  outerJoin.getJoinColumns(),
-                  outerJoin.isNaturalJoin(),
-                  outerJoin.isJoinByKey(),
-                  outerJoin.getJoinAlgType(),
-                  outerJoin.getExtraJoinPrefix());
-        } else if (outerJoin.getOuterJoinType() == OuterJoinType.FULL) {
-          outerJoin.setOuterJoinType(OuterJoinType.LEFT);
-        }
-      }
     }
 
     if (!rightFilters.isEmpty()) {
       Select rightSelect =
           new Select(operator.getSourceB(), new AndFilter(rightFilters), select.getTagFilter());
       operator.setSourceB(new OperatorSource(rightSelect));
-
-      if (operator.getType() == OperatorType.OuterJoin) {
-        OuterJoin outerJoin = (OuterJoin) operator;
-        if (outerJoin.getOuterJoinType() == OuterJoinType.LEFT) {
-          operator =
-              new InnerJoin(
-                  outerJoin.getSourceA(),
-                  outerJoin.getSourceB(),
-                  outerJoin.getPrefixA(),
-                  outerJoin.getPrefixB(),
-                  outerJoin.getFilter(),
-                  outerJoin.getJoinColumns(),
-                  outerJoin.isNaturalJoin(),
-                  outerJoin.isJoinByKey(),
-                  outerJoin.getJoinAlgType(),
-                  outerJoin.getExtraJoinPrefix());
-        } else if (outerJoin.getOuterJoinType() == OuterJoinType.FULL) {
-          outerJoin.setOuterJoinType(OuterJoinType.RIGHT);
-        }
-      }
+    }
+    boolean outerJoin = operator instanceof OuterJoin;
+    if (outerJoin) {
+      operator = narrowOuterJoin((OuterJoin) operator, leftFilters, rightFilters);
     }
     select.setSource(new OperatorSource(operator));
 
     if (!remainFilters.isEmpty()) {
-      selectMap.put(select, select.getFilter().toString());
+      if (!outerJoin) {
+        selectMap.put(select, select.getFilter().toString());
+      }
       call.transformTo(select);
     } else {
       call.transformTo(operator);

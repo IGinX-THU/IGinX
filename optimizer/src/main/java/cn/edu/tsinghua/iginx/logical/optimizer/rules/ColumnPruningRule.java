@@ -62,8 +62,6 @@ public class ColumnPruningRule extends Rule {
 
   private static final Logger LOGGER = LoggerFactory.getLogger(ColumnPruningRule.class);
 
-  private static final FunctionManager functionManager = FunctionManager.getInstance();
-
   public ColumnPruningRule() {
     /*
      * we want to match the topology like:
@@ -100,6 +98,11 @@ public class ColumnPruningRule extends Rule {
     if (OperatorType.isUnaryOperator(operator.getType())) {
       collectColumnsOfUnaryOperator(operator, columns, tagFilter, visitedOperators);
     } else if (OperatorType.isBinaryOperator(operator.getType())) {
+      // JOIN dependencies were bound before optimization, including hidden predicate columns.
+      if (operator instanceof AbstractJoin
+          && ((AbstractJoin) operator).getJoinLogicalSchema() != null) {
+        return;
+      }
       collectColumnsOfBinaryOperator(operator, columns, tagFilter, visitedOperators);
     }
   }
@@ -140,6 +143,9 @@ public class ColumnPruningRule extends Rule {
       }
     } else if (operator.getType() == OperatorType.Project) {
       Project project = (Project) operator;
+      if (project.isRemainKey()) {
+        pruneCorrelationInputs(project.getSource(), new HashSet<>(project.getPatterns()));
+      }
       if (columns.isEmpty()
           || hasWildCard(columns) && PathUtils.checkCoverage(columns, project.getPatterns())) {
         columns.clear();
@@ -177,7 +183,8 @@ public class ColumnPruningRule extends Rule {
       for (Expression groupByExpr : groupBy.getGroupByExpressions()) {
         functionCallList.add(
             new FunctionCall(
-                functionManager.getFunction(ARITHMETIC_EXPR), new FunctionParams(groupByExpr)));
+                FunctionManager.getInstance().getFunction(ARITHMETIC_EXPR),
+                new FunctionParams(groupByExpr)));
       }
     } else if (operator.getType() == OperatorType.Downsample) {
       Downsample downsample = (Downsample) operator;
@@ -191,7 +198,8 @@ public class ColumnPruningRule extends Rule {
         if (!(sortByExpr instanceof KeyExpression)) {
           functionCallList.add(
               new FunctionCall(
-                  functionManager.getFunction(ARITHMETIC_EXPR), new FunctionParams(sortByExpr)));
+                  FunctionManager.getInstance().getFunction(ARITHMETIC_EXPR),
+                  new FunctionParams(sortByExpr)));
         }
       }
     } else if (operator.getType() == OperatorType.AddSchemaPrefix) {
@@ -705,5 +713,73 @@ public class ColumnPruningRule extends Rule {
       }
     }
     return removeCoveredColumnList;
+  }
+  // translateApply projects the correlation keys from a copy of the outer FROM tree.
+  // Only this copy can drop columns needed by the outer SELECT/WHERE. Walk its left
+  // spine, retaining earlier correlation keys and every ON dependency along the way.
+  private static void pruneCorrelationInputs(Source source, Set<String> required) {
+    while (source instanceof OperatorSource) {
+      Operator op = ((OperatorSource) source).getOperator();
+      if (op instanceof MarkJoin) {
+        MarkJoin mark = (MarkJoin) op;
+        required.addAll(mark.getExtraJoinPrefix());
+        required.addAll(FilterUtils.getAllPathsFromFilter(mark.getFilter()));
+        source = mark.getSourceA();
+        continue;
+      }
+      if (!(op instanceof InnerJoin)) {
+        return;
+      }
+      InnerJoin join = (InnerJoin) op;
+      JoinLogicalSchema schema = join.getJoinLogicalSchema();
+      if (schema == null || !JoinFilterUtils.isPlainInnerJoin(join)) {
+        return;
+      }
+      required.addAll(schema.getOnPaths());
+      required.addAll(FilterUtils.getAllPathsFromFilter(join.getFilter()));
+      if (hasWildCard(required)) {
+        return;
+      }
+      pruneScan(join.getSourceB(), join.getPrefixB(), schema.getInputScan(false), required);
+      source = join.getSourceA();
+      if (schema.isLeftPath()) {
+        pruneScan(source, join.getPrefixA(), schema.getInputScan(true), required);
+        return;
+      }
+    }
+  }
+
+  private static void pruneScan(
+      Source source, String prefix, JoinLogicalSchema.InputScan scan, Set<String> required) {
+    // Keep the generator's sparse-row, wildcard and authorization safeguards. Do not
+    // traverse derived tables, pushed filters or fragment merges with different inputs.
+    if (scan == null || !scan.isNarrow() || prefix == null || !(source instanceof OperatorSource)) {
+      return;
+    }
+    Operator input = ((OperatorSource) source).getOperator();
+    if (input instanceof Rename) {
+      Source original = ((Rename) input).getSource();
+      if (!(original instanceof OperatorSource)) {
+        return;
+      }
+      input = ((OperatorSource) original).getOperator();
+    }
+    if (!(input instanceof Project)) {
+      return;
+    }
+    Project project = (Project) input;
+    if (!(project.getSource() instanceof FragmentSource)
+        || !project.getPatterns().equals(scan.paths)) {
+      return;
+    }
+    List<String> paths = new ArrayList<>();
+    for (String path : scan.paths) {
+      if (required.contains(prefix + path.substring(scan.prefix.length()))) {
+        paths.add(path);
+      }
+    }
+    if (!paths.isEmpty() && paths.size() < scan.paths.size()) {
+      project.setPatterns(paths);
+    }
   }
 }
