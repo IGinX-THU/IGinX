@@ -189,7 +189,7 @@ public class MilvusStorage implements IStorage {
                   try (MilvusPoolClient milvusPoolClient =
                       new MilvusPoolClient(this.milvusConnectPool)) {
                     MilvusClientV2 c = milvusPoolClient.getClient();
-                    c.useDatabase(NameUtils.escape(databaseName));
+                    MilvusClientUtils.switchDatabase(c, databaseName);
                     return c.upsert(
                         UpsertReq.builder()
                             .collectionName(collectionNameEscaped)
