@@ -20,6 +20,14 @@
 package cn.edu.tsinghua.iginx.logical.optimizer.rules;
 
 import cn.edu.tsinghua.iginx.engine.logical.utils.LogicalFilterUtils;
+import cn.edu.tsinghua.iginx.engine.shared.expr.BinaryExpression;
+import cn.edu.tsinghua.iginx.engine.shared.expr.BracketExpression;
+import cn.edu.tsinghua.iginx.engine.shared.expr.CaseWhenExpression;
+import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
+import cn.edu.tsinghua.iginx.engine.shared.expr.FuncExpression;
+import cn.edu.tsinghua.iginx.engine.shared.expr.MultipleExpression;
+import cn.edu.tsinghua.iginx.engine.shared.expr.UnaryExpression;
+import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
 import cn.edu.tsinghua.iginx.engine.shared.operator.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.AndFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
@@ -69,8 +77,9 @@ public class FilterPushDownGroupByRule extends Rule {
     List<Filter> splitFilters = LogicalFilterUtils.splitFilter(select.getFilter());
     List<Filter> pushFilters = new ArrayList<>(), remainFilters = new ArrayList<>();
     for (Filter filter : splitFilters) {
-      // 如果Filter中的列仅包含GroupBy Key，可以下推，否则不行
-      if (new HashSet<>(groupByCols).containsAll(LogicalFilterUtils.getPathsFromFilter(filter))) {
+      // 如果Filter中的列仅包含GroupBy Key，且不含聚合函数，可以下推，否则不行
+      if (new HashSet<>(groupByCols).containsAll(LogicalFilterUtils.getPathsFromFilter(filter))
+          && !hasNonRowFunction(filter)) {
         pushFilters.add(filter);
       } else {
         remainFilters.add(filter);
@@ -112,5 +121,45 @@ public class FilterPushDownGroupByRule extends Rule {
       return ((Distinct) operator).getPatterns();
     }
     throw new IllegalArgumentException("OperatorType is not GroupBy or Distinct");
+  }
+
+  /** 判断Filter中是否含有行函数以外的函数，例如聚合函数。它们的结果由GroupBy算出，在GroupBy下方无法得到 */
+  private static boolean hasNonRowFunction(Filter filter) {
+    return LogicalFilterUtils.getExprFilters(filter).stream()
+        .anyMatch(
+            exprFilter ->
+                hasNonRowFunction(exprFilter.getExpressionA())
+                    || hasNonRowFunction(exprFilter.getExpressionB()));
+  }
+
+  private static boolean hasNonRowFunction(Expression expression) {
+    switch (expression.getType()) {
+      case Function:
+        FuncExpression function = (FuncExpression) expression;
+        return !FunctionUtils.isRowToRowFunction(function.getFuncName())
+            || hasNonRowFunction(function.getExpressions());
+      case Bracket:
+        return hasNonRowFunction(((BracketExpression) expression).getExpression());
+      case Unary:
+        return hasNonRowFunction(((UnaryExpression) expression).getExpression());
+      case Binary:
+        BinaryExpression binary = (BinaryExpression) expression;
+        return hasNonRowFunction(binary.getLeftExpression())
+            || hasNonRowFunction(binary.getRightExpression());
+      case Multiple:
+        return hasNonRowFunction(((MultipleExpression) expression).getChildren());
+      case CaseWhen:
+        CaseWhenExpression caseWhen = (CaseWhenExpression) expression;
+        return caseWhen.getConditions().stream()
+                .anyMatch(FilterPushDownGroupByRule::hasNonRowFunction)
+            || hasNonRowFunction(caseWhen.getResults())
+            || (caseWhen.getResultElse() != null && hasNonRowFunction(caseWhen.getResultElse()));
+      default:
+        return false;
+    }
+  }
+
+  private static boolean hasNonRowFunction(List<Expression> expressions) {
+    return expressions.stream().anyMatch(FilterPushDownGroupByRule::hasNonRowFunction);
   }
 }
