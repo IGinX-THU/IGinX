@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.integration.other;
 
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.integration.controller.Controller;
@@ -30,7 +30,11 @@ import cn.edu.tsinghua.iginx.thrift.TimePrecision;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import org.junit.*;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -54,7 +58,7 @@ public class TimePrecisionIT {
   private static String defaultTestUser = "root";
   private static String defaultTestPass = "root";
 
-  @BeforeClass
+  @BeforeAll
   public static void setUp() throws SessionException {
     if (isForSession) {
       session = new Session(defaultTestHost, defaultTestPort, defaultTestUser, defaultTestPass);
@@ -64,12 +68,12 @@ public class TimePrecisionIT {
     session.openSession();
   }
 
-  @AfterClass
+  @AfterAll
   public static void tearDown() throws SessionException {
     session.closeSession();
   }
 
-  @Before
+  @BeforeEach
   public void insertData() throws SessionException {
 
     for (int i = 0; i < 4; i++) {
@@ -91,7 +95,7 @@ public class TimePrecisionIT {
     }
   }
 
-  @After
+  @AfterEach
   public void clearData() {
     Controller.clearData(session);
   }

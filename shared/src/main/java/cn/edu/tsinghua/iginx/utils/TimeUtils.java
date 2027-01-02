@@ -20,15 +20,17 @@
 package cn.edu.tsinghua.iginx.utils;
 
 import cn.edu.tsinghua.iginx.thrift.TimePrecision;
+import java.math.BigDecimal;
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
+import java.time.format.ResolverStyle;
 import java.time.format.SignStyle;
 import java.time.temporal.ChronoField;
-import java.util.Calendar;
+import java.util.Locale;
 
 public class TimeUtils {
 
@@ -519,94 +521,107 @@ public class TimeUtils {
   }
 
   public static long convertDatetimeStrToLong(String timestampStr) throws DateTimeException {
-    LocalDateTime localDateTime = null;
-    try {
-      localDateTime = LocalDateTime.parse(timestampStr, formatter);
-    } catch (DateTimeException e) {
+    for (DateTimeFormatter format : new DateTimeFormatter[] {formatter, formatterU, formatterN}) {
       try {
-        localDateTime = LocalDateTime.parse(timestampStr, formatterU);
-      } catch (DateTimeException eU) {
-        try {
-          localDateTime = LocalDateTime.parse(timestampStr, formatterN);
-        } catch (DateTimeException eN) {
-          throw eN;
-        }
+        LocalDateTime local =
+            LocalDateTime.parse(timestampStr, format.withResolverStyle(ResolverStyle.STRICT));
+        return toEpochNanos(local.atZone(ZoneId.systemDefault()).toInstant());
+      } catch (DateTimeException ignored) {
+        // Try the next supported fractional precision.
       }
     }
-    Instant time = LocalDateTime.from(localDateTime).atZone(ZoneId.systemDefault()).toInstant();
-    return time.getEpochSecond() * 1_000_000_000L + time.getNano();
+    throw new DateTimeException("Invalid timestamp: " + timestampStr);
+  }
+
+  public static long toEpochNanos(Instant time) {
+    // At Long.MIN_VALUE the whole seconds alone underflow before the fraction is added.
+    return BigDecimal.valueOf(time.getEpochSecond(), -9)
+        .add(BigDecimal.valueOf(time.getNano()))
+        .longValueExact();
   }
 
   public static long convertTimeWithUnitStrToLong(long currentTime, String timeWithUnit) {
+    return parseDuration(currentTime == -1 ? null : currentTime, timeWithUnit, false);
+  }
+
+  public static long applyTimeOffset(long time, String timeWithUnit, boolean subtract) {
+    // Unlike the standalone duration API, -1 here is a real instant (1 ns before the epoch).
+    long delta = parseDuration(time, timeWithUnit, subtract);
+    return subtract ? Math.subtractExact(time, delta) : Math.addExact(time, delta);
+  }
+
+  private static long parseDuration(Long base, String timeWithUnit, boolean subtract) {
     long total = 0;
-    long temp = 0;
-    for (int i = 0; i < timeWithUnit.length(); i++) {
-      char ch = timeWithUnit.charAt(i);
-      if (Character.isDigit(ch)) {
-        temp *= 10;
-        temp += (ch - '0');
-      } else {
-        String unit = timeWithUnit.charAt(i) + "";
-        if (i + 1 < timeWithUnit.length() && !Character.isDigit(timeWithUnit.charAt(i + 1))) {
-          i++;
-          unit += timeWithUnit.charAt(i);
-        }
-        total +=
-            TimeUtils.convertTimeWithUnitStrToLong(
-                currentTime == -1 ? -1 : currentTime + total,
-                temp,
-                unit.toLowerCase(),
-                DEFAULT_TIMESTAMP_PRECISION);
-        temp = 0;
+    int i = 0;
+    while (i < timeWithUnit.length()) {
+      int start = i;
+      while (i < timeWithUnit.length() && Character.isDigit(timeWithUnit.charAt(i))) {
+        i++;
       }
+      long value = Long.parseLong(timeWithUnit.substring(start, i));
+      start = i;
+      while (i < timeWithUnit.length() && !Character.isDigit(timeWithUnit.charAt(i))) {
+        i++;
+      }
+      DurationUnit unit =
+          DurationUnit.valueOf(timeWithUnit.substring(start, i).toLowerCase(Locale.ROOT));
+      long part;
+      if (unit == DurationUnit.mo && base != null) {
+        long anchor = subtract ? Math.subtractExact(base, total) : Math.addExact(base, total);
+        part = monthOffset(anchor, subtract ? -value : value);
+        if (subtract) {
+          part = Math.negateExact(part);
+        }
+      } else {
+        part = fixedDurationInNs(value, unit);
+      }
+      total = Math.addExact(total, part);
     }
     return total;
+  }
+
+  private static long monthOffset(long time, long months) {
+    Instant shifted =
+        Instant.ofEpochSecond(0, time)
+            .atZone(ZoneId.systemDefault())
+            .plusMonths(Math.toIntExact(months))
+            .toInstant();
+    return Math.subtractExact(toEpochNanos(shifted), time);
   }
 
   public static long convertTimeWithUnitStrToLong(
       long currentTime, long value, String unit, TimePrecision timestampPrecision) {
     DurationUnit durationUnit = DurationUnit.valueOf(unit);
-    long res = value;
+    long res =
+        durationUnit == DurationUnit.mo && currentTime != -1
+            ? monthOffset(currentTime, value)
+            : fixedDurationInNs(value, durationUnit);
+    return getTimeFromNsToSpecPrecision(res, timestampPrecision);
+  }
+
+  private static long fixedDurationInNs(long value, DurationUnit durationUnit) {
     switch (durationUnit) {
       case y:
-        res *= 365 * 86_400_000_000_000L;
-        break;
+        return Math.multiplyExact(value, 365 * 86_400_000_000_000L);
       case mo:
-        if (currentTime == -1) {
-          res *= 30 * 86_400_000_000_000L;
-        } else {
-          Calendar calendar = Calendar.getInstance();
-          calendar.setTimeInMillis(currentTime);
-          calendar.add(Calendar.MONTH, (int) (value));
-          res = calendar.getTimeInMillis() - currentTime;
-        }
-        break;
+        return Math.multiplyExact(value, 30 * 86_400_000_000_000L);
       case w:
-        res *= 7 * 86_400_000_000_000L;
-        break;
+        return Math.multiplyExact(value, 7 * 86_400_000_000_000L);
       case d:
-        res *= 86_400_000_000_000L;
-        break;
+        return Math.multiplyExact(value, 86_400_000_000_000L);
       case h:
-        res *= 3_600_000_000_000L;
-        break;
+        return Math.multiplyExact(value, 3_600_000_000_000L);
       case m:
-        res *= 60_000_000_000L;
-        break;
+        return Math.multiplyExact(value, 60_000_000_000L);
       case s:
-        res *= 1_000_000_000L;
-        break;
+        return Math.multiplyExact(value, 1_000_000_000L);
       case ms:
-        res *= 1_000_000L;
-        break;
+        return Math.multiplyExact(value, 1_000_000L);
       case us:
-        res *= 1_000L;
-        break;
+        return Math.multiplyExact(value, 1_000L);
       default:
-        break;
+        return value;
     }
-
-    return getTimeFromNsToSpecPrecision(res, timestampPrecision);
   }
 
   public enum DurationUnit {

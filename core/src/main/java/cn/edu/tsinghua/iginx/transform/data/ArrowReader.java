@@ -19,105 +19,84 @@
  */
 package cn.edu.tsinghua.iginx.transform.data;
 
+import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
-import cn.edu.tsinghua.iginx.transform.api.Reader;
-import cn.edu.tsinghua.iginx.transform.utils.Constants;
+import cn.edu.tsinghua.iginx.engine.shared.function.udf.utils.PythonColumns;
 import cn.edu.tsinghua.iginx.transform.utils.TypeUtils;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.arrow.vector.BigIntVector;
+import org.apache.arrow.vector.FieldVector;
+import org.apache.arrow.vector.VarCharVector;
 import org.apache.arrow.vector.VectorSchemaRoot;
-import org.apache.arrow.vector.types.pojo.Field;
 import org.apache.arrow.vector.types.pojo.Schema;
 
-public class ArrowReader implements Reader {
+public class ArrowReader extends AbstractBatchReader {
 
   private final VectorSchemaRoot root;
 
-  private final int batchSize;
-
   private final Header header;
 
-  private final List<Row> rowList;
+  private final BigIntVector keys;
 
   private int offset = 0;
 
   public ArrowReader(VectorSchemaRoot root, int batchSize) {
+    super(batchSize);
     this.root = root;
-    this.batchSize = batchSize;
-
     Schema schema = root.getSchema();
-    this.header = getHeaderFromArrowSchema(schema);
-
-    this.rowList = getRowListFromVectorSchemaRoot(root);
-  }
-
-  private Header getHeaderFromArrowSchema(Schema schema) {
-    boolean hasTime = false;
-    List<cn.edu.tsinghua.iginx.engine.shared.data.read.Field> fieldList = new ArrayList<>();
-    for (Field field : schema.getFields()) {
-      if (field.getName().equals(Constants.KEY)) {
-        hasTime = true;
-      } else {
-        fieldList.add(
-            new cn.edu.tsinghua.iginx.engine.shared.data.read.Field(
-                field.getName(), TypeUtils.arrowTypeToDataType(field.getType())));
+    String marker = schema.getCustomMetadata().get(BatchData.ARROW_KEY_INDEX);
+    if ("0".equals(marker)) {
+      if (schema.getFields().isEmpty() || !(root.getVector(0) instanceof BigIntVector)) {
+        throw new IllegalArgumentException("Arrow row key must be a leading LONG column.");
       }
-    }
-
-    if (hasTime) {
-      return new Header(cn.edu.tsinghua.iginx.engine.shared.data.read.Field.KEY, fieldList);
+      keys = (BigIntVector) root.getVector(0);
+    } else if (marker == null || "-1".equals(marker)) {
+      keys = null;
     } else {
-      return new Header(fieldList);
-    }
-  }
-
-  private List<Row> getRowListFromVectorSchemaRoot(VectorSchemaRoot root) {
-    List<Row> rowList = new ArrayList<>();
-
-    BigIntVector bigIntVector = null;
-    if (header.hasKey()) {
-      bigIntVector = (BigIntVector) root.getVector(Constants.KEY);
+      throw new IllegalArgumentException("Unsupported Arrow row key index: " + marker);
     }
 
-    for (int i = 0; i < root.getRowCount(); i++) {
-      Object[] objects = new Object[header.getFields().size()];
-      for (int j = 0; j < header.getFields().size(); j++) {
-        String vectorName = header.getFields().get(j).getFullName();
-        objects[j] = root.getVector(vectorName).getObject(i);
-      }
-
-      if (header.hasKey()) {
-        assert bigIntVector != null;
-        rowList.add(new Row(header, bigIntVector.get(i), objects));
-      } else {
-        rowList.add(new Row(header, objects));
-      }
+    List<Field> fields = new ArrayList<>();
+    for (int i = keys == null ? 0 : 1; i < schema.getFields().size(); i++) {
+      org.apache.arrow.vector.types.pojo.Field field = schema.getFields().get(i);
+      // Unmarked, external Arrow schemas carry literal names, not Python wire tokens.
+      String name = marker == null ? field.getName() : PythonColumns.decodeValue(field.getName());
+      fields.add(new Field(name, TypeUtils.arrowTypeToDataType(field.getType())));
     }
-    return rowList;
+    header = new Header(keys == null ? null : Field.KEY, fields);
   }
 
   @Override
-  public boolean hasNextBatch() {
-    return offset < rowList.size();
+  protected Header readHeader() {
+    return header;
   }
 
   @Override
-  public BatchData loadNextBatch() {
-    BatchData batchData = new BatchData(header);
-    int countDown = batchSize;
-    while (countDown > 0 && offset < rowList.size()) {
-      batchData.appendRow(rowList.get(offset));
-      countDown--;
-      offset++;
+  protected boolean hasNextRow() {
+    return offset < root.getRowCount();
+  }
+
+  @Override
+  protected Row nextRow() {
+    int row = offset++;
+    Object[] values = new Object[header.getFieldSize()];
+    for (int i = 0; i < values.length; i++) {
+      FieldVector vector = root.getVector(i + (keys == null ? 0 : 1));
+      values[i] =
+          vector instanceof VarCharVector
+              ? ((VarCharVector) vector).get(row)
+              : vector.getObject(row);
     }
-    return batchData;
+    if (keys != null && keys.isNull(row)) {
+      throw new IllegalArgumentException("Arrow row key must not be null.");
+    }
+    return keys == null ? new Row(header, values) : new Row(header, keys.get(row), values);
   }
 
   @Override
   public void close() {
-    rowList.clear();
     root.close();
   }
 }

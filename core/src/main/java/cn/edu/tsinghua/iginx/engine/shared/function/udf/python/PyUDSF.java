@@ -20,7 +20,6 @@
 package cn.edu.tsinghua.iginx.engine.shared.function.udf.python;
 
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
-import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionType;
@@ -72,26 +71,11 @@ public class PyUDSF extends PyUDF implements UDSF {
 
     List<List<Object>> res = invokePyUDF(data, args, kvargs);
 
-    if (res == null || res.size() < 3) {
+    if (res == null || res.size() < 2) {
       return Table.EMPTY_TABLE;
     }
 
-    // [["key", col1, col2 ....],
-    // ["LONG", type1, type2 ...],
-    // [key1, val11, val21 ...],
-    // [key2, val21, val22 ...]
-    // ...]
-    boolean hasKey = res.get(0).get(0).equals("key");
-    if (hasKey) {
-      res.get(0).remove(0);
-      res.get(1).remove(0);
-    }
-
-    // if returns key, build header with key, and construct rows with key values
-    Header header = RowUtils.constructHeaderWithFirstTwoRowsUsingFuncName(res, hasKey, funcName);
-    return hasKey
-        ? RowUtils.constructNewTableWithKey(header, res, 2)
-        : RowUtils.constructNewTable(header, res, 2);
+    return RowUtils.readTable(res, funcName);
   }
 
   @Override

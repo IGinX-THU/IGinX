@@ -105,7 +105,7 @@ public class FileFormatManager {
     if (extension == null) {
       return null;
     }
-    return getByName(extensionToFormat.get(extension));
+    return getByName(extensionToFormat.get(extension.toLowerCase(java.util.Locale.ROOT)));
   }
 
   public FileFormat getByExtension(@Nullable String extension, FileFormat defaultFormat) {

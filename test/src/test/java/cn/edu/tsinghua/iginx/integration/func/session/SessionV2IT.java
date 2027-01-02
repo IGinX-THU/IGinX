@@ -24,7 +24,7 @@ import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_START_COL;
 import static cn.edu.tsinghua.iginx.integration.controller.Controller.SUPPORT_KEY;
 import static cn.edu.tsinghua.iginx.thrift.StorageEngineType.influxdb;
 import static cn.edu.tsinghua.iginx.thrift.StorageEngineType.neo4j;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.integration.controller.Controller;
 import cn.edu.tsinghua.iginx.integration.tool.ConfLoader;
@@ -41,9 +41,9 @@ import cn.edu.tsinghua.iginx.thrift.*;
 import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import org.junit.AfterClass;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 
 public class SessionV2IT {
 
@@ -64,7 +64,7 @@ public class SessionV2IT {
 
   private static boolean needCompareResult = true;
 
-  @BeforeClass
+  @BeforeAll
   public static void setUp() {
     ConfLoader conf = new ConfLoader(Controller.CONFIG_FILE);
     if (StorageEngineType.valueOf(conf.getStorageType(false).toLowerCase()) == influxdb) {
@@ -99,7 +99,7 @@ public class SessionV2IT {
     //        asyncInsertDataByMeasurements();
   }
 
-  @AfterClass
+  @AfterAll
   public static void tearDown() {
     clearDataAndUser();
     iginXClient.close();

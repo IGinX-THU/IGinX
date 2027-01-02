@@ -86,6 +86,18 @@ public class MemoryPhysicalTaskDispatcher {
                       } catch (Exception e) {
                         LOGGER.error("execute memory task failure: ", e);
                         result = new TaskExecuteResult(new PhysicalException(e));
+                      } catch (Error e) {
+                        // Out of memory, most of the time. Whoever waits for this task must
+                        // be told, or it waits for ever. The result first, while there is
+                        // little memory to spare.
+                        result =
+                            new TaskExecuteResult(
+                                new PhysicalException("memory task failed: " + e, e));
+                        try {
+                          LOGGER.error("execute memory task failure: ", e);
+                        } catch (Error again) {
+                          // nothing left to write it with
+                        }
                       }
                       long span = System.currentTimeMillis() - startTime;
                       currentTask.setSpan(span);

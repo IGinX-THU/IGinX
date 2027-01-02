@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.engine.shared;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import cn.edu.tsinghua.iginx.thrift.ExecuteSqlResp;
 import cn.edu.tsinghua.iginx.thrift.ExecuteStatementResp;
@@ -31,7 +31,7 @@ import org.apache.thrift.TSerializer;
 import org.apache.thrift.protocol.TBinaryProtocol;
 import org.apache.thrift.protocol.TCompactProtocol;
 import org.apache.thrift.protocol.TProtocolFactory;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class ResultResponseTest {
   private void roundTrip(Result result, SqlType expectedType) throws Exception {

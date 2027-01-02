@@ -19,12 +19,12 @@
  */
 package cn.edu.tsinghua.iginx.utils;
 
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import java.io.*;
 import java.nio.ByteBuffer;
-import org.junit.AfterClass;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -41,7 +41,7 @@ public class CompressionUtilsTest {
           "resources",
           "compressionTest");
 
-  @AfterClass
+  @AfterAll
   public static void deleteTestFolder() {
     try {
       FileUtils.deleteFolder(new File(resourcePath));

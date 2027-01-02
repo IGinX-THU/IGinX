@@ -36,8 +36,8 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import org.junit.Assert;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 
 /**
  * Round trip of a write batch through the remote FileSystem RPC mapping (client {@code
@@ -70,7 +70,7 @@ public class RawInsertedMappingTest {
     return tags;
   }
 
-  private static RawData rowData() {
+  static RawData rowData() {
     Object[] values = new Object[KEYS.size()];
     List<Bitmap> bitmaps = new ArrayList<>();
     for (int i = 0; i < KEYS.size(); i++) {
@@ -88,7 +88,7 @@ public class RawInsertedMappingTest {
     return new RawData(PATHS, noTags(), KEYS, values, TYPES, bitmaps, RawDataType.Row);
   }
 
-  private static RawData columnData() {
+  static RawData columnData() {
     Object[] values = new Object[PATHS.size()];
     List<Bitmap> bitmaps = new ArrayList<>();
     for (int j = 0; j < PATHS.size(); j++) {
@@ -137,14 +137,14 @@ public class RawInsertedMappingTest {
     RawInserted wire = ClientObjectMappingUtils.constructRawInserted(sent);
     DataView received = ServerObjectMappingUtils.resolveRawInserted(wire);
 
-    Assert.assertEquals(sent.getPathNum(), received.getPathNum());
-    Assert.assertEquals(sent.getKeySize(), received.getKeySize());
+    Assertions.assertEquals(sent.getPathNum(), received.getPathNum());
+    Assertions.assertEquals(sent.getKeySize(), received.getKeySize());
     for (int j = 0; j < sent.getPathNum(); j++) {
-      Assert.assertEquals(sent.getPath(j), received.getPath(j));
-      Assert.assertEquals(sent.getDataType(j), received.getDataType(j));
+      Assertions.assertEquals(sent.getPath(j), received.getPath(j));
+      Assertions.assertEquals(sent.getDataType(j), received.getDataType(j));
     }
     for (int i = 0; i < sent.getKeySize(); i++) {
-      Assert.assertEquals(sent.getKey(i), received.getKey(i));
+      Assertions.assertEquals(sent.getKey(i), received.getKey(i));
     }
     Object[][] expected = cells(sent);
     Object[][] actual = cells(received);
@@ -152,9 +152,9 @@ public class RawInsertedMappingTest {
       for (int j = 0; j < expected[i].length; j++) {
         String where = "key " + i + ", path " + sent.getPath(j);
         if (expected[i][j] instanceof byte[]) {
-          Assert.assertArrayEquals(where, (byte[]) expected[i][j], (byte[]) actual[i][j]);
+          Assertions.assertArrayEquals((byte[]) expected[i][j], (byte[]) actual[i][j], where);
         } else {
-          Assert.assertEquals(where, expected[i][j], actual[i][j]);
+          Assertions.assertEquals(expected[i][j], actual[i][j], where);
         }
       }
     }

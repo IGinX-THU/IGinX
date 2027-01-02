@@ -20,12 +20,15 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.thrift.Status;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class PairedReplicaControlsIT {
-  @Test(timeout = 60000)
+  @Test
+  @Timeout(value = 60, threadMode = SEPARATE_THREAD)
   public void insufficientEnginesCannotSilentlyReduceConfiguredCopies() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment();
         PairedControlReport report = new PairedControlReport("replicas")) {
@@ -43,8 +46,8 @@ public class PairedReplicaControlsIT {
           500,
           node.admin.execute("SHOW COLUMNS;").paths.isEmpty());
       if (!report.baseline)
-        org.junit.Assert.assertTrue(
-            status.toString(), status.message.contains("not enough storage engines"));
+        org.junit.jupiter.api.Assertions.assertTrue(
+            status.message.contains("not enough storage engines"), status.toString());
     }
   }
 }

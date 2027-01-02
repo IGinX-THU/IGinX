@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.engine.shared.expr;
 
-import java.util.Arrays;
+import java.util.Objects;
 
 public class ConstantExpression implements Expression {
 
@@ -84,10 +84,6 @@ public class ConstantExpression implements Expression {
       return false;
     }
     ConstantExpression that = (ConstantExpression) expr;
-    if (value instanceof byte[]) {
-      return Arrays.equals((byte[]) value, (byte[]) that.value);
-    } else {
-      return this.value.equals(that.value);
-    }
+    return Objects.deepEquals(value, that.value);
   }
 }

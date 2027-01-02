@@ -19,8 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.integration.datasource;
 
-import static org.junit.Assert.assertNull;
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.storage.IStorage;
@@ -50,7 +50,11 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.util.*;
 import org.apache.commons.lang3.RandomStringUtils;
-import org.junit.*;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -82,12 +86,12 @@ public class DataSourceIT {
     }
   }
 
-  @Before
+  @BeforeEach
   public void setUp() {
     open();
   }
 
-  @After
+  @AfterEach
   public void tearDown() throws PhysicalException {
     clear();
     close();
@@ -113,17 +117,30 @@ public class DataSourceIT {
   private static void checkRowCount(RowStream rowStream, int expectedCount)
       throws PhysicalException {
     int count = 0;
+    BitSet keys = new BitSet();
     while (rowStream.hasNext()) {
       Row row = rowStream.next();
-      Assert.assertNotNull(row);
-      Assert.assertNotNull(row.getValues());
+      Assertions.assertNotNull(row);
+      Assertions.assertNotNull(row.getValues());
       for (Object value : row.getValues()) {
-        Assert.assertNotNull(value);
+        Assertions.assertNotNull(value);
       }
+      keys.set((int) row.getKey());
       count++;
     }
     rowStream.close();
-    Assert.assertEquals(expectedCount, count);
+    Assertions.assertEquals(expectedCount, count, "Keys read: " + toRanges(keys));
+  }
+
+  /** Tells which batches are missing if a storage returns fewer rows than were written. */
+  private static String toRanges(BitSet keys) {
+    StringJoiner ranges = new StringJoiner(", ");
+    for (int start = keys.nextSetBit(0); start >= 0; ) {
+      int end = keys.nextClearBit(start);
+      ranges.add("[" + start + ", " + end + ")");
+      start = keys.nextSetBit(end);
+    }
+    return ranges.toString();
   }
 
   private void clear() {
@@ -140,8 +157,8 @@ public class DataSourceIT {
   }
 
   private void assumeAbleToDelete() {
-    Assume.assumeTrue(
-        "delete is not supported in datasource: " + dbConf.getClassName(), isAbleToDelete);
+    Assumptions.assumeTrue(
+        isAbleToDelete, "delete is not supported in datasource: " + dbConf.getClassName());
   }
 
   @Test
@@ -287,7 +304,7 @@ public class DataSourceIT {
     SetTransform countOperator =
         new SetTransform(projectSource, Collections.singletonList(countCall));
 
-    Assume.assumeTrue(storage.isSupportProjectWithAgg(countOperator, dataArea, false));
+    Assumptions.assumeTrue(storage.isSupportProjectWithAgg(countOperator, dataArea, false));
 
     for (int seed = 0; seed < 10; seed++) {
       Random random = new Random(seed);
@@ -301,11 +318,11 @@ public class DataSourceIT {
         TaskExecuteResult result = storage.executeProjectWithAgg(project, countOperator, dataArea);
         checkResult(result);
         RowStream rowStream = result.getRowStream();
-        Assert.assertTrue(rowStream.hasNext());
+        Assertions.assertTrue(rowStream.hasNext());
         Row row = rowStream.next();
         long count = keys.size();
-        Assert.assertArrayEquals(new Object[] {count, count, count, count}, row.getValues());
-        Assert.assertFalse(rowStream.hasNext());
+        Assertions.assertArrayEquals(new Object[] {count, count, count, count}, row.getValues());
+        Assertions.assertFalse(rowStream.hasNext());
       }
       clear();
     }

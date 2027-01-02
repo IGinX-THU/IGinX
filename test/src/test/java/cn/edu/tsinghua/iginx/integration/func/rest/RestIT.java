@@ -20,7 +20,7 @@
 package cn.edu.tsinghua.iginx.integration.func.rest;
 
 import static cn.edu.tsinghua.iginx.integration.controller.Controller.clearAllData;
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.integration.controller.Controller;
@@ -31,7 +31,12 @@ import cn.edu.tsinghua.iginx.session.Session;
 import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.io.*;
 import java.util.*;
-import org.junit.*;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -55,19 +60,19 @@ public class RestIT {
     this.isAbleToDelete = dbConf.getEnumValue(DBConf.DBConfType.isAbleToDelete);
   }
 
-  @BeforeClass
+  @BeforeAll
   public static void setUp() throws SessionException {
     session = new Session("127.0.0.1", 6888, "root", "root");
     session.openSession();
   }
 
-  @AfterClass
+  @AfterAll
   public static void tearDown() throws SessionException {
     clearAllData(session);
     session.closeSession();
   }
 
-  @Before
+  @BeforeEach
   public void insertData() {
     List<String> pathList = Arrays.asList("archive.file.tracked", "archive.file.search");
     List<DataType> dataTypeList = Arrays.asList(DataType.DOUBLE, DataType.DOUBLE);
@@ -126,7 +131,7 @@ public class RestIT {
     Controller.after(session);
   }
 
-  @After
+  @AfterEach
   public void clearData() {
     Controller.clearData(session);
   }
@@ -342,7 +347,7 @@ public class RestIT {
   }
 
   @Test
-  @Ignore
+  @Disabled
   // TODO this test makes no sense
   public void pathValidTest() {
     try {

@@ -19,6 +19,11 @@
  */
 package cn.edu.tsinghua.iginx.vectordb.tools;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
+
+import cn.edu.tsinghua.iginx.engine.logical.utils.KeyRangeSet;
+import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.util.*;
@@ -27,8 +32,7 @@ public class FilterUtils {
 
   private static final List<Pair<Long, Long>> EMPTY_RANGES = new ArrayList<>();
 
-  private static final Pair<Long, Long> FULL_RANGE =
-      new Pair<>((long) Integer.MIN_VALUE, Long.MAX_VALUE);
+  private static final Pair<Long, Long> FULL_RANGE = new Pair<>(KEY_MIN_VAL, KEY_MAX_VAL - 1);
 
   private static final List<Pair<Long, Long>> FULL_RANGES = Collections.singletonList(FULL_RANGE);
 
@@ -41,6 +45,23 @@ public class FilterUtils {
       return null;
     }
     return result;
+  }
+
+  // Only the primary key is common to all collections. VectorDBQueryRowStream evaluates
+  // the original predicate (including IN on a different collection) after assembling rows.
+  public static String numericKeyFilter(String field, Filter filter) {
+    List<Pair<Long, Long>> ranges = keyRangesFrom(filter);
+    if (ranges == null) {
+      return field + ">=" + KEY_MIN_VAL;
+    }
+    if (ranges.isEmpty()) {
+      return field + " > " + Long.MAX_VALUE;
+    }
+    StringJoiner terms = new StringJoiner(" or ");
+    for (Pair<Long, Long> range : ranges) {
+      terms.add("(" + field + " >= " + range.k + " and " + field + " <= " + range.v + ")");
+    }
+    return terms.toString();
   }
 
   private static List<Pair<Long, Long>> analyzeKeyRanges(Filter filter) {
@@ -59,45 +80,11 @@ public class FilterUtils {
   }
 
   private static List<Pair<Long, Long>> analyzeKeyRanges(KeyFilter filter) {
-    long value = filter.getValue();
-    switch (filter.getOp()) {
-      case GE:
-      case GE_AND:
-        return Collections.singletonList(new Pair<>(value, Long.MAX_VALUE));
-      case G:
-      case G_AND:
-        if (value == Long.MAX_VALUE) {
-          return EMPTY_RANGES;
-        } else {
-          return Collections.singletonList(new Pair<>(value + 1, Long.MAX_VALUE));
-        }
-      case LE:
-      case LE_AND:
-        return Collections.singletonList(new Pair<>((long) Integer.MIN_VALUE, value));
-      case L:
-      case L_AND:
-        if (value == (long) Integer.MIN_VALUE) {
-          return EMPTY_RANGES;
-        } else {
-          return Collections.singletonList(new Pair<>((long) Integer.MIN_VALUE, value - 1));
-        }
-      case E:
-      case E_AND:
-        return Collections.singletonList(new Pair<>(value, value));
-      case NE:
-      case NE_AND:
-        if (value == (long) Integer.MIN_VALUE) {
-          return Collections.singletonList(new Pair<>(value + 1, Long.MAX_VALUE));
-        } else if (value == Long.MAX_VALUE) {
-          return Collections.singletonList(new Pair<>((long) Integer.MIN_VALUE, value - 1));
-        } else {
-          return Arrays.asList(
-              new Pair<>((long) Integer.MIN_VALUE, value - 1),
-              new Pair<>(value + 1, Long.MAX_VALUE));
-        }
-      default:
-        return FULL_RANGES;
+    List<Pair<Long, Long>> result = new ArrayList<>();
+    for (KeyRange range : KeyRangeSet.fromFilter(filter).matches()) {
+      result.add(new Pair<>(range.getActualBeginKey(), range.getActualEndKey()));
     }
+    return result;
   }
 
   private static List<Pair<Long, Long>> analyzeKeyRanges(BoolFilter filter) {
@@ -176,70 +163,5 @@ public class FilterUtils {
       result.add(lastRange);
     }
     return result;
-  }
-
-  public static Filter expandFilter(Filter filter, String key) {
-    switch (filter.getType()) {
-      case And:
-        List<Filter> andChildren = ((AndFilter) filter).getChildren();
-        for (Filter child : andChildren) {
-          Filter newFilter = expandFilter(child, key);
-          andChildren.set(andChildren.indexOf(child), newFilter);
-        }
-        return new AndFilter(andChildren);
-      case Or:
-        List<Filter> orChildren = ((OrFilter) filter).getChildren();
-        for (Filter child : orChildren) {
-          Filter newFilter = expandFilter(child, key);
-          orChildren.set(orChildren.indexOf(child), newFilter);
-        }
-        return new OrFilter(orChildren);
-      case Not:
-        Filter notChild = ((NotFilter) filter).getChild();
-        Filter newFilter = expandFilter(notChild, key);
-        return new NotFilter(newFilter);
-      case In:
-        InFilter inFilter = (InFilter) filter;
-        String inPath = inFilter.getPath();
-        if (inPath.contains("*")) {
-          return new InFilter(key, inFilter.getInOp(), inFilter.getValues());
-        }
-        return filter;
-      case Path:
-      case Value:
-      case Bool:
-      case Key:
-      default:
-        break;
-    }
-    return filter;
-  }
-
-  public static boolean filterContainsType(List<FilterType> types, Filter filter) {
-    boolean res = false;
-    if (types.contains(filter.getType())) {
-      return true;
-    }
-    switch (filter.getType()) {
-      case And:
-        List<Filter> andChildren = ((AndFilter) filter).getChildren();
-        for (Filter child : andChildren) {
-          res |= filterContainsType(types, child);
-        }
-        break;
-      case Or:
-        List<Filter> orChildren = ((OrFilter) filter).getChildren();
-        for (Filter child : orChildren) {
-          res |= filterContainsType(types, child);
-        }
-        break;
-      case Not:
-        Filter notChild = ((NotFilter) filter).getChild();
-        res |= filterContainsType(types, notChild);
-        break;
-      default:
-        break;
-    }
-    return res;
   }
 }

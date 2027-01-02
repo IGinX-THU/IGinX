@@ -29,8 +29,6 @@ public interface PathSystem {
 
   void addPath(String path, boolean isDummy, DataType type);
 
-  boolean deletePath(String path);
-
   List<String> findPaths(String pattern, TagFilter tagFilter);
 
   Column getColumn(String path);

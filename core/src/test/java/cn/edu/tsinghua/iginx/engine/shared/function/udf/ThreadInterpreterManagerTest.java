@@ -19,10 +19,10 @@
  */
 package cn.edu.tsinghua.iginx.engine.shared.function.udf;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
@@ -36,10 +36,10 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
-import org.junit.After;
-import org.junit.AfterClass;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import pemja.core.PythonException;
@@ -94,7 +94,7 @@ public class ThreadInterpreterManagerTest {
     }
   }
 
-  @BeforeClass
+  @BeforeAll
   public static void setUp() throws Exception {
     String resources =
         Paths.get(ThreadInterpreterManagerTest.class.getResource("/udf").toURI()).toString();
@@ -107,12 +107,12 @@ public class ThreadInterpreterManagerTest {
     interpreter.exec("import pemjax_timeout_regression as regression");
   }
 
-  @After
+  @AfterEach
   public void cleanPendingTasks() {
     interpreter.exec("regression.cleanup()");
   }
 
-  @AfterClass
+  @AfterAll
   public static void tearDown() {
     if (interpreter != null) {
       // Keep the interpreter alive until every worker and hook has exited.
@@ -133,10 +133,10 @@ public class ThreadInterpreterManagerTest {
   }
 
   private static void assertTimeout(Exception error, boolean terminated) {
-    assertTrue(error.toString(), error instanceof PythonException);
+    assertTrue(error instanceof PythonException, error.toString());
     String message = String.valueOf(error.getMessage());
-    assertTrue(message, message.contains("timeout"));
-    assertTrue(message, message.contains(terminated ? TERMINATED : PENDING));
+    assertTrue(message.contains("timeout"), message);
+    assertTrue(message.contains(terminated ? TERMINATED : PENDING), message);
   }
 
   private void expectManagerTimeout(String object, String method) {
@@ -168,10 +168,10 @@ public class ThreadInterpreterManagerTest {
       invoke(5, newProbe(), "fail_row");
       fail("Expected the UDF error");
     } catch (Exception expected) {
-      assertTrue(expected.toString(), expected instanceof PythonException);
+      assertTrue(expected instanceof PythonException, expected.toString());
       String message = String.valueOf(expected.getMessage());
-      assertTrue(message, message.contains("bad row in pemjax regression"));
-      assertFalse(message, message.contains("Thread timeout"));
+      assertTrue(message.contains("bad row in pemjax regression"), message);
+      assertFalse(message.contains("Thread timeout"), message);
     }
   }
 

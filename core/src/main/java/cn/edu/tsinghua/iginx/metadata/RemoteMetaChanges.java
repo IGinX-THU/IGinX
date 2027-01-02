@@ -92,6 +92,18 @@ final class RemoteMetaChanges {
     if (storageUnit == null) {
       return;
     }
+    // The state of a replica is the one thing of a unit that changes after it is created, and
+    // any node may change it, the units this node created included. Take it over in place: the
+    // fragments and the replica list of the master refer to this very object.
+    StorageUnitMeta known = cache.getStorageUnit(storageUnit.getId());
+    if (known != null && known.state() != storageUnit.state()) {
+      LOGGER.info(
+          "storage unit {} is {} (was {})", known.getId(), storageUnit.state(), known.state());
+      known.setState(storageUnit.state());
+      for (StorageUnitHook storageUnitHook : storageUnitHooks) {
+        storageUnitHook.onChange(known, known);
+      }
+    }
     if (storageUnit.getCreatedBy() == localIginxId.getAsLong()) { // 本地创建的
       return;
     }

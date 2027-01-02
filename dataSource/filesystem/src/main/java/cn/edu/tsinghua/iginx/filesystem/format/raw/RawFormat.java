@@ -51,6 +51,13 @@ public class RawFormat implements FileFormat {
   }
 
   @Override
+  public void validate(Config config) throws IOException {
+    FileFormat.checkOptions(config, RawReaderConfig.Fields.pageSize);
+    if (!RawReaderConfig.of(config).validate().isEmpty())
+      throw new IOException("pageSize must be between 1 and " + Integer.MAX_VALUE + " bytes");
+  }
+
+  @Override
   public Reader newReader(@Nullable String prefix, Path path, Config config) throws IOException {
     RawReaderConfig rawReaderConfig = RawReaderConfig.of(config);
     return new RawReader(String.valueOf(prefix), path, rawReaderConfig);

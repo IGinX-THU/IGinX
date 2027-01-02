@@ -852,10 +852,15 @@ public class SessionPool {
   }
 
   public void deleteDataInColumn(String path, long startKey, long endKey) throws SessionException {
+    deleteDataInColumn(path, startKey, endKey, TimePrecision.NS);
+  }
+
+  public void deleteDataInColumn(String path, long startKey, long endKey, TimePrecision precision)
+      throws SessionException {
     for (int i = 0; i < RETRY; i++) {
       Session session = getSession();
       try {
-        session.deleteDataInColumn(path, startKey, endKey);
+        session.deleteDataInColumn(path, startKey, endKey, precision);
         putBack(session);
         return;
       } catch (SessionException e) {
@@ -871,10 +876,16 @@ public class SessionPool {
 
   public void deleteDataInColumns(List<String> paths, long startKey, long endKey)
       throws SessionException {
+    deleteDataInColumns(paths, startKey, endKey, TimePrecision.NS);
+  }
+
+  public void deleteDataInColumns(
+      List<String> paths, long startKey, long endKey, TimePrecision precision)
+      throws SessionException {
     for (int i = 0; i < RETRY; i++) {
       Session session = getSession();
       try {
-        session.deleteDataInColumns(paths, startKey, endKey);
+        session.deleteDataInColumns(paths, startKey, endKey, precision);
         putBack(session);
         return;
       } catch (SessionException e) {
@@ -895,10 +906,21 @@ public class SessionPool {
       List<Map<String, List<String>>> tagsList,
       TagFilterType type)
       throws SessionException {
+    deleteDataInColumns(paths, startKey, endKey, tagsList, type, TimePrecision.NS);
+  }
+
+  public void deleteDataInColumns(
+      List<String> paths,
+      long startKey,
+      long endKey,
+      List<Map<String, List<String>>> tagsList,
+      TagFilterType type,
+      TimePrecision precision)
+      throws SessionException {
     for (int i = 0; i < RETRY; i++) {
       Session session = getSession();
       try {
-        session.deleteDataInColumns(paths, startKey, endKey, tagsList, type);
+        session.deleteDataInColumns(paths, startKey, endKey, tagsList, type, precision);
         putBack(session);
         return;
       } catch (SessionException e) {

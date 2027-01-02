@@ -31,6 +31,7 @@ import cn.edu.tsinghua.iginx.metadata.entity.*;
 import cn.edu.tsinghua.iginx.metadata.exception.MetaStorageException;
 import cn.edu.tsinghua.iginx.metadata.hook.*;
 import cn.edu.tsinghua.iginx.metadata.storage.IMetaStorage;
+import cn.edu.tsinghua.iginx.metadata.storage.StorageConnectionIds;
 import cn.edu.tsinghua.iginx.metadata.utils.ReshardStatus;
 import cn.edu.tsinghua.iginx.session.Session;
 import cn.edu.tsinghua.iginx.utils.JsonUtils;
@@ -110,6 +111,8 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
   protected TreeCache maxActiveEndTimeStatisticsCache;
 
   private IginxChangeHook iginxChangeHook = null;
+
+  private volatile Runnable sessionRecoveryHook = null;
   private StorageChangeHook storageChangeHook = null;
   private StorageUnitChangeHook storageUnitChangeHook = null;
   private FragmentChangeHook fragmentChangeHook = null;
@@ -135,7 +138,11 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
   private TreeCache transformJobCache;
 
   public ZooKeeperMetaStorage() {
-    client =
+    this(startClient());
+  }
+
+  private static CuratorFramework startClient() {
+    CuratorFramework client =
         ZooKeeperSecurity.configure(
                 CuratorFrameworkFactory.builder(),
                 cn.edu.tsinghua.iginx.security.SecurityConfig.getInstance())
@@ -149,6 +156,24 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
       ZooKeeperSecurity.ensurePersistentLocks(client);
     }
 
+    return client;
+  }
+
+  ZooKeeperMetaStorage(CuratorFramework client) {
+    this.client = client;
+    // Everything this node owns here that is ephemeral dies with its session. After an
+    // interruption the session may be a new one, and nobody else puts those nodes back.
+    client
+        .getConnectionStateListenable()
+        .addListener(
+            (curator, state) -> {
+              Runnable hook = sessionRecoveryHook;
+              if (state == org.apache.curator.framework.state.ConnectionState.RECONNECTED
+                  && hook != null) {
+                LOGGER.info("connection to zookeeper is back");
+                hook.run();
+              }
+            });
     fragmentMutex = new InterProcessMutex(client, FRAGMENT_LOCK_NODE);
     storageUnitMutex = new InterProcessMutex(client, STORAGE_UNIT_LOCK_NODE);
     reshardStatusMutex = new InterProcessMutex(client, RESHARD_STATUS_LOCK_NODE);
@@ -252,6 +277,75 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
     }
   }
 
+  @Override
+  public void registerSessionRecoveryHook(Runnable hook) {
+    this.sessionRecoveryHook = hook;
+  }
+
+  @Override
+  public boolean ensureIginxRegistered(IginxMeta iginx) throws MetaStorageException {
+    InterProcessMutex mutex = new InterProcessMutex(client, IGINX_LOCK_NODE);
+    String path = generateId(IGINX_INFO_NODE, iginx.getId());
+    try {
+      mutex.acquire();
+      if (ownsEphemeral(path)) {
+        return false;
+      }
+      // In two steps, as registerIginx does it: the other nodes take a member in when its
+      // record is updated, not when the empty node appears.
+      this.client
+          .create()
+          .creatingParentsIfNeeded()
+          .withMode(CreateMode.EPHEMERAL)
+          .forPath(path, "".getBytes(StandardCharsets.UTF_8));
+      this.client.setData().forPath(path, JsonUtils.toJson(iginx));
+      return true;
+    } catch (Exception e) {
+      throw new MetaStorageException("get error when register iginx again", e);
+    } finally {
+      try {
+        mutex.release();
+      } catch (Exception e) {
+        throw new MetaStorageException(
+            "get error when release interprocess lock for " + IGINX_LOCK_NODE, e);
+      }
+    }
+  }
+
+  /**
+   * Whether the ephemeral node exists and belongs to the current session. A node left by an earlier
+   * session of this client, which the server has not expired yet, is removed: it would vanish
+   * later, taking the record with it.
+   */
+  private boolean ownsEphemeral(String path) throws Exception {
+    org.apache.zookeeper.data.Stat stat = client.checkExists().forPath(path);
+    if (stat == null) {
+      return false;
+    }
+    if (stat.getEphemeralOwner() == client.getZookeeperClient().getZooKeeper().getSessionId()) {
+      return true;
+    }
+    try {
+      client.delete().withVersion(stat.getVersion()).forPath(path);
+    } catch (KeeperException.NoNodeException expired) {
+      // the server expired the old session in between
+    }
+    return false;
+  }
+
+  /** Callers hold the lock of the node. */
+  private void writeEphemeral(String path, byte[] data) throws Exception {
+    if (ownsEphemeral(path)) {
+      this.client.setData().forPath(path, data);
+    } else {
+      this.client
+          .create()
+          .creatingParentsIfNeeded()
+          .withMode(CreateMode.EPHEMERAL)
+          .forPath(path, data);
+    }
+  }
+
   private void registerIginxListener() throws Exception {
     this.iginxCache = new TreeCache(this.client, IGINX_INFO_NODE_PREFIX);
     TreeCacheListener listener =
@@ -262,6 +356,16 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
           byte[] data;
           IginxMeta iginxMeta;
           switch (event.getType()) {
+            case NODE_ADDED:
+              // A member appears as an empty node and gets its record right after. A cache
+              // that reads the node only then sees both at once, as an addition with the
+              // record in it, and no update follows: without this case the member was missed.
+              data = event.getData().getData();
+              if (event.getData().getPath().equals(IGINX_INFO_NODE_PREFIX)
+                  || data == null
+                  || data.length == 0) {
+                break;
+              }
             case NODE_UPDATED:
               data = event.getData().getData();
               iginxMeta = JsonUtils.fromJson(data, IginxMeta.class);
@@ -367,6 +471,30 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
     }
   }
 
+  // Callers hold both storage locks. Initialize the ephemeral node with the entire value.
+  private void mergeStorageConnections(long iginxId, java.util.stream.LongStream added)
+      throws Exception {
+    String path = generateId(STORAGE_CONNECTION_NODE, iginxId);
+    org.apache.zookeeper.data.Stat stat = new org.apache.zookeeper.data.Stat();
+    long[] existing;
+    try {
+      existing =
+          JsonUtils.fromJson(client.getData().storingStatIn(stat).forPath(path), long[].class);
+    } catch (KeeperException.NoNodeException missing) {
+      long[] ids = StorageConnectionIds.merge(new long[0], added);
+      if (ids.length > 0)
+        client
+            .create()
+            .creatingParentsIfNeeded()
+            .withMode(CreateMode.EPHEMERAL)
+            .forPath(path, JsonUtils.toJson(ids));
+      return;
+    }
+    long[] ids = StorageConnectionIds.merge(existing, added);
+    if (!Arrays.equals(existing, ids))
+      client.setData().withVersion(stat.getVersion()).forPath(path, JsonUtils.toJson(ids));
+  }
+
   @Override
   public long addStorageEngine(long iginxId, StorageEngineMeta storageEngine)
       throws MetaStorageException {
@@ -386,25 +514,7 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
       long id = Long.parseLong(nodeName.substring(STORAGE_ENGINE_NODE.length()));
       storageEngine.setId(id);
       this.client.setData().forPath(nodeName, JsonUtils.toJson(storageEngine));
-      // 记录连接关系
-      String connectionPath = generateId(STORAGE_CONNECTION_NODE, iginxId);
-      long[] ids;
-      if (this.client.checkExists().forPath(connectionPath) == null) {
-        this.client
-            .create()
-            .creatingParentsIfNeeded()
-            .withMode(CreateMode.EPHEMERAL)
-            .forPath(connectionPath);
-        ids = new long[1];
-        ids[0] = id;
-      } else {
-        byte[] data = client.getData().forPath(connectionPath);
-        long[] oldIds = JsonUtils.fromJson(data, long[].class);
-        ids = new long[oldIds.length + 1];
-        System.arraycopy(oldIds, 0, ids, 0, oldIds.length);
-        ids[oldIds.length] = id;
-      }
-      this.client.setData().forPath(connectionPath, JsonUtils.toJson(ids));
+      mergeStorageConnections(iginxId, java.util.stream.LongStream.of(id));
       return id;
     } catch (Exception e) {
       throw new MetaStorageException("get error when add storage engine", e);
@@ -422,6 +532,35 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
   }
 
   @Override
+  public boolean replaceReadOnlyStorage(StorageEngineMeta replacement) throws MetaStorageException {
+    InterProcessMutex mutex = new InterProcessMutex(client, STORAGE_ENGINE_LOCK_NODE);
+    String path = generateId(STORAGE_ENGINE_NODE, replacement.getId());
+    try {
+      mutex.acquire();
+      try {
+        org.apache.zookeeper.data.Stat stat = new org.apache.zookeeper.data.Stat();
+        StorageEngineMeta prior =
+            JsonUtils.fromJson(
+                client.getData().storingStatIn(stat).forPath(path), StorageEngineMeta.class);
+        if (!prior.isHasData()
+            || !prior.isReadOnly()
+            || prior.getMountRevision() + 1 != replacement.getMountRevision()) return false;
+        client
+            .setData()
+            .withVersion(stat.getVersion())
+            .forPath(path, JsonUtils.toJson(replacement));
+        return true;
+      } finally {
+        mutex.release();
+      }
+    } catch (Exception ex) {
+      if (ex instanceof InterruptedException) Thread.currentThread().interrupt();
+      throw new MetaStorageException(
+          "Failed to publish read-only mount " + replacement.getId(), ex);
+    }
+  }
+
+  @Override
   public void removeDummyStorageEngine(long iginxId, long storageEngineId, boolean forAllIginx)
       throws MetaStorageException {
     InterProcessMutex storageMutex = new InterProcessMutex(this.client, STORAGE_ENGINE_LOCK_NODE);
@@ -435,41 +574,36 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
       if (forAllIginx && this.client.checkExists().forPath(nodeName) != null) {
         this.client.delete().forPath(nodeName);
       }
-      // 删除连接状态
-      String connectionPath = generateId(STORAGE_CONNECTION_NODE, iginxId);
-      if (this.client.checkExists().forPath(connectionPath) != null) {
-        byte[] data = client.getData().forPath(connectionPath);
-        long[] ids = JsonUtils.fromJson(data, long[].class);
-        int index = Arrays.binarySearch(ids, storageEngineId);
-        if (index >= 0) {
-          if (ids.length > 1) {
-            long[] newIds = new long[ids.length - 1];
-            System.arraycopy(ids, 0, newIds, 0, index);
-            System.arraycopy(ids, index + 1, newIds, index, ids.length - index - 1);
-            this.client.setData().forPath(connectionPath, JsonUtils.toJson(newIds));
-            if (this.client.checkExists().forPath(nodeName) != null) {
-              // 检查存储节点是否还有连接
-              List<String> children = client.getChildren().forPath(STORAGE_CONNECTION_NODE_PREFIX);
-              int connectionIndex = -1;
-              for (String childName : children) {
-                data = client.getData().forPath(STORAGE_CONNECTION_NODE_PREFIX + "/" + childName);
-                ids = JsonUtils.fromJson(data, long[].class);
-                connectionIndex = Arrays.binarySearch(ids, storageEngineId);
-                if (connectionIndex >= 0) {
-                  break;
-                }
-              }
-              // 不再有iginx节点连接存储引擎了
-              if (connectionIndex < 0) {
-                this.client.delete().forPath(nodeName);
-              }
+      boolean removed = false, connected = false;
+      if (client.checkExists().forPath(STORAGE_CONNECTION_NODE_PREFIX) != null) {
+        String local = generateId(STORAGE_CONNECTION_NODE, iginxId);
+        for (String child : client.getChildren().forPath(STORAGE_CONNECTION_NODE_PREFIX)) {
+          String path = STORAGE_CONNECTION_NODE_PREFIX + "/" + child;
+          try {
+            org.apache.zookeeper.data.Stat stat = new org.apache.zookeeper.data.Stat();
+            long[] ids =
+                JsonUtils.fromJson(
+                    client.getData().storingStatIn(stat).forPath(path), long[].class);
+            if (!StorageConnectionIds.contains(ids, storageEngineId)) continue;
+            if (!forAllIginx && !local.equals(path)) {
+              connected = true;
+              continue;
             }
-          } else {
-            // iginx 将没有连接的存储节点
-            this.client.delete().forPath(connectionPath);
+            long[] remaining = StorageConnectionIds.without(ids, storageEngineId);
+            if (remaining.length == 0) client.delete().withVersion(stat.getVersion()).forPath(path);
+            else
+              client
+                  .setData()
+                  .withVersion(stat.getVersion())
+                  .forPath(path, JsonUtils.toJson(remaining));
+            removed = true;
+          } catch (KeeperException.NoNodeException expired) {
+            // Session expiry may remove a connection between getChildren and setData.
           }
         }
       }
+      if (!forAllIginx && removed && !connected && client.checkExists().forPath(nodeName) != null)
+        client.delete().forPath(nodeName);
     } catch (Exception e) {
       throw new MetaStorageException("get error when removing dummy storage engine", e);
     } finally {
@@ -502,7 +636,6 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
               }
               data = event.getData().getData();
               LOGGER.info("storage engine meta updated {}", event.getData().getPath());
-              LOGGER.info("storage engine: {}", new String(data));
               storageEngineMeta = JsonUtils.fromJson(data, StorageEngineMeta.class);
               if (storageEngineMeta != null) {
                 LOGGER.info(
@@ -584,14 +717,8 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
               e);
         }
       }
-      String nodeName =
-          this.client
-              .create()
-              .creatingParentsIfNeeded()
-              .withMode(CreateMode.EPHEMERAL)
-              .forPath(generateId(IGINX_CONNECTION_NODE, iginx.getId()));
       long[] ids = achievableIds.stream().mapToLong(Long::longValue).toArray();
-      this.client.setData().forPath(nodeName, JsonUtils.toJson(ids));
+      writeEphemeral(generateId(IGINX_CONNECTION_NODE, iginx.getId()), JsonUtils.toJson(ids));
     } catch (Exception e) {
       throw new MetaStorageException("get error when update achievable iginx", e);
     } finally {
@@ -603,6 +730,26 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
                 "get error when release interprocess lock for %s and %s",
                 IGINX_LOCK_NODE, IGINX_CONNECTION_LOCK_NODE),
             e);
+      }
+    }
+  }
+
+  @Override
+  public void updateAchievableIginx(IginxMeta iginx, Set<Long> reachable)
+      throws MetaStorageException {
+    InterProcessMutex mutex = new InterProcessMutex(client, IGINX_CONNECTION_LOCK_NODE);
+    try {
+      mutex.acquire();
+      long[] ids = reachable.stream().mapToLong(Long::longValue).sorted().toArray();
+      writeEphemeral(generateId(IGINX_CONNECTION_NODE, iginx.getId()), JsonUtils.toJson(ids));
+    } catch (Exception e) {
+      throw new MetaStorageException("get error when update achievable iginx", e);
+    } finally {
+      try {
+        mutex.release();
+      } catch (Exception e) {
+        throw new MetaStorageException(
+            "get error when release interprocess lock for " + IGINX_CONNECTION_LOCK_NODE, e);
       }
     }
   }
@@ -633,6 +780,164 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
     }
   }
 
+  // One flat directory: the record of a repair is /unit_repair/<unit>, an acknowledgement is
+  // /unit_repair/<unit>.<iginx>. All of them are ephemeral, so the record of a repair goes with
+  // the iginx that runs it, and nothing stays behind in the metadata.
+  private static final String STORAGE_UNIT_REPAIR_NODE_PREFIX = "/unit_repair";
+
+  @Override
+  public boolean beginStorageUnitRepair(String storageUnitId, long iginxId)
+      throws MetaStorageException {
+    String path = STORAGE_UNIT_REPAIR_NODE_PREFIX + "/" + storageUnitId;
+    try {
+      this.client
+          .create()
+          .creatingParentsIfNeeded()
+          .withMode(CreateMode.EPHEMERAL)
+          .forPath(path, JsonUtils.toJson(iginxId));
+      return true;
+    } catch (KeeperException.NodeExistsException running) {
+      return false;
+    } catch (Exception e) {
+      throw new MetaStorageException("get error when begin repair of storage unit", e);
+    }
+  }
+
+  @Override
+  public void ackStorageUnitRepair(String storageUnitId, long iginxId) throws MetaStorageException {
+    String path = STORAGE_UNIT_REPAIR_NODE_PREFIX + "/" + storageUnitId;
+    try {
+      Stat record = this.client.checkExists().forPath(path);
+      if (record == null) {
+        return; // the repair is over
+      }
+      // It names the record it answers: the next repair of the unit gets no acknowledgement
+      // that was given to this one.
+      byte[] attempt = Long.toString(record.getCzxid()).getBytes(StandardCharsets.UTF_8);
+      try {
+        this.client
+            .create()
+            .creatingParentsIfNeeded()
+            .withMode(CreateMode.EPHEMERAL)
+            .forPath(path + "." + iginxId, attempt);
+      } catch (KeeperException.NodeExistsException earlier) {
+        this.client.setData().forPath(path + "." + iginxId, attempt);
+      }
+    } catch (Exception e) {
+      throw new MetaStorageException("get error when acknowledge repair of storage unit", e);
+    }
+  }
+
+  @Override
+  public Pair<Long, Set<Long>> getStorageUnitRepair(String storageUnitId)
+      throws MetaStorageException {
+    try {
+      Stat record = new Stat();
+      long initiator =
+          JsonUtils.fromJson(
+              this.client
+                  .getData()
+                  .storingStatIn(record)
+                  .forPath(STORAGE_UNIT_REPAIR_NODE_PREFIX + "/" + storageUnitId),
+              Long.class);
+      String attempt = Long.toString(record.getCzxid());
+      Set<Long> acknowledged = new HashSet<>();
+      String prefix = storageUnitId + ".";
+      for (String child : this.client.getChildren().forPath(STORAGE_UNIT_REPAIR_NODE_PREFIX)) {
+        if (child.startsWith(prefix)) {
+          try {
+            byte[] answered =
+                this.client.getData().forPath(STORAGE_UNIT_REPAIR_NODE_PREFIX + "/" + child);
+            if (attempt.equals(new String(answered, StandardCharsets.UTF_8))) {
+              acknowledged.add(Long.parseLong(child.substring(prefix.length())));
+            }
+          } catch (KeeperException.NoNodeException gone) {
+            // its iginx left meanwhile
+          }
+        }
+      }
+      return new Pair<>(initiator, acknowledged);
+    } catch (KeeperException.NoNodeException none) {
+      return null;
+    } catch (Exception e) {
+      throw new MetaStorageException("get error when read repair of storage unit", e);
+    }
+  }
+
+  @Override
+  public Set<String> listStorageUnitRepairs() throws MetaStorageException {
+    try {
+      Set<String> units = new HashSet<>();
+      for (String child : this.client.getChildren().forPath(STORAGE_UNIT_REPAIR_NODE_PREFIX)) {
+        if (child.indexOf('.') < 0) {
+          units.add(child);
+        }
+      }
+      return units;
+    } catch (KeeperException.NoNodeException none) {
+      return Collections.emptySet();
+    } catch (Exception e) {
+      throw new MetaStorageException("get error when list repairs of storage units", e);
+    }
+  }
+
+  @Override
+  public void endStorageUnitRepair(String storageUnitId) throws MetaStorageException {
+    try {
+      String prefix = storageUnitId + ".";
+      List<String> children;
+      try {
+        children = this.client.getChildren().forPath(STORAGE_UNIT_REPAIR_NODE_PREFIX);
+      } catch (KeeperException.NoNodeException none) {
+        return;
+      }
+      for (String child : children) {
+        if (child.equals(storageUnitId) || child.startsWith(prefix)) {
+          try {
+            this.client.delete().forPath(STORAGE_UNIT_REPAIR_NODE_PREFIX + "/" + child);
+          } catch (KeeperException.NoNodeException gone) {
+            // its owner left meanwhile
+          }
+        }
+      }
+    } catch (Exception e) {
+      throw new MetaStorageException("get error when end repair of storage unit", e);
+    }
+  }
+
+  @Override
+  public void removeStorageConnection(long iginxId, long storageEngineId)
+      throws MetaStorageException {
+    InterProcessMutex mutex = new InterProcessMutex(this.client, STORAGE_CONNECTION_LOCK_NODE);
+    String path = generateId(STORAGE_CONNECTION_NODE, iginxId);
+    try {
+      mutex.acquire();
+      Stat stat = new Stat();
+      long[] ids =
+          JsonUtils.fromJson(client.getData().storingStatIn(stat).forPath(path), long[].class);
+      if (!StorageConnectionIds.contains(ids, storageEngineId)) {
+        return;
+      }
+      long[] remaining = StorageConnectionIds.without(ids, storageEngineId);
+      if (remaining.length == 0) {
+        client.delete().withVersion(stat.getVersion()).forPath(path);
+      } else {
+        client.setData().withVersion(stat.getVersion()).forPath(path, JsonUtils.toJson(remaining));
+      }
+    } catch (KeeperException.NoNodeException none) {
+      // not connected to anything
+    } catch (Exception e) {
+      throw new MetaStorageException("get error when remove storage connection", e);
+    } finally {
+      try {
+        mutex.release();
+      } catch (Exception e) {
+        throw new MetaStorageException(
+            "get error when release interprocess lock for " + STORAGE_CONNECTION_LOCK_NODE, e);
+      }
+    }
+  }
+
   @Override
   public void addStorageConnection(long iginxId, List<StorageEngineMeta> storageEngines)
       throws MetaStorageException {
@@ -646,35 +951,13 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
       for (StorageEngineMeta storageEngine : storageEngines) {
         String nodeName = generateId(STORAGE_ENGINE_NODE, storageEngine.getId());
         if (this.client.checkExists().forPath(nodeName) == null) {
-          LOGGER.error("storage engine {} does not exist", storageEngine.getId());
-          return;
+          throw new MetaStorageException(
+              "Storage engine no longer exists: " + storageEngine.getId());
         } else {
           LOGGER.info("connect to storage engine {} ", storageEngine);
         }
       }
-      // 记录连接关系
-      String connectionPath = generateId(STORAGE_CONNECTION_NODE, iginxId);
-      long[] ids;
-      if (this.client.checkExists().forPath(connectionPath) == null) {
-        this.client
-            .create()
-            .creatingParentsIfNeeded()
-            .withMode(CreateMode.EPHEMERAL)
-            .forPath(connectionPath);
-        ids = new long[storageEngines.size()];
-        for (int i = 0; i < storageEngines.size(); i++) {
-          ids[i] = storageEngines.get(i).getId();
-        }
-      } else {
-        byte[] data = client.getData().forPath(connectionPath);
-        long[] oldIds = JsonUtils.fromJson(data, long[].class);
-        ids = new long[oldIds.length + storageEngines.size()];
-        System.arraycopy(oldIds, 0, ids, 0, oldIds.length);
-        for (int i = 0; i < storageEngines.size(); i++) {
-          ids[oldIds.length + i] = storageEngines.get(i).getId();
-        }
-      }
-      this.client.setData().forPath(connectionPath, JsonUtils.toJson(ids));
+      mergeStorageConnections(iginxId, storageEngines.stream().mapToLong(StorageEngineMeta::getId));
     } catch (Exception e) {
       throw new MetaStorageException("get error when add storage connection", e);
     } finally {
@@ -698,7 +981,11 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
       Map<Long, Set<Long>> connectionMap = new HashMap<>();
       if (this.client.checkExists().forPath(STORAGE_CONNECTION_NODE_PREFIX) == null) {
         // 当前还没有数据，创建父节点，然后不需要解析数据
-        client.create().withMode(CreateMode.EPHEMERAL).forPath(STORAGE_CONNECTION_NODE_PREFIX);
+        client
+            .create()
+            .creatingParentsIfNeeded()
+            .withMode(CreateMode.PERSISTENT)
+            .forPath(STORAGE_CONNECTION_NODE_PREFIX);
       } else {
         List<String> children = client.getChildren().forPath(STORAGE_CONNECTION_NODE_PREFIX);
         connectionMap.putAll(readConnections(client, STORAGE_CONNECTION_NODE_PREFIX, children));
@@ -817,6 +1104,25 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
   }
 
   @Override
+  public boolean changeStorageUnitState(
+      String storageUnitId, Set<StorageUnitState> from, StorageUnitState to)
+      throws MetaStorageException {
+    String path = STORAGE_UNIT_NODE_PREFIX + "/" + storageUnitId;
+    try {
+      StorageUnitMeta stored =
+          JsonUtils.fromJson(this.client.getData().forPath(path), StorageUnitMeta.class);
+      if (stored == null || !from.contains(stored.state())) {
+        return false;
+      }
+      stored.setState(to);
+      this.client.setData().forPath(path, JsonUtils.toJson(stored));
+      return true;
+    } catch (Exception e) {
+      throw new MetaStorageException("change state of storage unit error: ", e);
+    }
+  }
+
+  @Override
   public void releaseStorageUnit() throws MetaStorageException {
     try {
       storageUnitMutex.release();
@@ -917,8 +1223,9 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
           List<String> keyIntervalNames =
               this.client.getChildren().forPath(FRAGMENT_NODE_PREFIX + "/" + columnsIntervalName);
           for (String keyIntervalName : keyIntervalNames) {
-            if (Long.parseLong(keyIntervalName) >= keyInterval.getEndKey()) {
-              break;
+            // ZooKeeper children are unordered; a later child may have a negative start.
+            if (Long.parseLong(keyIntervalName) > keyInterval.getEndKey()) {
+              continue;
             }
             FragmentMeta fragmentMeta =
                 JsonUtils.fromJson(
@@ -931,18 +1238,21 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
                                 + "/"
                                 + keyIntervalName),
                     FragmentMeta.class);
-            if (fragmentMeta.getKeyInterval().getEndKey() > keyInterval.getStartKey()) {
+            if (fragmentMeta.getKeyInterval().isIntersect(keyInterval)) {
               fragments.add(fragmentMeta);
             }
           }
-          fragmentMap.put(fragmentColumnsInterval, fragments);
+          if (!fragments.isEmpty()) {
+            fragments.sort(Comparator.comparingLong(f -> f.getKeyInterval().getStartKey()));
+            fragmentMap.put(fragmentColumnsInterval, fragments);
+          }
         }
       }
       return fragmentMap;
     } catch (Exception e) {
-      LOGGER.error("get error when query fragment by columnsInterval and keyInterval");
+      if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+      throw new IllegalStateException("Cannot restore evicted fragment metadata from ZooKeeper", e);
     }
-    return new HashMap<>();
   }
 
   @Override
@@ -2679,6 +2989,11 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
 
   @Override
   public long getMaxActiveEndKeyStatistics() throws MetaStorageException {
+    return getMaxActiveEndKeyStatisticsOrDefault(-1L);
+  }
+
+  @Override
+  public long getMaxActiveEndKeyStatisticsOrDefault(long absent) throws MetaStorageException {
     try {
       if (this.client.checkExists().forPath(MAX_ACTIVE_END_TIME_STATISTICS_NODE) != null) {
         return JsonUtils.fromJson(
@@ -2688,7 +3003,7 @@ public class ZooKeeperMetaStorage implements IMetaStorage {
       throw new MetaStorageException(
           "encounter error when adding or updating max active end time statistics: ", e);
     }
-    return -1;
+    return absent;
   }
 
   @Override

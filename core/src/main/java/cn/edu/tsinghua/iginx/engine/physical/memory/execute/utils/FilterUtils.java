@@ -35,55 +35,75 @@ import java.util.stream.Collectors;
 
 public class FilterUtils {
 
+  /** Whether the condition holds. It does not if a null value leaves the answer open. */
   public static boolean validate(Filter filter, Row row) throws PhysicalException {
     switch (filter.getType()) {
       case Or:
-        OrFilter orFilter = (OrFilter) filter;
-        for (Filter childFilter : orFilter.getChildren()) {
+        for (Filter childFilter : ((OrFilter) filter).getChildren()) {
           if (validate(childFilter, row)) { // 任何一个子条件满足，都直接返回
             return true;
           }
         }
         return false;
-      case Bool:
-        BoolFilter booleanFilter = (BoolFilter) filter;
-        return booleanFilter.isTrue();
       case And:
-        AndFilter andFilter = (AndFilter) filter;
-        for (Filter childFilter : andFilter.getChildren()) {
-          if (!validate(childFilter, row)) { // 任何一个子条件不满足，都直接返回
+        for (Filter childFilter : ((AndFilter) filter).getChildren()) {
+          if (!validate(childFilter, row)) { // 任何一个子条件不满足或未知，都直接返回
             return false;
           }
         }
         return true;
+      default:
+        return Boolean.TRUE.equals(evaluate(filter, row));
+    }
+  }
+
+  /** @return null if the answer is unknown because of a null value */
+  public static Boolean evaluate(Filter filter, Row row) throws PhysicalException {
+    switch (filter.getType()) {
+      case Or:
+        Boolean anyTrue = false;
+        for (Filter childFilter : ((OrFilter) filter).getChildren()) {
+          Boolean result = evaluate(childFilter, row);
+          if (Boolean.TRUE.equals(result)) { // 任何一个子条件满足，都直接返回
+            return true;
+          }
+          anyTrue = result == null ? null : anyTrue;
+        }
+        return anyTrue;
+      case Bool:
+        return ((BoolFilter) filter).isTrue();
+      case And:
+        Boolean allTrue = true;
+        for (Filter childFilter : ((AndFilter) filter).getChildren()) {
+          Boolean result = evaluate(childFilter, row);
+          if (Boolean.FALSE.equals(result)) { // 任何一个子条件不满足，都直接返回
+            return false;
+          }
+          allTrue = result == null ? null : allTrue;
+        }
+        return allTrue;
       case Not:
-        NotFilter notFilter = (NotFilter) filter;
-        return !validate(notFilter.getChild(), row);
+        Boolean result = evaluate(((NotFilter) filter).getChild(), row);
+        return result == null ? null : !result;
       case Key:
-        KeyFilter keyFilter = (KeyFilter) filter;
         if (row.getKey() == Row.NON_EXISTED_KEY) {
           return false;
         }
-        return validateKeyFilter(keyFilter, row);
+        return validateKeyFilter((KeyFilter) filter, row);
       case Value:
-        ValueFilter valueFilter = (ValueFilter) filter;
-        return validateValueFilter(valueFilter, row);
+        return validateValueFilter((ValueFilter) filter, row);
       case Path:
-        PathFilter pathFilter = (PathFilter) filter;
-        return validatePathFilter(pathFilter, row);
+        return validatePathFilter((PathFilter) filter, row);
       case Expr:
-        ExprFilter exprFilter = (ExprFilter) filter;
-        return validateExprFilter(exprFilter, row);
+        return validateExprFilter((ExprFilter) filter, row);
       case In:
-        InFilter inFilter = (InFilter) filter;
-        return validateInFilter(inFilter, row);
+        return validateInFilter((InFilter) filter, row);
       default:
-        break;
+        return false;
     }
-    return false;
   }
 
-  private static boolean validateInFilter(InFilter inFilter, Row row) {
+  private static Boolean validateInFilter(InFilter inFilter, Row row) {
     String path = inFilter.getPath();
     Set<Value> values = inFilter.getValues();
 
@@ -119,7 +139,7 @@ public class FilterUtils {
     } else {
       Value value = row.getAsValue(path);
       if (value == null || value.isNull()) { // value是空值，则认为不可比较
-        return false;
+        return null;
       }
       return inFilter.getInOp().isNotOp() ^ values.contains(value);
     }
@@ -153,12 +173,12 @@ public class FilterUtils {
     return false;
   }
 
-  private static boolean validateValueFilter(ValueFilter valueFilter, Row row)
+  private static Boolean validateValueFilter(ValueFilter valueFilter, Row row)
       throws PhysicalException {
     String path = valueFilter.getPath();
     Value targetValue = valueFilter.getValue();
     if (targetValue.isNull()) { // targetValue是空值，则认为不可比较
-      return false;
+      return null;
     }
 
     List<Value> valueList = row.getAsValueByPattern(path);
@@ -189,7 +209,7 @@ public class FilterUtils {
     } else if (valueList.size() == 1) {
       Value value = valueList.get(0);
       if (value == null || value.isNull()) { // value是空值，则认为不可比较
-        return false;
+        return null;
       }
       return validateValueCompare(valueFilter.getOp(), value, targetValue);
     } else {
@@ -197,7 +217,7 @@ public class FilterUtils {
     }
   }
 
-  private static boolean validatePathFilter(PathFilter pathFilter, Row row)
+  private static Boolean validatePathFilter(PathFilter pathFilter, Row row)
       throws PhysicalException {
     Value valueA = row.getAsValue(pathFilter.getPathA());
     Value valueB = row.getAsValue(pathFilter.getPathB());
@@ -205,12 +225,12 @@ public class FilterUtils {
         || valueA.isNull()
         || valueB == null
         || valueB.isNull()) { // 如果任何一个是空值，则认为不可比较
-      return false;
+      return null;
     }
     return validateValueCompare(pathFilter.getOp(), valueA, valueB);
   }
 
-  private static boolean validateExprFilter(ExprFilter exprFilter, Row row)
+  private static Boolean validateExprFilter(ExprFilter exprFilter, Row row)
       throws PhysicalException {
     Expression exprA = exprFilter.getExpressionA();
     Expression exprB = exprFilter.getExpressionB();
@@ -222,7 +242,7 @@ public class FilterUtils {
         || valueA.isNull()
         || valueB == null
         || valueB.isNull()) { // 如果任何一个是空值，则认为不可比较
-      return false;
+      return null;
     }
     return validateValueCompare(exprFilter.getOp(), valueA, valueB);
   }
@@ -381,6 +401,7 @@ public class FilterUtils {
       case Value:
       case Bool:
       case In:
+      case Expr:
         return false;
       default:
         throw new IllegalArgumentException("Unexpected filter type: " + filter.getType());

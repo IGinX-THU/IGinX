@@ -42,6 +42,9 @@ public interface IMetaStorage {
 
   long addStorageEngine(long iginxId, StorageEngineMeta storageEngine) throws MetaStorageException;
 
+  /** Publish a validated replacement without removing the engine or its connections. */
+  boolean replaceReadOnlyStorage(StorageEngineMeta replacement) throws MetaStorageException;
+
   void removeDummyStorageEngine(long iginxId, long storageEngineId, boolean forAllIginx)
       throws MetaStorageException;
 
@@ -49,7 +52,48 @@ public interface IMetaStorage {
 
   void refreshAchievableIginx(IginxMeta iginx) throws MetaStorageException;
 
+  /** Replaces the record of the peers that the given node reaches. */
+  void updateAchievableIginx(IginxMeta iginx, Set<Long> reachable) throws MetaStorageException;
+
+  /**
+   * Puts the membership record of the given node back, under the id it has, if the record is gone
+   * (it is bound to the session of the node with this storage). Returns whether it was gone.
+   */
+  default boolean ensureIginxRegistered(IginxMeta iginx) throws MetaStorageException {
+    return false;
+  }
+
+  /**
+   * The hook runs whenever the connection to this storage is back after an interruption; the
+   * session may then be a new one. It runs on a thread of the client and must not block.
+   */
+  default void registerSessionRecoveryHook(Runnable hook) {}
+
   Map<Long, Set<Long>> refreshClusterIginxConnectivity() throws MetaStorageException;
+
+  /**
+   * Opens the record of a repair of the replica storage unit, run by the given iginx. Returns false
+   * if another iginx holds the record. The record ends with {@link #endStorageUnitRepair}, and,
+   * where the storage can tell, with the iginx that opened it.
+   */
+  boolean beginStorageUnitRepair(String storageUnitId, long iginxId) throws MetaStorageException;
+
+  /**
+   * The given iginx lets no write of its own reach the storage unit until the repair ends. It
+   * answers the record that is open now: a later repair of the unit does not see it.
+   */
+  void ackStorageUnitRepair(String storageUnitId, long iginxId) throws MetaStorageException;
+
+  /** Who repairs the storage unit, and who acknowledged that repair; null if nobody repairs it. */
+  Pair<Long, Set<Long>> getStorageUnitRepair(String storageUnitId) throws MetaStorageException;
+
+  void endStorageUnitRepair(String storageUnitId) throws MetaStorageException;
+
+  /** The storage units that are being repaired right now. */
+  Set<String> listStorageUnitRepairs() throws MetaStorageException;
+
+  /** Takes the storage engine out of the ones that the given iginx is connected to. */
+  void removeStorageConnection(long iginxId, long storageEngineId) throws MetaStorageException;
 
   void addStorageConnection(long iginxId, List<StorageEngineMeta> storageEngines)
       throws MetaStorageException;
@@ -65,6 +109,15 @@ public interface IMetaStorage {
   void updateStorageUnit(StorageUnitMeta storageUnitMeta) throws MetaStorageException;
 
   void releaseStorageUnit() throws MetaStorageException;
+
+  /**
+   * Changes the state of a storage unit, as it is in this storage and not in a cache: nothing
+   * happens, and false is returned, unless the state is one of {@code from}. Only called with the
+   * storage unit lock held.
+   */
+  boolean changeStorageUnitState(
+      String storageUnitId, java.util.Set<StorageUnitState> from, StorageUnitState to)
+      throws MetaStorageException;
 
   void registerStorageUnitChangeHook(StorageUnitChangeHook hook);
 
@@ -223,6 +276,11 @@ public interface IMetaStorage {
   void addOrUpdateMaxActiveEndKeyStatistics(long endKey) throws MetaStorageException;
 
   long getMaxActiveEndKeyStatistics() throws MetaStorageException;
+
+  /** Legacy backends used different valid keys (0 or -1) for an absent statistic. */
+  default long getMaxActiveEndKeyStatisticsOrDefault(long absent) throws MetaStorageException {
+    return getMaxActiveEndKeyStatistics();
+  }
 
   void releaseMaxActiveEndKeyStatistics() throws MetaStorageException;
 

@@ -25,7 +25,7 @@ sqlStatement
 
 statement
    : INSERT INTO insertFullPathSpec VALUES insertValuesSpec # insertStatement
-   | LOAD DATA importFileClause INTO (path tagList? (SET KEY keyName = stringLiteral)? | insertFullPathSpec) (AT keyBase = INT)? # insertFromFileStatement
+   | LOAD DATA importFileClause INTO (path tagList? (SET KEY keyName = stringLiteral)? | insertFullPathSpec) (AT keyBase = signedInteger)? # insertFromFileStatement
    | DELETE FROM path (COMMA path)* whereClause? withClause? # deleteStatement
    | EXPLAIN? (LOGICAL | PHYSICAL)? cteClause? queryClause orderByClause? limitClause? exportFileClause? # selectStatement
    | COUNT POINTS # countPointsStatement
@@ -74,8 +74,7 @@ cteClause
    ;
 
 commonTableExpr
-   : cteName (LR_BRACKET columnsList RR_BRACKET)? AS LR_BRACKET queryClause RR_BRACKET
-   | cteName (LR_BRACKET columnsList RR_BRACKET)? AS LR_BRACKET queryClause orderByClause limitClause RR_BRACKET
+   : cteName (LR_BRACKET columnsList RR_BRACKET)? AS LR_BRACKET queryClause orderByClause? limitClause? RR_BRACKET
    ;
 
 ruleAssignment
@@ -127,11 +126,11 @@ expression
    : LR_BRACKET inBracketExpr = expression RR_BRACKET
    | constant
    | function
+   | caseSpecification
    | path
    | (PLUS | MINUS) expr = expression
    | leftExpr = expression (STAR | DIV | MOD) rightExpr = expression
    | leftExpr = expression (PLUS | MINUS) rightExpr = expression
-   | caseSpecification
    | subquery
    ;
 
@@ -187,14 +186,10 @@ andExpression
    ;
 
 predicate
-   : (KEY | path) comparisonOperator constant
-   | constant comparisonOperator (KEY | path)
-   | (path | functionName LR_BRACKET path RR_BRACKET) inOperator array
-   | path comparisonOperator path
-   | path (NOT | EXCLAMATION)? stringLikeOperator regex = stringLiteral
-   | (NOT | EXCLAMATION)? LR_BRACKET orExpression RR_BRACKET
+   : (NOT | EXCLAMATION)? LR_BRACKET orExpression RR_BRACKET
    | predicateWithSubquery
-   | expression comparisonOperator expression
+   | expression (comparisonOperator expression | inOperator array | (NOT | EXCLAMATION)? stringLikeOperator regex = stringLiteral)
+   | NOT predicate
    ;
 
 predicateWithSubquery
@@ -280,7 +275,7 @@ fromClause
 joinPart
    : COMMA tableReference
    | CROSS JOIN tableReference
-   | join tableReference (ON orExpression | USING (KEY | colList))?
+   | join tableReference (ON orExpression | USING (colList | LR_BRACKET colList RR_BRACKET | KEY))?
    ;
 
 tableReference
@@ -313,8 +308,7 @@ groupByClause
    ;
 
 groupByItem
-   : path
-   | expression
+   : expression
    ;
 
 havingClause
@@ -326,7 +320,7 @@ orderByClause
    ;
 
 orderItem
-   : (path | expression) (DESC | ASC)?
+   : expression (DESC | ASC)?
    ;
 
 downsampleClause
@@ -442,7 +436,7 @@ insertPath
 
 insertValuesSpec
    : (COMMA? insertMultiValue)*
-   | LR_BRACKET cteClause? queryClause RR_BRACKET (TIME_OFFSET OPERATOR_EQ INT)?
+   | LR_BRACKET cteClause? queryClause orderByClause? limitClause? RR_BRACKET (TIME_OFFSET OPERATOR_EQ signedInteger)?
    ;
 
 insertMultiValue
@@ -465,10 +459,14 @@ storageEngineOptionKey
    : (ID | keyWords) (DOT (ID | keyWords))*
    ;
 
+signedInteger
+   : MINUS? INT
+   ;
+
 timeValue
    : dateFormat
    | dateExpression
-   | INT
+   | MINUS? INT
    | MINUS? INF
    ;
 
@@ -504,108 +502,9 @@ nodeName
    ;
 
 keyWords
-   : INSERT
-   | DELETE
-   | SELECT
-   | SHOW
-   | INTO
-   | WHERE
-   | FROM
-   | BY
-   | LIMIT
-   | OFFSET
-   | TIME
-   | KEY
-   | TIMESTAMP
-   | GROUP
-   | ORDER
-   | HAVING
-   | AGG
-   | ADD
-   | VALUE
-   | VALUES
-   | NOW
-   | COUNT
-   | CLEAR
-   | DESC
-   | ASC
-   | STORAGEENGINE
-   | POINTS
-   | DATA
-   | REPLICA
-   | USER
-   | PASSWORD
-   | CLUSTER
-   | ADMIN
-   | WRITE
-   | READ
-   | DROP
-   | CREATE
-   | FUNCTION
-   | FUNCTIONS
-   | COMMIT
-   | JOB
-   | JOBS
-   | STATUS
-   | AS
+   : (INSERT | DELETE | SELECT | SHOW | INTO | WHERE | FROM | BY | LIMIT | OFFSET | TIME | KEY | TIMESTAMP | GROUP | ORDER | HAVING | AGG | ADD | VALUE | VALUES | NOW | COUNT | CLEAR | DESC | ASC | STORAGEENGINE | POINTS | DATA | REPLICA | USER | PASSWORD | CLUSTER | ADMIN | WRITE | READ | DROP | CREATE | FUNCTION | FUNCTIONS | COMMIT | JOB | JOBS | STATUS | AS | ALTER | PARAMS | WITH | WITHOUT | TAG | WITH_PRECISE | TIME_OFFSET | CANCEL | INNER | OUTER | CROSS | NATURAL | LEFT | RIGHT | FULL | JOIN | ON | USING | OVER | RANGE | STEP | REMOVE | COMPACT | EXPLAIN | LOGICAL | PHYSICAL | SET | CONFIG | SESSIONID | COLUMNS | INTERSECT | UNION | EXCEPT | DISTINCT | OUTFILE | INFILE | CSV | STREAM | FIELDS | TERMINATED | OPTIONALLY | ENCLOSED | LINES | SKIPPING | HEADER | LOAD | VALUE2META | WINDOW | SIZE | SLIDE | CASE | WHEN | THEN | ELSE | END | OPTIONS)
    | udfType
    | jobStatus
-   | ALTER
-   | PARAMS
-   | WITH
-   | WITHOUT
-   | TAG
-   | WITH_PRECISE
-   | TIME_OFFSET
-   | CANCEL
-   | INNER
-   | OUTER
-   | CROSS
-   | NATURAL
-   | LEFT
-   | RIGHT
-   | FULL
-   | JOIN
-   | ON
-   | USING
-   | OVER
-   | RANGE
-   | STEP
-   | REMOVE
-   | COMPACT
-   | EXPLAIN
-   | LOGICAL
-   | PHYSICAL
-   | SET
-   | CONFIG
-   | SESSIONID
-   | COLUMNS
-   | INTERSECT
-   | UNION
-   | EXCEPT
-   | DISTINCT
-   | OUTFILE
-   | INFILE
-   | CSV
-   | STREAM
-   | FIELDS
-   | TERMINATED
-   | OPTIONALLY
-   | ENCLOSED
-   | LINES
-   | SKIPPING
-   | HEADER
-   | LOAD
-   | VALUE2META
-   | WINDOW
-   | SIZE
-   | SLIDE
-   | CASE
-   | WHEN
-   | THEN
-   | ELSE
-   | END
-   | OPTIONS
    ;
 
 dateFormat

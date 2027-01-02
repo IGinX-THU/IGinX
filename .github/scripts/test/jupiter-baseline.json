@@ -75,5 +75,12 @@
     "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeBoundaryLevelTest#testDefaultEmptyChildBoundary",
     "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeBoundaryLevelTest#testDefaultNestedPrefixBoundary",
     "cn.edu.tsinghua.iginx.filesystem.service.storage.FileTreeBoundaryLevelTest#testDefaultUnrelatedPrefixIsEmpty"
-  ]
+  ],
+  "replaced": {
+    "cn.edu.tsinghua.iginx.filesystem.service.remote.LegacyParquetRemoteServiceTest#testInsertAndClear": "cn.edu.tsinghua.iginx.filesystem.service.remote.FileLsmRemoteServiceTest#testInsertAndClear",
+    "cn.edu.tsinghua.iginx.filesystem.service.storage.LegacyParquetHistoryDataTest#testMultipleUnits": "cn.edu.tsinghua.iginx.filesystem.service.storage.FileLsmHistoryDataTest#testMultipleUnits",
+    "cn.edu.tsinghua.iginx.filesystem.service.storage.LegacyParquetHistoryDataTest#testNoData": "cn.edu.tsinghua.iginx.filesystem.service.storage.FileLsmHistoryDataTest#testNoData",
+    "cn.edu.tsinghua.iginx.filesystem.service.storage.LegacyParquetHistoryDataTest#testSingleUnit": "cn.edu.tsinghua.iginx.filesystem.service.storage.FileLsmHistoryDataTest#testSingleUnit",
+    "cn.edu.tsinghua.iginx.filesystem.service.storage.LegacyParquetStorageServiceTest#testInsertAndClear": "cn.edu.tsinghua.iginx.filesystem.service.storage.FileLsmStorageServiceTest#testInsertAndClear"
+  }
 }

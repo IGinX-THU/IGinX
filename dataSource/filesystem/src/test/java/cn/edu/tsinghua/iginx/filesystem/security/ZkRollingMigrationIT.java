@@ -20,16 +20,19 @@
 package cn.edu.tsinghua.iginx.filesystem.security;
 
 import static cn.edu.tsinghua.iginx.filesystem.security.SecurityTestEnvironment.*;
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.metadata.storage.zk.*;
 import cn.edu.tsinghua.iginx.thrift.*;
 import org.apache.curator.framework.CuratorFramework;
 import org.apache.zookeeper.CreateMode;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class ZkRollingMigrationIT {
-  @Test(timeout = 360000)
+  @Test
+  @Timeout(value = 360, threadMode = SEPARATE_THREAD)
   public void igt43_migrateAndRollbackWithoutLosingDataOrMetadata() throws Exception {
     try (SecurityTestEnvironment env = new SecurityTestEnvironment();
         CuratorFramework owner = ZkSecurityAcceptanceIT.client(env, true);
@@ -56,10 +59,10 @@ public class ZkRollingMigrationIT {
       }
       String check = ZkSecurityAcceptanceIT.command(first, "check", 1);
       assertTrue(
-          check,
           check.contains("Unexpected ACL")
               && check.contains("Unexpected root ACL")
-              && check.contains("may be a container"));
+              && check.contains("may be a container"),
+          check);
       ZkSecurityAcceptanceIT.command(first, "apply", 0);
       ZkSecurityAcceptanceIT.command(first, "check", 0);
       first.user("during_migration", AuthType.Read);
@@ -70,7 +73,7 @@ public class ZkRollingMigrationIT {
         ClusterTestFixture.roundTrip(env, value++);
       }
       String second = ZkSecurityAcceptanceIT.command(first, "apply", 0);
-      assertFalse(second, second.contains("0 changed"));
+      assertFalse(second.contains("0 changed"), second);
       ZkSecurityAcceptanceIT.command(first, "check", 0);
       assertTrue(ZkSecurityAcceptanceIT.command(first, "apply", 0).contains("0 changed"));
       for (String path : ZooKeeperSecurity.lockParents()) {

@@ -36,12 +36,15 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class CsvReaderTest {
 
+  @TempDir Path temp;
+
   @Test
   void testTpchLineitemTsv() throws IOException, PhysicalException {
-    Path path = Files.createTempFile("testTpchLineitemTsv", ".tsv");
+    Path path = Files.createTempFile(temp, "testTpchLineitemTsv", ".tsv");
     try (InputStream is =
         getClass().getClassLoader().getResourceAsStream("data/tpch/lineitem.tsv")) {
       if (is == null) {
@@ -160,7 +163,7 @@ class CsvReaderTest {
 
   @Test
   void testTpchLineitemTsvWithTypeHint() throws IOException, PhysicalException {
-    Path path = Files.createTempFile("testTpchLineitemWithTypeHint", ".csv");
+    Path path = Files.createTempFile(temp, "testTpchLineitemWithTypeHint", ".csv");
     try (InputStream is =
         getClass().getClassLoader().getResourceAsStream("data/tpch/lineitem_hint.csv")) {
       if (is == null) {
@@ -275,7 +278,7 @@ class CsvReaderTest {
 
   @Test
   void testCustomDatetimeFormat() throws IOException, PhysicalException {
-    Path path = Files.createTempFile("testTpchLineitemWithCustomCustomDatetime", ".csv");
+    Path path = Files.createTempFile(temp, "testTpchLineitemWithCustomCustomDatetime", ".csv");
     try (InputStream is =
         getClass().getClassLoader().getResourceAsStream("data/tpch/lineitem_customdatetime.csv")) {
       if (is == null) {
@@ -392,7 +395,7 @@ class CsvReaderTest {
 
   @Test
   void testAllowDuplicateColumnNamesFalse() throws IOException, PhysicalException {
-    Path path = Files.createTempFile("testTpchLineitemWithDuplicateColumns", ".csv");
+    Path path = Files.createTempFile(temp, "testTpchLineitemWithDuplicateColumns", ".csv");
     try (InputStream is =
         getClass()
             .getClassLoader()
@@ -410,7 +413,7 @@ class CsvReaderTest {
 
   @Test
   void testAllowDuplicateColumnNamesTrue() throws IOException, PhysicalException {
-    Path path = Files.createTempFile("testTpchLineitemWithDuplicateColumns", ".csv");
+    Path path = Files.createTempFile(temp, "testTpchLineitemWithDuplicateColumns", ".csv");
     try (InputStream is =
         getClass()
             .getClassLoader()
@@ -537,7 +540,7 @@ class CsvReaderTest {
 
   @Test
   void testCustomSampleSize() throws IOException, PhysicalException {
-    Path path = Files.createTempFile("testTpchLineitemWithCustomSampleSize", ".csv");
+    Path path = Files.createTempFile(temp, "testTpchLineitemWithCustomSampleSize", ".csv");
     try (InputStream is =
         getClass()
             .getClassLoader()

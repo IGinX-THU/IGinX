@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.policy.naive;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.conf.*;
 import cn.edu.tsinghua.iginx.metadata.IMetaManager;
@@ -29,7 +29,7 @@ import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import java.lang.reflect.Proxy;
 import java.util.*;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class NaivePolicyReplicaTest {
   @Test
@@ -61,6 +61,9 @@ public class NaivePolicyReplicaTest {
                         if (method.getName().equals("getWritableStorageEngineList")) return metas;
                         if (method.getName().equals("getStorageEngineNum")) return metas.size();
                         if (method.getName().equals("getIginxId")) return 0L;
+                        if (method.getName().equals("getMaxActiveKey")) return 2L;
+                        if (method.getName().equals("getLatestFragmentMap"))
+                          return Collections.emptyMap();
                         return null;
                       });
           NaivePolicy policy = new NaivePolicy();

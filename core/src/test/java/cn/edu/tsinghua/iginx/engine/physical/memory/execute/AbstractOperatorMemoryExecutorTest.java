@@ -21,10 +21,11 @@ package cn.edu.tsinghua.iginx.engine.physical.memory.execute;
 
 import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_END_COL;
 import static cn.edu.tsinghua.iginx.engine.shared.Constants.WINDOW_START_COL;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
@@ -38,6 +39,10 @@ import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.KeyExpression;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
+import cn.edu.tsinghua.iginx.engine.shared.function.FunctionType;
+import cn.edu.tsinghua.iginx.engine.shared.function.MappingType;
+import cn.edu.tsinghua.iginx.engine.shared.function.RowMappingFunction;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.ArithmeticExpr;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Avg;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Last;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Max;
@@ -52,6 +57,7 @@ import cn.edu.tsinghua.iginx.engine.shared.operator.MarkJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.OuterJoin;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Project;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Reorder;
+import cn.edu.tsinghua.iginx.engine.shared.operator.RowTransform;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Select;
 import cn.edu.tsinghua.iginx.engine.shared.operator.SetTransform;
 import cn.edu.tsinghua.iginx.engine.shared.operator.SingleJoin;
@@ -73,7 +79,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public abstract class AbstractOperatorMemoryExecutorTest {
 
@@ -2294,22 +2300,26 @@ public abstract class AbstractOperatorMemoryExecutorTest {
     assertEquals(table.getRowSize(), index);
   }
 
-  @Test(expected = InvalidOperatorParameterException.class)
+  @Test
   public void testDownsampleWithoutTimestamp() throws PhysicalException {
-    Table table = generateTableForUnaryOperator(false);
+    assertThrows(
+        InvalidOperatorParameterException.class,
+        () -> {
+          Table table = generateTableForUnaryOperator(false);
 
-    FunctionParams params =
-        new FunctionParams(Collections.singletonList(new BaseExpression("a.a.b")));
+          FunctionParams params =
+              new FunctionParams(Collections.singletonList(new BaseExpression("a.a.b")));
 
-    Downsample downsample =
-        new Downsample(
-            EmptySource.EMPTY_SOURCE,
-            3,
-            3,
-            Collections.singletonList(new FunctionCall(Max.getInstance(), params)),
-            new KeyRange(0, 11));
-    getExecutor().executeUnaryOperator(downsample, table, null);
-    fail();
+          Downsample downsample =
+              new Downsample(
+                  EmptySource.EMPTY_SOURCE,
+                  3,
+                  3,
+                  Collections.singletonList(new FunctionCall(Max.getInstance(), params)),
+                  new KeyRange(0, 11));
+          getExecutor().executeUnaryOperator(downsample, table, null);
+          fail();
+        });
   }
 
   @Test
@@ -2376,6 +2386,70 @@ public abstract class AbstractOperatorMemoryExecutorTest {
     }
     assertEquals(sum * 1.0 / cnt, (double) targetRow.getValue(0), 0.01);
 
+    assertFalse(stream.hasNext());
+  }
+
+  /** Functions written by users may name the columns that they return in any way. */
+  @Test
+  public void testRowTransformWithOtherColumnNames() throws PhysicalException {
+    Header header =
+        new Header(
+            Field.KEY,
+            Arrays.asList(new Field("a.b", DataType.LONG), new Field("a.c", DataType.LONG)));
+    List<Row> rows =
+        Arrays.asList(
+            new Row(header, 1, new Object[] {10L, 100L}),
+            new Row(header, 2, new Object[] {null, 200L}),
+            new Row(header, 3, new Object[] {30L, null}));
+    RowMappingFunction function =
+        new RowMappingFunction() {
+          @Override
+          public FunctionType getFunctionType() {
+            return FunctionType.UDF;
+          }
+
+          @Override
+          public MappingType getMappingType() {
+            return MappingType.RowMapping;
+          }
+
+          @Override
+          public String getIdentifier() {
+            return "twice";
+          }
+
+          @Override
+          public Row transform(Row row, FunctionParams params) {
+            Object value = row.getValue("a.b");
+            Header result =
+                new Header(
+                    Field.KEY,
+                    Arrays.asList(new Field("x", DataType.LONG), new Field("y", DataType.LONG)));
+            return new Row(
+                result,
+                row.getKey(),
+                new Object[] {value, value == null ? null : 2 * (Long) value});
+          }
+        };
+    RowTransform transform =
+        new RowTransform(
+            EmptySource.EMPTY_SOURCE,
+            Arrays.asList(
+                new FunctionCall(function, new FunctionParams(new BaseExpression("a.b"))),
+                new FunctionCall(
+                    ArithmeticExpr.getInstance(), new FunctionParams(new BaseExpression("a.c")))));
+    // ORDER BY uses a.c, but the query does not select it, so the row with key 2 has no value.
+    transform.setAuxiliaryColumns(Collections.singleton("a.c"));
+
+    RowStream stream = getExecutor().executeUnaryOperator(transform, new Table(header, rows), null);
+    assertEquals("x", stream.getHeader().getField(0).getName());
+    assertEquals("y", stream.getHeader().getField(1).getName());
+    assertTrue(stream.hasNext());
+    Row row = stream.next();
+    assertEquals(1, row.getKey());
+    assertEquals(Arrays.asList(10L, 20L, 100L), Arrays.asList(row.getValues()));
+    assertTrue(stream.hasNext());
+    assertEquals(3, stream.next().getKey());
     assertFalse(stream.hasNext());
   }
 }

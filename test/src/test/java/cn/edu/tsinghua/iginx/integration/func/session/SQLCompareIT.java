@@ -19,8 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.integration.func.session;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import cn.edu.tsinghua.iginx.exception.SessionException;
 import cn.edu.tsinghua.iginx.integration.controller.Controller;
@@ -35,11 +35,11 @@ import java.io.IOException;
 import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
-import org.junit.After;
-import org.junit.AfterClass;
-import org.junit.Before;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -101,7 +101,7 @@ public class SQLCompareIT {
     }
   }
 
-  @BeforeClass
+  @BeforeAll
   public static void setUp() throws SessionException {
     if (isForSession) {
       conn =
@@ -134,12 +134,12 @@ public class SQLCompareIT {
     conn.openSession();
   }
 
-  @AfterClass
+  @AfterAll
   public static void tearDown() throws SessionException {
     conn.closeSession();
   }
 
-  @Before
+  @BeforeEach
   public void insertData() throws SessionException {
     for (String insertSQL : insertSQLGroup) {
       SessionExecuteSqlResult res = conn.executeSql(insertSQL);
@@ -150,7 +150,7 @@ public class SQLCompareIT {
     }
   }
 
-  @After
+  @AfterEach
   public void clearData() throws SessionException {
     Controller.clearData(conn);
   }

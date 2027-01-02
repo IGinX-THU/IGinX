@@ -55,7 +55,9 @@ public class CollectionWriter extends ExportWriter {
     boolean same =
         expected.hasKey() == actual.hasKey() && expectedFields.size() == actualFields.size();
     for (int i = 0; same && i < expectedFields.size(); i++) {
-      same = expectedFields.get(i).getFullName().equals(actualFields.get(i).getFullName());
+      same =
+          expectedFields.get(i).getRole() == actualFields.get(i).getRole()
+              && expectedFields.get(i).getFullName().equals(actualFields.get(i).getFullName());
     }
     if (!same) {
       throw new WriteBatchException(
