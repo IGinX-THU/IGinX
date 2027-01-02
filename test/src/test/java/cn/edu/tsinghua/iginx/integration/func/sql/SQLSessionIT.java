@@ -8211,6 +8211,69 @@ public class SQLSessionIT {
   }
 
   @Test
+  public void testInFilterWithDifferentNumericTypes() {
+    executor.execute(
+        "INSERT INTO test(key, a, b, c) VALUES (1, 1, 1, 1.6), (2, 3, 1, 2.0), (3, 3, 2, 4.25), (4, 4, 2, 5.0);");
+
+    String statement = "SELECT c FROM test WHERE c IN (2, 4.25);";
+    String expected =
+        "ResultSets:\n"
+            + "+---+------+\n"
+            + "|key|test.c|\n"
+            + "+---+------+\n"
+            + "|  2|   2.0|\n"
+            + "|  3|  4.25|\n"
+            + "+---+------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "SELECT c FROM test WHERE c NOT IN (2, 4.25);";
+    expected =
+        "ResultSets:\n"
+            + "+---+------+\n"
+            + "|key|test.c|\n"
+            + "+---+------+\n"
+            + "|  1|   1.6|\n"
+            + "|  4|   5.0|\n"
+            + "+---+------+\n"
+            + "Total line number = 2\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "SELECT c FROM test WHERE c = 2 AND c IN (2.0, 3);";
+    expected =
+        "ResultSets:\n"
+            + "+---+------+\n"
+            + "|key|test.c|\n"
+            + "+---+------+\n"
+            + "|  2|   2.0|\n"
+            + "+---+------+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "SELECT avg(a), b FROM test GROUP BY b HAVING avg(a) IN (2, 7);";
+    expected =
+        "ResultSets:\n"
+            + "+-----------+------+\n"
+            + "|avg(test.a)|test.b|\n"
+            + "+-----------+------+\n"
+            + "|        2.0|     1|\n"
+            + "+-----------+------+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(statement, expected);
+
+    statement = "SELECT sum(a), b FROM test GROUP BY b HAVING sum(a) IN (4.0, 3.5);";
+    expected =
+        "ResultSets:\n"
+            + "+-----------+------+\n"
+            + "|sum(test.a)|test.b|\n"
+            + "+-----------+------+\n"
+            + "|          4|     1|\n"
+            + "+-----------+------+\n"
+            + "Total line number = 1\n";
+    executor.executeAndCompare(statement, expected);
+  }
+
+  @Test
   public void testSequence() {
     String insert = "insert into test.a(key, a, b) values (1, 1, 1.1), (2, 3, 3.1);";
     executor.execute(insert);

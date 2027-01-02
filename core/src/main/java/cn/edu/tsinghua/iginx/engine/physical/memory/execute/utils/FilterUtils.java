@@ -105,19 +105,15 @@ public class FilterUtils {
 
   private static Boolean validateInFilter(InFilter inFilter, Row row) {
     String path = inFilter.getPath();
-    Set<Value> values = inFilter.getValues();
 
     if (path.contains("*")) { // 带通配符的filter
       List<Value> valueList = row.getAsValueByPattern(path);
-      InFilter.InOp inOp = inFilter.getInOp();
-      if (inOp.isOrOp()) {
+      if (inFilter.getInOp().isOrOp()) {
         for (Value value : valueList) {
           if (value == null || value.isNull()) { // value是空值，则认为不可比较
             return false;
           }
-          if (inOp.isNotOp() && !values.contains(value)) {
-            return true;
-          } else if (!inOp.isNotOp() && values.contains(value)) {
+          if (inFilter.validate(value)) {
             return true;
           }
         }
@@ -128,9 +124,7 @@ public class FilterUtils {
             return false;
           }
 
-          if (inOp.isNotOp() && values.contains(value)) {
-            return false;
-          } else if (!inOp.isNotOp() && !values.contains(value)) {
+          if (!inFilter.validate(value)) {
             return false;
           }
         }
@@ -141,7 +135,7 @@ public class FilterUtils {
       if (value == null || value.isNull()) { // value是空值，则认为不可比较
         return null;
       }
-      return inFilter.getInOp().isNotOp() ^ values.contains(value);
+      return inFilter.validate(value);
     }
   }
 

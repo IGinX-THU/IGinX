@@ -61,8 +61,12 @@ public class ValueUtils {
         dVal = value.getLongV().doubleValue();
         break;
       case FLOAT:
-        BigDecimal bd = new BigDecimal(value.getFloatV().toString());
-        dVal = bd.doubleValue();
+        float fVal = value.getFloatV();
+        if (Float.isFinite(fVal)) {
+          dVal = new BigDecimal(Float.toString(fVal)).doubleValue();
+        } else { // BigDecimal has no NaN and no infinity
+          dVal = fVal;
+        }
         break;
       case DOUBLE:
         dVal = value.getDoubleV();
