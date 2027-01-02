@@ -33,6 +33,9 @@ import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
 import cn.edu.tsinghua.iginx.engine.shared.function.MappingType;
 import cn.edu.tsinghua.iginx.engine.shared.function.RowMappingFunction;
 import cn.edu.tsinghua.iginx.engine.shared.function.manager.FunctionManager;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.Extract;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.Ratio;
+import cn.edu.tsinghua.iginx.engine.shared.function.system.SubString;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUtils;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.thrift.DataType;
@@ -81,7 +84,10 @@ public class ExprUtils {
     }
   }
 
-  /** The type of an expression without functions of rows, null if the header does not tell it. */
+  /**
+   * The type of an expression, null if the header does not tell it. That is the case for missing
+   * columns and for functions written by users, whose types are known only after they have run.
+   */
   public static DataType getDataType(Header header, Expression expr) {
     switch (expr.getType()) {
       case Constant:
@@ -89,19 +95,23 @@ public class ExprUtils {
       case Key:
         return DataType.LONG;
       case Base:
+        return getColumnType(header, expr.getColumnName());
       case Function:
-        int index = header.indexOf(expr.getColumnName());
-        return index == -1 ? null : header.getField(index).getType();
+        DataType type = getColumnType(header, expr.getColumnName());
+        return type != null ? type : getRowFunctionType(header, (FuncExpression) expr);
       case Bracket:
         return getDataType(header, ((BracketExpression) expr).getExpression());
       case Unary:
         return getDataType(header, ((UnaryExpression) expr).getExpression());
       case Binary:
         BinaryExpression binary = (BinaryExpression) expr;
-        return getCommonDataType(
-            header, Arrays.asList(binary.getLeftExpression(), binary.getRightExpression()));
+        return getResultType(
+            header,
+            Arrays.asList(binary.getLeftExpression(), binary.getRightExpression()),
+            Collections.singletonList(binary.getOp()));
       case Multiple:
-        return getCommonDataType(header, ((MultipleExpression) expr).getChildren());
+        MultipleExpression multiple = (MultipleExpression) expr;
+        return getResultType(header, multiple.getChildren(), multiple.getOps());
       case CaseWhen:
         CaseWhenExpression caseWhen = (CaseWhenExpression) expr;
         List<Expression> results = new ArrayList<>(caseWhen.getResults());
@@ -112,6 +122,43 @@ public class ExprUtils {
       default:
         return null;
     }
+  }
+
+  private static DataType getColumnType(Header header, String name) {
+    int index = header.indexOf(name);
+    return index == -1 ? null : header.getField(index).getType();
+  }
+
+  private static DataType getRowFunctionType(Header header, FuncExpression function) {
+    for (Expression argument : function.getExpressions()) {
+      if (getDataType(header, argument) == null) {
+        return null;
+      }
+    }
+    return getReturnType(function);
+  }
+
+  /** The type that a function of the system returns for a row, null for other functions. */
+  static DataType getReturnType(FuncExpression function) {
+    switch (function.getFuncName().toLowerCase()) {
+      case Extract.EXTRACT:
+        return DataType.INTEGER;
+      case SubString.SUB_STRING:
+        return DataType.BINARY;
+      case Ratio.RATIO:
+        return DataType.DOUBLE;
+      default:
+        return null;
+    }
+  }
+
+  /** The division of whole numbers is a DOUBLE. */
+  private static DataType getResultType(
+      Header header, List<Expression> operands, List<Operator> operators) {
+    DataType common = getCommonDataType(header, operands);
+    return DataTypeUtils.isWholeNumber(common) && operators.contains(Operator.DIV)
+        ? DataType.DOUBLE
+        : common;
   }
 
   /** NULL adapts to the other types, and numbers of different types become DOUBLE. */
@@ -166,7 +213,7 @@ public class ExprUtils {
     if (index == -1) {
       return calculateFuncExprNative(row, funcExpr);
     }
-    return new Value(row.getValues()[index]);
+    return new Value(row.getType(index), row.getValues()[index]);
   }
 
   private static Value calculateFuncExprNative(Row row, FuncExpression funcExpr)
@@ -174,7 +221,8 @@ public class ExprUtils {
     initFunctionManager();
     Function function = functionManager.getFunction(funcExpr.getFuncName());
     if (!function.getMappingType().equals(MappingType.RowMapping)) {
-      throw new InvalidOperatorParameterException("only row mapping function can be used in expr");
+      throw new InvalidOperatorParameterException(
+          "only row mapping function can be used in expr: " + funcExpr.getColumnName());
     }
     RowMappingFunction rowMappingFunction = (RowMappingFunction) function;
     FunctionParams params =
@@ -187,12 +235,12 @@ public class ExprUtils {
 
     Row ret = RowUtils.calRowTransform(row, Collections.singletonList(functionCall), false);
     int retValueSize = ret.getValues().length;
-    if (retValueSize == 0) { // 参数为null时，函数没有返回值
+    if (retValueSize == 0) { // 参数中的列不存在时，函数没有返回值，按NULL处理
       return null;
     }
     if (retValueSize != 1) {
       throw new InvalidOperatorParameterException(
-          "the func in the expr can only have one return value");
+          "the func in the expr can only have one return value: " + funcExpr.getColumnName());
     }
     return ret.getAsValue(0);
   }
@@ -449,11 +497,11 @@ public class ExprUtils {
     switch (left.getDataType()) {
       case INTEGER:
         return isNull
-            ? new Value(DataType.INTEGER, null)
+            ? new Value(DataType.DOUBLE, null)
             : new Value((double) left.getIntV() / (double) right.getIntV());
       case LONG:
         return isNull
-            ? new Value(DataType.LONG, null)
+            ? new Value(DataType.DOUBLE, null)
             : new Value((double) left.getLongV() / (double) right.getLongV());
       case FLOAT:
         return isNull

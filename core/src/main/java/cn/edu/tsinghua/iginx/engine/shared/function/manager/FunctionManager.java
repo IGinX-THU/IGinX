@@ -34,8 +34,8 @@ import cn.edu.tsinghua.iginx.engine.shared.function.udf.python.PyUDF;
 import cn.edu.tsinghua.iginx.engine.shared.function.udf.python.PyUDSF;
 import cn.edu.tsinghua.iginx.engine.shared.function.udf.python.PyUDTF;
 import cn.edu.tsinghua.iginx.engine.shared.function.udf.utils.CheckUtils;
-import cn.edu.tsinghua.iginx.metadata.DefaultMetaManager;
 import cn.edu.tsinghua.iginx.metadata.IMetaManager;
+import cn.edu.tsinghua.iginx.metadata.MetaManagerWrapper;
 import cn.edu.tsinghua.iginx.metadata.entity.PyFunctionMeta;
 import cn.edu.tsinghua.iginx.thrift.UDFType;
 import java.io.File;
@@ -62,7 +62,7 @@ public class FunctionManager {
 
   private final Map<String, Function> functions;
 
-  private static final IMetaManager metaManager = DefaultMetaManager.getInstance();
+  private static final IMetaManager metaManager = MetaManagerWrapper.getInstance();
 
   private static final Config config = ConfigDescriptor.getInstance().getConfig();
 

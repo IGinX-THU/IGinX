@@ -26,6 +26,7 @@ import cn.edu.tsinghua.iginx.engine.physical.exception.IntegerOverflowException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailureException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.WindowCursor;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
@@ -77,7 +78,7 @@ public class DownsampleLazyStream extends UnaryLazyStream {
       initialize();
     }
     if (header == null) {
-      header = Header.EMPTY_HEADER;
+      header = HeaderUtils.inferDownsampleHeader(stream.getHeader(), functionCallList);
     }
     return header;
   }

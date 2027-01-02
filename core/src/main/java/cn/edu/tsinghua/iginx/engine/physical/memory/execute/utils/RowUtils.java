@@ -44,7 +44,6 @@ import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
 import cn.edu.tsinghua.iginx.engine.shared.function.MappingFunction;
 import cn.edu.tsinghua.iginx.engine.shared.function.RowMappingFunction;
 import cn.edu.tsinghua.iginx.engine.shared.function.SetMappingFunction;
-import cn.edu.tsinghua.iginx.engine.shared.function.system.ArithmeticExpr;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.First;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Last;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.Max;
@@ -206,21 +205,55 @@ public class RowUtils {
     return false;
   }
 
-  /** Whether the first columns of the operands of a set operator are numbers of any types. */
-  public static boolean needTypeCastInSet(Header headerA, Header headerB) {
-    return headerA.getFieldSize() > 0
-        && headerB.getFieldSize() > 0
-        && ValueUtils.isNumericType(headerA.getField(0).getType())
-        && ValueUtils.isNumericType(headerB.getField(0).getType());
+  /**
+   * The columns in which the operands of a set operator hold numbers of different types. Such
+   * numbers are compared as doubles, so they have to be hashed as doubles, too.
+   */
+  public static boolean[] needTypeCastInSet(Header headerA, Header headerB) {
+    boolean[] needTypeCast = new boolean[headerA.getFieldSize()];
+    for (int i = 0; i < needTypeCast.length; i++) {
+      DataType typeA = headerA.getField(i).getType();
+      DataType typeB = headerB.getField(i).getType();
+      needTypeCast[i] =
+          typeA != typeB && ValueUtils.isNumericType(typeA) && ValueUtils.isNumericType(typeB);
+    }
+    return needTypeCast;
   }
 
   /** The hash of a row of a set operator, which regards null values as equal. */
-  public static int getSetHash(Row row, boolean hasKey, boolean needTypeCast) {
-    if (hasKey) {
-      return Long.hashCode(row.getKey());
+  public static int getSetHash(Row row, boolean hasKey, boolean[] needTypeCast) {
+    return hasKey ? Long.hashCode(row.getKey()) : getValuesHash(row, needTypeCast);
+  }
+
+  /**
+   * The hash of all columns of a row. Rows with the same hash are compared one by one, so a hash of
+   * only some columns would be slow when these columns have few different values.
+   *
+   * @param needTypeCast the columns to hash as doubles, or null if there are none
+   */
+  private static int getValuesHash(Row row, boolean[] needTypeCast) {
+    int hash = 0;
+    for (int i = 0; i < row.getHeader().getFieldSize(); i++) {
+      Object value = row.getValue(i);
+      int valueHash;
+      if (value == null) {
+        valueHash = 0;
+      } else if (value instanceof byte[]) {
+        valueHash = Arrays.hashCode((byte[]) value);
+      } else if (needTypeCast != null && needTypeCast[i] && !isNotFinite(value)) {
+        valueHash = ValueUtils.getHash(new Value(value), true);
+      } else {
+        valueHash = value.hashCode();
+      }
+      // with a small factor like 31, small integers in several columns often have the same hash
+      hash = (hash + valueHash) * 0x9E3779B1;
     }
-    Value value = row.getAsValue(0);
-    return value.isNull() ? 0 : ValueUtils.getHash(value, needTypeCast);
+    return hash;
+  }
+
+  /** ValueUtils.transformToDouble can't convert these values. */
+  private static boolean isNotFinite(Object value) {
+    return value instanceof Float && (((Float) value).isNaN() || ((Float) value).isInfinite());
   }
 
   public static HashMap<Integer, List<Row>> establishHashMap(
@@ -908,17 +941,27 @@ public class RowUtils {
       ForkJoinPool pool = null;
       try {
         pool = poolQueue.take();
-        return rows.parallelStream()
-            .filter(
-                row -> {
-                  try {
-                    return FilterUtils.validate(filter, row);
-                  } catch (PhysicalException e) {
-                    LOGGER.error("execute parallel filter error, cause by: ", e);
-                    return false;
-                  }
-                })
-            .collect(Collectors.toList());
+        // lambda中不能抛出受检异常，因此记下第一个异常，过滤结束后再抛出
+        AtomicReference<PhysicalException> error = new AtomicReference<>();
+        List<Row> result =
+            rows.parallelStream()
+                .filter(
+                    row -> {
+                      if (error.get() != null) {
+                        return false;
+                      }
+                      try {
+                        return FilterUtils.validate(filter, row);
+                      } catch (PhysicalException e) {
+                        error.compareAndSet(null, e);
+                        return false;
+                      }
+                    })
+                .collect(Collectors.toList());
+        if (error.get() != null) {
+          throw error.get();
+        }
+        return result;
       } catch (InterruptedException e) {
         throw new PhysicalException("parallel filter failed");
       } finally {
@@ -927,17 +970,13 @@ public class RowUtils {
         }
       }
     } else {
-      return rows.stream()
-          .filter(
-              row -> {
-                try {
-                  return FilterUtils.validate(filter, row);
-                } catch (PhysicalException e) {
-                  LOGGER.error("execute sequence filter error, cause by: ", e);
-                  return false;
-                }
-              })
-          .collect(Collectors.toList());
+      List<Row> result = new ArrayList<>();
+      for (Row row : rows) {
+        if (FilterUtils.validate(filter, row)) {
+          result.add(row);
+        }
+      }
+      return result;
     }
   }
 
@@ -1039,41 +1078,30 @@ public class RowUtils {
   public static List<Row> removeDuplicateRows(List<Row> rows) throws PhysicalException {
     List<Row> targetRows = new ArrayList<>();
     HashMap<Integer, List<Row>> rowsHashMap = new HashMap<>();
-    List<Row> nullValueRows = new ArrayList<>();
-    tableScan:
     for (Row row : rows) {
-      Value value = row.getAsValue(row.getField(0).getName());
-      if (value.isNull()) {
-        for (Row nullValueRow : nullValueRows) {
-          if (isEqualRow(row, nullValueRow, false)) {
-            continue tableScan;
-          }
-        }
-        nullValueRows.add(row);
-        targetRows.add(row);
-      } else {
-        int hash;
-        if (value.getDataType() == DataType.BINARY) {
-          hash = Arrays.hashCode(value.getBinaryV());
-        } else {
-          hash = value.getValue().hashCode();
-        }
-        if (rowsHashMap.containsKey(hash)) {
-          List<Row> rowsExist = rowsHashMap.get(hash);
-          for (Row rowExist : rowsExist) {
-            if (isEqualRow(row, rowExist, false)) {
-              continue tableScan;
-            }
-          }
-          rowsExist.add(row);
-        } else {
-          rowsHashMap.put(hash, new ArrayList<>(Collections.singletonList(row)));
-        }
+      if (addIfAbsent(rowsHashMap, row)) {
         targetRows.add(row);
       }
     }
-
     return targetRows;
+  }
+
+  /**
+   * Adds a row to the hash map unless it already contains an equal row. Null values are equal.
+   *
+   * @return whether the row has been added
+   */
+  public static boolean addIfAbsent(HashMap<Integer, List<Row>> rowsHashMap, Row row)
+      throws PhysicalException {
+    List<Row> rowsExist =
+        rowsHashMap.computeIfAbsent(getValuesHash(row, null), k -> new ArrayList<>(1));
+    for (Row rowExist : rowsExist) {
+      if (isEqualRow(row, rowExist, false)) {
+        return false;
+      }
+    }
+    rowsExist.add(row);
+    return true;
   }
 
   /**
@@ -1364,43 +1392,22 @@ public class RowUtils {
     }
     // 重置table的迭代器，以便下次使用
     table.reset();
-    if (rows.isEmpty()) {
-      Header header = getEmptyResultHeader(table.getHeader(), functionCallList);
-      return header == null ? Table.EMPTY_TABLE : new Table(header, rows);
+    // 引用的列都不存在时，每一行都没有结果，与没有输入行时相同
+    if (rows.stream().allMatch(Row.EMPTY_ROW::equals)) {
+      return new Table(
+          HeaderUtils.inferRowTransformHeader(table.getHeader(), functionCallList),
+          new ArrayList<>());
     }
     Header header = rows.get(0).getHeader();
     return new Table(header, rows);
   }
 
-  /** The columns that a row transform has without any rows, null if they cannot be told. */
   /** The columns of a row that a wildcard stands for. */
   public static Row project(Row row, String pattern) {
     Header header = row.getHeader();
     List<Integer> indexes = header.patternIndexOf(pattern);
     List<Field> fields = indexes.stream().map(header::getField).collect(Collectors.toList());
     return project(row, new Header(header.getKey(), fields), indexes);
-  }
-
-  public static Header getEmptyResultHeader(Header input, List<FunctionCall> functionCallList) {
-    List<Field> fields = new ArrayList<>();
-    for (FunctionCall functionCall : functionCallList) {
-      if (!(functionCall.getFunction() instanceof ArithmeticExpr)) {
-        return null;
-      }
-      Expression expression = functionCall.getParams().getExpression(0);
-      if (ExpressionUtils.isWildcard(expression)) {
-        input.patternIndexOf(expression.getColumnName()).stream()
-            .map(input::getField)
-            .forEach(fields::add);
-        continue;
-      }
-      DataType type = ExprUtils.getDataType(input, expression);
-      if (type == null) {
-        return null;
-      }
-      fields.add(new Field(expression.getColumnName(), type));
-    }
-    return new Header(input.getKey(), fields);
   }
 
   /**

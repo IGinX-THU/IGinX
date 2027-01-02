@@ -1768,9 +1768,10 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       SearchedCaseContext ctx, UnarySelectStatement selectStatement, Pos pos) {
     List<Filter> conditions = new ArrayList<>();
     List<Expression> results = new ArrayList<>();
+    boolean isHaving = pos == Pos.HavingClause;
     for (SearchedWhenClauseContext context : ctx.searchedWhenClause()) {
       FilterData filterData =
-          parseOrExpression(context.condition, selectStatement, Pos.SelectClause);
+          parseOrExpression(context.condition, selectStatement, isHaving ? pos : Pos.SelectClause);
       if (pos == Pos.SelectClause) {
         filterData.getSubQueryFromPartList().forEach(selectStatement::addSelectSubQueryPart);
       } else if (!filterData.getSubQueryFromPartList().isEmpty()) {
@@ -1778,7 +1779,9 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
             "Subquery is not supported to be used in case when expression.");
       }
       conditions.add(filterData.getFilter());
-      filterData.getPathList().forEach(selectStatement::addSelectPath);
+      filterData
+          .getPathList()
+          .forEach(isHaving ? selectStatement::addHavingPath : selectStatement::addSelectPath);
       results.add(parseExpression(context.result, selectStatement, pos).get(0));
     }
 
@@ -2360,6 +2363,11 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       String funcName = function.functionName().getText();
       if (FunctionUtils.isSysFunc(funcName)) {
         funcName = funcName.toLowerCase();
+      }
+      // A wildcard stands for functions of the SELECT clause, which are computed anyway.
+      if (pos == Pos.HavingClause && !path.contains("*")) {
+        statement.addHiddenFunction(
+            new FuncExpression(funcName, Collections.singletonList(new BaseExpression(path))));
       }
       path = funcName + "(" + path + ")";
     }

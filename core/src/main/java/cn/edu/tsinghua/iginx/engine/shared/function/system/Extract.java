@@ -68,10 +68,12 @@ public class Extract implements RowMappingFunction {
 
     String path = params.getPaths().get(0);
     Value valueA = row.getAsValue(path);
-    if (valueA == null || valueA.isNull()) {
+    if (valueA == null) {
       return Row.EMPTY_ROW;
     }
-    if (valueA.getDataType() != DataType.LONG && valueA.getDataType() != DataType.INTEGER) {
+    if (!valueA.isNull()
+        && valueA.getDataType() != DataType.LONG
+        && valueA.getDataType() != DataType.INTEGER) {
       throw new IllegalArgumentException("Unexpected data type for extract function.");
     }
 
@@ -79,13 +81,22 @@ public class Extract implements RowMappingFunction {
       throw new IllegalArgumentException("The 2nd arg 'field' for extract should be a string.");
     }
 
-    long timestamp = (long) valueA.getValue();
+    String field = new String((byte[]) params.getArgs().get(0)).toLowerCase();
+    Header newHeader =
+        new Header(
+            row.getHeader().getKey(),
+            Collections.singletonList(
+                new Field("extract(" + path + ", " + field + ")", DataType.INTEGER)));
+    if (valueA.isNull()) { // 参数为空值时，结果也是空值
+      return new Row(newHeader, row.getKey(), new Object[] {null});
+    }
+
+    long timestamp = ((Number) valueA.getValue()).longValue();
     Instant instant = Instant.ofEpochMilli(timestamp);
     LocalDateTime localDateTime =
         instant.atZone(TimeZone.getTimeZone("GMT").toZoneId()).toLocalDateTime();
 
     int ret;
-    String field = new String((byte[]) params.getArgs().get(0)).toLowerCase();
     switch (field) {
       case "year":
         ret = localDateTime.getYear();
@@ -110,11 +121,6 @@ public class Extract implements RowMappingFunction {
             "The 2nd arg 'field' for extract is expected in [\"year\", \"month\", \"day\", \"hour\", \"minute\", \"second\"].");
     }
 
-    Header newHeader =
-        new Header(
-            row.getHeader().getKey(),
-            Collections.singletonList(
-                new Field("extract(" + path + ", " + field + ")", DataType.INTEGER)));
     return new Row(newHeader, row.getKey(), new Object[] {ret});
   }
 }

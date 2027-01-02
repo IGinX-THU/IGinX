@@ -66,10 +66,10 @@ public class SubString implements RowMappingFunction {
 
     String path = params.getPaths().get(0);
     Value valueA = row.getAsValue(path);
-    if (valueA == null || valueA.isNull()) {
+    if (valueA == null) {
       return Row.EMPTY_ROW;
     }
-    if (valueA.getDataType() != DataType.BINARY) {
+    if (!valueA.isNull() && valueA.getDataType() != DataType.BINARY) {
       throw new IllegalArgumentException("Unexpected data type for substring function.");
     }
 
@@ -83,8 +83,10 @@ public class SubString implements RowMappingFunction {
 
     start = (Long) params.getArgs().get(0);
     length = (Long) params.getArgs().get(1);
-    byte[] original = valueA.getBinaryV();
-    byte[] ret = Arrays.copyOfRange(original, (int) (start - 1), (int) length);
+    byte[] ret = null; // 参数为空值时，结果也是空值
+    if (!valueA.isNull()) {
+      ret = substring(valueA.getBinaryV(), start, length);
+    }
 
     Header newHeader =
         new Header(
@@ -93,5 +95,16 @@ public class SubString implements RowMappingFunction {
                 new Field(
                     "substring(" + path + ", " + start + ", " + length + ")", DataType.BINARY)));
     return new Row(newHeader, row.getKey(), new Object[] {ret});
+  }
+
+  /** The bytes from start to end, counted from 1. A shorter string has only a part of them. */
+  private static byte[] substring(byte[] original, long start, long end) {
+    if (start < 1 || end < start - 1) {
+      throw new IllegalArgumentException(
+          String.format("Unexpected range for substring: %d to %d.", start, end));
+    }
+    int to = (int) Math.min(end, original.length);
+    int from = (int) Math.min(start - 1, to);
+    return Arrays.copyOfRange(original, from, to);
   }
 }
