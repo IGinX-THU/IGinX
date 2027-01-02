@@ -19,7 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.engine.shared;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Timeout.ThreadMode.SEPARATE_THREAD;
 
 import cn.edu.tsinghua.iginx.engine.ContextBuilder;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
@@ -38,10 +39,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 public class SqlControlTest {
-  @org.junit.BeforeClass
+  @org.junit.jupiter.api.BeforeAll
   public static void initializeIds() {
     cn.edu.tsinghua.iginx.utils.SnowFlakeUtils.init(0);
   }
@@ -64,7 +66,8 @@ public class SqlControlTest {
     serializer.serialize(failure.getExecuteSqlResp());
   }
 
-  @Test(timeout = 5000)
+  @Test
+  @Timeout(value = 5, threadMode = SEPARATE_THREAD)
   public void derivedContextsShareTheOriginalDeadlineAndOmittedTimeoutIsUnlimited()
       throws Exception {
     RequestContext root =
@@ -88,7 +91,8 @@ public class SqlControlTest {
             .getSqlControl());
   }
 
-  @Test(timeout = 3000)
+  @Test
+  @Timeout(value = 3, threadMode = SEPARATE_THREAD)
   public void deadlineWakesPhysicalWaitWithoutPolling() throws Exception {
     RequestContext ctx = new RequestContext();
     ctx.setSqlControl(new SqlControl(100));
@@ -99,7 +103,8 @@ public class SqlControlTest {
     assertTrue(task.getResult().getException().getMessage().contains("timed out"));
   }
 
-  @Test(timeout = 3000)
+  @Test
+  @Timeout(value = 3, threadMode = SEPARATE_THREAD)
   public void cancellationSignalsTheLatchEvenWhenWatchingASession() throws Exception {
     SqlControl control = new SqlControl(60000);
     // Cancel at the exact point where the wait begins, without relying on thread scheduling.
@@ -108,7 +113,7 @@ public class SqlControlTest {
           @Override
           public boolean await(long timeout, TimeUnit unit) {
             control.cancel("cancelled during wait");
-            assertEquals("Cancellation must release the registered wait", 0, getCount());
+            assertEquals(0, getCount(), "Cancellation must release the registered wait");
             return true;
           }
         };
@@ -117,7 +122,8 @@ public class SqlControlTest {
     assertEquals("cancelled during wait", failure.getMessage());
   }
 
-  @Test(timeout = 3000)
+  @Test
+  @Timeout(value = 3, threadMode = SEPARATE_THREAD)
   public void sessionChecksCannotResetTheOriginalDeadline() {
     SqlControl control = new SqlControl(250);
     PhysicalException failure =
@@ -132,7 +138,8 @@ public class SqlControlTest {
     assertSame(rows, DeadlineRowStream.wrap(rows, new RequestContext()));
   }
 
-  @Test(timeout = 5000)
+  @Test
+  @Timeout(value = 5, threadMode = SEPARATE_THREAD)
   public void cancellationRejectsQueuedWorkWithoutCallingTheDriver() throws Exception {
     SqlControl execution = new SqlControl();
     ExecutorService pool = Executors.newSingleThreadExecutor();
@@ -166,7 +173,8 @@ public class SqlControlTest {
     }
   }
 
-  @Test(timeout = 5000)
+  @Test
+  @Timeout(value = 5, threadMode = SEPARATE_THREAD)
   public void lazyStreamCloseWaitsForTheReadAndRunsExactlyOnce() throws Exception {
     RequestContext context = new RequestContext();
     context.setSqlControl(new SqlControl());

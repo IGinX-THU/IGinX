@@ -19,10 +19,10 @@
  */
 package cn.edu.tsinghua.iginx.influxdb;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertSame;
-import static org.junit.Assert.assertThrows;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.influxdb.client.WriteApiBlocking;
 import com.influxdb.client.domain.WritePrecision;
@@ -34,7 +34,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class InfluxDBPointWriterTest {
 
@@ -59,8 +59,8 @@ public class InfluxDBPointWriterTest {
         api(
             batch -> {
               assertTrue(
-                  "An oversized request can exceed the storage write deadline",
-                  batch.size() <= 5000);
+                  batch.size() <= 5000,
+                  "An oversized request can exceed the storage write deadline");
               sizes.add(batch.size());
               received.addAll(batch);
             }),

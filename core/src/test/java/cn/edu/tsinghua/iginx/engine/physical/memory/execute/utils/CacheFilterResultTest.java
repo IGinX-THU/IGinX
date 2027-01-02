@@ -19,8 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils;
 
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
@@ -46,18 +46,14 @@ import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.Parameterized;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 
 /** 顺序和并行过滤的行为应当一致：条件无法计算时报错，结果为NULL时不满足条件 */
-@RunWith(Parameterized.class)
 public class CacheFilterResultTest {
 
   private static final Header HEADER =
@@ -67,6 +63,7 @@ public class CacheFilterResultTest {
               new Field("t.a", DataType.LONG),
               new Field("t.b", DataType.LONG),
               new Field("t.s", DataType.BINARY),
+              new Field("t.i", DataType.INTEGER),
               new Field("max(t.a)", DataType.LONG)));
 
   /** 行的key就是在列表中的序号 */
@@ -77,27 +74,17 @@ public class CacheFilterResultTest {
           row(2, null, 3L, "abd", 9L),
           row(3, 7L, null, null, 7L));
 
-  @Parameterized.Parameters(name = "parallel={0}")
-  public static Collection<Object> parameters() {
-    return Arrays.asList(false, true);
-  }
-
-  private final Config config = ConfigDescriptor.getInstance().getConfig();
+  private static final Config config = ConfigDescriptor.getInstance().getConfig();
 
   private final int originalThreshold = config.getParallelFilterThreshold();
 
-  private final boolean isParallel;
-
-  public CacheFilterResultTest(boolean isParallel) {
-    this.isParallel = isParallel;
+  /** 计算函数时要读取函数列表，单元测试中不能依赖ZooKeeper */
+  @BeforeAll
+  public static void useMetaManagerMock() {
+    config.setUTTestEnv(true);
   }
 
-  @Before
-  public void setUp() {
-    config.setParallelFilterThreshold(isParallel ? 0 : Integer.MAX_VALUE);
-  }
-
-  @After
+  @AfterEach
   public void tearDown() {
     config.setParallelFilterThreshold(originalThreshold);
   }
@@ -106,21 +93,21 @@ public class CacheFilterResultTest {
   public void missingAggregateColumnIsReported() {
     // 下方没有算出avg(t.a)，它也不能按行计算
     Filter filter = compare(func("avg", "t.a"), Op.G, 6L);
-    assertThrows(InvalidOperatorParameterException.class, () -> filter(filter));
+    assertError(InvalidOperatorParameterException.class, filter);
   }
 
   @Test
   public void functionErrorIsReported() {
     // substring的参数只能是字符串
-    Filter filter = compare(substring("t.a"), Op.E, "ab".getBytes(StandardCharsets.UTF_8));
-    assertThrows(PhysicalTaskExecuteFailureException.class, () -> filter(filter));
+    Filter filter = compare(substring("t.a", 1, 2), Op.E, bytes("ab"));
+    assertError(PhysicalTaskExecuteFailureException.class, filter);
   }
 
   @Test
-  public void missingFunctionParameterIsReported() {
-    // 列不存在与列的值为NULL不同，不能当作不满足条件
-    Filter filter = compare(func("ratio", "t.a", "t.c"), Op.G, 2L);
-    assertThrows(InvalidOperatorParameterException.class, () -> filter(filter));
+  public void functionOfMissingColumnIsNull() throws PhysicalException {
+    // 与直接比较不存在的列相同，不满足条件，但不报错
+    assertMatched(compare(func("ratio", "t.a", "t.c"), Op.G, 2L));
+    assertMatched(new ValueFilter("t.c", Op.G, new Value(2L)));
   }
 
   @Test
@@ -134,7 +121,7 @@ public class CacheFilterResultTest {
     // 除数为0，或者参数为NULL
     assertMatched(compare(func("ratio", "t.a", "t.b"), Op.G, 2L), 0);
     assertMatched(compare(func("ratio", "t.a", "t.b"), Op.LE, 2L));
-    assertMatched(compare(substring("t.s"), Op.E, "ab".getBytes(StandardCharsets.UTF_8)), 0, 2);
+    assertMatched(compare(substring("t.s", 1, 2), Op.E, bytes("ab")), 0, 2);
     assertMatched(compare(extract("t.a", "year"), Op.E, 1970), 0, 1, 3);
   }
 
@@ -160,31 +147,46 @@ public class CacheFilterResultTest {
 
   private void assertMatched(Filter filter, long... expectedKeys) throws PhysicalException {
     List<Long> expected = Arrays.stream(expectedKeys).boxed().collect(Collectors.toList());
-    assertEquals(expected, filter(filter).stream().map(Row::getKey).collect(Collectors.toList()));
+    for (boolean isParallel : Arrays.asList(false, true)) {
+      List<Long> actual =
+          filter(filter, isParallel).stream().map(Row::getKey).collect(Collectors.toList());
+      assertEquals(expected, actual, filter + " parallel=" + isParallel);
+    }
   }
 
-  private static List<Row> filter(Filter filter) throws PhysicalException {
+  private void assertError(Class<? extends Exception> type, Filter filter) {
+    for (boolean isParallel : Arrays.asList(false, true)) {
+      assertThrows(type, () -> filter(filter, isParallel), filter + " parallel=" + isParallel);
+    }
+  }
+
+  private List<Row> filter(Filter filter, boolean isParallel) throws PhysicalException {
+    config.setParallelFilterThreshold(isParallel ? 0 : Integer.MAX_VALUE);
     return RowUtils.cacheFilterResult(ROWS, filter);
   }
 
+  private static byte[] bytes(String s) {
+    return s == null ? null : s.getBytes(StandardCharsets.UTF_8);
+  }
+
   private static Row row(long key, Long a, Long b, String s, Long max) {
-    byte[] bytes = s == null ? null : s.getBytes(StandardCharsets.UTF_8);
-    return new Row(HEADER, key, new Object[] {a, b, bytes, max});
+    Integer i = a == null ? null : a.intValue();
+    return new Row(HEADER, key, new Object[] {a, b, bytes(s), i, max});
   }
 
   private static Filter compare(Expression expression, Op op, Object value) {
     return new ExprFilter(expression, op, new ConstantExpression(value));
   }
 
-  private static FuncExpression substring(String path) {
+  private static FuncExpression substring(String path, long start, long end) {
     List<Expression> params = Collections.singletonList(new BaseExpression(path));
     return new FuncExpression(
-        "substring", params, Arrays.asList(1L, 2L), Collections.emptyMap(), false);
+        "substring", params, Arrays.asList(start, end), Collections.emptyMap(), false);
   }
 
   private static FuncExpression extract(String path, String field) {
     List<Expression> params = Collections.singletonList(new BaseExpression(path));
-    List<Object> args = Collections.singletonList(field.getBytes(StandardCharsets.UTF_8));
+    List<Object> args = Collections.singletonList(bytes(field));
     return new FuncExpression("extract", params, args, Collections.emptyMap(), false);
   }
 

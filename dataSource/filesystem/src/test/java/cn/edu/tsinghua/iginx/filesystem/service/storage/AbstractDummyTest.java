@@ -38,7 +38,6 @@ import com.google.common.io.MoreFiles;
 import com.google.common.io.RecursiveDeleteOption;
 import com.typesafe.config.Config;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
@@ -129,8 +128,6 @@ public abstract class AbstractDummyTest {
     if (service != null) {
       service.close();
     }
-    if (Files.exists(root)) {
-      MoreFiles.deleteRecursively(root, RecursiveDeleteOption.ALLOW_INSECURE);
-    }
+    MoreFiles.deleteRecursively(root.getParent(), RecursiveDeleteOption.ALLOW_INSECURE);
   }
 }

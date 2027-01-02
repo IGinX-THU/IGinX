@@ -172,6 +172,10 @@ public class ConfigDescriptor {
 
       config.setMaxCachedPhysicalTaskPerStorage(
           Integer.parseInt(properties.getProperty("maxCachedPhysicalTaskPerStorage", "500")));
+      config.setRejectWriteOnReplicaUnreachable(
+          Boolean.parseBoolean(properties.getProperty("rejectWriteOnReplicaUnreachable", "false")));
+      config.setAllowReadStaleReplica(
+          Boolean.parseBoolean(properties.getProperty("allowReadStaleReplica", "true")));
 
       config.setCachedTimeseriesProb(
           Double.parseDouble(properties.getProperty("cachedTimeseriesProb", "0.01")));
@@ -312,6 +316,11 @@ public class ConfigDescriptor {
     config.setMaxCachedPhysicalTaskPerStorage(
         EnvUtils.loadEnv(
             "maxCachedPhysicalTaskPerStorage", config.getMaxCachedPhysicalTaskPerStorage()));
+    config.setRejectWriteOnReplicaUnreachable(
+        EnvUtils.loadEnv(
+            "rejectWriteOnReplicaUnreachable", config.isRejectWriteOnReplicaUnreachable()));
+    config.setAllowReadStaleReplica(
+        EnvUtils.loadEnv("allowReadStaleReplica", config.isAllowReadStaleReplica()));
     config.setCachedTimeseriesProb(
         EnvUtils.loadEnv("cachedTimeseriesProb", config.getCachedTimeseriesProb()));
     config.setRetryCount(EnvUtils.loadEnv("retryCount", config.getRetryCount()));

@@ -40,6 +40,8 @@ public class FunctionParams {
 
   private boolean isDistinct;
 
+  private boolean exact;
+
   public FunctionParams(Expression expression) {
     this(Collections.singletonList(expression), null, null, false);
   }
@@ -102,6 +104,15 @@ public class FunctionParams {
     isDistinct = distinct;
   }
 
+  /** Whether an integer overflow is an error instead of wrapping around. */
+  public boolean isExact() {
+    return exact;
+  }
+
+  public void setExact(boolean exact) {
+    this.exact = exact;
+  }
+
   protected FunctionParams copy() {
     List<Expression> newExpressions = new ArrayList<>(expressions.size());
     for (Expression expression : expressions) {
@@ -115,6 +126,8 @@ public class FunctionParams {
     if (args != null && !args.isEmpty()) {
       newArgs = new ArrayList<>(args);
     }
-    return new FunctionParams(newExpressions, newArgs, newKwargs, isDistinct);
+    FunctionParams params = new FunctionParams(newExpressions, newArgs, newKwargs, isDistinct);
+    params.setExact(exact);
+    return params;
   }
 }

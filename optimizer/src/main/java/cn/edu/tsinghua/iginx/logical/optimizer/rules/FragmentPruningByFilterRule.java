@@ -24,7 +24,6 @@ import cn.edu.tsinghua.iginx.engine.logical.utils.OperatorUtils;
 import cn.edu.tsinghua.iginx.engine.shared.Constants;
 import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.operator.*;
-import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.operator.visitor.OperatorVisitor;
 import cn.edu.tsinghua.iginx.engine.shared.source.FragmentSource;
@@ -39,16 +38,14 @@ import cn.edu.tsinghua.iginx.metadata.utils.FragmentUtils;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import com.google.auto.service.AutoService;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Predicate;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 @AutoService(Rule.class)
 public class FragmentPruningByFilterRule extends Rule {
-
-  private static final Logger LOGGER = LoggerFactory.getLogger(FragmentPruningByFilterRule.class);
 
   public FragmentPruningByFilterRule() {
     /*
@@ -140,7 +137,7 @@ public class FragmentPruningByFilterRule extends Rule {
               hasInvalidFragment[0] =
                   hasInvalidFragment[0]
                       || !fragmentMeta.isValid()
-                      || (!keyRanges.isEmpty() && !hasTimeRangeOverlap(fragmentMeta, keyRanges))
+                      || !FragmentUtils.mayMatchKeys(fragmentMeta, keyRanges)
                       || (finalColumnsInterval != null
                           && !fragmentMeta.getColumnsInterval().isIntersect(finalColumnsInterval));
             }
@@ -153,29 +150,24 @@ public class FragmentPruningByFilterRule extends Rule {
           public void visit(MultipleOperator multipleOperator) {}
         });
 
-    return res[0] && hasInvalidFragment[0];
+    if (!res[0] || !hasInvalidFragment[0] || pathList.isEmpty()) {
+      return false;
+    }
+    // 如果没有Fragment可以保留，则无法改写
+    Predicate<FragmentMeta> isRemaining = getRemainingFragments(selectOperator);
+    return getFragmentMap(pathList).values().stream().flatMap(List::stream).anyMatch(isRemaining);
   }
 
   @Override
   public void onMatch(RuleCall call) {
     Select selectOperator = (Select) call.getMatchedRoot();
     List<String> pathList = OperatorUtils.findPathList(selectOperator);
-    if (pathList.isEmpty()) {
-      LOGGER.error("Can not find paths in select operator.");
-      return;
-    }
-
-    ColumnsInterval columnsInterval =
-        new ColumnsInterval(pathList.get(0), pathList.get(pathList.size() - 1));
-    Map<ColumnsInterval, List<FragmentMeta>> fragmentsByColumnsInterval =
-        metaManager.getFragmentMapByColumnsInterval(columnsInterval, true);
     Pair<Map<KeyInterval, List<FragmentMeta>>, List<FragmentMeta>> pair =
-        FragmentUtils.keyFromColumnsIntervalToKeyInterval(fragmentsByColumnsInterval);
+        FragmentUtils.keyFromColumnsIntervalToKeyInterval(getFragmentMap(pathList));
     Map<KeyInterval, List<FragmentMeta>> fragments = pair.k;
     List<FragmentMeta> dummyFragments = pair.v;
 
-    Filter filter = selectOperator.getFilter();
-    List<KeyRange> keyRanges = LogicalFilterUtils.getKeyRangesFromFilter(filter);
+    Predicate<FragmentMeta> isRemaining = getRemainingFragments(selectOperator);
 
     // 将符合Key范围的Fragment Project节点用Join(ByKey)合成一个新的子树并设置为Select Operator的子节点
     List<Operator> unionList = new ArrayList<>();
@@ -184,7 +176,7 @@ public class FragmentPruningByFilterRule extends Rule {
           List<Operator> joinList = new ArrayList<>();
           v.forEach(
               meta -> {
-                if (hasTimeRangeOverlap(meta, keyRanges)) {
+                if (isRemaining.test(meta)) {
                   ColumnsInterval metaColumnsInterval = meta.getColumnsInterval();
                   List<String> validPaths = new ArrayList<>();
                   for (String path : pathList) {
@@ -209,7 +201,7 @@ public class FragmentPruningByFilterRule extends Rule {
       List<Operator> joinList = new ArrayList<>();
       dummyFragments.forEach(
           meta -> {
-            if (meta.isValid() && hasTimeRangeOverlap(meta, keyRanges)) {
+            if (isRemaining.test(meta)) {
               joinList.add(
                   new Project(new FragmentSource(meta), pathList, selectOperator.getTagFilter()));
             }
@@ -226,17 +218,31 @@ public class FragmentPruningByFilterRule extends Rule {
     }
   }
 
-  private boolean hasTimeRangeOverlap(FragmentMeta meta, List<KeyRange> keyRanges) {
-    KeyInterval interval = meta.getKeyInterval();
-    if (keyRanges.isEmpty()) return true;
-    for (KeyRange range : keyRanges) {
-      if (interval.getStartKey() > range.getEndKey()
-          || interval.getEndKey() < range.getBeginKey()) {
-        // continue
-      } else {
-        return true;
-      }
-    }
-    return false;
+  private static Map<ColumnsInterval, List<FragmentMeta>> getFragmentMap(List<String> pathList) {
+    return metaManager.getFragmentMapByColumnsInterval(
+        new ColumnsInterval(pathList.get(0), pathList.get(pathList.size() - 1)), true);
+  }
+
+  /** 子树中符合Key范围的Fragment。Select下推到PathUnion或Join之下后，子树只包含部分Fragment，不能引入其他Select已经读取的Fragment */
+  private static Predicate<FragmentMeta> getRemainingFragments(Select select) {
+    List<KeyRange> keyRanges = LogicalFilterUtils.getKeyRangesFromFilter(select.getFilter());
+    Set<FragmentMeta> fragments = new HashSet<>();
+    select.accept(
+        new OperatorVisitor() {
+          @Override
+          public void visit(UnaryOperator unaryOperator) {
+            if (unaryOperator.getSource() instanceof FragmentSource) {
+              fragments.add(((FragmentSource) unaryOperator.getSource()).getFragment());
+            }
+          }
+
+          @Override
+          public void visit(BinaryOperator binaryOperator) {}
+
+          @Override
+          public void visit(MultipleOperator multipleOperator) {}
+        });
+    return meta ->
+        fragments.contains(meta) && meta.isValid() && FragmentUtils.mayMatchKeys(meta, keyRanges);
   }
 }

@@ -41,12 +41,6 @@ public class SetTransform extends AbstractUnaryOperator {
     }
 
     for (FunctionCall functionCall : functionCallList) {
-      if (functionCall.getParams().isDistinct()
-          != functionCallList.get(0).getParams().isDistinct()) {
-        throw new IllegalArgumentException(
-            "functionCallList should have the same distinct property");
-      }
-
       if (functionCall == null || functionCall.getFunction() == null) {
         throw new IllegalArgumentException("function shouldn't be null");
       }
@@ -54,7 +48,7 @@ public class SetTransform extends AbstractUnaryOperator {
         throw new IllegalArgumentException("function should be set mapping function");
       }
       this.functionCallList.add(functionCall);
-      if (isDistinct()
+      if (functionCall.getParams().isDistinct()
           && !isCanUseSetQuantifierFunction(functionCall.getFunction().getIdentifier())) {
         throw new IllegalArgumentException(
             "function " + functionCall.getFunction().getIdentifier() + " can't use DISTINCT");
@@ -67,11 +61,7 @@ public class SetTransform extends AbstractUnaryOperator {
   }
 
   public boolean isDistinct() {
-    // 所有的functionCall的distinct属性都相同，所以只需要看第一个就可以了
-    if (functionCallList.size() > 0) {
-      return functionCallList.get(0).getParams().isDistinct();
-    }
-    return false;
+    return functionCallList.stream().anyMatch(call -> call.getParams().isDistinct());
   }
 
   @Override

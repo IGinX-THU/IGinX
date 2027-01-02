@@ -22,10 +22,9 @@ from enum import Enum
 
 import pandas as pd
 
-from .thrift.rpc.ttypes import SqlType, AggregateType, ExecuteSqlResp
+from .thrift.rpc.ttypes import SqlType, AggregateType, ExecuteSqlResp, ColumnRole, DataType
 from .utils.bitmap import Bitmap
 from .utils.byte_utils import get_long_array, get_values_by_data_type, BytesParser
-from .thrift.rpc.ttypes import DataType
 
 def map_dtype(dtype):
     if pd.api.types.is_bool_dtype(dtype):
@@ -45,38 +44,41 @@ def map_dtype(dtype):
     else:
         return DataType.BINARY  # all other types are treated as BINARY
 
-# TODO: process NA values
-def column_dataset_from_df(df: pd.DataFrame, prefix: str = ""):
-    # if no prefix is provided, the column names must contain at least one '.' except key.
-    column_list = df.columns.tolist()
-    if prefix == "":
-        for col in column_list:
-            if '.' not in col and col != 'key':
-                raise RuntimeError(f"The paths in data must contain '.' or prefix must be set")
-    else:
-        prefix = prefix + '.'
 
-    if 'key' in column_list:
-        # examine key type
-        key_dtype = df['key'].dtype
-        valid_key = False
-        if key_dtype == 'int64':
-            valid_key = True
-        elif pd.api.types.is_integer_dtype(key_dtype):
-            df['key'] = df['key'].astype('int64')
-            valid_key = True
+def column_dataset_from_df(df: pd.DataFrame, prefix: str = "", key_index="auto"):
+    """A zero-based key_index selects one column, even with duplicate labels.
 
-        if not valid_key:
-            raise RuntimeError(f"Invalid key type is provided. Required long/int but was %s.", df['key'].dtype)
-        key_list = df['key'].tolist()
-        df = df.drop(columns=['key'])
-    # if there is no key column in data, creat one
-    else:
+    None generates keys; 'auto' takes the first column labelled 'key', in any case. A later one is
+    an ordinary column, as is `key` in backquotes. These are the rules of LOAD DATA for a CSV header.
+    """
+    if key_index == "auto":
+        key_index = next((i for i, name in enumerate(df.columns) if str(name).lower() == "key"), None)
+    if key_index is None:
         key_list = list(range(len(df)))
+    else:
+        if type(key_index) is not int or not 0 <= key_index < len(df.columns):
+            raise ValueError("key_index must be a valid zero-based column index")
+        key = df.iloc[:, key_index]
+        if not pd.api.types.is_integer_dtype(key.dtype) or key.isna().any():
+            raise RuntimeError("The key column must contain non-null integers")
+        key_list = key.tolist()
 
-    mapped_types = [map_dtype(dtype) for col, dtype in df.dtypes.items()]
-    values_list = [df[col].tolist() for col in df.columns]
-    column_list = [prefix + col for col in df.columns.tolist()]
+    column_list, mapped_types, values_list = [], [], []
+    for i, name in enumerate(df.columns):
+        if i == key_index:
+            continue
+        path, dot, node = str(name).rpartition(".")
+        if node.lower() == "`key`":
+            node = node[1:-1]
+        if not prefix and not dot:
+            raise RuntimeError("The paths in data must contain '.' or prefix must be set")
+        column = (prefix + "." if prefix else "") + path + dot + node
+        if column in column_list:
+            raise ValueError(f"Duplicate column: {column}")
+        column_list.append(column)
+        column = df.iloc[:, i]
+        mapped_types.append(map_dtype(column.dtype))
+        values_list.append(column.astype(object).where(column.notna(), None).tolist())
     return ColumnDataSet(column_list, mapped_types, key_list, values_list)
 
 
@@ -262,21 +264,31 @@ class StatementExecuteDataSet(object):
         UNKNOWN = 3
 
     def __init__(self, session, query_id, columns, types, fetch_size, values_list, bitmap_list, exportStreamDir=None,
-                 exportCSV=None):
+                 exportCSV=None, column_roles=None, has_row_key=None):
         self.__session = session
         self.__query_id = query_id
-        self.__columns = columns
-        self.__types = types
+        self.__columns = columns or []
+        self.__types = types or []
+        if column_roles is None:
+            column_roles = [ColumnRole.VALUE] * len(self.__columns)
+            if has_row_key is None:
+                has_row_key = self.__columns[:1] == ["key"]
+            if has_row_key and column_roles:
+                column_roles[0] = ColumnRole.ROW_KEY
+        self.__roles = list(column_roles)
+        if (len(self.__roles) != len(self.__columns) or len(self.__columns) != len(self.__types)
+                or (has_row_key is not None and self.has_row_key() != has_row_key)):
+            raise ValueError("Inconsistent streaming SQL column layout")
         self.__fetch_size = fetch_size
         self.__values_list = values_list
         self.__bitmap_list = bitmap_list
-        self.__state = StatementExecuteDataSet.State.UNKNOWN
+        self.__state = self.State.UNKNOWN if values_list is not None else self.State.NO_MORE
         self.__exportStreamDir = exportStreamDir
         self.__exportCSV = exportCSV
         self.__index = 0
 
     def fetch(self):
-        if self.__bitmap_list and self.__index != len(self.__bitmap_list):
+        if self.__values_list and self.__index < len(self.__values_list):
             return
 
         self.__bitmap_list = None
@@ -295,17 +307,11 @@ class StatementExecuteDataSet(object):
             self.__values_list = tp[1].valuesList
 
     def has_more(self):
-        if self.__values_list and self.__index < len(self.__values_list):
-            return True
-
-        self.__bitmap_list = None
-        self.__values_list = None
-        self.__index = 0
-
-        if self.__state == StatementExecuteDataSet.State.HAS_MORE or self.__state == StatementExecuteDataSet.State.UNKNOWN:
+        while not self.__values_list or self.__index >= len(self.__values_list):
+            if self.__state == self.State.NO_MORE:
+                return False
             self.fetch()
-
-        return self.__values_list
+        return True
 
     def next(self):
         if not self.has_more():
@@ -336,7 +342,7 @@ class StatementExecuteDataSet(object):
         bitmap = Bitmap(len(self.__types), bitmap_buffer)
         bytes_list = BytesParser(values_buffer).get_bytes_from_types(self.__types, bitmap)
         if remove_key:
-            bytes_list = bytes_list[1:]
+            bytes_list = [value for role, value in zip(self.__roles, bytes_list) if role != ColumnRole.ROW_KEY]
         return bytes_list
 
     def close(self):
@@ -347,6 +353,12 @@ class StatementExecuteDataSet(object):
 
     def types(self):
         return self.__types
+
+    def column_roles(self):
+        return list(self.__roles)
+
+    def has_row_key(self):
+        return ColumnRole.ROW_KEY in self.__roles
 
     def get_export_stream_dir(self):
         return self.__exportStreamDir

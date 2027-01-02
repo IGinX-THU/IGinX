@@ -22,7 +22,6 @@ package cn.edu.tsinghua.iginx.filesystem.common;
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.DOT;
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.ESCAPED_DOT;
 
-import cn.edu.tsinghua.iginx.filesystem.struct.legacy.filesystem.tools.FilePathUtils;
 import com.google.common.collect.Iterables;
 import java.nio.file.FileSystem;
 import java.nio.file.Path;
@@ -54,7 +53,7 @@ public class IginxPaths {
   public static String get(Path path, String dot) {
     List<String> nodes = new ArrayList<>();
     for (Path fsNode : path) {
-      nodes.add(fsNode.toString().replace(DOT, dot));
+      nodes.add(fsNode.toString().replace("\\", "\\\\").replace(DOT, dot));
     }
     return join(nodes);
   }
@@ -63,12 +62,12 @@ public class IginxPaths {
     if (path == null) {
       return fs.getPath("");
     }
-    String safePath = FilePathUtils.unescapePath(path);
+    String safePath = unescapePath(path);
     Pattern splitter = Pattern.compile(Pattern.quote(DOT));
     String[] nodes = splitter.split(safePath);
     String[] fsNodes = new String[nodes.length];
     for (int i = 0; i < nodes.length; i++) {
-      fsNodes[i] = nodes[i].replace(FilePathUtils.DOT_PLACEHOLDER, DOT);
+      fsNodes[i] = nodes[i].replace(DOT_PLACEHOLDER, DOT);
     }
     return fs.getPath(fsNodes[0], Arrays.copyOfRange(fsNodes, 1, fsNodes.length));
   }
@@ -97,15 +96,56 @@ public class IginxPaths {
     if (path == null) {
       return new String[0];
     }
-    String safePath = FilePathUtils.unescapePath(path);
+    String safePath = unescapePath(path);
     Pattern splitter = Pattern.compile(Pattern.quote(DOT));
     return Arrays.stream(splitter.split(safePath))
         .map(
             s -> {
               s = s.replace("\\", "\\\\");
-              s = s.replace(FilePathUtils.DOT_PLACEHOLDER, ESCAPED_DOT);
+              s = s.replace(DOT_PLACEHOLDER, ESCAPED_DOT);
               return s;
             })
         .toArray(String[]::new);
+  }
+
+  private static final String DOT_PLACEHOLDER = "\uF000";
+
+  public static String unescapePath(String path) {
+    StringBuilder target = new StringBuilder(path.length());
+    boolean escaping = false;
+
+    for (int i = 0; i < path.length(); i++) {
+      char c = path.charAt(i);
+
+      if (!escaping) {
+        if (c == '\\') {
+          escaping = true;
+        } else {
+          target.append(c);
+        }
+        continue;
+      }
+
+      // 进入 escaping 状态
+      switch (c) {
+        case '.':
+          target.append(DOT_PLACEHOLDER);
+          break;
+        case '\\':
+          target.append('\\');
+          break;
+        default:
+          // 原样保留
+          target.append('\\').append(c);
+      }
+      escaping = false;
+    }
+
+    // 处理最后一个单独的 '\'
+    if (escaping) {
+      target.append('\\');
+    }
+
+    return target.toString();
   }
 }

@@ -50,7 +50,8 @@ public class SelectLazyStream extends UnaryLazyStream {
 
   @Override
   public boolean hasNext() throws PhysicalException {
-    if (cacheIndex >= nextBatchCache.size()) {
+    // 一批数据可能全部被过滤掉
+    while (cacheIndex >= nextBatchCache.size() && stream.hasNext()) {
       calculateNextBatch();
     }
     return cacheIndex < nextBatchCache.size();

@@ -19,8 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.transform.data;
 
-import static org.junit.Assert.assertThrows;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
@@ -28,18 +28,19 @@ import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.transform.exception.WriteBatchException;
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Collections;
-import org.junit.Rule;
-import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 public class FileAppendWriterTest {
 
-  @Rule public TemporaryFolder folder = new TemporaryFolder();
+  @TempDir Path folder;
 
   @Test
   public void testWriteFailureIsThrownWithFileName() throws IOException {
-    File file = folder.newFile("export.txt");
+    File file = Files.createFile(folder.resolve("export.txt")).toFile();
     FileAppendWriter writer = new FileAppendWriter(file.getPath());
     // a directory in place of the export file makes every write fail
     assertTrue(file.delete());
@@ -49,7 +50,7 @@ public class FileAppendWriterTest {
     WriteBatchException e =
         assertThrows(WriteBatchException.class, () -> writer.write(new BatchData(header)));
     assertTrue(
-        e.getMessage(), e.getMessage().startsWith("Fail to write transform result to file:"));
-    assertTrue(e.getMessage(), e.getMessage().contains(file.getName()));
+        e.getMessage().startsWith("Fail to write transform result to file:"), e.getMessage());
+    assertTrue(e.getMessage().contains(file.getName()), e.getMessage());
   }
 }

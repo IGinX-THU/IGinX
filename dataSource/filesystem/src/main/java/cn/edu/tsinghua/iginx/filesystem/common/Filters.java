@@ -40,9 +40,8 @@ public class Filters {
     List<Filter> rangeFilters = new ArrayList<>();
     for (KeyRange range : keyRanges) {
       Filter rangeFilter = toFilter(range);
-      if (!isTrue(rangeFilter)) {
-        rangeFilters.add(rangeFilter);
-      }
+      if (isTrue(rangeFilter)) return rangeFilter;
+      rangeFilters.add(rangeFilter);
     }
     return new OrFilter(rangeFilters);
   }
@@ -236,16 +235,11 @@ public class Filters {
       return transform.apply(filter);
     }
 
+    // Replace unsupported leaves with TRUE directly in the tree. Distributing OR over AND
+    // here can materialize exponentially many clauses before any leaves are discarded.
     switch (filter.getType()) {
       case Not:
-      case And:
-      case Or:
-        filter = LogicalFilterUtils.toCNF(filter);
-    }
-
-    switch (filter.getType()) {
-      case Not:
-        throw new IllegalStateException("Not filter should be removed before calling superSet");
+        return superSet(LogicalFilterUtils.removeNot(filter.copy()), transform);
       case And:
         {
           AndFilter andFilter = (AndFilter) filter;
@@ -274,9 +268,9 @@ public class Filters {
           List<Filter> children = new ArrayList<>();
           for (Filter child : orFilter.getChildren()) {
             Filter superSet = superSet(child, transform);
-            if (!isTrue(superSet)) {
-              children.add(superSet);
-            }
+            // Dropping a disjunct would make the pushed predicate more restrictive.
+            if (isTrue(superSet)) return null;
+            children.add(superSet);
           }
           if (children.isEmpty()) {
             return null;

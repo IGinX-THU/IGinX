@@ -21,16 +21,14 @@ package cn.edu.tsinghua.iginx.engine.physical.memory.execute.stream;
 
 import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils;
 import cn.edu.tsinghua.iginx.engine.shared.Constants;
-import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.RowStream;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Join;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.Arrays;
 
 public class JoinLazyStream extends BinaryLazyStream {
 
@@ -41,10 +39,6 @@ public class JoinLazyStream extends BinaryLazyStream {
   private boolean joinByOrdinal = false;
 
   private boolean hasInitialized = false;
-
-  private boolean hasIntersect = false;
-
-  private Map<Field, Integer> fieldIndices;
 
   private Header header;
 
@@ -78,56 +72,20 @@ public class JoinLazyStream extends BinaryLazyStream {
     }
     Header headerA = streamA.getHeader();
     Header headerB = streamB.getHeader();
-    for (Field field : headerA.getFields()) {
-      Field relatedField = headerB.getFieldByName(field.getFullName());
-      if (relatedField != null) {
-        if (relatedField.getType() != field.getType()) {
-          throw new PhysicalException(
-              "path "
-                  + field.getFullName()
-                  + " has two different types: "
-                  + field.getType()
-                  + ", "
-                  + relatedField.getType());
-        }
-        hasIntersect = true;
-      }
-    }
-    List<Field> newFields = new ArrayList<>();
-    if (hasIntersect) {
-      fieldIndices = new HashMap<>();
-      for (Field field : headerA.getFields()) {
-        if (fieldIndices.containsKey(field)) {
-          continue;
-        }
-        fieldIndices.put(field, newFields.size());
-        newFields.add(field);
-      }
-      for (Field field : headerB.getFields()) {
-        if (fieldIndices.containsKey(field)) {
-          continue;
-        }
-        fieldIndices.put(field, newFields.size());
-        newFields.add(field);
-      }
-    } else {
-      newFields.addAll(headerA.getFields());
-      newFields.addAll(headerB.getFields());
-    }
+    HeaderUtils.checkFragmentOverlap(headerA, headerB);
 
     if (joinByTime) {
       if (!headerA.hasKey() || !headerB.hasKey()) {
         throw new InvalidOperatorParameterException(
             "row streams for join operator by time should have timestamp.");
       }
-      header = new Header(Field.KEY, newFields);
     } else {
       if (headerA.hasKey() || headerB.hasKey()) {
         throw new InvalidOperatorParameterException(
             "row streams for join operator by ordinal shouldn't have timestamp.");
       }
-      header = new Header(newFields);
     }
+    header = Header.mergeFragments(Arrays.asList(headerA, headerB));
     hasInitialized = true;
   }
 
@@ -144,7 +102,7 @@ public class JoinLazyStream extends BinaryLazyStream {
     if (!hasInitialized) {
       initialize();
     }
-    return nextA != null && nextB != null || streamA.hasNext() || streamB.hasNext();
+    return nextA != null || nextB != null || streamA.hasNext() || streamB.hasNext();
   }
 
   @Override
@@ -194,44 +152,15 @@ public class JoinLazyStream extends BinaryLazyStream {
   }
 
   private Row buildRow(Row rowA, Row rowB) {
-    if (joinByTime) {
-      long timestamp;
-      Object[] values = new Object[header.getFieldSize()];
-      if (rowA != null && rowB != null) {
-        writeToNewRow(values, rowA);
-        writeToNewRow(values, rowB);
-        timestamp = rowA.getKey();
-      } else if (rowA != null) {
-        writeToNewRow(values, rowA);
-        timestamp = rowA.getKey();
-      } else {
-        writeToNewRow(values, rowB);
-        timestamp = rowB.getKey();
-      }
-      return new Row(header, timestamp, values);
+    Object[] values = new Object[header.getFieldSize()];
+    if (rowA != null) {
+      RowUtils.writeFragment(values, rowA, header);
     }
-    if (joinByOrdinal) {
-      Object[] values = new Object[header.getFieldSize()];
-      if (rowA != null && rowB != null) {
-        writeToNewRow(values, rowA);
-        writeToNewRow(values, rowB);
-      } else if (rowA != null) {
-        writeToNewRow(values, rowA);
-      } else {
-        writeToNewRow(values, rowB);
-      }
-      return new Row(header, values);
+    if (rowB != null) {
+      RowUtils.writeFragment(values, rowB, header);
     }
-    return null;
-  }
-
-  private void writeToNewRow(Object[] values, Row row) {
-    List<Field> fields = row.getHeader().getFields();
-    for (int i = 0; i < fields.size(); i++) {
-      if (row.getValue(i) == null) {
-        continue;
-      }
-      values[fieldIndices.get(fields.get(i))] = row.getValue(i);
-    }
+    return joinByTime
+        ? new Row(header, rowA != null ? rowA.getKey() : rowB.getKey(), values)
+        : new Row(header, values);
   }
 }

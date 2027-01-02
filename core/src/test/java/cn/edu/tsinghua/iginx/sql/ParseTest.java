@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.sql;
 
-import static org.junit.Assert.*;
+import static org.junit.jupiter.api.Assertions.*;
 
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.FuncExpression;
@@ -37,13 +37,14 @@ import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
 import cn.edu.tsinghua.iginx.thrift.StorageEngine;
 import cn.edu.tsinghua.iginx.thrift.StorageEngineType;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class ParseTest {
 
@@ -191,8 +192,8 @@ public class ParseTest {
     long endKey = statement.getKeyRanges().get(0).getEndKey();
     // allow +-1 for the exclusive/inclusive bound adjustment of "key < now()"
     assertTrue(
-        String.format("now() = %d is not within [%d, %d]", endKey, lower, upper),
-        endKey >= lower - 1 && endKey <= upper + 1);
+        endKey >= lower - 1 && endKey <= upper + 1,
+        String.format("now() = %d is not within [%d, %d]", endKey, lower, upper));
   }
 
   @Test
@@ -239,7 +240,7 @@ public class ParseTest {
     String selectWithSubQuery = "SELECT res.max_a FROM (SELECT max(a) AS max_a FROM root AS res);";
     UnarySelectStatement statement =
         (UnarySelectStatement) TestUtils.buildStatement(selectWithSubQuery);
-    assertEquals(new HashSet<>(Collections.singletonList("res.max_a")), statement.getPathSet());
+    assertEquals(new HashSet<>(Collections.singletonList("max_a")), statement.getPathSet());
 
     assertEquals(FromPartType.SubQuery, statement.getFromParts().get(0).getType());
     SubQueryFromPart subQueryFromPart = (SubQueryFromPart) statement.getFromParts().get(0);
@@ -417,6 +418,33 @@ public class ParseTest {
     assertEquals(10L, selectStatement.getPrecision());
   }
 
+  private static void assertStar(String from, String... columns) {
+    UnarySelectStatement statement =
+        (UnarySelectStatement) TestUtils.buildStatement("SELECT * FROM " + from + ";");
+    List<String> actual = new ArrayList<>();
+    statement.getExpressions().forEach(expression -> actual.add(expression.getColumnName()));
+    assertEquals(Arrays.asList(columns), actual, from);
+  }
+
+  @Test
+  public void testStarOverSourcesAlignedByKey() {
+    assertStar("n, m", "n.*", "m.*");
+    assertStar("n AS a, m", "a.*", "m.*");
+    // columns of a named subquery are only visible under its name
+    assertStar("(SELECT v AS a FROM n) AS t1, (SELECT v AS b FROM m) AS t2", "t1.*", "t2.*");
+    assertStar("n, (SELECT v + 1 AS a FROM m) AS t, k", "n.*", "t.*", "k.*");
+    assertStar("(SELECT * FROM (SELECT v AS a FROM n) AS q) AS t, m", "t.*", "m.*");
+    assertStar("(SELECT * FROM (SELECT v AS a FROM n) AS q), m", "q.*", "m.*");
+    assertStar("(SELECT v AS a, w FROM n), m", "a", "n.w", "m.*");
+    // the window columns of a downsample query are known only when it is executed
+    String window = "(SELECT max(v) FROM n OVER WINDOW (SIZE 2 IN [1, 4]))";
+    assertStar(window + " AS t, m", "*");
+    assertStar("m, (SELECT * FROM " + window + " AS q) AS t", "*");
+    // other joins and overlapping sources list all columns by name
+    assertStar("(SELECT v AS a FROM n) AS t1 CROSS JOIN m", "*");
+    assertStar("(SELECT v FROM n), n", "*");
+  }
+
   @Test
   public void testJoin() {
     String joinStr = "SELECT * FROM cpu1, cpu2;";
@@ -426,8 +454,9 @@ public class ParseTest {
     assertEquals("cpu1", selectStatement.getFromParts().get(0).getPrefix());
     assertEquals("cpu2", selectStatement.getFromParts().get(1).getPrefix());
 
+    // a comma lists its sources by key
     JoinCondition joinCondition =
-        new JoinCondition(JoinType.CrossJoin, null, Collections.emptyList());
+        new JoinCondition(JoinType.FullOuterJoin, null, Collections.emptyList(), true);
     assertEquals(joinCondition, selectStatement.getFromParts().get(1).getJoinCondition());
 
     joinStr = "SELECT * FROM cpu1, cpu2, cpu3;";
@@ -438,11 +467,18 @@ public class ParseTest {
     assertEquals("cpu2", selectStatement.getFromParts().get(1).getPrefix());
     assertEquals("cpu3", selectStatement.getFromParts().get(2).getPrefix());
 
-    joinCondition = new JoinCondition(JoinType.CrossJoin, null, Collections.emptyList());
     assertEquals(joinCondition, selectStatement.getFromParts().get(1).getJoinCondition());
+    assertEquals(joinCondition, selectStatement.getFromParts().get(2).getJoinCondition());
 
     joinCondition = new JoinCondition(JoinType.CrossJoin, null, Collections.emptyList());
-    assertEquals(joinCondition, selectStatement.getFromParts().get(2).getJoinCondition());
+    for (String sql :
+        new String[] {
+          "SELECT * FROM cpu1 CROSS JOIN cpu2;",
+          "SELECT * FROM cpu1, cpu2 WHERE cpu1.usage = cpu2.usage;"
+        }) {
+      selectStatement = (UnarySelectStatement) TestUtils.buildStatement(sql);
+      assertEquals(joinCondition, selectStatement.getFromParts().get(1).getJoinCondition());
+    }
 
     joinStr = "SELECT * FROM cpu1 LEFT JOIN cpu2 ON cpu1.usage = cpu2.usage;";
     selectStatement = (UnarySelectStatement) TestUtils.buildStatement(joinStr);
@@ -506,5 +542,47 @@ public class ParseTest {
 
     joinCondition = new JoinCondition(JoinType.InnerJoin, null, Collections.singletonList("usage"));
     assertEquals(joinCondition, selectStatement.getFromParts().get(1).getJoinCondition());
+  }
+
+  /** The functions of HAVING are computed even if they are not selected. */
+  @Test
+  public void testParseHavingFunctionNotInSelect() {
+    checkHaving("AVG(v) > 6", "avg(a.v)");
+    checkHaving("NOT (AVG(v) > 6)", "avg(a.v)");
+    checkHaving("COUNT(v) IN (1, 3)", "count(a.v)");
+    checkHaving("COUNT(v) NOT IN (3)", "count(a.v)");
+    checkHaving("COUNT(DISTINCT v) IN (3)", "count(distinct a.v)");
+    checkHaving("AVG(v) > 6 AND 1 + AVG(v) * MAX(v) < 9 OR SUM(x) > 1", "avg(a.v)", "max(a.v)");
+    checkHaving("ratio(SUM(v), COUNT(v)) > 7", "sum(a.v)", "count(a.v)");
+    checkHaving(
+        "CASE WHEN AVG(v) > 6 THEN MAX(v) ELSE MIN(v) END = 1", "avg(a.v)", "max(a.v)", "min(a.v)");
+    checkHaving("CASE WHEN COUNT(v) IN (1, 3) THEN 1 ELSE 0 END = 1", "count(a.v)");
+    checkHaving("CASE COUNT(v) WHEN 3 THEN 1 ELSE 0 END = 1", "count(a.v)");
+    checkHaving("AVG(v) > (SELECT MIN(w) FROM b)", "avg(a.v)");
+    checkHaving("AVG(v) IN (SELECT w FROM b)", "avg(a.v)");
+    checkHaving("AVG(v) > SOME (SELECT w FROM b)", "avg(a.v)");
+
+    // functions of the SELECT clause are not computed twice
+    String sql = "SELECT k, COUNT(*) FROM a GROUP BY k HAVING COUNT(%s) IN (3);";
+    for (String path : Arrays.asList("*", "v")) {
+      UnarySelectStatement statement =
+          (UnarySelectStatement) TestUtils.buildStatement(String.format(sql, path));
+      assertEquals(1, statement.getTargetTypeFuncExprList(MappingType.SetMapping).size());
+    }
+  }
+
+  private static void checkHaving(String condition, String... functions) {
+    String sql = "SELECT k, SUM(x) FROM a GROUP BY k HAVING " + condition + ";";
+    UnarySelectStatement statement = (UnarySelectStatement) TestUtils.buildStatement(sql);
+    assertEquals(new HashSet<>(Arrays.asList("a.k", "a.x", "a.v")), statement.getPathSet(), sql);
+    assertEquals(2, statement.getExpressions().size(), sql);
+
+    List<String> expected = new ArrayList<>(Collections.singletonList("sum(a.x)"));
+    expected.addAll(Arrays.asList(functions));
+    List<String> actual = new ArrayList<>();
+    for (FuncExpression function : statement.getTargetTypeFuncExprList(MappingType.SetMapping)) {
+      actual.add(function.getColumnName());
+    }
+    assertEquals(expected, actual, sql);
   }
 }

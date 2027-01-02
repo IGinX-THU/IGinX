@@ -19,6 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.utils;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_NAME;
+
 import cn.edu.tsinghua.iginx.thrift.ExportCSV;
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.QuoteMode;
@@ -53,5 +55,15 @@ public class CSVUtils {
     builder.setEscape(escaped);
     builder.setRecordSeparator(recordSeparator);
     return builder;
+  }
+
+  /** An import takes the first column with such a header for the row key, in any case. */
+  public static boolean isKeyHeader(String header) {
+    return KEY_NAME.equalsIgnoreCase(header);
+  }
+
+  /** Quote the name of an ordinary column that an import would take for the row key. */
+  public static String encodeHeader(String name, boolean rowKey) {
+    return !rowKey && isKeyHeader(name) ? "`" + name + "`" : name;
   }
 }

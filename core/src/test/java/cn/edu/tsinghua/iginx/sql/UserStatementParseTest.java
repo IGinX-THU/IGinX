@@ -19,7 +19,7 @@
  */
 package cn.edu.tsinghua.iginx.sql;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import cn.edu.tsinghua.iginx.sql.statement.ChangePasswordStatement;
 import cn.edu.tsinghua.iginx.sql.statement.CreateUserStatement;
@@ -30,7 +30,7 @@ import cn.edu.tsinghua.iginx.thrift.AuthType;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
-import org.junit.Test;
+import org.junit.jupiter.api.Test;
 
 public class UserStatementParseTest {
   @Test

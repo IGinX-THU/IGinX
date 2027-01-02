@@ -35,5 +35,9 @@ public interface FileStructure {
 
   boolean supportWrite();
 
+  default boolean supportsCount() {
+    return false;
+  }
+
   FileManager newWriter(Path path, Closeable shared) throws IOException;
 }

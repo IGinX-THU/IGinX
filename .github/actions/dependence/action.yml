@@ -59,11 +59,26 @@ runs:
         # after this setup, every shell using login mode will be in conda env
         # conda should be set at very beginning because this action will delete ~/.bashrc & ~/.bash_profile
         # and regenerate them by initializing conda
+        - if: inputs.scope=='all' && inputs.iginx-conda-flag == 'true' && runner.os == 'macOS'
+          name: Cache macOS conda-forge packages
+          uses: actions/cache@v4
+          with:
+              path: ~/iginx-conda-pkgs
+              key: conda-forge-${{ runner.arch }}-${{ inputs.python-version }}-${{ hashFiles('.github/actions/dependence/action.yml') }}
+
+        - if: inputs.scope=='all' && inputs.iginx-conda-flag == 'true' && runner.os == 'macOS'
+          name: Select the macOS Conda package cache
+          shell: bash
+          run: echo "CONDA_PKGS_DIRS=$HOME/iginx-conda-pkgs" >> "$GITHUB_ENV"
+
         - if: inputs.scope=='all' && inputs.iginx-conda-flag == 'true'
           name: Setup Miniconda
           uses: conda-incubator/setup-miniconda@v4
           with:
-              miniconda-version: ${{ inputs.conda-version }}
+              # Avoid the defaults channel that denied osx-arm64 repodata requests.
+              miniforge-version: ${{ runner.os == 'macOS' && '26.11.0-0' || '' }}
+              channels: ${{ runner.os == 'macOS' && 'conda-forge' || '' }}
+              conda-remove-defaults: ${{ runner.os == 'macOS' && 'true' || '' }}
               # 3.11.15 is the conda build of the last green run; 3.11.18 (Oct 2026) came with
               # native crashes (SIGSEGV in libpython) under pemja
               python-version: ${{ inputs.python-version == '3.11' && '3.11.15' || inputs.python-version }}

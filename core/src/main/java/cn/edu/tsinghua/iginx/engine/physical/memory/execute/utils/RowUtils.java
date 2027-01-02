@@ -25,6 +25,7 @@ import static cn.edu.tsinghua.iginx.sql.SQLConstant.DOT;
 
 import cn.edu.tsinghua.iginx.conf.Config;
 import cn.edu.tsinghua.iginx.conf.ConfigDescriptor;
+import cn.edu.tsinghua.iginx.engine.physical.exception.IntegerOverflowException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.InvalidOperatorParameterException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailureException;
@@ -34,6 +35,7 @@ import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
+import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.Expression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.KeyExpression;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionCall;
@@ -49,6 +51,7 @@ import cn.edu.tsinghua.iginx.engine.shared.function.system.Min;
 import cn.edu.tsinghua.iginx.engine.shared.function.system.utils.ValueUtils;
 import cn.edu.tsinghua.iginx.engine.shared.operator.Downsample;
 import cn.edu.tsinghua.iginx.engine.shared.operator.GroupBy;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Sort;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.Filter;
 import cn.edu.tsinghua.iginx.sql.utils.ExpressionUtils;
 import cn.edu.tsinghua.iginx.thrift.DataType;
@@ -81,36 +84,49 @@ public class RowUtils {
 
   public static Row transform(Row row, Header targetHeader) {
     Object[] values = new Object[targetHeader.getFieldSize()];
-    for (int i = 0; i < targetHeader.getFieldSize(); i++) {
-      Field field = targetHeader.getField(i);
-      values[i] = row.getValue(field);
+    writeFragment(values, row, targetHeader);
+    return targetHeader.hasKey()
+        ? new Row(targetHeader, row.getKey(), values)
+        : new Row(targetHeader, values);
+  }
+
+  /** Different fragment intervals can contribute complementary columns at the same key. */
+  public static Row mergePathUnionRows(Row left, Row right, Header target)
+      throws PhysicalException {
+    Object[] values = new Object[target.getFieldSize()];
+    writeFragment(values, left, target);
+    for (int i = 0; i < right.getHeader().getFieldSize(); i++) {
+      if (right.getValue(i) == null) continue;
+      int index = target.matchingIndex(right.getHeader(), i);
+      if (index < 0 || values[index] != null) {
+        throw new PhysicalException(
+            "Ambiguous fragment value for " + right.getName(i) + " at key " + right.getKey());
+      }
+      values[index] = right.getValue(i);
     }
-    Row targetRow;
-    if (targetHeader.hasKey()) {
-      targetRow = new Row(targetHeader, row.getKey(), values);
-    } else {
-      targetRow = new Row(targetHeader, values);
+    return new Row(target, left.getKey(), values);
+  }
+
+  public static void writeFragment(Object[] values, Row row, Header targetHeader) {
+    Header source = row.getHeader();
+    for (int i = 0; i < source.getFieldSize(); i++) {
+      if (row.getValue(i) != null) {
+        int index = targetHeader.matchingIndex(source, i);
+        if (index >= 0) {
+          values[index] = row.getValue(i);
+        }
+      }
     }
-    return targetRow;
   }
 
   public static Row combineMultipleColumns(List<Row> columnList) {
-    return combineMultipleColumns(columnList, true);
-  }
-
-  public static Row combineMultipleColumns(List<Row> columnList, boolean remainKey) {
     if (columnList == null || columnList.isEmpty()) {
       return Row.EMPTY_ROW;
     }
 
     Row row = columnList.get(0);
     if (columnList.size() == 1) {
-      if (remainKey) {
-        return row;
-      } else {
-        Header headerNoKey = new Header(row.getHeader().getFields());
-        return new Row(headerNoKey, row.getValues());
-      }
+      return row;
     }
 
     List<Field> fields = new ArrayList<>();
@@ -120,13 +136,9 @@ public class RowUtils {
       valuesCombine.addAll(Arrays.asList(cols.getValues()));
     }
 
-    if (remainKey) {
-      Header newHeader =
-          row.getHeader().hasKey() ? new Header(Field.KEY, fields) : new Header(fields);
-      return new Row(newHeader, row.getKey(), valuesCombine.toArray());
-    } else {
-      return new Row(new Header(fields), valuesCombine.toArray());
-    }
+    Header newHeader =
+        row.getHeader().hasKey() ? new Header(Field.KEY, fields) : new Header(fields);
+    return new Row(newHeader, row.getKey(), valuesCombine.toArray());
   }
 
   public static boolean isEqualRow(Row row1, Row row2, boolean compareKey)
@@ -191,6 +203,23 @@ public class RowUtils {
       }
     }
     return false;
+  }
+
+  /** Whether the first columns of the operands of a set operator are numbers of any types. */
+  public static boolean needTypeCastInSet(Header headerA, Header headerB) {
+    return headerA.getFieldSize() > 0
+        && headerB.getFieldSize() > 0
+        && ValueUtils.isNumericType(headerA.getField(0).getType())
+        && ValueUtils.isNumericType(headerB.getField(0).getType());
+  }
+
+  /** The hash of a row of a set operator, which regards null values as equal. */
+  public static int getSetHash(Row row, boolean hasKey, boolean needTypeCast) {
+    if (hasKey) {
+      return Long.hashCode(row.getKey());
+    }
+    Value value = row.getAsValue(0);
+    return value.isNull() ? 0 : ValueUtils.getHash(value, needTypeCast);
   }
 
   public static HashMap<Integer, List<Row>> establishHashMap(
@@ -289,7 +318,7 @@ public class RowUtils {
         System.arraycopy(halfRow.getValues(), 0, valuesJoin, 0, halfRow.getValues().length);
       }
     } else {
-      if (halfRow.getHeader().hasKey()) {
+      if (halfRow.getHeader().hasKey() && prefix != null) {
         valuesJoin[anotherRowSize] = halfRow.getKey();
         System.arraycopy(
             halfRow.getValues(), 0, valuesJoin, anotherRowSize + 1, halfRow.getValues().length);
@@ -298,7 +327,9 @@ public class RowUtils {
             halfRow.getValues(), 0, valuesJoin, anotherRowSize, halfRow.getValues().length);
       }
     }
-    return new Row(header, valuesJoin);
+    return header.hasKey()
+        ? new Row(header, halfRow.getKey(), valuesJoin)
+        : new Row(header, valuesJoin);
   }
 
   public static Row constructNewRow(Header header, Row rowA, Row rowB, boolean remainKeyA) {
@@ -348,10 +379,10 @@ public class RowUtils {
 
     Object[] valuesJoin = new Object[size];
 
-    if (rowA.getHeader().hasKey()) {
+    if (rowA.getHeader().hasKey() && prefixA != null) {
       valuesJoin[0] = rowA.getKey();
     }
-    if (rowB.getHeader().hasKey()) {
+    if (rowB.getHeader().hasKey() && prefixB != null) {
       valuesJoin[rowBStartIndex - 1] = rowB.getKey();
     }
     System.arraycopy(valuesA, 0, valuesJoin, rowAStartIndex, valuesA.length);
@@ -492,7 +523,7 @@ public class RowUtils {
     return new Row(header, valuesJoin);
   }
 
-  public static Row constructNewRowWithMark(Header header, Row row, boolean markValue) {
+  public static Row constructNewRowWithMark(Header header, Row row, Boolean markValue) {
     Object[] values = row.getValues();
     Object[] newValues = new Object[values.length + 1];
     System.arraycopy(values, 0, newValues, 0, values.length);
@@ -549,7 +580,7 @@ public class RowUtils {
     for (String path : pathList) {
       Value valueA = rowA.getAsValue(path);
       Value valueB = rowB.getAsValue(path);
-      if (ValueUtils.compare(valueA, valueB) != 0) {
+      if (valueA.isNull() || valueB.isNull() || ValueUtils.compare(valueA, valueB) != 0) {
         return false;
       }
     }
@@ -565,56 +596,29 @@ public class RowUtils {
     for (String joinColumn : joinColumns) {
       Value valueA = rowA.getAsValue(prefixA + DOT + joinColumn);
       Value valueB = rowB.getAsValue(prefixB + DOT + joinColumn);
-      if (ValueUtils.compare(valueA, valueB) != 0) {
+      if (valueA.isNull() || valueB.isNull() || ValueUtils.compare(valueA, valueB) != 0) {
         return false;
       }
     }
     return true;
   }
 
-  public static TreeMap<Long, List<Row>> computeDownsampleGroup(
-      Downsample downsample, Table table) {
-    List<Row> rows = table.getRows();
-    long bias = downsample.getKeyRange().getActualBeginKey();
-    long endKey = downsample.getKeyRange().getActualEndKey();
-    if (downsample.notSetInterval()) {
-      if (table.getRowSize() <= 0) {
-        return new TreeMap<>();
-      }
-      bias = table.getRow(0).getKey();
-      endKey = table.getRow(table.getRowSize() - 1).getKey();
-    }
-    long precision = downsample.getPrecision();
-    long slideDistance = downsample.getSlideDistance();
-    // startKey + (n - 1) * slideDistance + precision - 1 >= endKey
-    long n = (int) (Math.ceil((double) (endKey - bias - precision + 1) / slideDistance) + 1);
-
+  public static TreeMap<Long, List<Row>> computeDownsampleGroup(Downsample downsample, Table table)
+      throws PhysicalException {
+    WindowCursor windows = new WindowCursor(downsample, table);
     TreeMap<Long, List<Row>> groups = new TreeMap<>();
-    if (precision == slideDistance) {
-      for (Row row : rows) {
-        long timestamp = row.getKey() - (row.getKey() - bias) % precision;
-        groups.compute(timestamp, (k, v) -> v == null ? new ArrayList<>() : v).add(row);
-      }
-    } else {
-      HashMap<Long, Long> timestamps = new HashMap<>();
-      for (long i = 0; i < n; i++) {
-        timestamps.put(i, bias + i * slideDistance);
-      }
-      for (Row row : rows) {
-        long rowTimestamp = row.getKey();
-        for (long i = 0; i < n; i++) {
-          if (rowTimestamp - timestamps.get(i) >= 0
-              && rowTimestamp - timestamps.get(i) < precision) {
-            groups.compute(timestamps.get(i), (k, v) -> v == null ? new ArrayList<>() : v).add(row);
-          }
-        }
-      }
+    List<Row> window;
+    while ((window = windows.advance()) != null) {
+      groups.put(windows.start(), window);
     }
     return groups;
   }
 
   public static List<Row> cacheGroupByResult(GroupBy groupBy, Table table)
       throws PhysicalException {
+    if (table.isEmpty()) { // 没有行时，分组列可能不存在
+      return Collections.emptyList();
+    }
     List<String> cols = groupBy.getGroupByCols();
     int[] colIndex = new int[cols.size()];
     List<Field> fields = new ArrayList<>();
@@ -722,6 +726,8 @@ public class RowUtils {
               hasAddedFields = true;
             }
           }
+        } catch (IntegerOverflowException e) {
+          throw e;
         } catch (Exception e) {
           throw new PhysicalTaskExecuteFailureException(
               "encounter error when execute set mapping function " + function.getIdentifier() + ".",
@@ -742,79 +748,92 @@ public class RowUtils {
       FunctionParams params = functionCall.getParams();
 
       AtomicBoolean hasAddedFields = new AtomicBoolean(false);
+      AtomicReference<IntegerOverflowException> overflow = new AtomicReference<>();
       ForkJoinPool pool = null;
       try {
         // 我们可能需要一种退化情况：获取不到线程池的时候，直接串行执行
         pool = poolQueue.take();
         pool.submit(
             () -> {
-              groups
-                  .entrySet()
-                  .parallelStream()
-                  .forEach(
-                      entry -> {
-                        List<Row> group = entry.getValue();
-                        Header tmpHeader = header;
-                        List<Row> transformedGroup = new ArrayList<>();
-                        if (functionCall.isNeedPreRowTransform()) {
-                          List<FunctionCall> list =
-                              FunctionUtils.getArithFunctionCalls(params.getExpressions());
-                          try {
-                            Table tmp = RowUtils.calRowTransform(new Table(header, group), list);
-                            tmpHeader = tmp.getHeader();
-                            transformedGroup.addAll(tmp.getRows());
-                          } catch (PhysicalException e) {
-                            LOGGER.error(
-                                "encounter error when execute set mapping function parameters", e);
-                          }
-                        } else {
-                          transformedGroup = group;
-                        }
-
-                        if (params.isDistinct()) {
-                          if (!isCanUseSetQuantifierFunction(function.getIdentifier())) {
-                            throw new IllegalArgumentException(
-                                "function " + function.getIdentifier() + " can't use DISTINCT");
-                          }
-                          // min和max无需去重
-                          if (!function.getIdentifier().equals(Max.MAX)
-                              && !function.getIdentifier().equals(Min.MIN)) {
-                            try (Table t =
-                                RowUtils.project(tmpHeader, transformedGroup, params.getPaths())) {
-                              transformedGroup = removeDuplicateRows(t.getRows());
-                              tmpHeader = t.getHeader();
+              try {
+                groups
+                    .entrySet()
+                    .parallelStream()
+                    .forEach(
+                        entry -> {
+                          List<Row> group = entry.getValue();
+                          Header tmpHeader = header;
+                          List<Row> transformedGroup = new ArrayList<>();
+                          if (functionCall.isNeedPreRowTransform()) {
+                            List<FunctionCall> list =
+                                FunctionUtils.getArithFunctionCalls(params.getExpressions());
+                            try {
+                              Table tmp = RowUtils.calRowTransform(new Table(header, group), list);
+                              tmpHeader = tmp.getHeader();
+                              transformedGroup.addAll(tmp.getRows());
                             } catch (PhysicalException e) {
                               LOGGER.error(
-                                  "encounter error when execute distinct in set mapping function {}",
-                                  function.getIdentifier(),
+                                  "encounter error when execute set mapping function parameters",
                                   e);
                             }
+                          } else {
+                            transformedGroup = group;
                           }
-                        }
 
-                        try {
-                          Row row =
-                              function.transform(new Table(tmpHeader, transformedGroup), params);
-                          if (row != null) {
-                            entry.getKey().getFuncRet().addAll(Arrays.asList(row.getValues()));
-                            if (hasAddedFields.compareAndSet(false, true)) {
-                              fields.addAll(row.getHeader().getFields());
+                          if (params.isDistinct()) {
+                            if (!isCanUseSetQuantifierFunction(function.getIdentifier())) {
+                              throw new IllegalArgumentException(
+                                  "function " + function.getIdentifier() + " can't use DISTINCT");
+                            }
+                            // min和max无需去重
+                            if (!function.getIdentifier().equals(Max.MAX)
+                                && !function.getIdentifier().equals(Min.MIN)) {
+                              try (Table t =
+                                  RowUtils.project(
+                                      tmpHeader, transformedGroup, params.getPaths())) {
+                                transformedGroup = removeDuplicateRows(t.getRows());
+                                tmpHeader = t.getHeader();
+                              } catch (PhysicalException e) {
+                                LOGGER.error(
+                                    "encounter error when execute distinct in set mapping function {}",
+                                    function.getIdentifier(),
+                                    e);
+                              }
                             }
                           }
-                        } catch (Exception e) {
-                          LOGGER.error(
-                              "encounter error when execute set mapping function {}.",
-                              function.getIdentifier(),
-                              e);
-                        }
-                      });
-              latch.countDown();
+
+                          try {
+                            Row row =
+                                function.transform(new Table(tmpHeader, transformedGroup), params);
+                            if (row != null) {
+                              entry.getKey().getFuncRet().addAll(Arrays.asList(row.getValues()));
+                              if (hasAddedFields.compareAndSet(false, true)) {
+                                fields.addAll(row.getHeader().getFields());
+                              }
+                            }
+                          } catch (IntegerOverflowException e) {
+                            throw e;
+                          } catch (Exception e) {
+                            LOGGER.error(
+                                "encounter error when execute set mapping function {}.",
+                                function.getIdentifier(),
+                                e);
+                          }
+                        });
+              } catch (IntegerOverflowException e) {
+                overflow.set(e);
+              } finally {
+                latch.countDown();
+              }
             });
 
         try {
           latch.await();
         } catch (InterruptedException e) {
           throw new PhysicalException("Interrupt when latch await ", e);
+        }
+        if (overflow.get() != null) {
+          throw overflow.get();
         }
       } catch (InterruptedException e) {
         throw new PhysicalException("Interrupt when parallel apply func", e);
@@ -927,55 +946,63 @@ public class RowUtils {
     }
   }
 
-  public static void sortRows(List<Row> rows, List<Boolean> ascendingList, List<String> sortByCols)
-      throws PhysicalTaskExecuteFailureException {
+  /** NULL大于其他值，因此升序时排在最后，降序时排在最前 */
+  private static int compareNullable(Object a, Object b, DataType type) {
+    if (a == null || b == null) {
+      return a == b ? 0 : a == null ? 1 : -1;
+    }
+    return ValueUtils.compare(a, b, type);
+  }
+
+  public static void sortRows(List<Row> rows, Sort sort) throws PhysicalException {
     if (rows == null || rows.isEmpty()) {
       return;
     }
-    if (sortByCols == null || sortByCols.isEmpty()) {
-      return;
-    }
     Header header = rows.get(0).getHeader();
-
-    List<Integer> indexList = new ArrayList<>();
-    List<DataType> typeList = new ArrayList<>();
-    boolean hasKey = false;
-    for (String col : sortByCols) {
-      if (col.equals(Constants.KEY)) {
-        hasKey = true;
-        continue;
+    List<Expression> expressions = sort.getSortByExpressions();
+    List<Boolean> ascendingList = sort.getAscendingList();
+    List<Comparator<Row>> comparators = new ArrayList<>();
+    // The values that only sorting needs are not a part of the result.
+    List<Expression> computed = new ArrayList<>();
+    Map<Row, Value[]> computedValues = new IdentityHashMap<>();
+    for (int i = 0; i < expressions.size(); i++) {
+      Expression expression = expressions.get(i);
+      Comparator<Row> comparator;
+      if (expression instanceof KeyExpression) {
+        comparator = Comparator.comparingLong(Row::getKey);
+      } else {
+        String col = expression.getColumnName();
+        int index = header.indexOf(col);
+        if (index != -1) {
+          DataType type = header.getField(index).getType();
+          comparator = (a, b) -> compareNullable(a.getValue(index), b.getValue(index), type);
+        } else if (expression instanceof BaseExpression) {
+          throw new PhysicalTaskExecuteFailureException(
+              String.format("SortBy key [%s] doesn't exist in table.", col));
+        } else {
+          int position = computed.size();
+          computed.add(expression);
+          comparator =
+              (a, b) ->
+                  compareNullable(computedValues.get(a)[position], computedValues.get(b)[position]);
+        }
       }
-      int index = header.indexOf(col);
-      if (index == -1) {
-        throw new PhysicalTaskExecuteFailureException(
-            String.format("SortBy key [%s] doesn't exist in table.", col));
-      }
-      indexList.add(index);
-      typeList.add(header.getField(index).getType());
+      comparators.add(ascendingList.get(i) ? comparator : comparator.reversed());
     }
 
-    boolean finalHasKey = hasKey;
+    if (!computed.isEmpty()) {
+      for (Row row : rows) {
+        Value[] values = new Value[computed.size()];
+        for (int i = 0; i < values.length; i++) {
+          values[i] = ExprUtils.calculateExpr(row, computed.get(i));
+        }
+        computedValues.put(row, values);
+      }
+    }
     rows.sort(
         (a, b) -> {
-          if (finalHasKey) {
-            int cmp =
-                ascendingList.get(0)
-                    ? Long.compare(a.getKey(), b.getKey())
-                    : Long.compare(b.getKey(), a.getKey());
-            if (cmp != 0) {
-              return cmp;
-            }
-          }
-          for (int i = 0; i < indexList.size(); i++) {
-            boolean asc = finalHasKey ? ascendingList.get(i + 1) : ascendingList.get(i);
-            int cmp =
-                asc
-                    ? ValueUtils.compare(
-                        a.getValue(indexList.get(i)), b.getValue(indexList.get(i)), typeList.get(i))
-                    : ValueUtils.compare(
-                        b.getValue(indexList.get(i)),
-                        a.getValue(indexList.get(i)),
-                        typeList.get(i));
+          for (Comparator<Row> comparator : comparators) {
+            int cmp = comparator.compare(a, b);
             if (cmp != 0) {
               return cmp;
             }
@@ -984,20 +1011,34 @@ public class RowUtils {
         });
   }
 
+  private static int compareNullable(Value a, Value b) {
+    Object left = a == null ? null : a.getValue();
+    Object right = b == null ? null : b.getValue();
+    return compareNullable(left, right, left == null || right == null ? null : a.getDataType());
+  }
+
+  public static Row project(Row row, Header targetHeader, List<Integer> indexes) {
+    Object[] values = new Object[indexes.size()];
+    for (int i = 0; i < values.length; i++) {
+      values[i] = row.getValue(indexes.get(i));
+    }
+    return targetHeader.hasKey()
+        ? new Row(targetHeader, row.getKey(), values)
+        : new Row(targetHeader, values);
+  }
+
   public static Table project(Header header, List<Row> rows, List<String> patterns) {
-    Pair<Header, List<Integer>> pair = header.projectedHeader(patterns, false);
-    Header targetHeader = pair.getK();
-    List<Integer> indexList = pair.getV();
-    List<Field> targetFields = targetHeader.getFields();
+    return project(header, rows, patterns, false);
+  }
+
+  public static Table project(
+      Header header, List<Row> rows, List<String> patterns, boolean remainKey) {
+    Pair<Header, List<Integer>> pair = header.projectedHeader(patterns, remainKey);
     List<Row> targetRows = new ArrayList<>();
     for (Row row : rows) {
-      Object[] objects = new Object[targetFields.size()];
-      for (int i = 0; i < targetFields.size(); i++) {
-        objects[i] = row.getValue(indexList.get(i));
-      }
-      targetRows.add(new Row(targetHeader, row.getKey(), objects));
+      targetRows.add(project(row, pair.k, pair.v));
     }
-    return new Table(targetHeader, targetRows);
+    return new Table(pair.k, targetRows);
   }
 
   public static List<Row> removeDuplicateRows(List<Row> rows) throws PhysicalException {
@@ -1061,13 +1102,9 @@ public class RowUtils {
       }
     }
 
-    Set<Field> targetFieldSet = new LinkedHashSet<>();
-    for (Table table : tableList) {
-      targetFieldSet.addAll(table.getHeader().getFields());
-    }
-    List<Field> targetFields = new ArrayList<>(targetFieldSet);
-
-    Header targetHeader = hasKey ? new Header(Field.KEY, targetFields) : new Header(targetFields);
+    Header targetHeader =
+        Header.mergeFragments(
+            tableList.stream().map(Table::getHeader).collect(Collectors.toList()));
     List<Row> rows = new ArrayList<>();
 
     if (!hasKey) {
@@ -1270,15 +1307,9 @@ public class RowUtils {
 
     Map<List<String>, Row> rowTransformMap = new HashMap<>();
     List<Row> columnList = new ArrayList<>();
-    boolean remainKey = true;
     for (FunctionCall functionCall : functionCallList) {
       RowMappingFunction function = (RowMappingFunction) functionCall.getFunction();
       FunctionParams params = functionCall.getParams();
-      if (remainKey) { // 若有KeyExpression，则表示将key列降级为普通列，返回结果将没有key列
-        remainKey =
-            params.getExpressions().stream()
-                .noneMatch(expression -> expression instanceof KeyExpression);
-      }
 
       Row tmp = row;
       if (functionCall.isNeedPreRowTransform()) {
@@ -1297,6 +1328,8 @@ public class RowUtils {
         if (column != null) {
           columnList.add(column);
         }
+      } catch (IntegerOverflowException e) {
+        throw e;
       } catch (Exception e) {
         throw new PhysicalTaskExecuteFailureException(
             "encounter error when execute row mapping function " + function.getIdentifier() + ".",
@@ -1308,7 +1341,7 @@ public class RowUtils {
       throw new PhysicalTaskExecuteFailureException(
           "encounter error when execute row mapping functions: " + functionCallList);
     }
-    return combineMultipleColumns(columnList, remainKey);
+    return combineMultipleColumns(columnList);
   }
 
   /**
@@ -1337,10 +1370,19 @@ public class RowUtils {
     // 重置table的迭代器，以便下次使用
     table.reset();
     if (rows.isEmpty()) {
-      return Table.EMPTY_TABLE;
+      return new Table(
+          HeaderUtils.inferRowTransformHeader(table.getHeader(), functionCallList), rows);
     }
     Header header = rows.get(0).getHeader();
     return new Table(header, rows);
+  }
+
+  /** The columns of a row that a wildcard stands for. */
+  public static Row project(Row row, String pattern) {
+    Header header = row.getHeader();
+    List<Integer> indexes = header.patternIndexOf(pattern);
+    List<Field> fields = indexes.stream().map(header::getField).collect(Collectors.toList());
+    return project(row, new Header(header.getKey(), fields), indexes);
   }
 
   /**
@@ -1372,6 +1414,8 @@ public class RowUtils {
         if (functable != null) {
           tableList.add(functable);
         }
+      } catch (IntegerOverflowException e) {
+        throw e;
       } catch (Exception e) {
         throw new PhysicalTaskExecuteFailureException(
             "encounter error when execute mapping function " + function.getIdentifier() + ".", e);
@@ -1397,6 +1441,25 @@ public class RowUtils {
     } else {
       return RowUtils.joinMultipleTablesByOrdinal(tableList);
     }
+  }
+
+  /** The rows a set function works on: without repeated arguments if it is called with DISTINCT. */
+  public static Table distinctInput(Table table, FunctionCall functionCall)
+      throws PhysicalException {
+    FunctionParams params = functionCall.getParams();
+    if (!params.isDistinct()) {
+      return table;
+    }
+    String identifier = functionCall.getFunction().getIdentifier();
+    if (!isCanUseSetQuantifierFunction(identifier)) {
+      throw new IllegalArgumentException("function " + identifier + " can't use DISTINCT");
+    }
+    // min和max无需去重
+    if (identifier.equals(Max.MAX) || identifier.equals(Min.MIN)) {
+      return table;
+    }
+    Table arguments = project(table.getHeader(), table.getRows(), params.getPaths());
+    return new Table(arguments.getHeader(), removeDuplicateRows(arguments.getRows()));
   }
 
   public static Table preRowTransform(
@@ -1433,17 +1496,5 @@ public class RowUtils {
 
     Header header = new Header(fields);
     return new Row(header, values);
-  }
-
-  public static Row transformColumnToKey(Header header, Row row, int colIndex) {
-    long key = ValueUtils.transformToLong(row.getAsValue(colIndex));
-    Object[] oldValues = row.getValues();
-    Object[] newValues = new Object[header.getFieldSize()];
-    System.arraycopy(oldValues, 0, newValues, 0, colIndex);
-    if (colIndex < oldValues.length - 1) {
-      System.arraycopy(
-          oldValues, colIndex + 1, newValues, colIndex, header.getFieldSize() - colIndex);
-    }
-    return new Row(header, key, newValues);
   }
 }

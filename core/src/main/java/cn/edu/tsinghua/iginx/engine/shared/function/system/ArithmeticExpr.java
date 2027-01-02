@@ -20,6 +20,7 @@
 package cn.edu.tsinghua.iginx.engine.shared.function.system;
 
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.ExprUtils;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
@@ -29,6 +30,8 @@ import cn.edu.tsinghua.iginx.engine.shared.function.FunctionParams;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionType;
 import cn.edu.tsinghua.iginx.engine.shared.function.MappingType;
 import cn.edu.tsinghua.iginx.engine.shared.function.RowMappingFunction;
+import cn.edu.tsinghua.iginx.sql.utils.ExpressionUtils;
+import cn.edu.tsinghua.iginx.thrift.DataType;
 import java.util.Collections;
 
 public class ArithmeticExpr implements RowMappingFunction {
@@ -64,10 +67,17 @@ public class ArithmeticExpr implements RowMappingFunction {
       throw new IllegalArgumentException("unexpected params for arithmetic_expr.");
     }
     Expression expr = params.getExpression(0);
+    if (ExpressionUtils.isWildcard(expr)) {
+      return RowUtils.project(row, expr.getColumnName());
+    }
 
     Value ret = ExprUtils.calculateExpr(row, expr);
-    if (ret == null) {
-      return Row.EMPTY_ROW;
+    if (ret == null || ret.getDataType() == null) {
+      DataType type = ExprUtils.getDataType(row.getHeader(), expr);
+      if (type == null) {
+        return Row.EMPTY_ROW;
+      }
+      ret = new Value(type, null);
     }
 
     Field targetField = new Field(expr.getColumnName(), ret.getDataType());

@@ -37,5 +37,8 @@ public class GlobalConstant {
 
   public static final Long KEY_MAX_VAL = Long.MAX_VALUE;
 
+  /** Annotations are stored at this row key and the next one, the last two writable keys. */
+  public static final long ANNOTATION_MIN_KEY = Long.MAX_VALUE - 2;
+
   public static final String TRANSFORM_PREFIX = "transform";
 }

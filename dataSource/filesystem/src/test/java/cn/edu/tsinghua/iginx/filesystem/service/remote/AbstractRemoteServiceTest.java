@@ -27,6 +27,7 @@ import cn.edu.tsinghua.iginx.filesystem.service.storage.AbstractStorageServiceTe
 import com.typesafe.config.Config;
 import java.net.InetSocketAddress;
 import java.util.Random;
+import org.junit.jupiter.api.AfterEach;
 
 public abstract class AbstractRemoteServiceTest extends AbstractStorageServiceTest {
 
@@ -49,6 +50,7 @@ public abstract class AbstractRemoteServiceTest extends AbstractStorageServiceTe
     return service;
   }
 
+  @AfterEach
   @Override
   public void tearDown() throws Exception {
     super.tearDown();

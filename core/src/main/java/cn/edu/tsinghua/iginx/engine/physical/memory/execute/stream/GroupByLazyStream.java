@@ -25,6 +25,7 @@ import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalTaskExecuteFailureException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.GroupByKey;
+import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.HeaderUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.RowUtils;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
@@ -59,11 +60,15 @@ public class GroupByLazyStream extends UnaryLazyStream {
 
   private final GroupBy groupBy;
 
+  private final Header inputHeader;
+
   private Table resultTable;
 
-  public GroupByLazyStream(GroupBy groupBy, RowStream stream) {
+  /** @param inputHeader GroupBy的输入表头。stream可能是计算过分组表达式的流，没有数据时得不到它的表头，因此单独传入 */
+  public GroupByLazyStream(GroupBy groupBy, RowStream stream, Header inputHeader) {
     super(stream);
     this.groupBy = groupBy;
+    this.inputHeader = inputHeader;
   }
 
   @Override
@@ -92,6 +97,11 @@ public class GroupByLazyStream extends UnaryLazyStream {
     while (stream.hasNext() && rows.size() < config.getParallelGroupByRowsThreshold()) {
       rows.add(stream.next());
     }
+    if (rows.isEmpty()) {
+      Header header = HeaderUtils.inferGroupByHeader(inputHeader, groupBy);
+      this.resultTable = new Table(header, Collections.emptyList());
+      return;
+    }
 
     List<Row> cache;
     if (stream.hasNext()) {
@@ -101,13 +111,7 @@ public class GroupByLazyStream extends UnaryLazyStream {
       cache = RowUtils.cacheGroupByResult(groupBy, new Table(stream.getHeader(), rows));
     }
 
-    Header newHeader;
-    if (cache.isEmpty()) {
-      newHeader = Header.EMPTY_HEADER;
-    } else {
-      newHeader = cache.get(0).getHeader();
-    }
-    this.resultTable = new Table(newHeader, cache);
+    this.resultTable = new Table(cache.get(0).getHeader(), cache);
   }
 
   private List<Row> parallelCache(List<Row> firstPartialRows) throws PhysicalException {

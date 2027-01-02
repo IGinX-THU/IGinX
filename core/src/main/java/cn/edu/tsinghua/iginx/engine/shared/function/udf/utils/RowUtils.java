@@ -23,57 +23,73 @@ import cn.edu.tsinghua.iginx.engine.physical.memory.execute.Table;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Field;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.read.Row;
-import cn.edu.tsinghua.iginx.thrift.DataType;
 import cn.edu.tsinghua.iginx.utils.DataTypeUtils;
 import cn.edu.tsinghua.iginx.utils.TypeConverter;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.stream.Collectors;
 
 public class RowUtils {
 
-  public static Header constructHeaderWithFirstTwoRowsUsingFuncName(
-      List<List<Object>> res, boolean hasKey, String funcName) {
+  private final Header header;
+  private final int valueOffset;
+  private final long inheritedKey;
+
+  /** Only a UDTF inherits the input key when the Python result omits the reserved slot. */
+  private RowUtils(List<List<Object>> res, String funcName, Row inheritFrom) {
+    List<Object> names = res.get(0);
+    List<Object> types = res.get(1);
+    if (names.size() != types.size()) {
+      throw new IllegalArgumentException("Python UDF names and types must have the same width.");
+    }
+    // Inspect the typed wire token before unescaping ordinary names. The first value of
+    // a keyless input may be a null placeholder echoed by a positional Python function.
+    boolean reserved = !names.isEmpty() && PythonColumns.KEY.equals(names.get(0));
+    boolean keySlot = reserved && "LONG".equalsIgnoreCase((String) types.get(0));
+    boolean placeholder = reserved && PythonColumns.NO_KEY_TYPE.equals(types.get(0));
+    valueOffset = keySlot || placeholder ? 1 : 0;
+    boolean inherit = inheritFrom != null && inheritFrom.getHeader().hasKey();
+    inheritedKey = inherit ? inheritFrom.getKey() : Row.NON_EXISTED_KEY;
     List<Field> targetFields = new ArrayList<>();
-    for (int i = 0; i < res.get(0).size(); i++) {
-      String resColumnName = (String) res.get(0).get(i);
+    for (int i = valueOffset; i < names.size(); i++) {
+      String resColumnName = PythonColumns.decodeValue((String) names.get(i));
       if (resColumnName.matches(".*[(].*[)]")) {
-        String resFuncName = resColumnName.substring(0, resColumnName.indexOf("("));
-        resColumnName = resColumnName.replaceFirst(resFuncName, funcName);
+        resColumnName = funcName + resColumnName.substring(resColumnName.indexOf('('));
       }
       targetFields.add(
-          new Field(
-              resColumnName, DataTypeUtils.getDataTypeFromString((String) res.get(1).get(i))));
+          new Field(resColumnName, DataTypeUtils.getDataTypeFromString((String) types.get(i))));
     }
-    return hasKey ? new Header(Field.KEY, targetFields) : new Header(targetFields);
+    header = new Header(keySlot || inherit ? Field.KEY : null, targetFields);
   }
 
-  public static Row constructNewRowWithKey(Header header, long key, List<Object> values) {
-    Object[] rowValues = TypeConverter.convertToTypes(header.getDataTypes(), values);
+  public static Row readRow(List<List<Object>> res, String funcName, Row inheritFrom) {
+    return new RowUtils(res, funcName, inheritFrom).decode(res.get(2));
+  }
+
+  private Row decode(List<Object> values) {
+    if (values.size() != valueOffset + header.getFieldSize()) {
+      throw new IllegalArgumentException("Python UDF result width does not match its header.");
+    }
+    long key = inheritedKey;
+    if (valueOffset == 1) {
+      Object value = values.get(0);
+      if (header.hasKey() && value instanceof Long) {
+        key = (Long) value;
+      } else if (header.hasKey() || value != null) {
+        throw new IllegalArgumentException("Python UDF returned an invalid LONG key slot.");
+      }
+    }
+    Object[] rowValues =
+        TypeConverter.convertToTypes(
+            header.getDataTypes(), values.subList(valueOffset, values.size()));
     return new Row(header, key, rowValues);
   }
 
-  public static Row constructNewRow(Header header, List<Object> values) {
-    return constructNewRowWithKey(header, Row.NON_EXISTED_KEY, values);
-  }
-
-  public static Table constructNewTable(Header header, List<List<Object>> values, int startIndex) {
-    List<Row> rowList =
-        values.stream()
-            .skip(startIndex)
-            .map(row -> constructNewRow(header, row))
-            .collect(Collectors.toList());
-    return new Table(header, rowList);
-  }
-
-  public static Table constructNewTableWithKey(
-      Header header, List<List<Object>> values, int startIndex) {
+  public static Table readTable(List<List<Object>> values, String funcName) {
+    RowUtils layout = new RowUtils(values, funcName, null);
     List<Row> rowList = new ArrayList<>();
-    Long key;
-    for (int i = startIndex; i < values.size(); i++) {
-      key = (Long) TypeConverter.convertToType(DataType.LONG, values.get(i).remove(0));
-      rowList.add(constructNewRowWithKey(header, key, values.get(i)));
+    for (int i = 2; i < values.size(); i++) {
+      rowList.add(layout.decode(values.get(i)));
     }
-    return new Table(header, rowList);
+    return new Table(layout.header, rowList);
   }
 }

@@ -23,18 +23,18 @@ import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MAX_VAL;
 import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
 import static cn.edu.tsinghua.iginx.engine.shared.operator.MarkJoin.MARK_PREFIX;
 import static cn.edu.tsinghua.iginx.sql.statement.select.SelectStatement.caseWhenCount;
-import static cn.edu.tsinghua.iginx.sql.statement.select.SelectStatement.keyCount;
 import static cn.edu.tsinghua.iginx.sql.statement.select.SelectStatement.markJoinCount;
 import static cn.edu.tsinghua.iginx.sql.statement.select.SelectStatement.sequenceCount;
 import static cn.edu.tsinghua.iginx.sql.utils.StringEscapeUtil.unescapeStringLiteral;
 
 import cn.edu.tsinghua.iginx.engine.logical.utils.LogicalFilterUtils;
+import cn.edu.tsinghua.iginx.engine.logical.utils.PathUtils;
 import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.ExprUtils;
 import cn.edu.tsinghua.iginx.engine.physical.memory.execute.utils.FilterUtils;
 import cn.edu.tsinghua.iginx.engine.shared.Constants;
-import cn.edu.tsinghua.iginx.engine.shared.KeyRange;
 import cn.edu.tsinghua.iginx.engine.shared.data.Value;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.data.write.RawDataType;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BaseExpression;
 import cn.edu.tsinghua.iginx.engine.shared.expr.BinaryExpression;
@@ -56,6 +56,8 @@ import cn.edu.tsinghua.iginx.engine.shared.file.write.ExportCsv;
 import cn.edu.tsinghua.iginx.engine.shared.file.write.ExportFile;
 import cn.edu.tsinghua.iginx.engine.shared.function.FunctionUtils;
 import cn.edu.tsinghua.iginx.engine.shared.function.MappingType;
+import cn.edu.tsinghua.iginx.engine.shared.operator.MarkJoin;
+import cn.edu.tsinghua.iginx.engine.shared.operator.Rename;
 import cn.edu.tsinghua.iginx.engine.shared.operator.filter.*;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.AndTagFilter;
 import cn.edu.tsinghua.iginx.engine.shared.operator.tag.BasePreciseTagFilter;
@@ -148,6 +150,9 @@ import cn.edu.tsinghua.iginx.sql.SqlParser.TimeIntervalContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.TimeValueContext;
 import cn.edu.tsinghua.iginx.sql.SqlParser.WithClauseContext;
 import cn.edu.tsinghua.iginx.sql.exception.SQLParserException;
+import cn.edu.tsinghua.iginx.sql.key.CommaSources;
+import cn.edu.tsinghua.iginx.sql.key.ExactKeys;
+import cn.edu.tsinghua.iginx.sql.key.KeyNames;
 import cn.edu.tsinghua.iginx.sql.statement.*;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.CteFromPart;
 import cn.edu.tsinghua.iginx.sql.statement.frompart.FromPart;
@@ -161,16 +166,53 @@ import cn.edu.tsinghua.iginx.sql.statement.select.BinarySelectStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.CommonTableExpression;
 import cn.edu.tsinghua.iginx.sql.statement.select.SelectStatement;
 import cn.edu.tsinghua.iginx.sql.statement.select.UnarySelectStatement;
+import cn.edu.tsinghua.iginx.sql.statement.select.UnnamedColumns;
+import cn.edu.tsinghua.iginx.sql.statement.select.subclause.KeyClause;
 import cn.edu.tsinghua.iginx.sql.utils.ExpressionUtils;
 import cn.edu.tsinghua.iginx.thrift.*;
 import cn.edu.tsinghua.iginx.utils.Pair;
 import cn.edu.tsinghua.iginx.utils.StringUtils;
 import cn.edu.tsinghua.iginx.utils.TimeUtils;
+import java.time.DateTimeException;
 import java.time.Instant;
 import java.util.*;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
+  private final Instant statementTime = Instant.now();
+
+  /** The name of a row key that a subquery or a set operator turns into an ordinary column. */
+  private static final String KEY_VALUE = "key_value";
+
+  private static final String NO_ROW_KEY = "The current query does not have a row key.";
+
+  private int keyColumnCount = 0;
+
+  private int renamedColumnCount = 0;
+
+  /** The queries around the current one, which a condition may refer to. */
+  private final Deque<UnarySelectStatement> scopes = new ArrayDeque<>();
+
+  /** The source that a query joins while its ON condition is parsed. */
+  private final Map<UnarySelectStatement, FromPart> joinedSources = new IdentityHashMap<>();
+
+  /** Whether the expression is an argument of a function. */
+  private boolean inFunction = false;
+
+  /** The query with the columns that the expression uses, null for the columns of the sources. */
+  private SelectStatement sortedResult = null;
+
+  /** The stored columns that each query needs, null if a query may name missing columns. */
+  private Map<UnarySelectStatement, Set<String>> storedColumns = null;
+
+  /** Whether an integer overflow in the query is an error. */
+  private boolean exact = false;
 
   @Override
   public Statement visitSqlStatement(SqlStatementContext ctx) {
@@ -192,16 +234,14 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
     InsertValuesSpecContext valuesSpecContext = ctx.insertValuesSpec();
     if (hasSubQuery) {
-      List<CommonTableExpression> cteList = new ArrayList<>();
-      if (ctx.insertValuesSpec().cteClause() != null) {
-        parseCteClause(ctx.insertValuesSpec().cteClause(), cteList);
-      }
       SelectStatement selectStatement =
-          parseQueryClause(ctx.insertValuesSpec().queryClause(), cteList, false);
-      long timeOffset =
-          valuesSpecContext.TIME_OFFSET() == null
-              ? 0
-              : Long.parseLong(valuesSpecContext.INT().getText());
+          parseQuery(
+              valuesSpecContext.cteClause(),
+              valuesSpecContext.queryClause(),
+              valuesSpecContext.orderByClause(),
+              valuesSpecContext.limitClause());
+      ExactKeys.apply(selectStatement);
+      long timeOffset = parseKeyOffset(valuesSpecContext.signedInteger());
       return new InsertFromSelectStatement(timeOffset, selectStatement, insertStatement);
     } else {
       // parse keys, values and types
@@ -223,12 +263,21 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       parsePartialPathSpec(ctx.path(), ctx.tagList(), insertStatement);
     else parseInsertFullPathSpec(ctx.insertFullPathSpec(), insertStatement);
 
-    long keyBase = ctx.keyBase == null ? 0 : Long.parseLong(ctx.keyBase.getText());
-    String keyCol =
-        ctx.keyName == null
-            ? null
-            : ctx.keyName.getText().substring(1, ctx.keyName.getText().length() - 1);
+    long keyBase = parseKeyOffset(ctx.keyBase);
+    String keyCol = ctx.keyName == null ? null : unescapeStringLiteral(ctx.keyName.getText());
     return new InsertFromCsvStatement(importFile, insertStatement, keyBase, keyCol);
+  }
+
+  private static long parseKeyOffset(SqlParser.SignedIntegerContext offset) {
+    return offset == null ? 0 : parseLongLiteral(offset.getText());
+  }
+
+  private static long parseLongLiteral(String text) {
+    try {
+      return Long.parseLong(text);
+    } catch (NumberFormatException e) {
+      throw new SQLParserException("Out-of-range LONG literal: " + text);
+    }
   }
 
   private void parsePartialPathSpec(
@@ -249,12 +298,22 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       Map<String, String> globalTags = parseTagList(ctx.tagList());
       insertStatement.setGlobalTags(globalTags);
     }
-    // parse paths
+    // The grammar requires a bare KEY first. Also reject an inserted token after error recovery.
+    SqlParser.InsertColumnsSpecContext columns = ctx.insertColumnsSpec();
+    if (columns.KEY() == null
+        || columns.KEY().getSymbol().getTokenIndex() < 0
+        || columns.insertPath().isEmpty()) {
+      throw new SQLParserException("An insert requires KEY followed by at least one value column.");
+    }
     Set<Pair<String, Map<String, String>>> columnsSet = new HashSet<>();
-    ctx.insertColumnsSpec()
+    columns
         .insertPath()
         .forEach(
             e -> {
+              if (KeyNames.isKey(e.path())) {
+                throw new SQLParserException(
+                    "Only the first insert column may be KEY. Quote ordinary columns with backticks.");
+              }
               String path = parsePath(e.path());
               Map<String, String> tags;
               if (e.tagList() != null) {
@@ -339,44 +398,31 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     DeleteStatement deleteStatement = new DeleteStatement();
     // parse delete paths
     ctx.path().forEach(e -> deleteStatement.addPath(parsePath(e)));
-    // parse time range
-    if (ctx.whereClause() != null) {
-      Filter filter =
-          parseOrExpression(ctx.whereClause().orExpression(), deleteStatement).getFilter();
-      deleteStatement.setKeyRangesByFilter(filter);
-    } else {
-      List<KeyRange> keyRanges =
-          new ArrayList<>(Collections.singletonList(new KeyRange(0, Long.MAX_VALUE)));
-      deleteStatement.setKeyRanges(keyRanges);
-    }
     // parse tag filter
     if (ctx.withClause() != null) {
       TagFilter tagFilter = parseWithClause(ctx.withClause());
       deleteStatement.setTagFilter(tagFilter);
+    }
+    if (ctx.whereClause() == null) {
+      deleteStatement.setDeleteAllData();
+    } else if (DeletePredicate.hasSubquery(ctx)) {
+      deleteStatement.setPendingDelete(ctx);
+    } else {
+      deleteStatement.setStaticPredicate(new DeletePredicate(ctx).evaluate());
     }
     return deleteStatement;
   }
 
   @Override
   public Statement visitSelectStatement(SelectStatementContext ctx) {
-    List<CommonTableExpression> cteList = new ArrayList<>();
-    if (ctx.cteClause() != null) {
-      parseCteClause(ctx.cteClause(), cteList);
-    }
-
-    SelectStatement selectStatement = parseQueryClause(ctx.queryClause(), cteList, false);
+    SelectStatement selectStatement =
+        parseQuery(ctx.cteClause(), ctx.queryClause(), ctx.orderByClause(), ctx.limitClause());
     if (ctx.EXPLAIN() != null) {
       if (ctx.PHYSICAL() != null) {
         selectStatement.setNeedPhysicalExplain(true);
       } else {
         selectStatement.setNeedLogicalExplain(true);
       }
-    }
-    if (ctx.orderByClause() != null) {
-      parseOrderByClause(ctx.orderByClause(), selectStatement);
-    }
-    if (ctx.limitClause() != null) {
-      parseLimitClause(ctx.limitClause(), selectStatement);
     }
     if (ctx.exportFileClause() != null) {
       if (ctx.EXPLAIN() != null) {
@@ -389,9 +435,47 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     return selectStatement;
   }
 
+  private SelectStatement parseQuery(
+      CteClauseContext cteClause,
+      QueryClauseContext query,
+      OrderByClauseContext orderByClause,
+      LimitClauseContext limitClause) {
+    List<CommonTableExpression> cteList = new ArrayList<>();
+    if (cteClause != null) {
+      parseCteClause(cteClause, cteList);
+    }
+    SelectStatement selectStatement = parseQueryClause(query, cteList, false);
+    if (orderByClause != null) {
+      parseOrderByClause(orderByClause, selectStatement);
+    }
+    if (limitClause != null) {
+      parseLimitClause(limitClause, selectStatement);
+    }
+    return selectStatement;
+  }
+
+  /**
+   * Parse a subquery that is executed on its own, independent of the statement around it.
+   *
+   * @param storedColumns receives the names and patterns of the stored columns that each of the
+   *     queries needs. All other references to columns are valid.
+   */
+  public static SelectStatement parseIndependentSubQuery(
+      SubqueryContext ctx, Map<UnarySelectStatement, Set<String>> storedColumns) {
+    IginXSqlVisitor visitor = new IginXSqlVisitor();
+    visitor.storedColumns = storedColumns;
+    visitor.exact = true;
+    return visitor.parseQuery(null, ctx.queryClause(), ctx.orderByClause(), ctx.limitClause());
+  }
+
   private void parseCteClause(CteClauseContext ctx, List<CommonTableExpression> cteList) {
+    Set<String> names = new HashSet<>();
     for (CommonTableExprContext cteCtx : ctx.commonTableExpr()) {
       String name = parseIdentifier(cteCtx.cteName().identifier());
+      if (!names.add(name)) {
+        throw new SQLParserException(
+            String.format("WITH has more than one query '%s'. Give them different names.", name));
+      }
       SelectStatement statement = parseQueryClause(cteCtx.queryClause(), cteList, false);
       if (cteCtx.orderByClause() != null) {
         parseOrderByClause(cteCtx.orderByClause(), statement);
@@ -402,7 +486,14 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       if (cteCtx.columnsList() != null) {
         List<String> columns = new ArrayList<>();
         for (CteColumnContext columnCtx : cteCtx.columnsList().cteColumn()) {
-          columns.add(parseIdentifier(columnCtx.identifier()));
+          String column = parseIdentifier(columnCtx.identifier());
+          if (columns.contains(column)) {
+            throw new SQLParserException(
+                String.format(
+                    "CTE %s has more than one column '%s'. Give them different names.",
+                    name, column));
+          }
+          columns.add(column);
         }
         if (columns.size() != statement.getExpressions().size()) {
           throw new SQLParserException(
@@ -410,6 +501,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
                   "CTE %s's renamed columns' size is %s, while selected expressions' size is %s",
                   name, columns.size(), statement.getExpressions().size()));
         }
+        statement.convertKeys(this::newKeyColumn);
         cteList.add(new CommonTableExpression(statement, name, columns));
       } else {
         cteList.add(new CommonTableExpression(statement, name));
@@ -427,10 +519,16 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       if (ctx.limitClause() != null) {
         parseLimitClause(ctx.limitClause(), selectStatement);
       }
+      selectStatement.closeBrackets();
       return selectStatement;
     } else if (ctx.leftQuery != null && ctx.rightQuery != null) {
       SelectStatement leftSelectStatement = parseQueryClause(ctx.leftQuery, cteList, isSubQuery);
       SelectStatement rightSelectStatement = parseQueryClause(ctx.rightQuery, cteList, isSubQuery);
+      if (leftSelectStatement.hasRowKey() != rightSelectStatement.hasRowKey()) {
+        SelectStatement keyed =
+            leftSelectStatement.hasRowKey() ? leftSelectStatement : rightSelectStatement;
+        keyed.convertKeys(() -> KEY_VALUE);
+      }
       OperatorType setOperator = parseSetOperator(ctx);
       boolean isDistinct = ctx.ALL() == null;
       BinarySelectStatement statement =
@@ -441,7 +539,17 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     } else {
       UnarySelectStatement selectStatement = new UnarySelectStatement(isSubQuery);
       selectStatement.setCteList(cteList);
+      scopes.push(selectStatement);
       parseSelect(ctx.select(), selectStatement);
+      scopes.pop();
+      if (storedColumns != null) {
+        // The row key alone does not name a column.
+        selectStatement.getFromParts().stream()
+            .filter(part -> part.getType() == FromPartType.Path)
+            .map(FromPart::getOriginPrefix)
+            .map(source -> source.equals("*") ? source : source + Constants.ALL_PATH_SUFFIX)
+            .forEach(getStoredColumns(selectStatement)::add);
+      }
       return selectStatement;
     }
   }
@@ -464,13 +572,17 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     if (ctx.fromClause() != null) {
       parseFromParts(ctx.fromClause(), selectStatement);
     }
+    if (ctx.specialClause() != null && ctx.specialClause().downsampleClause() != null) {
+      // The select list describes windows, whose key is not the one of the rows in it.
+      selectStatement.setHasDownsample(true);
+    }
     // parse select paths
     if (ctx.selectClause() != null) {
       parseSelectPaths(ctx.selectClause(), selectStatement);
     }
     // parse where clause
     if (ctx.whereClause() != null) {
-      FilterData filterData = parseOrExpression(ctx.whereClause().orExpression(), selectStatement);
+      FilterData filterData = parseWhere(ctx.whereClause().orExpression(), selectStatement);
       Filter filter = LogicalFilterUtils.removeSingleFilter(filterData.getFilter());
       selectStatement.setFilter(filter);
       selectStatement.setHasValueFilter(true);
@@ -487,8 +599,25 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       parseSpecialClause(ctx.specialClause(), selectStatement);
     }
 
+    addCorrelatedPaths(selectStatement);
+
     // Step 2. decide the query type according to the information.
     selectStatement.checkQueryType();
+  }
+
+  /** Read the columns that only subqueries use. */
+  private static void addCorrelatedPaths(UnarySelectStatement statement) {
+    Stream.of(
+            statement.getFromParts(),
+            statement.getSelectSubQueryParts(),
+            statement.getWhereSubQueryParts(),
+            statement.getHavingSubQueryParts())
+        .flatMap(List::stream)
+        .flatMap(part -> part.getFreeVariables().stream())
+        .filter(variable -> !statement.isFreeVariable(variable))
+        .map(statement::getOriginPath)
+        .filter(Objects::nonNull)
+        .forEach(statement::addWherePath);
   }
 
   private ExportFile parseExportFileClause(ExportFileClauseContext ctx) {
@@ -704,17 +833,29 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
   private void parseFromParts(FromClauseContext ctx, UnarySelectStatement selectStatement) {
     List<FromPart> fromParts = new ArrayList<>();
+    List<Set<String>> sharedAliases = SharedAliases.find(ctx);
+    // a subquery may refer to the sources before it
+    selectStatement.setFromParts(fromParts);
     // parse first FromPart
-    fromParts.add(parseTableReference(ctx.tableReference(), selectStatement.getCteList()));
+    fromParts.add(
+        parseTableReference(
+            ctx.tableReference(), selectStatement.getCteList(), sharedAliases.get(0)));
     // parse joined FromPart
     if (ctx.joinPart() != null && !ctx.joinPart().isEmpty()) {
       selectStatement.setHasJoinParts(true);
+      boolean alignedByKey = CommaSources.alignedByKey((SelectContext) ctx.getParent());
       for (JoinPartContext joinPartContext : ctx.joinPart()) {
         FromPart joinPart =
-            parseTableReference(joinPartContext.tableReference(), selectStatement.getCteList());
-        // cross join
+            parseTableReference(
+                joinPartContext.tableReference(),
+                selectStatement.getCteList(),
+                sharedAliases.get(fromParts.size()));
+        // cross join, or sources listed by key
         if (joinPartContext.join() == null) {
-          joinPart.setJoinCondition(new JoinCondition());
+          joinPart.setJoinCondition(
+              alignedByKey
+                  ? new JoinCondition(JoinType.FullOuterJoin, null, Collections.emptyList(), true)
+                  : new JoinCondition());
           fromParts.add(joinPart);
           continue;
         }
@@ -722,24 +863,51 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
         JoinType joinType = parseJoinType(joinPartContext.join());
         Filter filter = null;
         if (joinPartContext.orExpression() != null) {
+          // The columns are looked up below, when the joined source is known as well.
+          Map<UnarySelectStatement, Set<String>> requiredColumns = storedColumns;
+          storedColumns = null;
+          joinedSources.put(selectStatement, joinPart);
           filter =
               parseOrExpression(joinPartContext.orExpression(), selectStatement, Pos.FromClause)
                   .getFilter();
+          joinedSources.remove(selectStatement);
+          storedColumns = requiredColumns;
         }
         List<String> columns = new ArrayList<>();
-        if (joinPartContext.colList() != null && !joinPartContext.colList().isEmpty()) {
-          joinPartContext
-              .colList()
-              .path()
-              .forEach(pathContext -> columns.add(parsePath(pathContext)));
-        }
         boolean isJoinByKey = joinPartContext.KEY() != null;
+        if (joinPartContext.colList() != null) {
+          for (PathContext pathContext : joinPartContext.colList().path()) {
+            if (!KeyNames.isKey(pathContext)) {
+              String column = parsePath(pathContext);
+              if (columns.contains(column)) {
+                throw new SQLParserException(
+                    String.format("Column '%s' is specified more than once in USING.", column));
+              }
+              columns.add(column);
+            } else if (isJoinByKey) {
+              throw new SQLParserException("KEY is specified more than once in USING.");
+            } else {
+              isJoinByKey = true;
+            }
+          }
+        }
+        if (isJoinByKey && !(selectStatement.isKeyed() && joinPart.hasRowKey())) {
+          throw new SQLParserException(NO_ROW_KEY);
+        }
         joinPart.setJoinCondition(new JoinCondition(joinType, filter, columns, isJoinByKey));
         fromParts.add(joinPart);
       }
+      if (fromParts.stream().anyMatch(part -> !part.hasRowKey())) {
+        // The text of a subquery does not always tell whether it keeps the row key.
+        for (int i = 0; i < ctx.joinPart().size(); i++) {
+          if (ctx.joinPart(i).join() == null) {
+            fromParts.get(i + 1).setJoinCondition(new JoinCondition());
+          }
+        }
+      }
     }
     checkShowColumnsRename(fromParts);
-    selectStatement.setFromParts(fromParts);
+    checkSourceNames(fromParts);
 
     List<String> paths = new ArrayList<>();
     for (FromPart fromPart : fromParts) {
@@ -750,11 +918,18 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
         filterPaths.forEach(path -> paths.addAll(transformPath(path, selectStatement)));
       }
     }
+    for (int i = 1; i < fromParts.size(); i++) {
+      for (String column : fromParts.get(i).getJoinCondition().getJoinColumns()) {
+        paths.add(fromParts.get(i - 1).getPrefix() + SQLConstant.DOT + column);
+        paths.add(fromParts.get(i).getPrefix() + SQLConstant.DOT + column);
+      }
+    }
     paths.forEach(selectStatement::addFromPath);
   }
 
+  /** @param sharedAliases see {@link SharedAliases} */
   private FromPart parseTableReference(
-      TableReferenceContext ctx, List<CommonTableExpression> cteList) {
+      TableReferenceContext ctx, List<CommonTableExpression> cteList, Set<String> sharedAliases) {
     if (ctx.path() != null) {
       String fromPath = parsePath(ctx.path());
       for (CommonTableExpression cte : cteList) {
@@ -779,12 +954,30 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       subStatement.initFreeVariables();
       return ctx.asClause() != null
           ? new SubQueryFromPart(subStatement, parseIdentifier(ctx.asClause().identifier()))
-          : new SubQueryFromPart(subStatement);
+          : new SubQueryFromPart(subStatement, sharedAliases);
     } else {
       ShowColumnsStatement statement = parseShowColumnsOptions(ctx.showColumnsOptions());
       return ctx.asClause() != null
           ? new ShowColumnsFromPart(statement, parseIdentifier(ctx.asClause().identifier()))
           : new ShowColumnsFromPart(statement);
+    }
+  }
+
+  /** Sources with the same name have columns with the same names. */
+  private static void checkSourceNames(List<FromPart> fromParts) {
+    Set<String> names = new HashSet<>();
+    for (FromPart fromPart : fromParts) {
+      // Without a name, a subquery keeps the names of its columns.
+      boolean named =
+          fromPart.hasAlias()
+              || fromPart.getType() == FromPartType.Path
+              || fromPart.getType() == FromPartType.Cte;
+      if (named && !names.add(fromPart.getPrefix())) {
+        throw new SQLParserException(
+            String.format(
+                "FROM has more than one source '%s'. Give them different names with AS.",
+                fromPart.getPrefix()));
+      }
     }
   }
 
@@ -984,6 +1177,12 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     return new ShowRulesStatement();
   }
 
+  private static void checkKeyReplacement(SelectClauseContext ctx) {
+    if (ctx.selectSublist().stream().filter(item -> item.asKeyClause() != null).count() > 1) {
+      throw new SQLParserException("Only one 'AS KEY' can be used in each select at most.");
+    }
+  }
+
   private void parseSelectPaths(SelectClauseContext ctx, UnarySelectStatement selectStatement) {
     if (ctx.VALUE2META() != null) {
       parseSelectPathsWithValue2Meta(ctx, selectStatement);
@@ -994,37 +1193,298 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       selectStatement.setDistinct(true);
     }
 
-    int asKeyCnt = 0;
+    checkKeyReplacement(ctx);
     for (SelectSublistContext select : ctx.selectSublist()) {
       List<Expression> ret;
       if (select.expression() != null) {
         ret = parseExpression(select.expression(), selectStatement);
-        if (select.expression().subquery() != null
-            && (select.asClause() != null || select.asKeyClause() != null)) {
-          throw new SQLParserException("Select Subquery doesn't support AS clause.");
+        if (select.asClause() == null && select.expression().getText().equals("*")) {
+          ret = listBySource(ret, selectStatement);
         }
       } else if (select.sequence() != null) {
         ret = parseSequence(select.sequence());
       } else if (select.KEY() != null) {
-        String keyName = KeyExpression.KEY_PREFIX + keyCount;
-        keyCount++;
-        ret = Collections.singletonList(new KeyExpression(keyName));
+        ret = Collections.singletonList(parseKey(selectStatement, Pos.SelectClause));
       } else {
         throw new SQLParserException("Unknown selected item: " + select.getText());
       }
+      if (ret.size() != 1 && (select.asClause() != null || select.asKeyClause() != null)) {
+        throw new SQLParserException(
+            String.format(
+                "A selected subquery with %d columns cannot get a name with AS. "
+                    + "Select a single column, or use the subquery in FROM.",
+                ret.size()));
+      }
       if (ret.size() == 1) {
         if (select.asClause() != null) {
-          ret.get(0).setAlias(parseIdentifier(select.asClause().identifier()));
+          ret.get(0).setAlias(parseAlias(select.asClause(), ret.get(0), selectStatement));
         } else if (select.asKeyClause() != null) {
-          ret.get(0).setAlias(Constants.KEY);
-          asKeyCnt++;
+          String replacement = newKeyColumn();
+          ret.get(0).setAlias(replacement);
+          selectStatement.getKeyClause().setReplacementColumn(replacement);
         }
       }
+      ret.forEach(IginXSqlVisitor::hideKeyColumn);
       ret.forEach(selectStatement::addSelectClauseExpression);
     }
-    if (asKeyCnt > 1) {
-      throw new SQLParserException("Only one 'AS KEY' can be used in each select at most.");
+    if (!returnsPaths(selectStatement)) {
+      checkColumnNames(selectStatement);
     }
+    checkJoinedColumns(selectStatement);
+  }
+
+  /** FIRST and LAST always return the columns path and value. */
+  private static boolean returnsPaths(UnarySelectStatement selectStatement) {
+    return selectStatement.getExpressions().stream()
+        .allMatch(
+            expression ->
+                expression.getType() == Expression.ExpressionType.Function
+                    && ((FuncExpression) expression).isLastFirst());
+  }
+
+  /**
+   * The columns of a query must have different names. Which columns are behind a wildcard is only
+   * known once the data is, so that the same check follows for the result.
+   */
+  private static void checkColumnNames(UnarySelectStatement selectStatement) {
+    selectStatement.setHasUniqueColumns(true);
+    List<Expression> expressions = selectStatement.getExpressions();
+    Set<String> names = new HashSet<>();
+    if (selectStatement.hasDownsample()) {
+      names.addAll(Constants.RESERVED_COLS);
+    }
+    for (Expression expression : expressions) {
+      String name = expression.hasAlias() ? expression.getAlias() : expression.getColumnName();
+      if (KeyClause.isInternal(name)) {
+        name = Constants.KEY;
+      }
+      if (!names.add(name)) {
+        throw new SQLParserException(Rename.repeatedNameMessage(name));
+      }
+    }
+    for (Expression wildcard : expressions) {
+      if (!StringUtils.isPattern(wildcard.getColumnName())) {
+        continue;
+      }
+      for (Expression expression : expressions) {
+        if (expression != wildcard
+            && !expression.hasAlias()
+            && ExpressionUtils.covers(wildcard, expression)) {
+          throw new SQLParserException(Rename.repeatedNameMessage(expression.getColumnName()));
+        }
+      }
+    }
+  }
+
+  /** A join that does not merge the row keys has none, so its sources need other columns. */
+  private static void checkJoinedColumns(UnarySelectStatement selectStatement) {
+    if (!selectStatement.hasJoinParts() || selectStatement.isKeyed()) {
+      return;
+    }
+    for (Expression expression : selectStatement.getExpressions()) {
+      for (String path : ExprUtils.getPathFromExpr(expression)) {
+        if (StringUtils.isPattern(path) && !hasColumns(selectStatement, path)) {
+          throw new SQLParserException(
+              "The selected sources have no column besides KEY, which this join does not keep. "
+                  + "Select the row key as an ordinary column, for example KEY AS id.");
+        }
+      }
+    }
+  }
+
+  private static boolean hasColumns(UnarySelectStatement selectStatement, String pattern) {
+    List<FromPart> parts =
+        selectStatement.getFromParts().stream()
+            .filter(
+                part ->
+                    pattern.equals(Constants.ALL_PATH)
+                        || part.getPrefix() == null
+                        || pattern.startsWith(part.getPrefix() + SQLConstant.DOT))
+            .collect(Collectors.toList());
+    return parts.isEmpty() || parts.stream().anyMatch(IginXSqlVisitor::hasColumns);
+  }
+
+  /** Whether a source may have a column besides its row key. */
+  private static boolean hasColumns(FromPart part) {
+    SelectStatement query = getQuery(part);
+    if (query == null) {
+      return true;
+    }
+    UnarySelectStatement select = query.getFirstUnarySelectStatement();
+    return select.getExpressions().stream()
+        .anyMatch(
+            expression -> {
+              String name =
+                  expression.hasAlias() ? expression.getAlias() : expression.getColumnName();
+              return StringUtils.isPattern(name)
+                  ? hasColumns(select, name)
+                  : !KeyClause.isInternal(name);
+            });
+  }
+
+  /** An ordinary column named key is shown with its source, because a bare key is a row key. */
+  private String parseAlias(
+      SqlParser.AsClauseContext ctx, Expression expression, UnarySelectStatement selectStatement) {
+    String alias = parseIdentifier(ctx.identifier());
+    if (!alias.equalsIgnoreCase(Constants.KEY)) {
+      return alias;
+    }
+    String source = null;
+    for (FromPart fromPart : selectStatement.getFromParts()) {
+      String prefix = fromPart.getPrefix();
+      if (selectStatement.getFromParts().size() == 1
+          || (prefix != null && expression.getColumnName().startsWith(prefix + SQLConstant.DOT))) {
+        source = prefix;
+      }
+    }
+    return source == null ? alias : source + SQLConstant.DOT + alias;
+  }
+
+  /** The name of an expression shows KEY instead of the column that it reads the row key from. */
+  private static void hideKeyColumn(Expression expression) {
+    String name = expression.getColumnName();
+    String label = KeyClause.getLabel(name);
+    if (!expression.hasAlias()
+        && expression.getType() != Expression.ExpressionType.Base
+        && !name.equals(label)) {
+      expression.setAlias(label);
+    }
+  }
+
+  private String newKeyColumn() {
+    return KeyExpression.KEY_PREFIX + keyColumnCount++;
+  }
+
+  /** Let the subquery of an expression return the row keys that it selects as columns. */
+  private void convertKeys(SelectStatement statement, boolean isExists) {
+    statement.convertKeys(this::newKeyColumn);
+    statement.setResultUse(isExists ? KeyClause.ResultUse.Rows : KeyClause.ResultUse.Columns);
+    statement.retainNullRows();
+  }
+
+  /**
+   * Parse the condition of a query. If the query joins its sources without merging their row keys,
+   * a condition on KEY has to hold for the row key of each of them.
+   */
+  private FilterData parseWhere(OrExpressionContext ctx, UnarySelectStatement selectStatement) {
+    FilterData filterData = parseOrExpression(ctx, selectStatement);
+    List<FilterData> filters = new ArrayList<>();
+    filters.add(filterData);
+    while (selectStatement.getKeyClause().nextSource()) {
+      filters.add(parseOrExpression(ctx, selectStatement));
+    }
+    return filters.size() == 1 ? filterData : new FilterData(filters, FilterType.And);
+  }
+
+  /** The row key of the rows that the clause works on, as a column of these rows. */
+  private Expression parseKey(UnarySelectStatement selectStatement, Pos pos) {
+    if (sortedResult != null) {
+      return parseOrderKey(sortedResult);
+    }
+    KeyClause keyClause = selectStatement.getKeyClause();
+    int keyCount = checkRowKey(selectStatement, pos);
+    if (keyCount > 1) {
+      while (keyClause.getSourceColumns().size() < keyCount) {
+        keyClause.getSourceColumns().add(newKeyColumn());
+      }
+      return new BaseExpression(keyClause.getCurrentSourceColumn());
+    }
+    if (selectStatement.hasDownsample() && !inFunction && !filterPosSet.contains(pos)) {
+      if (keyClause.getWindowColumn() == null) {
+        keyClause.setWindowColumn(newKeyColumn());
+      }
+      return new BaseExpression(keyClause.getWindowColumn());
+    }
+    if (keyClause.getInputColumn() == null) {
+      keyClause.setInputColumn(newKeyColumn());
+    }
+    return new BaseExpression(keyClause.getInputColumn());
+  }
+
+  /** The full name of the column that a clause names. */
+  private String parseColumn(PathContext ctx, UnarySelectStatement statement, Pos pos) {
+    if (KeyNames.isKey(ctx)) {
+      return parseKey(statement, pos).getColumnName();
+    }
+    String path = parsePath(ctx);
+    return getFullPath(path, statement, pos);
+  }
+
+  /** Sources aligned by key keep their order in SELECT *; other joins sort all columns by name. */
+  private static List<Expression> listBySource(
+      List<Expression> all, UnarySelectStatement selectStatement) {
+    List<FromPart> fromParts = selectStatement.getFromParts();
+    if (fromParts.stream()
+        .noneMatch(
+            part -> part.getJoinCondition() != null && part.getJoinCondition().isJoinByKey())) {
+      return all;
+    }
+    List<String> patterns =
+        fromParts.stream()
+            .flatMap(part -> getOutputPatterns(part).stream())
+            .filter(pattern -> !KeyClause.isInternal(pattern))
+            .collect(Collectors.toList());
+    for (String pattern : patterns) {
+      if (!StringUtils.isPattern(pattern) && Collections.frequency(patterns, pattern) > 1) {
+        throw new SQLParserException(Rename.repeatedNameMessage(pattern));
+      }
+      // Unnamed subqueries may overlap. Never list a column twice.
+      if (patterns.stream().filter(other -> StringUtils.match(pattern, other)).count() > 1) {
+        return all;
+      }
+    }
+    return patterns.stream().map(BaseExpression::new).collect(Collectors.toList());
+  }
+
+  /** The query behind a source, null if there is none. */
+  private static SelectStatement getQuery(FromPart part) {
+    if (part instanceof SubQueryFromPart) {
+      return ((SubQueryFromPart) part).getSubQuery();
+    }
+    return part instanceof CteFromPart ? ((CteFromPart) part).getCte().getStatement() : null;
+  }
+
+  /** The columns of a source as the outer query names them, "*" if only execution knows them. */
+  private static List<String> getOutputPatterns(FromPart part) {
+    SelectStatement query = getQuery(part);
+    if (query == null) {
+      return part.getPatterns();
+    }
+    List<String> patterns = getOutputPatterns(query);
+    if (patterns.contains(Constants.ALL_PATH)) {
+      return patterns;
+    }
+    if (part instanceof CteFromPart) {
+      return part.getPatterns();
+    }
+    return part.hasAlias()
+        ? Collections.singletonList(part.getPrefix() + Constants.ALL_PATH_SUFFIX)
+        : ((SubQueryFromPart) part).getUnnamedColumns().getNames(patterns);
+  }
+
+  private static List<String> getOutputPatterns(SelectStatement query) {
+    while (query instanceof BinarySelectStatement) {
+      query = ((BinarySelectStatement) query).getLeftQuery();
+    }
+    UnarySelectStatement select = (UnarySelectStatement) query;
+    if (select.hasDownsample()) {
+      // window_start and window_end never get the alias of the source
+      return Collections.singletonList(Constants.ALL_PATH);
+    }
+    List<String> patterns = new ArrayList<>();
+    for (Expression expression : select.getExpressions()) {
+      if (expression instanceof FuncExpression && ((FuncExpression) expression).isPyUDF()) {
+        // a UDF names its columns itself
+        return Collections.singletonList(Constants.ALL_PATH);
+      } else if (expression.hasAlias()) {
+        patterns.add(expression.getAlias());
+      } else if (expression.getColumnName().equals(Constants.ALL_PATH)) {
+        select.getFromParts().forEach(part -> patterns.addAll(getOutputPatterns(part)));
+      } else {
+        patterns.add(expression.getColumnName());
+      }
+    }
+    return patterns;
   }
 
   private List<Expression> parseSequence(SequenceContext ctx) {
@@ -1059,6 +1519,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       parseLimitClause(ctx.limitClause(), subStatement);
     }
 
+    convertKeys(subStatement, false);
     selectStatement.addSelectClauseExpression(new FromValueExpression(subStatement));
     selectStatement.setHasValueToSelectedPath(true);
   }
@@ -1085,6 +1546,9 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     }
 
     List<Expression> ret = new ArrayList<>();
+    if (KeyNames.isKey(KeyNames.operand(ctx))) {
+      return Collections.singletonList(parseKey(selectStatement, pos));
+    }
     if (ctx.inBracketExpr != null) {
       List<Expression> expressions = parseExpression(ctx.inBracketExpr, selectStatement, pos);
       for (Expression expression : expressions) {
@@ -1094,7 +1558,9 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       List<Expression> expressions = parseExpression(ctx.expr, selectStatement, pos);
       Operator operator = parseOperator(ctx);
       for (Expression expression : expressions) {
-        ret.add(new UnaryExpression(operator, expression));
+        UnaryExpression unary = new UnaryExpression(operator, expression);
+        unary.setExact(exact);
+        ret.add(unary);
       }
     } else if (ctx.leftExpr != null && ctx.rightExpr != null) {
       List<Expression> leftExpressions = parseExpression(ctx.leftExpr, selectStatement, pos);
@@ -1102,38 +1568,51 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       Operator operator = parseOperator(ctx);
       for (Expression leftExpression : leftExpressions) {
         for (Expression rightExpression : rightExpressions) {
-          ret.add(new BinaryExpression(leftExpression, rightExpression, operator));
+          BinaryExpression binary = new BinaryExpression(leftExpression, rightExpression, operator);
+          binary.setExact(exact);
+          ret.add(binary);
         }
       }
     } else if (ctx.subquery() != null) {
-      SelectStatement subStatement =
-          parseQueryClause(ctx.subquery().queryClause(), selectStatement.getCteList(), true);
-      if (ctx.subquery().orderByClause() != null) {
-        throw new SQLParserException("Not supported for order by used in select subquery.");
-      }
-      if (ctx.subquery().limitClause() != null) {
-        throw new SQLParserException("Not supported for limit used in select subquery.");
-      }
+      SelectStatement subStatement = parseSubQuery(ctx.subquery(), selectStatement, "select");
       if (subStatement.getSelectType() != SelectStatement.SelectStatementType.UNARY) {
         throw new SQLParserException("Not supported for set operator used in select subquery.");
       }
       UnarySelectStatement subUnaryStatement = (UnarySelectStatement) subStatement;
+      convertKeys(subUnaryStatement, false);
       // 计算子查询的自由变量
       subUnaryStatement.initFreeVariables();
+
+      subUnaryStatement
+          .getExpressions()
+          .forEach(
+              expression -> {
+                String name =
+                    expression.hasAlias() ? expression.getAlias() : expression.getColumnName();
+                renameIfUsed(expression, selectStatement);
+                String selectedPath =
+                    expression.hasAlias() ? expression.getAlias() : expression.getColumnName();
+                if (selectStatement.hasJoinParts()
+                    && selectedPath.equals(name)
+                    && !StringUtils.isPattern(name)
+                    && !KeyClause.isInternal(name)) {
+                  // "*" stands for the columns of the sources only
+                  rename(expression);
+                  selectedPath = expression.getAlias();
+                }
+                BaseExpression baseExpression = new BaseExpression(selectedPath);
+                if (KeyClause.isInternal(selectedPath)) {
+                  baseExpression.setAlias(KEY_VALUE);
+                } else if (!selectedPath.equals(name)) {
+                  baseExpression.setAlias(name);
+                }
+                ret.add(baseExpression);
+              });
 
       Filter filter = new BoolFilter(true);
 
       selectStatement.addSelectSubQueryPart(
           new SubQueryFromPart(subUnaryStatement, new JoinCondition(JoinType.SingleJoin, filter)));
-      subUnaryStatement
-          .getExpressions()
-          .forEach(
-              expression -> {
-                String selectedPath =
-                    expression.hasAlias() ? expression.getAlias() : expression.getColumnName();
-                BaseExpression baseExpression = new BaseExpression(selectedPath);
-                ret.add(baseExpression);
-              });
     } else {
       throw new SQLParserException("Illegal selected expression");
     }
@@ -1157,9 +1636,12 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     }
 
     List<Expression> columns = new ArrayList<>();
+    boolean outerFunction = inFunction;
+    inFunction = true;
     for (ExpressionContext exprCtx : funcCtx.expression()) {
       columns.addAll(parseExpression(exprCtx, selectStatement, pos));
     }
+    inFunction = outerFunction;
 
     List<Object> args = new ArrayList<>();
     ListIterator<Expression> iter = columns.listIterator(columns.size());
@@ -1196,28 +1678,29 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
         args.add(val);
       }
     }
-    return new FuncExpression(funcName, columns, args, kwargs, isDistinct);
+    FuncExpression function = new FuncExpression(funcName, columns, args, kwargs, isDistinct);
+    function.setExact(exact);
+    if (pos == Pos.HavingClause) {
+      selectStatement.addHiddenFunction(function);
+    }
+    return function;
   }
 
   private Expression parseBaseExpression(
       ExpressionContext ctx, UnarySelectStatement selectStatement, Pos pos) {
+    if (KeyNames.isKey(ctx.path())) {
+      return parseKey(selectStatement, pos);
+    }
     String selectedPath = parsePath(ctx.path());
+    if (sortedResult != null) {
+      return new BaseExpression(findResultColumn(selectedPath, sortedResult));
+    }
 
+    selectedPath = getFullPath(selectedPath, selectStatement, pos);
     if (filterPosSet.contains(pos)) {
-      // 如果查询语句不是一个子查询，FROM子句只有一个部分且FROM一个前缀，则filter中的path只用写出后缀
-      if (selectStatement.isFromSinglePath() && !selectStatement.isSubQuery()) {
-        FromPart fromPart = selectStatement.getFromPart(0);
-        selectedPath = fromPart.getPrefix() + SQLConstant.DOT + selectedPath;
-      }
       return new BaseExpression(selectedPath);
     }
-
-    // 如果查询语句中FROM子句只有一个部分且FROM一个前缀，则path（可能会来自SELECT,GROUP BY,ORDER BY）只用写出后缀
-    if (selectStatement.isFromSinglePath()) {
-      FromPart fromPart = selectStatement.getFromPart(0);
-      selectedPath = fromPart.getPrefix() + SQLConstant.DOT + selectedPath;
-    }
-    String originPath = selectStatement.getOriginPath(selectedPath);
+    String originPath = getOriginPath(selectedPath, selectStatement);
     if (originPath != null && pos == Pos.SelectClause) {
       selectStatement.addSelectPath(originPath);
     }
@@ -1285,15 +1768,20 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       SearchedCaseContext ctx, UnarySelectStatement selectStatement, Pos pos) {
     List<Filter> conditions = new ArrayList<>();
     List<Expression> results = new ArrayList<>();
+    boolean isHaving = pos == Pos.HavingClause;
     for (SearchedWhenClauseContext context : ctx.searchedWhenClause()) {
       FilterData filterData =
-          parseOrExpression(context.condition, selectStatement, Pos.SelectClause);
-      if (!filterData.getSubQueryFromPartList().isEmpty()) {
+          parseOrExpression(context.condition, selectStatement, isHaving ? pos : Pos.SelectClause);
+      if (pos == Pos.SelectClause) {
+        filterData.getSubQueryFromPartList().forEach(selectStatement::addSelectSubQueryPart);
+      } else if (!filterData.getSubQueryFromPartList().isEmpty()) {
         throw new SQLParserException(
             "Subquery is not supported to be used in case when expression.");
       }
       conditions.add(filterData.getFilter());
-      filterData.getPathList().forEach(selectStatement::addSelectPath);
+      filterData
+          .getPathList()
+          .forEach(isHaving ? selectStatement::addHavingPath : selectStatement::addSelectPath);
       results.add(parseExpression(context.result, selectStatement, pos).get(0));
     }
 
@@ -1345,10 +1833,11 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
           "CASE WHEN is not supported to be selected when sql is downsample.");
     }
     long precision = parseAggLen(ctx.aggLen(0));
-    Pair<Long, Long> timeInterval =
-        ctx.timeInterval() == null ? null : parseTimeInterval(ctx.timeInterval());
-    long startKey = timeInterval == null ? KEY_MIN_VAL : timeInterval.k;
-    long endKey = timeInterval == null ? KEY_MAX_VAL : timeInterval.v;
+    // An explicit full-domain interval has the same scan bounds but a different window origin.
+    selectStatement.setImplicitDownsampleInterval(ctx.timeInterval() == null);
+    Pair<Long, Long> timeInterval = parseTimeInterval(ctx.timeInterval());
+    long startKey = timeInterval.k;
+    long endKey = timeInterval.v;
     selectStatement.setStartKey(startKey);
     selectStatement.setEndKey(endKey);
     selectStatement.setPrecision(precision);
@@ -1379,7 +1868,10 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     selectStatement.setHasGroupBy(true);
     for (GroupByItemContext groupByItemContext : ctx.groupByItem()) {
       Expression groupByExpr = parseGroupByItem(groupByItemContext, selectStatement);
-      selectStatement.setGroupByExpr(groupByExpr);
+      if (selectStatement.getGroupByExpressions().stream()
+          .noneMatch(groupByExpr::equalExceptAlias)) {
+        selectStatement.setGroupByExpr(groupByExpr);
+      }
     }
 
     // 检查SELECT子句中未被聚合的列是否在GROUP BY子句中出现
@@ -1409,18 +1901,19 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
   private Expression parseGroupByItem(
       GroupByItemContext ctx, UnarySelectStatement selectStatement) {
-    if (ctx.path() != null) {
-      String path = parsePath(ctx.path());
+    PathContext groupByPath = ctx.expression().path();
+    if (groupByPath != null) {
+      if (KeyNames.isKey(groupByPath)) {
+        return parseKey(selectStatement, Pos.GroupByClause);
+      }
+      String path = parsePath(groupByPath);
       if (path.contains("*")) {
         throw new SQLParserException(
             String.format("GROUP BY column '%s' has '*', which is not supported.", path));
       }
 
-      String fullPath = path;
-      // 如果查询语句的FROM子句只有一个部分且FROM一个前缀，则GROUP BY后的path只用写出后缀
-      if (selectStatement.isFromSinglePath()) {
-        fullPath = selectStatement.getFromPart(0).getPrefix() + SQLConstant.DOT + path;
-      }
+      boolean isAmbiguous = findAliases(path, selectStatement).size() > 1;
+      String fullPath = isAmbiguous ? path : getFullPath(path, selectStatement, Pos.GroupByClause);
 
       Set<Expression> groupByExprSet = new HashSet<>();
       for (Expression selectExpr : selectStatement.getExpressions()) {
@@ -1428,7 +1921,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
           groupByExprSet.add(selectExpr);
           continue;
         }
-        if (selectExpr.getAlias().equals(path)) { // 根据别名匹配select表达式
+        if (isAlias(path, fullPath, selectExpr)) { // 根据别名匹配select表达式
           groupByExprSet.add(selectExpr);
         }
       }
@@ -1437,8 +1930,11 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       if (groupByExprSet.size() > 1) {
         throw new SQLParserException(String.format("GROUP BY column '%s' is ambiguous.", path));
       }
+      if (groupByExprSet.isEmpty() && isAmbiguous) {
+        throw new SQLParserException(Header.ambiguousColumnMessage(path));
+      }
 
-      String originPath = selectStatement.getOriginPath(fullPath);
+      String originPath = getOriginPath(fullPath, selectStatement);
       if (originPath != null) {
         selectStatement.addGroupByPath(originPath);
       }
@@ -1466,13 +1962,21 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
           ExpressionUtils.getBaseExpressionList(Collections.singletonList(expr), false);
       baseExpressions.forEach(
           baseExpression -> {
-            String originPath = selectStatement.getOriginPath(baseExpression.getPathName());
+            String originPath = getOriginPath(baseExpression.getPathName(), selectStatement);
             if (originPath != null) {
               selectStatement.addGroupByPath(originPath);
             }
           });
       return expr;
     }
+  }
+
+  /** @param fullPath the path with its source, which is also a part of an alias named key */
+  private static boolean isAlias(String path, String fullPath, Expression selectExpr) {
+    String alias = selectExpr.getAlias();
+    return path.equalsIgnoreCase(Constants.KEY)
+        ? alias.equals(path) || alias.equals(fullPath)
+        : alias.equals(path) && !path.toLowerCase().endsWith(SQLConstant.DOT + Constants.KEY);
   }
 
   // like standard SQL, limit N, M means limit M offset N
@@ -1500,7 +2004,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
   private void parseOrderByClause(OrderByClauseContext ctx, SelectStatement selectStatement) {
     if (ctx.KEY() != null) {
-      selectStatement.setOrderByExpr(new KeyExpression(SQLConstant.KEY));
+      selectStatement.setOrderByExpr(parseOrderKey(selectStatement));
       selectStatement.setAscending(ctx.DESC() == null);
     }
     if (ctx.orderItem() != null) {
@@ -1510,51 +2014,131 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     }
   }
 
+  /** Return how many row keys KEY means, which is more than one in the condition of a join. */
+  private static int checkRowKey(UnarySelectStatement selectStatement, Pos pos) {
+    boolean aggregated =
+        pos == Pos.OrderByClause
+            && selectStatement.getQueryType() == UnarySelectStatement.QueryType.AggregateQuery;
+    int keyCount = pos == Pos.FromClause || aggregated ? 0 : selectStatement.getKeyCount();
+    if (keyCount == 0 || (keyCount > 1 && pos != Pos.WhereClause)) {
+      throw new SQLParserException(NO_ROW_KEY);
+    }
+    return keyCount;
+  }
+
+  private Expression parseOrderKey(SelectStatement selectStatement) {
+    if (selectStatement.isResultSorted()) {
+      if (!selectStatement.hasRowKey()) {
+        throw new SQLParserException(NO_ROW_KEY);
+      }
+      return new KeyExpression(SQLConstant.KEY);
+    }
+    UnarySelectStatement statement = (UnarySelectStatement) selectStatement;
+    if (statement.isDistinct() || statement.hasGroupBy() || statement.hasDownsample()) {
+      return parseKey(statement, Pos.OrderByClause);
+    }
+    checkRowKey(statement, Pos.OrderByClause);
+    return new KeyExpression(SQLConstant.KEY);
+  }
+
+  /** ORDER BY after a set operator or after brackets works on the columns of the result. */
+  private void parseResultOrderItem(OrderItemContext ctx, SelectStatement selectStatement) {
+    if (ctx.expression().path() != null) {
+      String path = parsePath(ctx.expression().path());
+      if (path.contains("*")) {
+        throw new SQLParserException(
+            String.format("ORDER BY column '%s' has '*', which is not supported.", path));
+      }
+      selectStatement.setOrderByExpr(new BaseExpression(findResultColumn(path, selectStatement)));
+      return;
+    }
+    sortedResult = selectStatement;
+    Expression expression =
+        parseExpression(
+                ctx.expression(), selectStatement.getFirstUnarySelectStatement(), Pos.OrderByClause)
+            .get(0);
+    sortedResult = null;
+    selectStatement.setOrderByExpr(expression);
+  }
+
+  private String findResultColumn(String path, SelectStatement selectStatement) {
+    UnarySelectStatement statement = selectStatement.getFirstUnarySelectStatement();
+    boolean isAmbiguous = findAliases(path, statement).size() > 1;
+    String fullPath = isAmbiguous ? path : getFullPath(path, statement, Pos.OrderByClause);
+    Set<String> columns = new HashSet<>();
+    for (Expression column : selectStatement.getExpressions()) {
+      String name = column.hasAlias() ? column.getAlias() : column.getColumnName();
+      if (name.equals(path) || name.equals(fullPath)) {
+        columns.add(name);
+      }
+    }
+    if (columns.size() > 1) {
+      throw new SQLParserException(String.format("ORDER BY column '%s' is ambiguous.", path));
+    }
+    if (columns.isEmpty() && isAmbiguous) {
+      throw new SQLParserException(Header.ambiguousColumnMessage(path));
+    }
+    return columns.isEmpty() ? fullPath : columns.iterator().next();
+  }
+
   private void parseOrderItem(OrderItemContext ctx, SelectStatement selectStatement) {
     UnarySelectStatement statement = selectStatement.getFirstUnarySelectStatement();
-    if (ctx.path() != null) {
-      String path = parsePath(ctx.path());
+    if (KeyNames.isKey(KeyNames.operand(ctx.expression()))) {
+      selectStatement.setOrderByExpr(parseOrderKey(selectStatement));
+    } else if (selectStatement.isResultSorted()) {
+      parseResultOrderItem(ctx, selectStatement);
+    } else if (ctx.expression().path() != null) {
+      String path = parsePath(ctx.expression().path());
 
-      Set<Expression> orderByExprSet = new HashSet<>();
+      // 同一列可能被选择多次
+      Map<String, Expression> orderByExprs = new HashMap<>();
+      boolean isBehindWildcard = false;
       if (path.contains("*")) {
         throw new SQLParserException(
             String.format("ORDER BY column '%s' has '*', which is not supported.", path));
       }
 
-      String fullPath = path;
-      // 如果查询语句的FROM子句只有一个部分且FROM一个前缀，则ORDER BY后的path只用写出后缀
-      if (statement.isFromSinglePath()) {
-        fullPath = statement.getFromPart(0).getPrefix() + SQLConstant.DOT + path;
-      }
+      boolean isAmbiguous = findAliases(path, statement).size() > 1;
+      String fullPath = isAmbiguous ? path : getFullPath(path, statement, Pos.OrderByClause);
 
       for (Expression selectExpr : selectStatement.getExpressions()) {
-        if (StringUtils.match(fullPath, selectExpr.getColumnName())) { // 直接匹配select表达式
-          orderByExprSet.add(new BaseExpression(fullPath));
+        if (ExpressionUtils.isWildcard(selectExpr)) {
+          isBehindWildcard |= StringUtils.match(fullPath, selectExpr.getColumnName());
           continue;
         }
-        if (selectExpr.getAlias().equals(path)) { // 根据别名匹配select表达式
-          orderByExprSet.add(selectExpr);
+        if (fullPath.equals(selectExpr.getColumnName())) { // 直接匹配select表达式
+          orderByExprs.put(fullPath, new BaseExpression(fullPath));
+          continue;
+        }
+        if (isAlias(path, fullPath, selectExpr)) { // 根据别名匹配select表达式
+          orderByExprs.put(selectExpr.getColumnName(), selectExpr);
         }
       }
 
       // 匹配到了多个select表达式
-      if (orderByExprSet.size() > 1) {
+      if (orderByExprs.size() > 1) {
         throw new SQLParserException(String.format("ORDER BY column '%s' is ambiguous.", path));
       }
+      if (orderByExprs.isEmpty() && isAmbiguous) {
+        throw new SQLParserException(Header.ambiguousColumnMessage(path));
+      }
 
-      String originPath = selectStatement.getOriginPath(path);
-      if (originPath != null) {
-        ((UnarySelectStatement) selectStatement).addOrderByPath(originPath);
+      // SELECT v AS x, *: ORDER BY x means v, even if there is a column n.x
+      if (orderByExprs.isEmpty() && isBehindWildcard) {
+        orderByExprs.put(fullPath, new BaseExpression(fullPath));
       }
 
       // ORDER BY的表达式没有出现在SELECT子句中
-      if (orderByExprSet.isEmpty()) {
+      if (orderByExprs.isEmpty()) {
+        String originPath = getOriginPath(fullPath, statement);
+        if (originPath != null) {
+          statement.addOrderByPath(originPath);
+        }
         selectStatement.setOrderByExpr(new BaseExpression(fullPath));
       } else {
-        selectStatement.setOrderByExpr(orderByExprSet.iterator().next());
+        selectStatement.setOrderByExpr(orderByExprs.values().iterator().next());
       }
     } else {
-      assert ctx.expression() != null;
       if (ctx.expression().subquery() != null) {
         throw new SQLParserException("Subquery is not supported in ORDER BY columns.");
       }
@@ -1583,7 +2167,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
           ExpressionUtils.getBaseExpressionList(Collections.singletonList(expr), false);
       baseExpressions.forEach(
           baseExpression -> {
-            String originPath = selectStatement.getOriginPath(baseExpression.getPathName());
+            String originPath = getOriginPath(baseExpression.getPathName(), statement);
             if (originPath != null) {
               ((UnarySelectStatement) selectStatement).addOrderByPath(originPath);
             }
@@ -1594,41 +2178,32 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
   }
 
   private long parseAggLen(AggLenContext ctx) {
-    if (ctx.TIME_WITH_UNIT() != null) {
-      String durationStr = ctx.TIME_WITH_UNIT().getText();
-      return TimeUtils.convertTimeWithUnitStrToLong(0, durationStr);
-    } else {
-      return Integer.parseInt(ctx.INT().getText());
+    try {
+      return ctx.TIME_WITH_UNIT() == null
+          ? Integer.parseInt(ctx.INT().getText())
+          : TimeUtils.convertTimeWithUnitStrToLong(0, ctx.TIME_WITH_UNIT().getText());
+    } catch (IllegalArgumentException | ArithmeticException | DateTimeException e) {
+      throw new SQLParserException("Invalid or out-of-range window length: " + ctx.getText());
     }
   }
 
   private Pair<Long, Long> parseTimeInterval(TimeIntervalContext interval) {
-    long startKey, endKey;
-
     if (interval == null) {
-      startKey = 0;
-      endKey = Long.MAX_VALUE;
-    } else {
-      // use index +- 1 to implement [start, end], [start, end),
-      // (start, end), (start, end] range in [start, end) interface.
-      if (interval.LR_BRACKET() != null) { // (
-        startKey = parseTime(interval.startTime) + 1;
-      } else {
-        startKey = parseTime(interval.startTime);
-      }
-
-      if (interval.RR_BRACKET() != null) { // )
-        endKey = parseTime(interval.endTime);
-      } else {
-        endKey = parseTime(interval.endTime) + 1;
-      }
+      return new Pair<>(KEY_MIN_VAL, KEY_MAX_VAL);
     }
-
+    long startKey = parseTime(interval.startTime);
+    long endKey = parseTime(interval.endTime);
+    // The successor of the exclusive domain limit clips to that limit, never to MIN_VALUE.
+    if (interval.LR_BRACKET() != null && startKey < KEY_MAX_VAL) {
+      startKey++;
+    }
+    if (interval.RS_BRACKET() != null && endKey < KEY_MAX_VAL) {
+      endKey++;
+    }
     if (startKey > endKey) {
       throw new SQLParserException("start key should be smaller than end key in key interval.");
     }
-
-    return new Pair<>(startKey, endKey);
+    return new Pair<>(Math.max(startKey, KEY_MIN_VAL), Math.max(endKey, KEY_MIN_VAL));
   }
 
   private TagFilter parseWithClause(WithClauseContext ctx) {
@@ -1706,15 +2281,15 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
   private FilterData parsePredicate(PredicateContext ctx, Statement statement, Pos pos) {
     if (ctx.orExpression() != null) {
-      FilterData filterData = parseOrExpression(ctx.orExpression(), statement);
+      FilterData filterData = parseOrExpression(ctx.orExpression(), statement, pos);
       if (ctx.NOT() != null || ctx.EXCLAMATION() != null) {
         filterData.setFilter(new NotFilter(filterData.getFilter()));
       }
       return filterData;
-    } else if (ctx.path().isEmpty()
-        && ctx.predicateWithSubquery() == null
-        && ctx.constant() != null) {
-      return parseKeyFilter(ctx);
+    } else if (ctx.predicate() != null) {
+      FilterData filterData = parsePredicate(ctx.predicate(), statement, pos);
+      filterData.setFilter(new NotFilter(filterData.getFilter()));
+      return filterData;
     } else {
       StatementType type = statement.getType();
       if (type != StatementType.SELECT) {
@@ -1726,36 +2301,73 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       if (ctx.predicateWithSubquery() != null) {
         return parseFilterWithSubQuery(
             ctx.predicateWithSubquery(), (UnarySelectStatement) statement, pos);
-      } else if (ctx.expression().size() == 2) {
-        return parseExprFilter(ctx, (UnarySelectStatement) statement, pos);
-      } else if (ctx.path().size() == 1 && ctx.array() == null) {
-        return parseValueFilter(ctx, (UnarySelectStatement) statement, pos);
-      } else if (ctx.array() != null) {
+      } else if (ctx.comparisonOperator() != null) {
+        return parseComparisonFilter(ctx, (UnarySelectStatement) statement, pos);
+      } else if (ctx.array() != null && getInFilterPath(ctx.expression(0)) != null) {
         return parseInFilter(ctx, (UnarySelectStatement) statement, pos);
-      } else if (ctx.path().size() == 2) {
-        return parsePathFilter(ctx, (UnarySelectStatement) statement, pos);
+      } else if (ctx.array() == null && ctx.expression(0).path() != null) {
+        return parseValueFilter(ctx, (UnarySelectStatement) statement, pos);
       } else {
-        throw new SQLParserException("Illegal predicate.");
+        return parseExprValueFilter(ctx, (UnarySelectStatement) statement, pos);
       }
     }
   }
 
-  private FilterData parseInFilter(PredicateContext ctx, UnarySelectStatement statement, Pos pos) {
-    String path = parsePath(ctx.path().get(0));
-    List<Value> values = new ArrayList<>();
-
-    FromPart fromPart = getFromPartIfNeedPrefix(statement, pos);
-
-    if (fromPart != null) {
-      path = fromPart.getPrefix() + SQLConstant.DOT + path;
+  private FilterData parseComparisonFilter(
+      PredicateContext ctx, UnarySelectStatement statement, Pos pos) {
+    PathContext pathA = ctx.expression(0).path();
+    PathContext pathB = ctx.expression(1).path();
+    if (pathA != null && pathB != null) {
+      return parsePathFilter(ctx, statement, pos);
+    } else if ((pathA != null || pathB != null) && getConstant(ctx) != null) {
+      return KeyNames.isKey(pathA != null ? pathA : pathB)
+          ? parseKeyFilter(ctx, statement, pos)
+          : parseValueFilter(ctx, statement, pos);
+    } else {
+      return parseExprFilter(ctx, statement, pos);
     }
+  }
+
+  /** The constant that a comparison has as an operand. */
+  private static ConstantContext getConstant(PredicateContext ctx) {
+    ConstantContext constant = ctx.expression(0).constant();
+    return constant != null ? constant : ctx.expression(1).constant();
+  }
+
+  /** The path if the operand of IN is a path or a function of nothing but a path. */
+  private static PathContext getInFilterPath(ExpressionContext operand) {
+    FunctionContext function = operand.function();
+    if (function == null) {
+      return operand.path();
+    }
+    boolean hasOnlyOneParam =
+        function.expression().size() == 1
+            && function.param().isEmpty()
+            && function.ALL() == null
+            && function.DISTINCT() == null;
+    return hasOnlyOneParam ? function.expression(0).path() : null;
+  }
+
+  private FilterData parseInFilter(PredicateContext ctx, UnarySelectStatement statement, Pos pos) {
+    FunctionContext function = ctx.expression(0).function();
+    PathContext pathContext = getInFilterPath(ctx.expression(0));
+    if (function == null && KeyNames.isKey(pathContext)) {
+      return parseKeyInFilter(ctx, statement, pos);
+    }
+    String path = parseColumn(pathContext, statement, pos);
+    List<Value> values = new ArrayList<>();
 
     // deal with having filter with functions like having avg(a) > 3.
     // we need a instead of avg(a) to combine fragments' raw data.
-    if (ctx.functionName() != null) {
-      String funcName = ctx.functionName().getText();
+    if (function != null) {
+      String funcName = function.functionName().getText();
       if (FunctionUtils.isSysFunc(funcName)) {
         funcName = funcName.toLowerCase();
+      }
+      // A wildcard stands for functions of the SELECT clause, which are computed anyway.
+      if (pos == Pos.HavingClause && !path.contains("*")) {
+        statement.addHiddenFunction(
+            new FuncExpression(funcName, Collections.singletonList(new BaseExpression(path))));
       }
       path = funcName + "(" + path + ")";
     }
@@ -1763,23 +2375,89 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     for (ConstantContext constantContext : ctx.array().constant()) {
       values.add(new Value(parseValue(constantContext)));
     }
-    SqlParser.InOperatorContext inOperatorContext = ctx.inOperator();
+    InFilter.InOp inOp = InFilter.InOp.str2Op(ctx.inOperator().getText());
 
-    FilterData filterData =
-        new FilterData(
-            new InFilter(path, InFilter.InOp.str2Op(inOperatorContext.getText()), values));
-    filterData.addPaths(getPathsFromPredicate(ctx, statement));
+    boolean hasNull = values.removeIf(Value::isNull);
+    Filter filter = new InFilter(path, inOp, values);
+    if (hasNull) {
+      // A null value makes the answer unknown, so NOT IN never holds.
+      Filter unknown =
+          new ExprFilter(new BaseExpression(path), getValueOp(inOp), new ConstantExpression(null));
+      List<Filter> filters = new ArrayList<>(Arrays.asList(filter, unknown));
+      filter = inOp.isNotOp() ? new AndFilter(filters) : new OrFilter(filters);
+    }
+    FilterData filterData = new FilterData(filter);
+    filterData.addPaths(getPathsFromPredicate(statement, pathContext));
     return filterData;
   }
 
-  private FilterData parseKeyFilter(PredicateContext ctx) {
-    Op op = Op.str2Op(ctx.comparisonOperator().getText());
+  /** The operator that compares with a single one of the values of IN. */
+  private static Op getValueOp(InFilter.InOp inOp) {
+    if (inOp.isNotOp()) {
+      return inOp.isOrOp() ? Op.NE : Op.NE_AND;
+    }
+    return inOp.isOrOp() ? Op.E : Op.E_AND;
+  }
+
+  private FilterData parseKeyInFilter(
+      PredicateContext ctx, UnarySelectStatement statement, Pos pos) {
+    if (ctx.array().constant().isEmpty()) {
+      throw new SQLParserException("IN requires at least one value: " + ctx.getText());
+    }
+    boolean isNotIn = InFilter.InOp.str2Op(ctx.inOperator().getText()).isNotOp();
+    Op op = isNotIn ? Op.NE : Op.E;
+    List<Filter> filters = new ArrayList<>();
+    for (ConstantContext constant : ctx.array().constant()) {
+      // A null value makes the answer unknown, so NOT IN never holds.
+      filters.add(createKeyFilter(op, parseValue(constant), statement, pos));
+    }
+    return new FilterData(isNotIn ? new AndFilter(filters) : new OrFilter(filters));
+  }
+
+  private Filter createKeyFilter(Op op, Object value, UnarySelectStatement statement, Pos pos) {
+    // Storage engines evaluate the bounds of a row key themselves.
+    if (pos == Pos.WhereClause && statement.isKeyed() && value instanceof Long) {
+      return new KeyFilter(op, (long) value);
+    }
+    return new ValueFilter(parseKey(statement, pos).getColumnName(), op, new Value(value));
+  }
+
+  private FilterData parseKeyFilter(PredicateContext ctx, UnarySelectStatement statement, Pos pos) {
+    // A row has a single key, so there is no difference between any and all.
+    Op op = Op.getOpposite(Op.getOpposite(Op.str2Op(ctx.comparisonOperator().getText())));
     // deal with sub clause like 100 < key
-    if (ctx.children.get(0) instanceof ConstantContext) {
+    if (ctx.expression(0).constant() != null) {
       op = Op.getDirectionOpposite(op);
     }
-    long time = (long) parseValue(ctx.constant());
-    return new FilterData(new KeyFilter(op, time));
+    return new FilterData(createKeyFilter(op, parseValue(getConstant(ctx)), statement, pos));
+  }
+
+  /** An expression with IN and a list, or with LIKE. */
+  private FilterData parseExprValueFilter(
+      PredicateContext ctx, UnarySelectStatement statement, Pos pos) {
+    Expression expression = parseExpression(ctx.expression(0), statement, pos).get(0);
+    Filter filter;
+    if (ctx.array() == null) {
+      String operator = ctx.stringLikeOperator().getText().trim().toLowerCase();
+      boolean isNot = ctx.NOT() != null || ctx.EXCLAMATION() != null;
+      Op op = Op.str2Op(isNot ? "not " + operator : operator);
+      byte[] regex = unescapeStringLiteral(ctx.regex.getText()).getBytes();
+      filter = new ExprFilter(expression, op, new ConstantExpression(regex));
+    } else {
+      InFilter.InOp inOp = InFilter.InOp.str2Op(ctx.inOperator().getText());
+      Op op = getValueOp(inOp);
+      List<Filter> filters = new ArrayList<>();
+      if (ctx.array().constant().isEmpty()) {
+        throw new SQLParserException("IN requires at least one value: " + ctx.getText());
+      }
+      for (ConstantContext constant : ctx.array().constant()) {
+        filters.add(new ExprFilter(expression, op, new ConstantExpression(parseValue(constant))));
+      }
+      filter = inOp.isNotOp() ? new AndFilter(filters) : new OrFilter(filters);
+    }
+    FilterData filterData = new FilterData(filter);
+    filterData.addPaths(getPathsFromExpression(expression, statement));
+    return filterData;
   }
 
   private FilterData parseExprFilter(
@@ -1797,12 +2475,11 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
   private FilterData parseValueFilter(
       PredicateContext ctx, UnarySelectStatement statement, Pos pos) {
-    String path = parsePath(ctx.path().get(0));
-
-    FromPart fromPart = getFromPartIfNeedPrefix(statement, pos);
-    if (fromPart != null) {
-      path = fromPart.getPrefix() + SQLConstant.DOT + path;
+    PathContext pathContext = ctx.expression(0).path();
+    if (pathContext == null) {
+      pathContext = ctx.expression(1).path();
     }
+    String path = parseColumn(pathContext, statement, pos);
 
     Op op;
     if (ctx.stringLikeOperator() != null) {
@@ -1814,40 +2491,39 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     } else {
       op = Op.str2Op(ctx.comparisonOperator().getText().trim().toLowerCase());
       // deal with sub clause like 100 < path
-      if (ctx.children.get(0) instanceof ConstantContext) {
+      if (ctx.expression(0).constant() != null) {
         op = Op.getDirectionOpposite(op);
       }
     }
 
     Value value;
+    if (KeyClause.isInternal(path) && ctx.regex != null) {
+      throw new SQLParserException("LIKE is not supported for the row key: " + ctx.getText());
+    }
     if (ctx.regex != null) {
       String regex = ctx.regex.getText();
       value = new Value(unescapeStringLiteral(regex));
     } else {
-      value = new Value(parseValue(ctx.constant()));
+      value = new Value(parseValue(getConstant(ctx)));
     }
 
     FilterData filterData = new FilterData(new ValueFilter(path, op, value));
-    filterData.addPaths(getPathsFromPredicate(ctx, statement));
+    filterData.addPaths(getPathsFromPredicate(statement, pathContext));
 
     return filterData;
   }
 
   private FilterData parsePathFilter(
       PredicateContext ctx, UnarySelectStatement statement, Pos pos) {
-    String pathA = parsePath(ctx.path().get(0));
-    String pathB = parsePath(ctx.path().get(1));
+    PathContext pathContextA = ctx.expression(0).path();
+    PathContext pathContextB = ctx.expression(1).path();
+    String pathA = parseColumn(pathContextA, statement, pos);
+    String pathB = parseColumn(pathContextB, statement, pos);
 
     Op op = Op.str2Op(ctx.comparisonOperator().getText().trim().toLowerCase());
 
-    FromPart fromPart = getFromPartIfNeedPrefix(statement, pos);
-    if (fromPart != null) {
-      pathA = fromPart.getPrefix() + SQLConstant.DOT + pathA;
-      pathB = fromPart.getPrefix() + SQLConstant.DOT + pathB;
-    }
-
     FilterData filterData = new FilterData(new PathFilter(pathA, op, pathB));
-    filterData.addPaths(getPathsFromPredicate(ctx, statement));
+    filterData.addPaths(getPathsFromPredicate(statement, pathContextA, pathContextB));
     return filterData;
   }
 
@@ -1897,28 +2573,21 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     FilterData filterData = new FilterData(new ValueFilter(markColumn, Op.E, new Value(true)));
 
     Filter filter;
-    Expression subQueryExpr = subStatement.getExpressions().get(0);
-    String subQueryPath =
-        subQueryExpr.hasAlias() ? subQueryExpr.getAlias() : subQueryExpr.getColumnName();
+    String subQueryPath = getSubQueryColumn(subStatement, statement);
     if (ctx.constant() != null) {
       Value value = new Value(parseValue(ctx.constant()));
       filter = new ValueFilter(subQueryPath, Op.E, value);
     } else if (ctx.path() != null) {
-      String pathA = parsePath(ctx.path());
-      if (statement.isFromSinglePath() && !statement.isSubQuery()) {
-        pathA = statement.getFromPart(0).getPrefix() + SQLConstant.DOT + pathA;
-      }
+      String pathA = parseColumn(ctx.path(), statement, pos);
       filter = new PathFilter(pathA, Op.E, subQueryPath);
-      subStatement.addFreeVariable(pathA);
       filterData.addPaths(transformPath(pathA, statement));
     } else {
       assert ctx.expression() != null;
-      Expression expr = parseExpression(ctx.expression(), statement, Pos.WhereClause).get(0);
+      Expression expr = parseExpression(ctx.expression(), statement, pos).get(0);
       filter =
           pos == Pos.HavingClause
               ? new PathFilter(expr.getColumnName(), Op.E, subQueryPath)
               : new ExprFilter(expr, Op.E, new BaseExpression(subQueryPath));
-      subStatement.addFreeVariable(expr.getColumnName());
       filterData.addPaths(getPathsFromExpression(expr, statement));
     }
 
@@ -1941,9 +2610,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
     Filter filter;
     Op op = Op.str2Op(ctx.comparisonOperator().getText().trim().toLowerCase());
-    Expression subQueryExpr = subStatement.getExpressions().get(0);
-    String subQueryPath =
-        subQueryExpr.hasAlias() ? subQueryExpr.getAlias() : subQueryExpr.getColumnName();
+    String subQueryPath = getSubQueryColumn(subStatement, statement);
     if (ctx.constant() != null) {
       Value value = new Value(parseValue(ctx.constant()));
       if (ctx.quantifier().all() != null) {
@@ -1951,19 +2618,15 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       }
       filter = new ValueFilter(subQueryPath, op, value);
     } else if (ctx.path() != null) {
-      String pathA = parsePath(ctx.path());
-      if (statement.isFromSinglePath() && !statement.isSubQuery()) {
-        pathA = statement.getFromPart(0).getPrefix() + SQLConstant.DOT + pathA;
-      }
+      String pathA = parseColumn(ctx.path(), statement, pos);
       if (ctx.quantifier().all() != null) {
         op = Op.getOpposite(op);
       }
       filter = new PathFilter(pathA, op, subQueryPath);
-      subStatement.addFreeVariable(pathA);
       filterData.addPaths(transformPath(pathA, statement));
     } else {
       assert ctx.expression() != null;
-      Expression expr = parseExpression(ctx.expression(), statement, Pos.WhereClause).get(0);
+      Expression expr = parseExpression(ctx.expression(), statement, pos).get(0);
       if (ctx.quantifier().all() != null) {
         op = Op.getOpposite(op);
       }
@@ -1971,7 +2634,6 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
           pos == Pos.HavingClause
               ? new PathFilter(expr.getColumnName(), op, subQueryPath)
               : new ExprFilter(expr, op, new BaseExpression(subQueryPath));
-      subStatement.addFreeVariable(expr.getColumnName());
       filterData.addPaths(getPathsFromExpression(expr, statement));
     }
 
@@ -1989,6 +2651,8 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     // 计算子查询的自由变量
     subStatement.initFreeVariables();
 
+    String subQueryPath = getSubQueryColumn(subStatement, statement);
+
     Filter filter = new BoolFilter(true);
 
     SubQueryFromPart subQueryPart =
@@ -1997,9 +2661,6 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     FilterData filterData = new FilterData();
     filterData.addSubQueryFromPart(subQueryPart);
 
-    Expression subQueryExpr = subStatement.getExpressions().get(0);
-    String subQueryPath =
-        subQueryExpr.hasAlias() ? subQueryExpr.getAlias() : subQueryExpr.getColumnName();
     Op op = Op.str2Op(ctx.comparisonOperator().getText().trim().toLowerCase());
     if (ctx.children.get(0) instanceof SubqueryContext) {
       op = Op.getDirectionOpposite(op);
@@ -2009,15 +2670,12 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       Value value = new Value(parseValue(ctx.constant()));
       filterData.setFilter(new ValueFilter(subQueryPath, op, value));
     } else if (ctx.path() != null) {
-      String pathA = parsePath(ctx.path());
-      if (statement.isFromSinglePath() && !statement.isSubQuery()) {
-        pathA = statement.getFromPart(0).getPrefix() + SQLConstant.DOT + pathA;
-      }
+      String pathA = parseColumn(ctx.path(), statement, pos);
       filterData.setFilter(new PathFilter(pathA, op, subQueryPath));
       filterData.addPaths(transformPath(pathA, statement));
     } else {
       assert ctx.expression() != null;
-      Expression expr = parseExpression(ctx.expression(), statement, Pos.WhereClause).get(0);
+      Expression expr = parseExpression(ctx.expression(), statement, pos).get(0);
       if (pos == Pos.HavingClause) {
         filterData.setFilter(new PathFilter(expr.getColumnName(), op, subQueryPath));
       } else {
@@ -2037,8 +2695,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       SelectStatement subStatement = buildSubStatement(ctx, statement, i, 1);
       // 计算子查询的自由变量
       subStatement.initFreeVariables();
-      Expression expression = subStatement.getExpressions().get(0);
-      paths.add(expression.hasAlias() ? expression.getAlias() : expression.getColumnName());
+      paths.add(getSubQueryColumn(subStatement, statement));
 
       Filter filter = new BoolFilter(true);
 
@@ -2051,6 +2708,22 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
 
     filterData.setFilter(new PathFilter(paths.get(0), op, paths.get(1)));
     return filterData;
+  }
+
+  /** Parse a subquery of a condition or of a selected expression. */
+  private SelectStatement parseSubQuery(
+      SqlParser.SubqueryContext ctx, UnarySelectStatement statement, String clause) {
+    SelectStatement subStatement =
+        parseQueryClause(ctx.queryClause(), statement.getCteList(), true);
+    if (ctx.orderByClause() != null && ctx.limitClause() != null) {
+      parseOrderByClause(ctx.orderByClause(), subStatement);
+      parseLimitClause(ctx.limitClause(), subStatement);
+    } else if (ctx.orderByClause() != null || ctx.limitClause() != null) {
+      throw new SQLParserException(
+          String.format(
+              "order by and limit should be used at the same time in %s subquery", clause));
+    }
+    return subStatement;
   }
 
   /**
@@ -2067,23 +2740,38 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       UnarySelectStatement statement,
       int index,
       int expressionSize) {
-    SelectStatement subStatement =
-        parseQueryClause(ctx.subquery().get(index).queryClause(), statement.getCteList(), true);
-
-    if (ctx.subquery().get(0).orderByClause() != null
-        && ctx.subquery().get(0).limitClause() != null) {
-      parseOrderByClause(ctx.subquery().get(0).orderByClause(), subStatement);
-      parseLimitClause(ctx.subquery().get(0).limitClause(), subStatement);
-    } else if (ctx.subquery().get(0).orderByClause() != null
-        ^ ctx.subquery().get(0).limitClause() != null) {
-      throw new SQLParserException(
-          "order by and limit should be used at the same time in where subquery");
-    }
+    SelectStatement subStatement = parseSubQuery(ctx.subquery(index), statement, "where");
     if (expressionSize >= 0 && subStatement.getExpressions().size() != expressionSize) {
       throw new SQLParserException(
           "The number of columns in sub-query doesn't equal to outer row.");
     }
+    convertKeys(subStatement, expressionSize < 0);
     return subStatement;
+  }
+
+  /** The name of the column that the subquery of a condition returns. */
+  private String getSubQueryColumn(SelectStatement subStatement, UnarySelectStatement statement) {
+    Expression expression = subStatement.getExpressions().get(0);
+    if (subStatement.getSelectType() == SelectStatement.SelectStatementType.UNARY) {
+      renameIfUsed(expression, statement);
+    }
+    return expression.hasAlias() ? expression.getAlias() : expression.getColumnName();
+  }
+
+  /** Rename a column of a subquery if the query around it has a column of the same name. */
+  private void renameIfUsed(Expression expression, UnarySelectStatement statement) {
+    String column = expression.hasAlias() ? expression.getAlias() : expression.getColumnName();
+    if (!StringUtils.isPattern(column)
+        && !KeyClause.isInternal(column)
+        && (!statement.isFreeVariable(column)
+            || statement.getTargetTypeFuncExprList(MappingType.SetMapping).stream()
+                .anyMatch(function -> column.equals(function.getColumnName())))) {
+      rename(expression);
+    }
+  }
+
+  private void rename(Expression expression) {
+    expression.setAlias(MarkJoin.RENAMED_PREFIX + renamedColumnCount++);
   }
 
   private String parseParamWithEscaped(String text) {
@@ -2128,15 +2816,25 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     List<InsertMultiValueContext> insertMultiValues = ctx.insertMultiValue();
 
     int size = insertMultiValues.size();
+    if (size == 0) {
+      throw new SQLParserException("INSERT VALUES requires at least one row.");
+    }
     int vSize = insertMultiValues.get(0).constant().size();
     Long[] times = new Long[size];
     Object[][] values = new Object[vSize][size];
     DataType[] types = new DataType[vSize];
 
     for (int i = 0; i < insertMultiValues.size(); i++) {
-      times[i] = parseTime(insertMultiValues.get(i).timeValue());
-
       List<ConstantContext> constants = insertMultiValues.get(i).constant();
+      // the values that a row lacks compared with the first one are null
+      if (constants.size() > vSize) {
+        throw new SQLParserException("Insert path size and value size must be equal.");
+      }
+      TimeValueContext key = insertMultiValues.get(i).timeValue();
+      times[i] = parseTime(key);
+      if (!InsertStatement.isWritableKey(times[i])) {
+        throw new SQLParserException("Insert key outside the writable range: " + key.getText());
+      }
       for (int j = 0; j < constants.size(); j++) {
         values[j][i] = parseValue(constants.get(j));
       }
@@ -2165,7 +2863,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     insertStatement.setTypes(new ArrayList<>(Arrays.asList(types)));
   }
 
-  private Object parseValue(ConstantContext ctx) {
+  public Object parseValue(ConstantContext ctx) {
     if (ctx.booleanClause() != null) {
       return Boolean.parseBoolean(ctx.booleanClause().getText());
     } else if (ctx.dateExpression() != null) {
@@ -2180,7 +2878,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
       return Double.parseDouble(ctx.getText());
     } else if (ctx.INT() != null) {
       // INT() may NOT IN [-2147483648, 2147483647], see Sql.g4 for more details.
-      return Long.parseLong(ctx.getText());
+      return parseLongLiteral(ctx.getText());
     } else {
       return null;
     }
@@ -2207,7 +2905,7 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
   private long parseTime(TimeValueContext time) {
     long timeInNs;
     if (time.INT() != null) {
-      timeInNs = Long.parseLong(time.INT().getText());
+      timeInNs = parseLongLiteral(time.getText());
     } else if (time.dateExpression() != null) {
       timeInNs = parseDateExpression(time.dateExpression());
     } else if (time.dateFormat() != null) {
@@ -2221,32 +2919,29 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
   }
 
   private long parseDateExpression(DateExpressionContext ctx) {
-    long time;
-    time = parseTimeFormat(ctx.dateFormat());
-    for (int i = 1; i < ctx.getChildCount(); i = i + 2) {
-      if (ctx.getChild(i).getText().equals(SQLConstant.PLUS)) {
-        time += TimeUtils.convertTimeWithUnitStrToLong(time, ctx.getChild(i + 1).getText());
-      } else {
-        time -= TimeUtils.convertTimeWithUnitStrToLong(time, ctx.getChild(i + 1).getText());
+    long time = parseTimeFormat(ctx.dateFormat());
+    try {
+      for (int i = 1; i < ctx.getChildCount(); i += 2) {
+        boolean subtract = !SQLConstant.PLUS.equals(ctx.getChild(i).getText());
+        time = TimeUtils.applyTimeOffset(time, ctx.getChild(i + 1).getText(), subtract);
       }
+      return time;
+    } catch (IllegalArgumentException | ArithmeticException | DateTimeException e) {
+      throw new SQLParserException("Invalid or out-of-range time expression: " + ctx.getText());
     }
-    return time;
   }
 
   private long parseTimeFormat(DateFormatContext ctx) throws SQLParserException {
-    if (ctx.NOW() != null) {
-      // keys parsed from SQL are epoch timestamps in nanoseconds (see convertDatetimeStrToLong),
-      // so now() must be the current epoch time in ns, not the JVM-relative System.nanoTime().
-      Instant now = Instant.now();
-      return now.getEpochSecond() * 1_000_000_000L + now.getNano();
-    }
-    if (ctx.TIME_WITH_UNIT() != null) {
-      return TimeUtils.convertTimeWithUnitStrToLong(0, ctx.getText());
-    }
     try {
+      if (ctx.NOW() != null) {
+        return TimeUtils.toEpochNanos(statementTime);
+      }
+      if (ctx.TIME_WITH_UNIT() != null) {
+        return TimeUtils.convertTimeWithUnitStrToLong(0, ctx.getText());
+      }
       return TimeUtils.convertDatetimeStrToLong(ctx.getText());
-    } catch (Exception e) {
-      throw new SQLParserException(String.format("Input time format %s error. ", ctx.getText()));
+    } catch (IllegalArgumentException | ArithmeticException | DateTimeException e) {
+      throw new SQLParserException("Invalid or out-of-range timestamp: " + ctx.getText());
     }
   }
 
@@ -2260,27 +2955,74 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
     return tags;
   }
 
-  private FromPart getFromPartIfNeedPrefix(UnarySelectStatement statement, Pos pos) {
-    if (filterPosSet.contains(pos)) {
-      // 如果查询不是一个子查询，FROM子句只有一个部分且FROM一个前缀，则filter中的path只用写出后缀
-      if (statement.isFromSinglePath() && !statement.isSubQuery()) {
-        return statement.getFromPart(0);
+  /** 如果FROM子句只有一个部分且FROM一个前缀，则path只用写出后缀，在此补全。子查询的filter还可以引用外层查询的列，因此只补全不属于任何一层查询的path */
+  private String getFullPath(String path, UnarySelectStatement statement, Pos pos) {
+    boolean isSuffix;
+    if (statement.isFromSinglePath()) {
+      isSuffix =
+          !filterPosSet.contains(pos) || !statement.isSubQuery() || isUnknown(path, statement);
+    } else {
+      isSuffix =
+          !statement.hasJoinParts()
+              && !statement.getFromParts().isEmpty()
+              && statement.getFromPart(0).hasAlias()
+              && !path.contains(SQLConstant.DOT)
+              && !path.contains("*")
+              && isUnknown(path, statement);
+    }
+    if (isSuffix) {
+      return statement.getFromPart(0).getPrefix() + SQLConstant.DOT + path;
+    }
+    List<String> aliases = findAliases(path, statement);
+    if (aliases.size() > 1) {
+      throw new SQLParserException(Header.ambiguousColumnMessage(path));
+    }
+    return aliases.isEmpty() ? path : aliases.get(0);
+  }
+
+  private boolean isUnknown(String path, UnarySelectStatement statement) {
+    return statement.isFreeVariable(path)
+        && scopes.stream().allMatch(scope -> scope.isFreeVariable(path))
+        && findAliases(path, statement).isEmpty();
+  }
+
+  /**
+   * A subquery without a name shows the alias s of a column of n as s or n.s, and both names can be
+   * used. The nearest query that has the path as a column or an alias decides what it means.
+   *
+   * @return the names of the columns with this alias, empty if the path is none
+   */
+  private List<String> findAliases(String path, UnarySelectStatement statement) {
+    List<UnarySelectStatement> queries = new ArrayList<>();
+    queries.add(statement);
+    queries.addAll(scopes);
+    if (StringUtils.isPattern(path)
+        || queries.stream()
+            .flatMap(query -> query.getFromParts().stream())
+            .noneMatch(part -> part instanceof SubQueryFromPart && !part.hasAlias())) {
+      return Collections.emptyList();
+    }
+    for (UnarySelectStatement query : queries) {
+      List<FromPart> sources = new ArrayList<>(query.getFromParts());
+      if (joinedSources.containsKey(query)) {
+        sources.add(joinedSources.get(query));
       }
-    } else { // filter来自SELECT子句的场景：case-when
-      // 如果FROM子句只有一个部分且FROM一个前缀，则path（可能会来自SELECT,GROUP BY,ORDER BY）只用写出后缀
-      if (statement.isFromSinglePath()) {
-        return statement.getFromPart(0);
+      List<String> aliases = UnnamedColumns.find(path, sources);
+      if (!aliases.isEmpty() || !query.isFreeVariable(path)) {
+        return aliases;
       }
     }
-    return null;
+    return Collections.emptyList();
   }
 
   private List<String> getPathsFromPredicate(
-      PredicateContext predicateContext, UnarySelectStatement statement) {
+      UnarySelectStatement statement, PathContext... pathContexts) {
     List<String> paths = new ArrayList<>();
-    for (int i = 0; i < 2 && i < predicateContext.path().size(); i++) {
-      String path = parsePath(predicateContext.path().get(i));
-      paths.addAll(transformPath(path, statement));
+    for (PathContext pathContext : pathContexts) {
+      if (!KeyNames.isKey(pathContext)) {
+        String path = parsePath(pathContext);
+        paths.addAll(transformPath(getFullPath(path, statement, Pos.WhereClause), statement));
+      }
     }
     return paths;
   }
@@ -2297,16 +3039,57 @@ public class IginXSqlVisitor extends SqlBaseVisitor<Statement> {
   }
 
   private List<String> transformPath(String path, UnarySelectStatement statement) {
-    // 如果查询语句不是一个子查询，FROM子句只有一个部分且FROM一个前缀，则WHERE条件中的path只用写出后缀
-    if (statement.isFromSinglePath() && !statement.isSubQuery()) {
-      path = statement.getFromPart(0).getPrefix() + SQLConstant.DOT + path;
+    if (KeyClause.isInternal(path)) {
+      return Collections.emptyList();
     }
-    String originPath = statement.getOriginPath(path);
+    String originPath = getOriginPath(path, statement);
     if (originPath != null) {
       return Collections.singletonList(originPath);
     } else {
       return Collections.emptyList();
     }
+  }
+
+  private String getOriginPath(String path, UnarySelectStatement statement) {
+    if (storedColumns != null
+        && !KeyClause.isInternal(path)
+        && !path.startsWith(MARK_PREFIX)
+        && !requireColumn(path, statement)
+        && scopes.stream().noneMatch(scope -> requireColumn(path, scope))) {
+      throw new SQLParserException(String.format("Column '%s' does not exist.", path));
+    }
+    return statement.getOriginPath(path);
+  }
+
+  /** Find the stored columns behind a column of the sources, false if they do not have it. */
+  private boolean requireColumn(String path, UnarySelectStatement statement) {
+    for (FromPart part : statement.getFromParts()) {
+      if (part.getPatterns().stream()
+          .noneMatch(pattern -> StringUtils.match(path, pattern) || path.contains("*"))) {
+        continue;
+      }
+      if (part.getType() != FromPartType.SubQuery) {
+        getStoredColumns(statement).add(statement.getOriginPath(path));
+        return true;
+      }
+      UnarySelectStatement subQuery =
+          ((SubQueryFromPart) part).getSubQuery().getFirstUnarySelectStatement();
+      for (String name : PathUtils.recoverRenamedPattern(part.getAliasList(), path)) {
+        if (name.contains("*") || selects(subQuery, name) || requireColumn(name, subQuery)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private static boolean selects(UnarySelectStatement statement, String name) {
+    return statement.getExpressions().stream()
+        .anyMatch(e -> name.equals(e.hasAlias() ? e.getAlias() : e.getColumnName()));
+  }
+
+  private Set<String> getStoredColumns(UnarySelectStatement statement) {
+    return storedColumns.computeIfAbsent(statement, key -> new LinkedHashSet<>());
   }
 
   private static class FilterData {

@@ -19,6 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.engine.physical.storage.utils;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
 import cn.edu.tsinghua.iginx.engine.physical.storage.domain.ColumnKey;
 import cn.edu.tsinghua.iginx.utils.Escaper;
 import java.text.ParseException;
@@ -28,50 +30,70 @@ import java.util.Map;
 import java.util.Random;
 import java.util.function.Supplier;
 import org.apache.commons.lang3.RandomStringUtils;
-import org.junit.Assert;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 
 public class ColumnKeyTranslatorTest {
 
-  @Test(expected = IllegalArgumentException.class)
+  @Test
   public void testSameSeparator() {
-    Map<Character, Character> map = new HashMap<>();
-    map.put('\\', '\\');
-    map.put('a', 'a');
-    map.put('b', 'b');
-    new ColumnKeyTranslator('a', 'a', new Escaper('\\', map));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> {
+          Map<Character, Character> map = new HashMap<>();
+          map.put('\\', '\\');
+          map.put('a', 'a');
+          map.put('b', 'b');
+          new ColumnKeyTranslator('a', 'a', new Escaper('\\', map));
+        });
   }
 
-  @Test(expected = IllegalArgumentException.class)
+  @Test
   public void testSameEscapePrefixWithTagSep() {
-    Map<Character, Character> map = new HashMap<>();
-    map.put('\\', '\\');
-    map.put('b', 'b');
-    new ColumnKeyTranslator('\\', 'b', new Escaper('\\', map));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> {
+          Map<Character, Character> map = new HashMap<>();
+          map.put('\\', '\\');
+          map.put('b', 'b');
+          new ColumnKeyTranslator('\\', 'b', new Escaper('\\', map));
+        });
   }
 
-  @Test(expected = IllegalArgumentException.class)
+  @Test
   public void testSameEscapePrefixWithKvSep() {
-    Map<Character, Character> map = new HashMap<>();
-    map.put('\\', '\\');
-    map.put('a', 'a');
-    new ColumnKeyTranslator('a', '\\', new Escaper('\\', map));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> {
+          Map<Character, Character> map = new HashMap<>();
+          map.put('\\', '\\');
+          map.put('a', 'a');
+          new ColumnKeyTranslator('a', '\\', new Escaper('\\', map));
+        });
   }
 
-  @Test(expected = IllegalArgumentException.class)
+  @Test
   public void testCannotEscapeTagSep() {
-    Map<Character, Character> map = new HashMap<>();
-    map.put('\\', '\\');
-    map.put('b', 'b');
-    new ColumnKeyTranslator('a', 'b', new Escaper('\\', map));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> {
+          Map<Character, Character> map = new HashMap<>();
+          map.put('\\', '\\');
+          map.put('b', 'b');
+          new ColumnKeyTranslator('a', 'b', new Escaper('\\', map));
+        });
   }
 
-  @Test(expected = IllegalArgumentException.class)
+  @Test
   public void testCannotEscapeKvSep() {
-    Map<Character, Character> map = new HashMap<>();
-    map.put('\\', '\\');
-    map.put('a', 'a');
-    new ColumnKeyTranslator('a', 'b', new Escaper('\\', map));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> {
+          Map<Character, Character> map = new HashMap<>();
+          map.put('\\', '\\');
+          map.put('a', 'a');
+          new ColumnKeyTranslator('a', 'b', new Escaper('\\', map));
+        });
   }
 
   private static ColumnKeyTranslator getTranslator() {
@@ -97,7 +119,7 @@ public class ColumnKeyTranslatorTest {
       Map<String, String> tags = Collections.emptyMap();
       ColumnKey columnKey = new ColumnKey(path, tags);
       String identifier = translator.translate(columnKey);
-      Assert.assertEquals(path, identifier);
+      Assertions.assertEquals(path, identifier);
     }
 
     // When tag is not empty
@@ -106,7 +128,7 @@ public class ColumnKeyTranslatorTest {
       Map<String, String> tags = Collections.singletonMap("tag", "value");
       ColumnKey columnKey = new ColumnKey(path, tags);
       String identifier = translator.translate(columnKey);
-      Assert.assertEquals("path,tag=value", identifier);
+      Assertions.assertEquals("path,tag=value", identifier);
     }
 
     // When tag is not empty and has multiple tags
@@ -117,7 +139,7 @@ public class ColumnKeyTranslatorTest {
       tags.put("tag2", "value2");
       ColumnKey columnKey = new ColumnKey(path, tags);
       String identifier = translator.translate(columnKey);
-      Assert.assertEquals("path,tag1=value1,tag2=value2", identifier);
+      Assertions.assertEquals("path,tag1=value1,tag2=value2", identifier);
     }
 
     // When need to escape
@@ -129,7 +151,7 @@ public class ColumnKeyTranslatorTest {
       tags.put("\\ta\\g3\\\\", "\\\\val\\ue\\");
       ColumnKey columnKey = new ColumnKey(path, tags);
       String identifier = translator.translate(columnKey);
-      Assert.assertEquals(
+      Assertions.assertEquals(
           "\\\\p\\,a\\=t\\\\h\\,,\\,\\,ta\\,g1\\,=\\,val\\,ue\\,\\,,\\=ta\\=g2\\=\\==\\=\\=val\\=ue\\=,\\\\ta\\\\g3\\\\\\\\=\\\\\\\\val\\\\ue\\\\",
           identifier);
     }
@@ -145,7 +167,7 @@ public class ColumnKeyTranslatorTest {
       Map<String, String> tags = Collections.emptyMap();
       ColumnKey columnKey = new ColumnKey(path, tags);
       ColumnKey parsedColumnKey = translator.translate(translator.translate(columnKey));
-      Assert.assertEquals(columnKey, parsedColumnKey);
+      Assertions.assertEquals(columnKey, parsedColumnKey);
     }
 
     // When tag is not empty
@@ -154,7 +176,7 @@ public class ColumnKeyTranslatorTest {
       Map<String, String> tags = Collections.singletonMap("tag", "value");
       ColumnKey columnKey = new ColumnKey(path, tags);
       ColumnKey parsedColumnKey = translator.translate("path,tag=value");
-      Assert.assertEquals(columnKey, parsedColumnKey);
+      Assertions.assertEquals(columnKey, parsedColumnKey);
     }
 
     // When tag is not empty and has multiple tags
@@ -165,7 +187,7 @@ public class ColumnKeyTranslatorTest {
       tags.put("tag2", "value2");
       ColumnKey columnKey = new ColumnKey(path, tags);
       ColumnKey parsedColumnKey = translator.translate("path,tag1=value1,tag2=value2");
-      Assert.assertEquals(columnKey, parsedColumnKey);
+      Assertions.assertEquals(columnKey, parsedColumnKey);
     }
 
     // When need to escape
@@ -179,7 +201,7 @@ public class ColumnKeyTranslatorTest {
       ColumnKey parsedColumnKey =
           translator.translate(
               "\\\\p\\,a\\=t\\\\h\\,,\\,\\,ta\\,g1\\,=\\,val\\,ue\\,\\,,\\=ta\\=g2\\=\\==\\=\\=val\\=ue\\=,\\\\ta\\\\g3\\\\\\\\=\\\\\\\\val\\\\ue\\\\");
-      Assert.assertEquals(columnKey, parsedColumnKey);
+      Assertions.assertEquals(columnKey, parsedColumnKey);
     }
   }
 
@@ -199,7 +221,7 @@ public class ColumnKeyTranslatorTest {
       ColumnKey columnKey = new ColumnKey(path, tags);
       String identifier = translator.translate(columnKey);
       ColumnKey parsedColumnKey = translator.translate(identifier);
-      Assert.assertEquals(columnKey, parsedColumnKey);
+      Assertions.assertEquals(columnKey, parsedColumnKey);
     }
   }
 

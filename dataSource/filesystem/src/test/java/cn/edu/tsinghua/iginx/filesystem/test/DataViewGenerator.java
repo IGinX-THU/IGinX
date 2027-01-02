@@ -73,12 +73,13 @@ public class DataViewGenerator {
     Collections.sort(sortedPaths);
     List<DataType> sortedDataTypeList = new ArrayList<>();
     List<Map<String, String>> sortedTagsList = new ArrayList<>();
+    List<Object[]> sortedRows = new ArrayList<>(valuesList.size());
     for (int i = 0; i < valuesList.size(); i++) {
       Object[] values = new Object[index.length];
       for (int j = 0; j < index.length; j++) {
         values[j] = (valuesList.get(i))[index[j]];
       }
-      valuesList.set(i, values);
+      sortedRows.add(values);
     }
     for (Integer i : index) {
       sortedDataTypeList.add(dataTypeList.get(i));
@@ -91,7 +92,7 @@ public class DataViewGenerator {
 
     // generate bitmaps and key
     List<Bitmap> bitmapList = new ArrayList<>();
-    for (Object[] values : valuesList) {
+    for (Object[] values : sortedRows) {
       if (values.length != pathList.size()) {
         LOGGER.error("The sizes of paths and the element of valuesList should be equal.");
         return null;
@@ -110,7 +111,10 @@ public class DataViewGenerator {
             sortedPaths,
             sortedTagsList,
             keyList,
-            valuesList.toArray(),
+            // RowDataView offsets count only marked values, not the null placeholders.
+            sortedRows.stream()
+                .map(row -> Arrays.stream(row).filter(Objects::nonNull).toArray())
+                .toArray(),
             sortedDataTypeList,
             bitmapList,
             RawDataType.Row);

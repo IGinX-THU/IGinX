@@ -19,11 +19,18 @@
  */
 package cn.edu.tsinghua.iginx.engine.shared.operator;
 
+import cn.edu.tsinghua.iginx.engine.physical.exception.PhysicalException;
+import cn.edu.tsinghua.iginx.engine.shared.data.read.Header;
 import cn.edu.tsinghua.iginx.engine.shared.operator.type.OperatorType;
 import cn.edu.tsinghua.iginx.engine.shared.source.Source;
 import cn.edu.tsinghua.iginx.utils.Pair;
+import cn.edu.tsinghua.iginx.utils.StringUtils;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 public class Rename extends AbstractUnaryOperator {
 
@@ -31,17 +38,35 @@ public class Rename extends AbstractUnaryOperator {
 
   private final List<String> ignorePatterns; // 不进行重命名的列
 
+  /**
+   * The new names that the query refers to and that are only known to be right once the columns
+   * are. The value is what to report if there is no such column, null to report nothing.
+   */
+  private final Map<String, String> references;
+
+  /** Whether the columns of the result must have different names. */
+  private boolean unique;
+
   public Rename(Source source, List<Pair<String, String>> aliasList) {
     this(source, aliasList, new ArrayList<>());
   }
 
   public Rename(Source source, List<Pair<String, String>> aliasList, List<String> ignorePatterns) {
+    this(source, aliasList, ignorePatterns, Collections.emptyMap());
+  }
+
+  public Rename(
+      Source source,
+      List<Pair<String, String>> aliasList,
+      List<String> ignorePatterns,
+      Map<String, String> references) {
     super(OperatorType.Rename, source);
     if (aliasList == null) {
       throw new IllegalArgumentException("aliasList shouldn't be null");
     }
     this.aliasList = aliasList;
     this.ignorePatterns = ignorePatterns;
+    this.references = references;
   }
 
   public List<Pair<String, String>> getAliasList() {
@@ -52,14 +77,68 @@ public class Rename extends AbstractUnaryOperator {
     return ignorePatterns;
   }
 
+  public Map<String, String> getReferences() {
+    return references;
+  }
+
+  public void setUnique(boolean unique) {
+    this.unique = unique;
+  }
+
+  /**
+   * @throws PhysicalException if the query refers to a new name that no column or that different
+   *     columns have, or if columns have the same name although they must not
+   */
+  public Header rename(Header header) throws PhysicalException {
+    Header renamed = header.renamedHeader(aliasList, ignorePatterns);
+    if (unique) {
+      checkColumnNames(renamed);
+    }
+    for (Map.Entry<String, String> reference : references.entrySet()) {
+      Set<String> oldNames = new HashSet<>();
+      for (int i = 0; i < header.getFieldSize(); i++) {
+        if (StringUtils.match(renamed.getField(i).getName(), reference.getKey())) {
+          oldNames.add(header.getField(i).getName());
+        }
+      }
+      if (oldNames.isEmpty() && reference.getValue() != null) {
+        throw new PhysicalException(reference.getValue());
+      }
+      if (oldNames.size() > 1 && !StringUtils.isPattern(reference.getKey())) {
+        throw new PhysicalException(ambiguousColumnMessage(reference.getKey()));
+      }
+    }
+    return renamed;
+  }
+
+  static void checkColumnNames(Header header) throws PhysicalException {
+    String name = header.getRepeatedColumn();
+    if (name != null) {
+      throw new PhysicalException(repeatedNameMessage(name));
+    }
+  }
+
+  public static String repeatedNameMessage(String name) {
+    return String.format(
+        "The select list has more than one column '%s'. Give them different names with AS.", name);
+  }
+
+  public static String ambiguousColumnMessage(String name) {
+    return Header.ambiguousColumnMessage(name)
+        + " Give the columns of the subquery different names with AS.";
+  }
+
   @Override
   public Operator copy() {
-    return new Rename(getSource().copy(), new ArrayList<>(aliasList));
+    return copyWithSource(getSource().copy());
   }
 
   @Override
   public UnaryOperator copyWithSource(Source source) {
-    return new Rename(source, new ArrayList<>(aliasList));
+    Rename copy =
+        new Rename(source, new ArrayList<>(aliasList), new ArrayList<>(ignorePatterns), references);
+    copy.setUnique(unique);
+    return copy;
   }
 
   @Override

@@ -24,7 +24,6 @@ import static cn.edu.tsinghua.iginx.integration.controller.Controller.SUPPORT_KE
 import cn.edu.tsinghua.iginx.integration.controller.Controller;
 import cn.edu.tsinghua.iginx.integration.tool.ConfLoader;
 import java.io.IOException;
-import org.junit.*;
 
 public class SQLSessionPoolIT extends SQLSessionIT {
   public SQLSessionPoolIT() throws IOException {

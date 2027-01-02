@@ -50,7 +50,9 @@ public class FilterPushIntoJoinConditionRule extends Rule {
     AbstractJoin join = (AbstractJoin) call.getChildrenIndex().get(select).get(0);
 
     // select条件一定可以推进InnerJoin和CrossJoin的Join条件中，但不能推进OuterJoin里。
-    return validOps.contains(join.getType());
+    // 按key连接的InnerJoin只比较key，没有Join条件。
+    return validOps.contains(join.getType())
+        && !(join.getType() == OperatorType.InnerJoin && ((InnerJoin) join).isJoinByKey());
   }
 
   @Override

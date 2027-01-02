@@ -94,7 +94,18 @@ def download_failure(output):
     # final exception. Require that transfer evidence so a misspelled goal is not retried.
     prefix_download_error = ("NoPluginFoundForPrefixException" in output and bool(re.search(
         r"\[WARNING\].*Could not transfer (artifact|metadata)", output)))
-    return resolution_error or prefix_download_error or central_missing_artifact(output)
+    return (resolution_error or prefix_download_error or central_missing_artifact(output)
+            or build_download_error(output))
+
+
+def build_download_error(output):
+    # The build itself downloads the Dameng driver (Ant get) and the Thrift compiler
+    # (download-maven-plugin). GitHub answers some of the parallel jobs with 503, and
+    # both plugins give up within seconds.
+    return any(line.startswith("[ERROR] Failed to execute goal ") and (
+        ("maven-antrun-plugin" in line and "Can't get https://" in line)
+        or ("download-maven-plugin" in line and "Could not get content after" in line))
+        for line in output.splitlines())
 
 
 def central_origin(url_text):

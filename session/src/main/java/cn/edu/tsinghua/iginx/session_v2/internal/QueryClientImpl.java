@@ -44,6 +44,7 @@ import cn.edu.tsinghua.iginx.thrift.LastQueryResp;
 import cn.edu.tsinghua.iginx.thrift.QueryDataReq;
 import cn.edu.tsinghua.iginx.thrift.QueryDataResp;
 import cn.edu.tsinghua.iginx.thrift.QueryDataSet;
+import cn.edu.tsinghua.iginx.thrift.TimePrecision;
 import cn.edu.tsinghua.iginx.utils.Bitmap;
 import cn.edu.tsinghua.iginx.utils.ByteUtils;
 import cn.edu.tsinghua.iginx.utils.StatusUtils;
@@ -52,6 +53,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -75,6 +77,10 @@ public class QueryClientImpl extends AbstractFunctionClient implements QueryClie
     this.resultMapper = resultMapper;
   }
 
+  private static TimePrecision precision(String name) {
+    return name == null ? null : TimePrecision.valueOf(name.toUpperCase(Locale.ROOT));
+  }
+
   private IginXTable simpleQuery(SimpleQuery query) {
     List<String> measurements = new ArrayList<>(query.getMeasurements());
     QueryDataReq req =
@@ -87,7 +93,7 @@ public class QueryClientImpl extends AbstractFunctionClient implements QueryClie
     if (query.getTagsList() != null) {
       req.setTagsList(query.getTagsList());
     }
-    req.setTimePrecision(req.timePrecision);
+    req.setTimePrecision(precision(query.getTimePrecision()));
 
     QueryDataResp resp;
 
@@ -117,7 +123,7 @@ public class QueryClientImpl extends AbstractFunctionClient implements QueryClie
     if (query.getTagsList() != null) {
       req.setTagsList(query.getTagsList());
     }
-    req.setTimePrecision(req.timePrecision);
+    req.setTimePrecision(precision(query.getTimePrecision()));
 
     AggregateQueryResp resp;
 
@@ -162,7 +168,7 @@ public class QueryClientImpl extends AbstractFunctionClient implements QueryClie
     if (query.getTagsList() != null) {
       req.setTagsList(query.getTagsList());
     }
-    req.setTimePrecision(req.timePrecision);
+    req.setTimePrecision(precision(query.getTimePrecision()));
 
     DownsampleQueryResp resp;
     synchronized (iginXClient) {
@@ -189,7 +195,7 @@ public class QueryClientImpl extends AbstractFunctionClient implements QueryClie
     if (query.getTagsList() != null) {
       req.setTagsList(query.getTagsList());
     }
-    req.setTimePrecision(req.timePrecision);
+    req.setTimePrecision(precision(query.getTimePrecision()));
 
     LastQueryResp resp;
     synchronized (iginXClient) {

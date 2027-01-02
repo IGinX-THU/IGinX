@@ -19,6 +19,8 @@
  */
 package cn.edu.tsinghua.iginx.session_v2.query;
 
+import static cn.edu.tsinghua.iginx.constant.GlobalConstant.KEY_MIN_VAL;
+
 import cn.edu.tsinghua.iginx.session_v2.Arguments;
 import java.util.*;
 
@@ -70,7 +72,7 @@ public class LastQuery extends Query {
     private Builder() {
       this.measurements = new HashSet<>();
       this.tagsList = new ArrayList<>();
-      this.startKey = 0L;
+      this.startKey = KEY_MIN_VAL;
       this.timePrecision = null;
     }
 
@@ -98,9 +100,6 @@ public class LastQuery extends Query {
     }
 
     public LastQuery.Builder startKey(long startKey) {
-      if (startKey < 0) {
-        throw new IllegalArgumentException("startKey must greater than zero.");
-      }
       this.startKey = startKey;
       return this;
     }
