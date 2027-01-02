@@ -2542,22 +2542,33 @@ public abstract class AbstractOperatorMemoryExecutorTest {
     assertEquals(header, result.getHeader());
     assertFalse(result.hasNext());
 
-    // columns that do not exist are left out, with and without rows
-    rowTransform =
-        new RowTransform(
-            EmptySource.EMPTY_SOURCE,
-            Arrays.asList(
-                arithmetic(new BaseExpression("a.k")),
-                arithmetic(binary("a.unknown", Operator.PLUS, 1L))));
-    for (List<List<Object>> rows :
-        Arrays.asList(
-            Collections.<List<Object>>emptyList(),
-            Collections.singletonList(Arrays.<Object>asList(1L, 2L, null)))) {
-      result = getExecutor().executeUnaryOperator(rowTransform, tableWithTypes(rows), null);
-      assertEquals(
-          Collections.singletonList(new Field("a.k", DataType.LONG)),
-          result.getHeader().getFields());
-    }
+    // a column without data may be missing in the input, operators above still refer to the result
+    FunctionCall missing = arithmetic(binary("a.unknown", Operator.PLUS, 1L));
+    FunctionCall missingColumn = arithmetic(new BaseExpression("a.unknown"));
+    result =
+        getExecutor()
+            .executeUnaryOperator(
+                new RowTransform(
+                    EmptySource.EMPTY_SOURCE,
+                    Arrays.asList(arithmetic(new BaseExpression("a.k")), missing, missingColumn)),
+                tableWithTypes(Collections.emptyList()),
+                null);
+    assertEquals(
+        Arrays.asList(new Field("a.k", DataType.LONG), new Field("a.unknown + 1", DataType.DOUBLE)),
+        result.getHeader().getFields());
+    assertFalse(result.hasNext());
+
+    // the same if there are rows, but none of them has a result
+    result =
+        getExecutor()
+            .executeUnaryOperator(
+                new RowTransform(EmptySource.EMPTY_SOURCE, Collections.singletonList(missing)),
+                tableWithTypes(Collections.singletonList(Arrays.asList(1L, 2L, null))),
+                null);
+    assertEquals(
+        Collections.singletonList(new Field("a.unknown + 1", DataType.DOUBLE)),
+        result.getHeader().getFields());
+    assertFalse(result.hasNext());
   }
 
   /** The result of NULL is NULL, in the same columns as for other values. */
@@ -2717,6 +2728,43 @@ public abstract class AbstractOperatorMemoryExecutorTest {
           }
         }
       }
+    }
+  }
+
+  /** The types of the join columns are those of their own side, for each type of the join. */
+  @Test
+  public void testHashOuterJoinWithColumnsInDifferentPlaces() throws PhysicalException {
+    for (OuterJoinType type : OuterJoinType.values()) {
+      OuterJoin outerJoin =
+          new OuterJoin(
+              EmptySource.EMPTY_SOURCE,
+              EmptySource.EMPTY_SOURCE,
+              "a",
+              "b",
+              type,
+              new PathFilter("a.k", Op.E, "b.k"),
+              Collections.emptyList(),
+              false,
+              JoinAlgType.HashJoin);
+      Table left =
+          generateTableFromValues(
+              false,
+              Arrays.asList(
+                  new Field("a.s", DataType.BINARY),
+                  new Field("a.t", DataType.BINARY),
+                  new Field("a.k", DataType.LONG)),
+              Collections.singletonList(Arrays.asList("s".getBytes(), "t".getBytes(), 1L)));
+      Table right =
+          generateTableFromValues(
+              false,
+              Collections.singletonList(new Field("b.k", DataType.DOUBLE)),
+              Collections.singletonList(Collections.singletonList(1D)));
+      RowStream result = getExecutor().executeBinaryOperator(outerJoin, left, right, null);
+      assertTrue(result.hasNext(), type.toString());
+      Row row = result.next();
+      assertEquals(1L, row.getValue("a.k"), type.toString());
+      assertEquals(1D, row.getValue("b.k"), type.toString());
+      assertFalse(result.hasNext(), type.toString());
     }
   }
 

@@ -1369,9 +1369,11 @@ public class RowUtils {
     }
     // 重置table的迭代器，以便下次使用
     table.reset();
-    if (rows.isEmpty()) {
+    // 引用的列都不存在时，每一行都没有结果，与没有输入行时相同
+    if (rows.stream().allMatch(Row.EMPTY_ROW::equals)) {
       return new Table(
-          HeaderUtils.inferRowTransformHeader(table.getHeader(), functionCallList), rows);
+          HeaderUtils.inferRowTransformHeader(table.getHeader(), functionCallList),
+          new ArrayList<>());
     }
     Header header = rows.get(0).getHeader();
     return new Table(header, rows);

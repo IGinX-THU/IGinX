@@ -135,6 +135,11 @@ public class ExprUtils {
         return null;
       }
     }
+    return getReturnType(function);
+  }
+
+  /** The type that a function of the system returns for a row, null for other functions. */
+  static DataType getReturnType(FuncExpression function) {
     switch (function.getFuncName().toLowerCase()) {
       case Extract.EXTRACT:
         return DataType.INTEGER;
